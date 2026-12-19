@@ -1,9 +1,14 @@
 // The proactive message form's state and what it sends (./ProactiveMessagesTab.tsx). Pure, so the
 // mapping from the template's variables to the body the API takes is testable without a browser.
 
-import type {
-  ProactiveActionBehavior,
-  ProactiveOptionBehavior,
+import {
+  ACTION_RETRY_ATTEMPTS_MAX,
+  ACTION_RETRY_ATTEMPTS_MIN,
+  ACTION_RETRY_DEFAULT,
+  ACTION_RETRY_WINDOW_SECONDS_MAX,
+  ACTION_RETRY_WINDOW_SECONDS_MIN,
+  type ProactiveActionBehavior,
+  type ProactiveOptionBehavior,
 } from "@/modules/proactive-messages/definition";
 
 export interface ProactiveTemplateDef {
@@ -178,7 +183,19 @@ export function formFromDefinition(d: {
     options: d.options.map((o) => ({
       index: o.index,
       text: o.text,
-      behavior: o.behavior,
+      // An API of an earlier release (a rolling deploy, a rollback) sends an action without `retry`
+      // and `onFailure`: the editor takes their defaults instead of failing on them.
+      behavior:
+        o.behavior.type === "action"
+          ? {
+              ...o.behavior,
+              retry: o.behavior.retry ?? { ...ACTION_RETRY_DEFAULT },
+              onFailure: o.behavior.onFailure ?? {
+                labels: [],
+                handoffTeamId: null,
+              },
+            }
+          : o.behavior,
     })),
     answerWindowHours: String(d.answerWindowHours),
   };
@@ -238,6 +255,8 @@ export function emptyActionBehavior(): ProactiveActionBehavior {
     handoffTeamId: null,
     labels: [],
     resolve: false,
+    retry: { ...ACTION_RETRY_DEFAULT },
+    onFailure: { labels: [], handoffTeamId: null },
     reply: { success: "", failure: "", field: null },
   };
 }
@@ -268,15 +287,36 @@ export function withActionTool(
   return { ...behavior, tool: { kind: tool.kind, id: tool.id }, args };
 }
 
-// Why an option cannot be saved yet, or null: a fixed action needs a tool and both answer texts.
+// Why an option cannot be saved yet, or null: a fixed action needs a tool, both answer texts, and a
+// retry within its bounds when the retry is on.
 export function optionProblem(
   option: ProactiveOptionView,
-): "tool" | "success" | "failure" | null {
+): "tool" | "success" | "failure" | "attempts" | "window" | null {
   const b = option.behavior;
   if (b.type !== "action") return null;
   if (!b.tool.id) return "tool";
   if (!b.reply.success.trim()) return "success";
   if (!b.reply.failure.trim()) return "failure";
+  if (b.retry.enabled) {
+    const inRange = (v: number, min: number, max: number) =>
+      Number.isInteger(v) && v >= min && v <= max;
+    if (
+      !inRange(
+        b.retry.attempts,
+        ACTION_RETRY_ATTEMPTS_MIN,
+        ACTION_RETRY_ATTEMPTS_MAX,
+      )
+    )
+      return "attempts";
+    if (
+      !inRange(
+        b.retry.windowSeconds,
+        ACTION_RETRY_WINDOW_SECONDS_MIN,
+        ACTION_RETRY_WINDOW_SECONDS_MAX,
+      )
+    )
+      return "window";
+  }
   return null;
 }
 
@@ -314,6 +354,10 @@ export function receptorUrlFor(
     : null;
 }
 
+function validOr(v: number, min: number, max: number, fallback: number) {
+  return Number.isInteger(v) && v >= min && v <= max ? v : fallback;
+}
+
 export function proactiveFormBody(f: ProactiveForm) {
   return {
     key: f.key.trim(),
@@ -342,6 +386,31 @@ export function proactiveFormBody(f: ProactiveForm) {
               labels: o.behavior.labels
                 .map((l) => l.trim())
                 .filter((l) => l !== ""),
+              // NOTE: a retry switched off keeps its numbers, but they are sent only when valid: the
+              // save would refuse a number the screen no longer shows as a problem.
+              retry: o.behavior.retry.enabled
+                ? o.behavior.retry
+                : {
+                    enabled: false,
+                    attempts: validOr(
+                      o.behavior.retry.attempts,
+                      ACTION_RETRY_ATTEMPTS_MIN,
+                      ACTION_RETRY_ATTEMPTS_MAX,
+                      ACTION_RETRY_DEFAULT.attempts,
+                    ),
+                    windowSeconds: validOr(
+                      o.behavior.retry.windowSeconds,
+                      ACTION_RETRY_WINDOW_SECONDS_MIN,
+                      ACTION_RETRY_WINDOW_SECONDS_MAX,
+                      ACTION_RETRY_DEFAULT.windowSeconds,
+                    ),
+                  },
+              onFailure: {
+                labels: o.behavior.onFailure.labels
+                  .map((l) => l.trim())
+                  .filter((l) => l !== ""),
+                handoffTeamId: o.behavior.onFailure.handoffTeamId,
+              },
               reply: {
                 success: o.behavior.reply.success.trim(),
                 failure: o.behavior.reply.failure.trim(),

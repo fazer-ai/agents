@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { intRange } from "@/lib/number-range";
 
 // The prefix of a proactive dispatch's send id, the name its template carries in `content_attributes`.
 export const PROACTIVE_SEND_ID_PREFIX = "proactive:";
@@ -39,9 +40,43 @@ export const ACTION_ARGS_MAX = 30;
 export const ACTION_ARG_VALUE_MAX = 1000;
 export const ACTION_LABELS_MAX = 10;
 export const ACTION_REPLY_MAX = 1000;
+// The short retry of a fixed action whose tool failed in a way a later call may not (a timeout, a
+// network error, 408, 429, a 5xx, for any method, with one `Idempotency-Key` per tap): on by default, three calls within a minute. The pause before each
+// new call starts at `ACTION_RETRY_FIRST_PAUSE_MS` and doubles (immediately, ~10 s, ~30 s), longer
+// when the system asks for it (`Retry-After`), and no call starts past the window.
+export const ACTION_RETRY_ATTEMPTS_DEFAULT = 3;
+export const ACTION_RETRY_ATTEMPTS_MIN = 2;
+export const ACTION_RETRY_ATTEMPTS_MAX = 5;
+export const ACTION_RETRY_WINDOW_SECONDS_DEFAULT = 60;
+export const ACTION_RETRY_WINDOW_SECONDS_MIN = 10;
+export const ACTION_RETRY_WINDOW_SECONDS_MAX = 300;
+export const ACTION_RETRY_FIRST_PAUSE_MS = 10_000;
+export const ACTION_RETRY_ATTEMPTS_RANGE = intRange(
+  ACTION_RETRY_ATTEMPTS_MIN,
+  ACTION_RETRY_ATTEMPTS_MAX,
+);
+export const ACTION_RETRY_WINDOW_SECONDS_RANGE = intRange(
+  ACTION_RETRY_WINDOW_SECONDS_MIN,
+  ACTION_RETRY_WINDOW_SECONDS_MAX,
+);
+
+export interface ActionRetry {
+  enabled: boolean;
+  // Calls in all, the first included.
+  attempts: number;
+  // From the first call's start: no call starts after it.
+  windowSeconds: number;
+}
+
+export const ACTION_RETRY_DEFAULT: ActionRetry = {
+  enabled: true,
+  attempts: ACTION_RETRY_ATTEMPTS_DEFAULT,
+  windowSeconds: ACTION_RETRY_WINDOW_SECONDS_DEFAULT,
+};
 
 // A fixed action: the tool, the value of each of its arguments (text that may carry
-// `{{data.<field>}}`), what else happens after a success, and the text the customer gets back.
+// `{{data.<field>}}`), what else happens after a success, how a failure is retried and what else
+// happens after the last one, and the text the customer gets back.
 export interface ProactiveActionBehavior {
   type: "action";
   tool: { kind: ActionToolKind; id: string };
@@ -49,6 +84,10 @@ export interface ProactiveActionBehavior {
   handoffTeamId: number | null;
   labels: string[];
   resolve: boolean;
+  retry: ActionRetry;
+  // What happens after the last failed call, besides the failure text: labels, and a team the
+  // conversation goes to (skipped while a person holds it). Best effort, like the success's steps.
+  onFailure: { labels: string[]; handoffTeamId: number | null };
   reply: {
     success: string;
     failure: string;
@@ -85,6 +124,12 @@ export const proactiveTemplateSchema = z.object({
 const ARG_NAME = /^[A-Za-z0-9_]{1,64}$/;
 const FIELD_PATH = /^[A-Za-z0-9_$-]+(\.[A-Za-z0-9_$-]+)*$/;
 
+const teamId = z.number().int().positive().nullable().default(null);
+const actionLabels = z
+  .array(z.string().trim().min(1).max(255))
+  .max(ACTION_LABELS_MAX)
+  .default([]);
+
 const actionBehaviorSchema = z.object({
   type: z.literal("action"),
   tool: z.object({
@@ -97,12 +142,31 @@ const actionBehaviorSchema = z.object({
       message: `at most ${ACTION_ARGS_MAX} arguments`,
     })
     .default({}),
-  handoffTeamId: z.number().int().positive().nullable().default(null),
-  labels: z
-    .array(z.string().trim().min(1).max(255))
-    .max(ACTION_LABELS_MAX)
-    .default([]),
+  handoffTeamId: teamId,
+  labels: actionLabels,
   resolve: z.boolean().default(false),
+  // NOTE: an option stored before the retry existed reads back with the default, which is on. One whose
+  // HTTP tool changes data had it written off by 20261219120000_proactive_legacy_write_retry_off.
+  retry: z
+    .object({
+      enabled: z.boolean().default(ACTION_RETRY_DEFAULT.enabled),
+      attempts: z
+        .number()
+        .int()
+        .min(ACTION_RETRY_ATTEMPTS_MIN)
+        .max(ACTION_RETRY_ATTEMPTS_MAX)
+        .default(ACTION_RETRY_DEFAULT.attempts),
+      windowSeconds: z
+        .number()
+        .int()
+        .min(ACTION_RETRY_WINDOW_SECONDS_MIN)
+        .max(ACTION_RETRY_WINDOW_SECONDS_MAX)
+        .default(ACTION_RETRY_DEFAULT.windowSeconds),
+    })
+    .default({ ...ACTION_RETRY_DEFAULT }),
+  onFailure: z
+    .object({ labels: actionLabels, handoffTeamId: teamId })
+    .default({ labels: [], handoffTeamId: null }),
   reply: z.object({
     success: z.string().trim().min(1).max(ACTION_REPLY_MAX),
     failure: z.string().trim().min(1).max(ACTION_REPLY_MAX),

@@ -243,6 +243,11 @@ import {
 } from "@/modules/pricing/overrides";
 import { FIXED_LIMIT_RANGE } from "@/modules/proactive-breaker/settings";
 import {
+  ACTION_RETRY_ATTEMPTS_MAX,
+  ACTION_RETRY_ATTEMPTS_MIN,
+  ACTION_RETRY_DEFAULT,
+  ACTION_RETRY_WINDOW_SECONDS_MAX,
+  ACTION_RETRY_WINDOW_SECONDS_MIN,
   ANSWER_WINDOW_HOURS_MAX,
   ANSWER_WINDOW_HOURS_MIN,
   PROACTIVE_OPTIONS_MAX,
@@ -3579,6 +3584,35 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           handoff_team_id: ranged(CHATWOOT_ID_RANGE).nullable().optional(),
           labels: z.array(z.string()).optional(),
           resolve: z.boolean().optional(),
+          retry: z
+            .object({
+              enabled: z.boolean().optional(),
+              attempts: z
+                .number()
+                .int()
+                .min(ACTION_RETRY_ATTEMPTS_MIN)
+                .max(ACTION_RETRY_ATTEMPTS_MAX)
+                .optional(),
+              window_seconds: z
+                .number()
+                .int()
+                .min(ACTION_RETRY_WINDOW_SECONDS_MIN)
+                .max(ACTION_RETRY_WINDOW_SECONDS_MAX)
+                .optional(),
+            })
+            .optional()
+            .describe(
+              `Silent retry when it may pass, same Idempotency-Key per tap: the route must be idempotent. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s.`,
+            ),
+          on_failure: z
+            .object({
+              labels: z.array(z.string()).optional(),
+              handoff_team_id: ranged(CHATWOOT_ID_RANGE).nullable().optional(),
+            })
+            .optional()
+            .describe(
+              "After the last failure: labels, team (not while a person holds it). Default none.",
+            ),
           reply_success: z.string(),
           reply_failure: z.string(),
           reply_field: z.string().nullable().optional(),

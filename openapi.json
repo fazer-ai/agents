@@ -47,6 +47,25 @@
         },
         "type": "object"
       },
+      "ActionRetry": {
+        "properties": {
+          "attempts": {
+            "type": "number"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "windowSeconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "attempts",
+          "enabled",
+          "windowSeconds"
+        ],
+        "type": "object"
+      },
       "ActiveTokenDto": {
         "properties": {
           "clientId": {
@@ -8881,6 +8900,31 @@
             },
             "type": "array"
           },
+          "onFailure": {
+            "properties": {
+              "handoffTeamId": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "labels": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "handoffTeamId",
+              "labels"
+            ],
+            "type": "object"
+          },
           "reply": {
             "properties": {
               "failure": {
@@ -8909,6 +8953,9 @@
           },
           "resolve": {
             "type": "boolean"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/ActionRetry"
           },
           "tool": {
             "properties": {
@@ -8940,8 +8987,10 @@
           "args",
           "handoffTeamId",
           "labels",
+          "onFailure",
           "reply",
           "resolve",
+          "retry",
           "tool",
           "type"
         ],
@@ -33747,6 +33796,93 @@
                                   "description": "Resolve the conversation after a success.",
                                   "type": "boolean"
                                 },
+                                "retry": {
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "type": "object",
+                                  "properties": {
+                                    "enabled": {
+                                      "default": true,
+                                      "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+                                      "type": "boolean"
+                                    },
+                                    "attempts": {
+                                      "minimum": 2,
+                                      "maximum": 5,
+                                      "default": 3,
+                                      "description": "Calls in all, the first included. Default 3.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 2,
+                                          "maximum": 5,
+                                          "default": 3,
+                                          "description": "Calls in all, the first included. Default 3.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    "windowSeconds": {
+                                      "minimum": 10,
+                                      "maximum": 300,
+                                      "default": 60,
+                                      "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 10,
+                                          "maximum": 300,
+                                          "default": 60,
+                                          "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "onFailure": {
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "type": "object",
+                                  "properties": {
+                                    "labels": {
+                                      "maxItems": 10,
+                                      "description": "Labels added to the conversation after the last failed call, keeping the ones it has.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "handoffTeamId": {
+                                      "description": "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "anyOf": [
+                                            {
+                                              "format": "integer",
+                                              "default": 0,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
                                 "reply": {
                                   "description": "What the customer receives.",
                                   "type": "object",
@@ -34001,6 +34137,93 @@
                                   "description": "Resolve the conversation after a success.",
                                   "type": "boolean"
                                 },
+                                "retry": {
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "type": "object",
+                                  "properties": {
+                                    "enabled": {
+                                      "default": true,
+                                      "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+                                      "type": "boolean"
+                                    },
+                                    "attempts": {
+                                      "minimum": 2,
+                                      "maximum": 5,
+                                      "default": 3,
+                                      "description": "Calls in all, the first included. Default 3.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 2,
+                                          "maximum": 5,
+                                          "default": 3,
+                                          "description": "Calls in all, the first included. Default 3.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    "windowSeconds": {
+                                      "minimum": 10,
+                                      "maximum": 300,
+                                      "default": 60,
+                                      "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 10,
+                                          "maximum": 300,
+                                          "default": 60,
+                                          "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "onFailure": {
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "type": "object",
+                                  "properties": {
+                                    "labels": {
+                                      "maxItems": 10,
+                                      "description": "Labels added to the conversation after the last failed call, keeping the ones it has.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "handoffTeamId": {
+                                      "description": "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "anyOf": [
+                                            {
+                                              "format": "integer",
+                                              "default": 0,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
                                 "reply": {
                                   "description": "What the customer receives.",
                                   "type": "object",
@@ -34254,6 +34477,93 @@
                                 "resolve": {
                                   "description": "Resolve the conversation after a success.",
                                   "type": "boolean"
+                                },
+                                "retry": {
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "type": "object",
+                                  "properties": {
+                                    "enabled": {
+                                      "default": true,
+                                      "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+                                      "type": "boolean"
+                                    },
+                                    "attempts": {
+                                      "minimum": 2,
+                                      "maximum": 5,
+                                      "default": 3,
+                                      "description": "Calls in all, the first included. Default 3.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 2,
+                                          "maximum": 5,
+                                          "default": 3,
+                                          "description": "Calls in all, the first included. Default 3.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    "windowSeconds": {
+                                      "minimum": 10,
+                                      "maximum": 300,
+                                      "default": 60,
+                                      "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 10,
+                                          "maximum": 300,
+                                          "default": 60,
+                                          "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "onFailure": {
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "type": "object",
+                                  "properties": {
+                                    "labels": {
+                                      "maxItems": 10,
+                                      "description": "Labels added to the conversation after the last failed call, keeping the ones it has.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "handoffTeamId": {
+                                      "description": "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "anyOf": [
+                                            {
+                                              "format": "integer",
+                                              "default": 0,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
                                 },
                                 "reply": {
                                   "description": "What the customer receives.",
@@ -34805,6 +35115,93 @@
                                   "description": "Resolve the conversation after a success.",
                                   "type": "boolean"
                                 },
+                                "retry": {
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "type": "object",
+                                  "properties": {
+                                    "enabled": {
+                                      "default": true,
+                                      "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+                                      "type": "boolean"
+                                    },
+                                    "attempts": {
+                                      "minimum": 2,
+                                      "maximum": 5,
+                                      "default": 3,
+                                      "description": "Calls in all, the first included. Default 3.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 2,
+                                          "maximum": 5,
+                                          "default": 3,
+                                          "description": "Calls in all, the first included. Default 3.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    "windowSeconds": {
+                                      "minimum": 10,
+                                      "maximum": 300,
+                                      "default": 60,
+                                      "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 10,
+                                          "maximum": 300,
+                                          "default": 60,
+                                          "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "onFailure": {
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "type": "object",
+                                  "properties": {
+                                    "labels": {
+                                      "maxItems": 10,
+                                      "description": "Labels added to the conversation after the last failed call, keeping the ones it has.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "handoffTeamId": {
+                                      "description": "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "anyOf": [
+                                            {
+                                              "format": "integer",
+                                              "default": 0,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
                                 "reply": {
                                   "description": "What the customer receives.",
                                   "type": "object",
@@ -35048,6 +35445,93 @@
                                   "description": "Resolve the conversation after a success.",
                                   "type": "boolean"
                                 },
+                                "retry": {
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "type": "object",
+                                  "properties": {
+                                    "enabled": {
+                                      "default": true,
+                                      "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+                                      "type": "boolean"
+                                    },
+                                    "attempts": {
+                                      "minimum": 2,
+                                      "maximum": 5,
+                                      "default": 3,
+                                      "description": "Calls in all, the first included. Default 3.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 2,
+                                          "maximum": 5,
+                                          "default": 3,
+                                          "description": "Calls in all, the first included. Default 3.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    "windowSeconds": {
+                                      "minimum": 10,
+                                      "maximum": 300,
+                                      "default": 60,
+                                      "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 10,
+                                          "maximum": 300,
+                                          "default": 60,
+                                          "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "onFailure": {
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "type": "object",
+                                  "properties": {
+                                    "labels": {
+                                      "maxItems": 10,
+                                      "description": "Labels added to the conversation after the last failed call, keeping the ones it has.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "handoffTeamId": {
+                                      "description": "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "anyOf": [
+                                            {
+                                              "format": "integer",
+                                              "default": 0,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
                                 "reply": {
                                   "description": "What the customer receives.",
                                   "type": "object",
@@ -35290,6 +35774,93 @@
                                 "resolve": {
                                   "description": "Resolve the conversation after a success.",
                                   "type": "boolean"
+                                },
+                                "retry": {
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "type": "object",
+                                  "properties": {
+                                    "enabled": {
+                                      "default": true,
+                                      "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+                                      "type": "boolean"
+                                    },
+                                    "attempts": {
+                                      "minimum": 2,
+                                      "maximum": 5,
+                                      "default": 3,
+                                      "description": "Calls in all, the first included. Default 3.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 2,
+                                          "maximum": 5,
+                                          "default": 3,
+                                          "description": "Calls in all, the first included. Default 3.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    "windowSeconds": {
+                                      "minimum": 10,
+                                      "maximum": 300,
+                                      "default": 60,
+                                      "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 10,
+                                          "maximum": 300,
+                                          "default": 60,
+                                          "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "onFailure": {
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "type": "object",
+                                  "properties": {
+                                    "labels": {
+                                      "maxItems": 10,
+                                      "description": "Labels added to the conversation after the last failed call, keeping the ones it has.",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "handoffTeamId": {
+                                      "description": "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "anyOf": [
+                                            {
+                                              "format": "integer",
+                                              "default": 0,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
                                 },
                                 "reply": {
                                   "description": "What the customer receives.",

@@ -5,7 +5,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
-import { armIngest, ingestHandler } from "@/graph/ingest-job";
+import { ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import {
@@ -447,46 +447,39 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(outcomes).toEqual(["succeeded", "repeated"]);
   });
 
-  test("two taps on the same option at the same time run the tool once", async () => {
+  test("two taps on the same option at the same time run the tool once, and only the first answers", async () => {
     const d = await seedDispatch({});
     const conv = fakeConversation();
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {
       release = r;
     });
+    let called: () => void = () => {};
+    const running = new Promise<void>((r) => {
+      called = r;
+    });
     const calls: unknown[] = [];
     const runTool: TapDeps["runTool"] = async (p) => {
       calls.push(p.args);
+      called();
       await gate;
       return succeeds();
     };
-    // The first tap's record is the last thing it writes, after its outcome: the waiting tap's clock
-    // lets the first run go on and comes back once it ended.
-    let ended: () => void = () => {};
-    const firstEnded = new Promise<void>((r) => {
-      ended = r;
+    const deps = { now: () => NOW, actions: () => conv.actions, runTool };
+    const first = handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps,
     });
-    const arm: TapDeps["arm"] = async (a) => {
-      await armIngest(a);
-      ended();
-    };
-    const sleep = async () => {
-      release();
-      await firstEnded;
-    };
-    const deps = {
-      now: () => NOW,
-      actions: () => conv.actions,
-      runTool,
-      sleep,
-      arm,
-    };
-    await Promise.all([
-      handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps }),
-      handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps }),
-    ]);
+    await running;
+    // The second tap lands while the first one's tool runs: it answers nothing, and the first does.
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(conv.state.replies).toEqual([]);
+    release();
+    await first;
     expect(calls).toHaveLength(1);
-    expect(conv.state.replies).toEqual([SUCCESS, SUCCESS]);
+    expect(conv.state.replies).toEqual([SUCCESS]);
   });
 
   test("two deliveries of the same tapped message answer it once", async () => {

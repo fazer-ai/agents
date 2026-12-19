@@ -7,6 +7,11 @@ import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
 import {
   ACTION_LABELS_MAX,
+  ACTION_RETRY_ATTEMPTS_MAX,
+  ACTION_RETRY_ATTEMPTS_MIN,
+  ACTION_RETRY_DEFAULT,
+  ACTION_RETRY_WINDOW_SECONDS_MAX,
+  ACTION_RETRY_WINDOW_SECONDS_MIN,
   ANSWER_WINDOW_HOURS_MAX,
   ANSWER_WINDOW_HOURS_MIN,
   PROACTIVE_OPTIONS_MAX,
@@ -119,6 +124,62 @@ const actionBehavior = t.Object(
       t.Boolean({
         description: "Resolve the conversation after a success.",
       }),
+    ),
+    retry: t.Optional(
+      t.Object(
+        {
+          enabled: t.Optional(
+            t.Boolean({
+              default: ACTION_RETRY_DEFAULT.enabled,
+              description:
+                "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
+            }),
+          ),
+          attempts: t.Optional(
+            t.Integer({
+              minimum: ACTION_RETRY_ATTEMPTS_MIN,
+              maximum: ACTION_RETRY_ATTEMPTS_MAX,
+              default: ACTION_RETRY_DEFAULT.attempts,
+              description: `Calls in all, the first included. Default ${ACTION_RETRY_DEFAULT.attempts}.`,
+            }),
+          ),
+          windowSeconds: t.Optional(
+            t.Integer({
+              minimum: ACTION_RETRY_WINDOW_SECONDS_MIN,
+              maximum: ACTION_RETRY_WINDOW_SECONDS_MAX,
+              default: ACTION_RETRY_DEFAULT.windowSeconds,
+              description: `Seconds from the first call in which a new call may start. Default ${ACTION_RETRY_DEFAULT.windowSeconds}. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.`,
+            }),
+          ),
+        },
+        {
+          description:
+            "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+        },
+      ),
+    ),
+    onFailure: t.Optional(
+      t.Object(
+        {
+          labels: t.Optional(
+            t.Array(t.String(), {
+              maxItems: ACTION_LABELS_MAX,
+              description:
+                "Labels added to the conversation after the last failed call, keeping the ones it has.",
+            }),
+          ),
+          handoffTeamId: t.Optional(
+            t.Union([t.Integer({ minimum: 1 }), t.Null()], {
+              description:
+                "A Chatwoot team to hand the conversation to after the last failed call. Skipped while a person holds the conversation.",
+            }),
+          ),
+        },
+        {
+          description:
+            "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+        },
+      ),
     ),
     reply: t.Object(
       {

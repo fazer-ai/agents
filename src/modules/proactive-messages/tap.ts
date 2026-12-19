@@ -6,6 +6,7 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { armIngest } from "@/graph/ingest-job";
 import { DEFAULT_TIMEZONE } from "@/graph/time";
 import { isUniqueViolation } from "@/lib/pg-error";
+import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -16,6 +17,7 @@ import {
   type ActionToolRunner,
   actionReplyText,
   runActionTool,
+  runActionWithRetry,
 } from "./action";
 import type {
   ProactiveConversationActions,
@@ -45,11 +47,6 @@ export type TapVerdict = "none" | "agent" | "consumed";
 // The statuses of a dispatch whose template reached the channel.
 const SENT_STATUSES = ["sent", "delivered", "read"];
 
-// How long a second tap waits for the first tap's action to finish before it stands down with no
-// text: the first one answers the customer when it ends.
-export const REPEAT_WAIT_MS = 20_000;
-const REPEAT_POLL_MS = 500;
-
 export interface TapDeps {
   now?: () => Date;
   actions?: (p: {
@@ -58,7 +55,11 @@ export interface TapDeps {
   }) => ProactiveConversationActions;
   runTool?: ActionToolRunner;
   arm?: typeof armIngest;
+  // The pause between two calls of a retried action. With `now`, the clock the retry's window reads.
   sleep?: (ms: number) => Promise<void>;
+  // True once the process is shutting down (default: the drain has begun). The retries end there, and
+  // the tap finishes with its last failure before the process exits.
+  stopping?: () => boolean;
   // Takes the tapped message out of any reply (the debounce's dispensal), called the moment the tap is
   // known to be a fixed action and before anything external runs: a flush that re-reads the open
   // messages meanwhile must not hand it to a model turn.
@@ -273,7 +274,6 @@ export async function handleProactiveTap(p: {
       runKey,
       conversation: p.conversation,
       actions,
-      sleep: p.deps?.sleep,
       record,
       markSensitive: () => {
         sensitive = true;
@@ -284,28 +284,52 @@ export async function handleProactiveTap(p: {
 
   // From the claim on, every step ends the run: a runner that throws (a tool it could not even load)
   // is a failed run with the failure text, never a row left `running` that every later tap waits on.
-  let run: ActionRun;
-  try {
-    run = await (p.deps?.runTool ?? runActionTool)({
-      tenantId: p.tenantId,
-      tool: action.tool,
-      args: renderActionArgs(action.args, data),
-      timezone,
-      base,
-    });
-  } catch (err) {
-    logger.warn(
-      { err, conversation: p.conversation.chatwootConversationId },
-      "proactive message: a tap's tool could not be run",
-    );
-    run = {
-      ok: false,
-      toolName: `${action.tool.kind}:${action.tool.id}`,
-      response: null,
-      detail: "the tool could not be run",
-      sensitive: false,
-    };
-  }
+  // The same arguments on every call, so the business system can take them as one request.
+  const args = renderActionArgs(action.args, data);
+  // The tool as the first call read it: a later call of a definition changed meanwhile (another
+  // method, URL or credential) is not made with this customer's arguments.
+  let revision: string | undefined;
+  // One key for every call of this tap, so a system that deduplicates takes the retries as one request.
+  // Random, not the tap's id: a database reset starts the ids over, and a system that keeps its keys
+  // for a day would drop a new tap as a repeat of an old one.
+  const idempotencyKey = randomUUID();
+  const call = async (): Promise<ActionRun> => {
+    try {
+      const run = await (p.deps?.runTool ?? runActionTool)({
+        tenantId: p.tenantId,
+        tool: action.tool,
+        args,
+        timezone,
+        base,
+        revision,
+        idempotencyKey,
+      });
+      revision ??= run.revision;
+      return run;
+    } catch (err) {
+      logger.warn(
+        { err, conversation: p.conversation.chatwootConversationId },
+        "proactive message: a tap's tool could not be run",
+      );
+      return {
+        ok: false,
+        toolName: `${action.tool.kind}:${action.tool.id}`,
+        response: null,
+        detail: "the tool could not be run",
+        sensitive: false,
+        transient: false,
+        retryAfterMs: null,
+      };
+    }
+  };
+  // Silent while it retries: the customer gets one text, once the outcome is known.
+  const { run, attempts } = await runActionWithRetry({
+    call,
+    retry: action.retry,
+    now,
+    sleep: p.deps?.sleep ?? drainAwareSleep,
+    stopping: p.deps?.stopping ?? isDraining,
+  });
   sensitive = run.sensitive;
   const replyText = actionReplyText(action.reply, run);
   // What a later tap resends. A sensitive tool's answer field is not kept in clear: its fixed success
@@ -314,15 +338,13 @@ export async function handleProactiveTap(p: {
     run.sensitive && run.ok && replyText !== action.reply.success;
   const answerText = fromSensitiveField ? action.reply.success : replyText;
   const sent = await sendReply(actions, p.conversation, replyText, tapId);
-  const effects = run.ok
-    ? await afterSuccess(
-        actions,
-        p.conversation,
-        action,
-        p.heldByPerson === true || conv.assigneeType === "User",
-      )
-    : [];
-  const detail = tapDetail(run, sent);
+  const effects = await afterRun(
+    actions,
+    p.conversation,
+    run.ok ? action : { ...action.onFailure, resolve: false },
+    p.heldByPerson === true || conv.assigneeType === "User",
+  );
+  const detail = tapDetail(run, sent, attempts);
   const finish = () =>
     scoped((db) =>
       db.proactiveTap.update({
@@ -350,6 +372,7 @@ export async function handleProactiveTap(p: {
     kind: "action",
     toolName: run.toolName,
     result: run.ok ? "succeeded" : "failed",
+    attempts,
     detail: [detail, ...effects].filter(Boolean).join("\n") || null,
     replyText: sent ? replyText : null,
   });
@@ -363,8 +386,13 @@ function defaultActions(base: PrismaClient) {
 
 // The line the console and the record keep about a run: what failed, or the answer a success came
 // with, and a reply the channel did not take.
-function tapDetail(run: ActionRun, sent: boolean): string | null {
+function tapDetail(
+  run: ActionRun,
+  sent: boolean,
+  attempts: number,
+): string | null {
   const parts: string[] = [];
+  if (attempts > 1) parts.push(`${attempts} attempts`);
   if (run.detail) parts.push(run.detail);
   // A sensitive tool's answer is never kept: it can hold the customer's own data.
   else if (
@@ -407,16 +435,17 @@ async function sendReply(
   }
 }
 
-// What a successful action does next, each step best-effort, in the order a person reads them: the
-// labels, the hand-over and the closing. A hand-over is skipped while a person holds the conversation:
+// What an action does next, each step best-effort, in the order a person reads them: the labels, the
+// hand-over and the closing. After a success these are the option's own steps, after the last failure
+// its `onFailure` (labels and a team, never a closing). A hand-over is skipped while a person holds the conversation:
 // assigning a team would take it from them. `heldByPerson` is what the delivery and the mirror said,
 // and the conversation is asked again right before the assignment, since a person may have taken it
 // while the tool ran. A read that fails counts as held. Answers what happened, in the words of the
 // record.
-async function afterSuccess(
+async function afterRun(
   actions: ProactiveConversationActions,
   conversation: TapConversation,
-  action: ProactiveActionBehavior,
+  action: Pick<ProactiveActionBehavior, "labels" | "handoffTeamId" | "resolve">,
   heldByPerson: boolean,
 ): Promise<string[]> {
   const done: string[] = [];
@@ -461,8 +490,8 @@ async function afterSuccess(
 }
 
 // A second tap on an option this dispatch already ran: no run, the text the first one sent sent
-// again. While the first is still running it waits a little for it, and stands down with no text when
-// it is still running: the first answers the customer when it ends.
+// again. While the first is still running (its tool, or the pauses of its retry) it stands down with
+// no text: the first answers the customer when it ends, and answering here too would send it twice.
 async function repeatTap(p: {
   base: PrismaClient;
   tenantId: bigint;
@@ -470,33 +499,20 @@ async function repeatTap(p: {
   runKey: string;
   conversation: TapConversation;
   actions: ProactiveConversationActions;
-  sleep?: (ms: number) => Promise<void>;
   record: (outcome: TapRecordInput["outcome"]) => Promise<void>;
   markSensitive: () => void;
 }): Promise<void> {
-  const sleep =
-    p.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const readFirst = () =>
-    runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-      db.proactiveTap.findUnique({
-        where: { runKey: p.runKey },
-        select: {
-          outcome: true,
-          toolName: true,
-          answerText: true,
-          sensitive: true,
-        },
-      }),
-    );
-  let first = await readFirst();
-  for (
-    let waited = 0;
-    first?.outcome === "running" && waited < REPEAT_WAIT_MS;
-    waited += REPEAT_POLL_MS
-  ) {
-    await sleep(REPEAT_POLL_MS);
-    first = await readFirst();
-  }
+  const first = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveTap.findUnique({
+      where: { runKey: p.runKey },
+      select: {
+        outcome: true,
+        toolName: true,
+        answerText: true,
+        sensitive: true,
+      },
+    }),
+  );
   const done = first !== null && first.outcome !== "running";
   if (first?.sensitive) p.markSensitive();
   // The answer the first run computed, sent again whether or not the first send got through.
@@ -587,5 +603,17 @@ async function armTapRecord(p: {
       { err, conversation: p.conversation.chatwootConversationId },
       "proactive message: a tap's record could not be queued for the agent's history",
     );
+  }
+}
+
+// A retry's pause that ends early when a shutdown begins: a deploy waits only a few seconds for the
+// work in flight, less than a pause, and a tap cut there would stay running with no answer.
+const DRAIN_POLL_MS = 250;
+async function drainAwareSleep(ms: number): Promise<void> {
+  const until = Date.now() + ms;
+  while (!isDraining()) {
+    const left = until - Date.now();
+    if (left <= 0) return;
+    await new Promise((r) => setTimeout(r, Math.min(left, DRAIN_POLL_MS)));
   }
 }

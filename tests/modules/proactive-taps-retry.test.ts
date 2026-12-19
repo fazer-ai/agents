@@ -1,0 +1,941 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { BaseMessage } from "@langchain/core/messages";
+import { MemorySaver } from "@langchain/langgraph-checkpoint";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { encryptJson } from "@/api/lib/crypto";
+import { contactInboxThreadId } from "@/graph/checkpointer";
+import { ingestHandler } from "@/graph/ingest-job";
+import { isProactiveRecord } from "@/graph/markers";
+import { buildThreadStateGraph } from "@/graph/thread-state";
+import {
+  type ActionRun,
+  runActionTool,
+  TOOL_CHANGED,
+} from "@/modules/proactive-messages/action";
+import type { ProactiveConversationActions } from "@/modules/proactive-messages/channel";
+import type { ProactiveOption } from "@/modules/proactive-messages/definition";
+import {
+  handleProactiveTap,
+  type TapDeps,
+} from "@/modules/proactive-messages/tap";
+import { claimDueTrafficJobs } from "@/modules/scheduler/service";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { seedChatwootInstance } from "../utils/chatwoot";
+
+// A fixed action's short retry and its failure escape (docs/proactive-messages.md, "When the tool
+// fails"), against the real database: how many times the tool runs, what the customer gets and when,
+// what the conversation gets after the last failure, and what the agent's record says. The clock is a
+// fake that the retry's pauses move, and the channel and the tool are fakes that remember what they
+// were asked.
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const SUCCESS = "Consulta confirmada!";
+const FAILURE =
+  "Não consegui confirmar agora, um atendente vai falar com você.";
+const NOW = new Date("2026-12-17T15:00:00Z");
+
+let tenantId = 0n;
+let instanceId = 0n;
+let agentId = 0n;
+let inboxDbId = 0n;
+let integrationId = 0n;
+let toolId = 0n;
+let seq = 0;
+
+function actionOption(overrides: Partial<ProactiveOption["behavior"]> = {}) {
+  return {
+    index: 0,
+    text: "Confirmar",
+    behavior: {
+      type: "action",
+      tool: { kind: "http", id: String(toolId) },
+      args: { appointment: "{{data.appointment_id}}", who: "{{data.name}}" },
+      handoffTeamId: 4,
+      labels: ["confirmado"],
+      resolve: false,
+      reply: { success: SUCCESS, failure: FAILURE, field: null },
+      ...overrides,
+    },
+  } as ProactiveOption;
+}
+
+const AGENT_OPTION: ProactiveOption = {
+  index: 1,
+  text: "Remarcar",
+  behavior: { type: "agent" },
+};
+
+// One dispatch of its own per test, sent on its own conversation: the template message, the answer
+// window, the data, and the conversation as the mirror holds it.
+async function seedDispatch(p: {
+  options?: ProactiveOption[];
+  answerUntil?: Date;
+  assigneeType?: string | null;
+  assigneeId?: number | null;
+  mode?: string;
+  testActivatedAt?: Date | null;
+  // The inbox the definition names (null: none), and the one the conversation is on.
+  definitionInboxId?: bigint | null;
+  conversationInboxId?: bigint;
+}) {
+  const n = ++seq;
+  const convId = 17000 + n;
+  const contactInboxId = 19000 + n;
+  const templateMessageId = 300_000 + n * 10;
+  if (p.mode)
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { mode: p.mode },
+    });
+  const def = await suDb.proactiveMessageDefinition.create({
+    data: {
+      tenantId,
+      agentId,
+      key: `lembrete-${process.pid}-${n}`,
+      name: "Lembrete de consulta",
+      inboxId:
+        p.definitionInboxId === undefined ? inboxDbId : p.definitionInboxId,
+      template: {
+        name: "lembrete",
+        language: "pt_BR",
+        category: "UTILITY",
+        bodyFields: ["name"],
+        headerFields: [],
+        buttonFields: [],
+      },
+      options: (p.options ?? [actionOption(), AGENT_OPTION]) as never,
+    },
+  });
+  const delivery = await suDb.inboundDelivery.create({
+    data: {
+      tenantId,
+      integrationInstanceId: integrationId,
+      dedupeKey: `proactive:ev-${process.pid}-${n}`,
+      payload: {
+        kind: "proactive_message",
+        phone: "+5521999990000",
+        data: { appointment_id: 4512, name: "Ana", date: "18/12" },
+      },
+      status: "PROCESSED",
+    },
+  });
+  const conv = await suDb.conversation.create({
+    data: {
+      tenantId,
+      chatwootInstanceId: instanceId,
+      chatwootConversationId: convId,
+      inboxId: p.conversationInboxId ?? inboxDbId,
+      contactInboxId,
+      status: "open",
+      threadId: `${tenantId}:${instanceId}:${convId}`,
+      assigneeType: p.assigneeType ?? null,
+      assigneeId: p.assigneeId ?? null,
+      testActivatedAt: p.testActivatedAt ?? null,
+    },
+  });
+  const dispatch = await suDb.proactiveDispatch.create({
+    data: {
+      tenantId,
+      integrationInstanceId: integrationId,
+      definitionId: def.id,
+      definitionKey: def.key,
+      eventId: `ev-${process.pid}-${n}`,
+      inboundDeliveryId: delivery.id,
+      status: "sent",
+      chatwootInstanceId: instanceId,
+      chatwootConversationId: convId,
+      chatwootMessageId: templateMessageId,
+      conversationId: conv.id,
+      sentAt: new Date(NOW.getTime() - 3_600_000),
+      answerUntil: p.answerUntil ?? new Date(NOW.getTime() + 86_400_000),
+    },
+  });
+  return {
+    convId,
+    contactInboxId,
+    templateMessageId,
+    dispatchId: dispatch.id,
+    definitionId: def.id,
+    conversationRowId: conv.id,
+  };
+}
+
+// The channel as the customer and the team see it: what was posted, labelled, handed over, closed.
+function fakeConversation(live: { heldByPerson?: boolean } = {}) {
+  const state = {
+    replies: [] as string[],
+    handOffs: [] as number[],
+    labels: [] as string[][],
+    resolved: 0,
+  };
+  const actions: ProactiveConversationActions = {
+    heldByPerson: async () => live.heldByPerson === true,
+    reply: async (_c, text) => {
+      state.replies.push(text);
+      return { messageId: 1 };
+    },
+    handOff: async (_c, teamId) => {
+      state.handOffs.push(teamId);
+    },
+    addLabels: async (_c, labels) => {
+      state.labels.push(labels);
+    },
+    resolve: async () => {
+      state.resolved += 1;
+    },
+  };
+  return { state, actions };
+}
+
+// The tool as the operator's system sees it: every call with its arguments.
+function fakeTool(answer: (args: Record<string, unknown>) => ActionRun) {
+  const calls: Array<Record<string, unknown>> = [];
+  const keys: Array<string | undefined> = [];
+  const revisions: Array<string | undefined> = [];
+  const runTool: TapDeps["runTool"] = async (p) => {
+    calls.push(p.args);
+    keys.push(p.idempotencyKey);
+    revisions.push(p.revision);
+    return answer(p.args);
+  };
+  return { calls, keys, revisions, runTool };
+}
+
+const succeeds = (): ActionRun => ({
+  ok: true,
+  toolName: "Confirmar consulta",
+  response: { ok: true },
+  detail: null,
+  sensitive: false,
+});
+
+let tapSeq = 0;
+function tapOn(
+  d: { convId: number; templateMessageId: number },
+  buttonId = "Confirmar",
+) {
+  return {
+    conversation: {
+      chatwootInstanceId: instanceId,
+      chatwootConversationId: d.convId,
+    },
+    tap: {
+      messageId: 700_000 + ++tapSeq,
+      inReplyTo: d.templateMessageId,
+      buttonId,
+      title: buttonId,
+    },
+  };
+}
+
+// The records queued for this conversation's thread, written into a fresh thread as the drain would.
+async function threadRecords(contactInboxId: number): Promise<BaseMessage[]> {
+  const graphThreadId = contactInboxThreadId(
+    tenantId,
+    instanceId,
+    contactInboxId,
+  );
+  const saver = new MemorySaver();
+  const jobs = (
+    await claimDueTrafficJobs(50, appDb, new Date(), tenantId)
+  ).filter(
+    (j) =>
+      j.kind === "INGEST_MESSAGE" &&
+      (j.payload as { graphThreadId?: string }).graphThreadId === graphThreadId,
+  );
+  for (const job of jobs) await ingestHandler(job as never, appDb, saver);
+  const state = await buildThreadStateGraph(saver).getState({
+    configurable: { thread_id: graphThreadId },
+  });
+  return ((state.values as { messages?: BaseMessage[] }).messages ??
+    []) as BaseMessage[];
+}
+
+describe.skipIf(!dbUp)("a fixed action that fails", () => {
+  beforeAll(async () => {
+    const t = await suDb.tenant.create({
+      data: { name: "Taps", slug: `taps-retry-${process.pid}` },
+    });
+    tenantId = t.id;
+    const inst = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 72,
+      baseUrl: "https://chat.taps-retry.example",
+      adminToken: encryptJson("ADMIN"),
+    });
+    instanceId = inst.id;
+    const agent = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Atendente",
+        mode: "production",
+        systemPrompt: "Você é prestativa.",
+        modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+      },
+    });
+    agentId = agent.id;
+    const inbox = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 32,
+        name: "WhatsApp",
+        agentId,
+        channelType: "Channel::Whatsapp",
+        provider: "whatsapp_cloud",
+      },
+    });
+    inboxDbId = inbox.id;
+    const integration = await suDb.integrationInstance.create({
+      data: { tenantId, catalogType: "GENERIC", name: "Agenda" },
+    });
+    integrationId = integration.id;
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar_consulta",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    toolId = tool.id;
+  });
+
+  afterAll(async () => {
+    if (!dbUp) return;
+    for (const table of [
+      "scheduler_jobs",
+      "proactive_taps",
+      "proactive_dispatches",
+      "proactive_message_definitions",
+      "inbound_deliveries",
+      "integration_instances",
+      "tool_definitions",
+      "conversations",
+      "inboxes",
+      "agents",
+      "chatwoot_instances",
+      "chatwoot_deployments",
+    ])
+      await suDb
+        .$executeRawUnsafe(`DELETE FROM ${table} WHERE tenant_id = ${tenantId}`)
+        .catch(() => {});
+    await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tenantId}`);
+  });
+
+  // A clock the retry's pauses move: `sleep` advances it, so a minute of retries takes no real time.
+  function fakeClock() {
+    let t = NOW.getTime();
+    const pauses: number[] = [];
+    return {
+      pauses,
+      now: () => new Date(t),
+      advance: (ms: number) => {
+        t += ms;
+      },
+      sleep: async (ms: number) => {
+        pauses.push(ms);
+        t += ms;
+      },
+    };
+  }
+
+  // A failure the system may answer differently later (a 503), or one it will not (a 404).
+  const transient = (detail = "HTTP 503: indisponível"): ActionRun =>
+    ({
+      ok: false,
+      toolName: "Confirmar consulta",
+      response: null,
+      detail,
+      sensitive: false,
+      transient: true,
+      retryAfterMs: null,
+    }) as ActionRun;
+  const definite = (): ActionRun =>
+    ({
+      ok: false,
+      toolName: "Confirmar consulta",
+      response: null,
+      detail: "HTTP 404: não encontrado",
+      sensitive: false,
+      transient: false,
+      retryAfterMs: null,
+    }) as ActionRun;
+
+  function escapeOption(overrides: Record<string, unknown> = {}) {
+    return actionOption({
+      handoffTeamId: 11,
+      labels: ["confirmada"],
+      resolve: true,
+      onFailure: { labels: ["pendente"], handoffTeamId: 22 },
+      ...overrides,
+    } as never);
+  }
+
+  test("a 503 then a 502 then a 200: three calls with the same arguments, silence until the success, then only the success's steps", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const answers = [transient(), transient("HTTP 502"), succeeds()];
+    const repliesAtCall: number[] = [];
+    const tool = fakeTool(() => {
+      repliesAtCall.push(conv.state.replies.length);
+      return answers.shift() as ActionRun;
+    });
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        sleep: clock.sleep,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(3);
+    expect(new Set(tool.calls.map((c) => JSON.stringify(c))).size).toBe(1);
+    expect(repliesAtCall).toEqual([0, 0, 0]);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+    expect(conv.state.labels).toEqual([["confirmada"]]);
+    expect(conv.state.handOffs).toEqual([11]);
+    expect(conv.state.resolved).toBe(1);
+    // About a minute: the second call after ~10 s, the third ~30 s after the first.
+    expect(clock.pauses).toEqual([10_000, 20_000]);
+    const [record] = (await threadRecords(d.contactInboxId)).filter(
+      isProactiveRecord,
+    );
+    const text = String(record?.content);
+    expect(text).toContain("concluída com sucesso");
+    expect(text).toContain("Tentativas: 3");
+    const tap = await suDb.proactiveTap.findFirst({
+      where: { dispatchId: d.dispatchId },
+    });
+    expect(tap?.outcome).toBe("succeeded");
+  });
+
+  // A system that deduplicates needs one key for the retries of a tap and another for a new tap; and
+  // the calls after the first carry the revision the first one read.
+  test("every call of one tap carries the same idempotency key and the first call's revision, and another tap gets another key", async () => {
+    const keysOf = async () => {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const clock = fakeClock();
+      const answers = [
+        { ...transient(), revision: "r1" },
+        { ...transient(), revision: "r2" },
+        succeeds(),
+      ];
+      const tool = fakeTool(() => answers.shift() as ActionRun);
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: clock.now,
+          sleep: clock.sleep,
+          actions: () => conv.actions,
+          runTool: tool.runTool,
+        },
+      });
+      expect(tool.revisions).toEqual([undefined, "r1", "r1"]);
+      return tool.keys;
+    };
+    const first = await keysOf();
+    expect(first).toHaveLength(3);
+    expect(first[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(first).size).toBe(1);
+    const second = await keysOf();
+    expect(second[0]).not.toBe(first[0]);
+  });
+
+  test("a system that keeps failing: the default three calls, one failure text, then the failure's labels and team, never the success's", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        sleep: clock.sleep,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(3);
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.labels).toEqual([["pendente"]]);
+    expect(conv.state.handOffs).toEqual([22]);
+    expect(conv.state.resolved).toBe(0);
+    const [record] = (await threadRecords(d.contactInboxId)).filter(
+      isProactiveRecord,
+    );
+    const text = String(record?.content);
+    expect(text).toContain("Resultado: falhou");
+    expect(text).toContain("Tentativas: 3");
+    expect(text).toContain("pendente");
+    const tap = await suDb.proactiveTap.findFirst({
+      where: { dispatchId: d.dispatchId },
+    });
+    expect(tap?.outcome).toBe("failed");
+  });
+
+  // A deploy waits a few seconds for the work in flight, less than a pause: a tap cut in its pause
+  // would stay running with no answer and no escape, so a shutdown ends the retries at once.
+  test("a shutdown during a pause ends the retries: the last failure is answered and escaped", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    let draining = false;
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        sleep: async (ms) => {
+          await clock.sleep(ms);
+          draining = true;
+        },
+        stopping: () => draining,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.handOffs).toEqual([22]);
+    const tap = await suDb.proactiveTap.findFirst({
+      where: { dispatchId: d.dispatchId },
+    });
+    expect(tap?.outcome).toBe("failed");
+  });
+
+  test("a pause that ends past the window starts no other call", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        // The timer fires a minute late, as it can on a busy or suspended process.
+        sleep: async (ms) => clock.sleep(ms + 60_000),
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([FAILURE]);
+  });
+
+  test("a 404 is not tried again, and still takes the failure escape", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const tool = fakeTool(definite);
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        sleep: clock.sleep,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(clock.pauses).toEqual([]);
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.labels).toEqual([["pendente"]]);
+    expect(conv.state.handOffs).toEqual([22]);
+  });
+
+  test("the retry switched off: one call; the attempts and the window the option sets bound the rest", async () => {
+    const off = await seedDispatch({
+      options: [
+        escapeOption({
+          retry: { enabled: false, attempts: 3, windowSeconds: 60 },
+        }),
+      ],
+    });
+    const conv = fakeConversation();
+    const tool = fakeTool(() => transient());
+    const clock = fakeClock();
+    const deps = {
+      now: clock.now,
+      sleep: clock.sleep,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    await handleProactiveTap({ tenantId, ...tapOn(off), base: appDb, deps });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([FAILURE]);
+
+    const two = await seedDispatch({
+      options: [
+        escapeOption({
+          retry: { enabled: true, attempts: 2, windowSeconds: 60 },
+        }),
+      ],
+    });
+    tool.calls.length = 0;
+    await handleProactiveTap({ tenantId, ...tapOn(two), base: appDb, deps });
+    expect(tool.calls).toHaveLength(2);
+
+    // A window of 15 s: the first call takes 12 s, and the pause of 10 s would start the next past it.
+    const short = await seedDispatch({
+      options: [
+        escapeOption({
+          retry: { enabled: true, attempts: 5, windowSeconds: 15 },
+        }),
+      ],
+    });
+    tool.calls.length = 0;
+    const slow = fakeTool(() => {
+      clock.advance(12_000);
+      return transient();
+    });
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(short),
+      base: appDb,
+      deps: { ...deps, runTool: slow.runTool },
+    });
+    expect(slow.calls).toHaveLength(1);
+  });
+
+  test("Retry-After is waited when it fits the window, and ends the retries when it does not", async () => {
+    const fits = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const answers = [
+      { ...transient("HTTP 429"), retryAfterMs: 25_000 } as ActionRun,
+      succeeds(),
+    ];
+    const tool = fakeTool(() => answers.shift() as ActionRun);
+    const deps = {
+      now: clock.now,
+      sleep: clock.sleep,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    await handleProactiveTap({ tenantId, ...tapOn(fits), base: appDb, deps });
+    expect(clock.pauses).toEqual([25_000]);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+
+    const beyond = await seedDispatch({ options: [escapeOption()] });
+    clock.pauses.length = 0;
+    const later = fakeTool(
+      () => ({ ...transient("HTTP 429"), retryAfterMs: 600_000 }) as ActionRun,
+    );
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(beyond),
+      base: appDb,
+      deps: { ...deps, runTool: later.runTool },
+    });
+    expect(later.calls).toHaveLength(1);
+    expect(clock.pauses).toEqual([]);
+  });
+
+  test("a second tap while the retries run answers nothing and runs nothing: the first one answers once", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    let second: Promise<unknown> | null = null;
+    const answers = [transient(), succeeds()];
+    const tool = fakeTool(() => answers.shift() as ActionRun);
+    const deps = {
+      now: clock.now,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+      sleep: async (ms: number) => {
+        // The customer taps again during the pause, and that tap is handled to its end first.
+        if (!second) {
+          second = handleProactiveTap({
+            tenantId,
+            ...tapOn(d),
+            base: appDb,
+            deps: { ...deps, sleep: async () => {} },
+          });
+          await second;
+        }
+        await clock.sleep(ms);
+      },
+    };
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(tool.calls).toHaveLength(2);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+    const taps = await suDb.proactiveTap.findMany({
+      where: { dispatchId: d.dispatchId },
+      orderBy: { id: "asc" },
+    });
+    expect(taps.map((t) => t.outcome)).toEqual(["succeeded", "repeat_unsent"]);
+    expect(taps[1]?.detail).toBe("the first tap's action was still running");
+  });
+
+  test("the failure's team is not assigned while a person holds the conversation, and its labels still go on", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation({ heldByPerson: true });
+    const clock = fakeClock();
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        sleep: clock.sleep,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.labels).toEqual([["pendente"]]);
+    expect(conv.state.handOffs).toEqual([]);
+  });
+});
+
+afterAll(async () => {
+  if (!dbUp) return;
+  await suDb.$disconnect();
+  await appDb.$disconnect();
+});
+
+// Which failures a fixed action's HTTP tool may answer differently on a later call, read from the
+// exchange itself, with the provider faked at `fetch`.
+describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
+  let tid = 0n;
+  let tool = 0n;
+  let write = 0n;
+  const realFetch = globalThis.fetch;
+  beforeAll(async () => {
+    const t = await suDb.tenant.create({
+      data: { name: "Taps sort", slug: `taps-sort-${process.pid}` },
+    });
+    tid = t.id;
+    tool = (
+      await suDb.toolDefinition.create({
+        data: {
+          tenantId: tid,
+          name: "confirmar",
+          label: "Confirmar",
+          method: "GET",
+          urlTemplate: "https://8.8.8.8/confirm",
+          allowedHosts: ["8.8.8.8"],
+        },
+      })
+    ).id;
+    write = (
+      await suDb.toolDefinition.create({
+        data: {
+          tenantId: tid,
+          name: "agendar",
+          label: "Agendar",
+          method: "POST",
+          urlTemplate: "https://8.8.8.8/book",
+          allowedHosts: ["8.8.8.8"],
+        },
+      })
+    ).id;
+  });
+  afterAll(async () => {
+    globalThis.fetch = realFetch;
+    if (!dbUp) return;
+    await suDb.$executeRawUnsafe(
+      `DELETE FROM tool_definitions WHERE tenant_id = ${tid}`,
+    );
+    await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tid}`);
+  });
+
+  async function runWith(
+    answer: () => Promise<Response>,
+    id = tool,
+    revision?: string,
+  ) {
+    globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
+    try {
+      return (await runActionTool({
+        tenantId: tid,
+        revision,
+        tool: { kind: "http", id: String(id) },
+        args: {},
+        timezone: "America/Sao_Paulo",
+        base: appDb,
+      })) as ActionRun & { transient?: boolean; retryAfterMs?: number | null };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  test("5xx, 408, 429 and a connection that broke may answer later; another 4xx will not", async () => {
+    for (const status of [500, 503, 599, 408, 429]) {
+      const run = await runWith(async () => new Response("x", { status }));
+      expect({ status, transient: run.transient }).toEqual({
+        status,
+        transient: true,
+      });
+    }
+    for (const status of [400, 401, 404, 422]) {
+      const run = await runWith(async () => new Response("x", { status }));
+      expect({ status, transient: run.transient }).toEqual({
+        status,
+        transient: false,
+      });
+    }
+    const broken = await runWith(async () => {
+      throw new TypeError("fetch failed: ECONNRESET");
+    });
+    expect(broken.ok).toBe(false);
+    expect(broken.transient).toBe(true);
+  });
+
+  // A tool that changes data is retried as a read is: its route must be idempotent, and the tap's key
+  // lets the provider spot the repeat.
+  test("a write is retried on the same failures as a read", async () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      await suDb.toolDefinition.update({
+        where: { id: write },
+        data: { method },
+      });
+      for (const [status, transient] of [
+        [408, true],
+        [429, true],
+        [500, true],
+        [503, true],
+        [404, false],
+      ] as const) {
+        const run = await runWith(
+          async () => new Response("x", { status }),
+          write,
+        );
+        expect({ method, status, transient: run.transient }).toEqual({
+          method,
+          status,
+          transient,
+        });
+      }
+      const reset = await runWith(async () => {
+        throw new TypeError("fetch failed: ECONNRESET");
+      }, write);
+      expect({ method, transient: reset.transient }).toEqual({
+        method,
+        transient: true,
+      });
+    }
+    await suDb.toolDefinition.update({
+      where: { id: write },
+      data: { method: "POST" },
+    });
+  });
+
+  test("the call carries the tap's Idempotency-Key, over one the definition sets", async () => {
+    await suDb.toolDefinition.update({
+      where: { id: write },
+      data: { headers: { "Idempotency-Key": "fixo", "X-Outro": "1" } },
+    });
+    const seen: Array<Headers> = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      seen.push(new Headers(init?.headers));
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      for (const idempotencyKey of ["k-1", undefined]) {
+        const run = await runActionTool({
+          tenantId: tid,
+          tool: { kind: "http", id: String(write) },
+          args: {},
+          timezone: "America/Sao_Paulo",
+          base: appDb,
+          idempotencyKey,
+        });
+        expect(run.ok).toBe(true);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      await suDb.toolDefinition.update({
+        where: { id: write },
+        data: { headers: {} },
+      });
+    }
+    expect(seen[0]?.get("idempotency-key")).toBe("k-1");
+    expect(seen[0]?.get("x-outro")).toBe("1");
+    expect(seen[1]?.get("idempotency-key")).toBe("fixo");
+  });
+
+  // An operator who edits the tool during the pauses (another URL, method or credential) must not get
+  // this customer's arguments sent to the new definition.
+  test("a tool changed since the first call is not called again", async () => {
+    let calls = 0;
+    const first = await runWith(async () => {
+      calls++;
+      return new Response("x", { status: 503 });
+    });
+    expect(first.revision).toBeTruthy();
+    await suDb.toolDefinition.update({
+      where: { id: tool },
+      data: { urlTemplate: "https://8.8.8.8/other" },
+    });
+    const again = await runWith(
+      async () => {
+        calls++;
+        return new Response("{}", { status: 200 });
+      },
+      tool,
+      first.revision,
+    );
+    expect(calls).toBe(1);
+    expect(again.ok).toBe(false);
+    expect(again.transient).toBe(false);
+    expect(again.detail).toBe(TOOL_CHANGED);
+  });
+
+  test("Retry-After in seconds or as a date is read as the wait", async () => {
+    const secs = await runWith(
+      async () =>
+        new Response("x", { status: 429, headers: { "Retry-After": "7" } }),
+    );
+    expect(secs.retryAfterMs).toBe(7000);
+    const when = new Date(Date.now() + 20_000).toUTCString();
+    const dated = await runWith(
+      async () =>
+        new Response("x", { status: 503, headers: { "Retry-After": when } }),
+    );
+    expect(dated.retryAfterMs ?? 0).toBeGreaterThan(15_000);
+    expect(dated.retryAfterMs ?? 0).toBeLessThanOrEqual(20_000);
+  });
+});

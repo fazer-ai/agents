@@ -11,6 +11,25 @@
       },
       "type": "object"
     },
+    "ActionRetry": {
+      "properties": {
+        "attempts": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "windowSeconds": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "attempts",
+        "enabled",
+        "windowSeconds"
+      ],
+      "type": "object"
+    },
     "ActiveTokenDto": {
       "properties": {
         "clientId": {
@@ -8845,6 +8864,31 @@
           },
           "type": "array"
         },
+        "onFailure": {
+          "properties": {
+            "handoffTeamId": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "handoffTeamId",
+            "labels"
+          ],
+          "type": "object"
+        },
         "reply": {
           "properties": {
             "failure": {
@@ -8873,6 +8917,9 @@
         },
         "resolve": {
           "type": "boolean"
+        },
+        "retry": {
+          "$ref": "#/components/schemas/ActionRetry"
         },
         "tool": {
           "properties": {
@@ -8904,8 +8951,10 @@
         "args",
         "handoffTeamId",
         "labels",
+        "onFailure",
         "reply",
         "resolve",
+        "retry",
         "tool",
         "type"
       ],

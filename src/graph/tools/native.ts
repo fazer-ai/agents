@@ -141,6 +141,7 @@ import {
   acted,
   asThisCall,
   didNothing,
+  handedBack,
   type Outcome,
 } from "./call-scope";
 import {
@@ -2952,17 +2953,24 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
     ? `Update this conversation's kanban card: its title, description, priority (one of urgent/high/medium/low) and/or scheduled dates. Provide ONLY the fields you want to change; the card's current values are shown in \`<current_card>\` below. Dates are ISO 8601 (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00") and the start date must not be after the due date. To move the card between funnel steps, add a label, set a custom attribute or change the amount, use the dedicated tools instead.`
     : "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.";
   const contextXml = k ? kanbanCardFieldsXml(k) : undefined;
-  // Whether this turn already returned the whole description the block showed cut: the tools are
-  // built per turn, so the first write of `description` in each turn is the one refused.
-  let wholeDescriptionReturned = false;
+  // The graph step whose calls got the whole description back, once one did, and whether a later
+  // step has written since. The tools are built per turn, so each turn refuses its first write of a
+  // description the block showed cut. Every such call of that step is refused: calls written together
+  // were all written from the cut text, and only a step after it can have read the whole one. Called
+  // outside a graph there is no step, and each call is a step of its own.
+  let returnedAtStep: { step: unknown } | null = null;
+  let wholeDescriptionRead = false;
   return nativeTool(
-    async (input: {
-      title?: string;
-      description?: string;
-      priority?: "urgent" | "high" | "medium" | "low";
-      dueDate?: string;
-      startDate?: string;
-    }) => {
+    async (
+      input: {
+        title?: string;
+        description?: string;
+        priority?: "urgent" | "high" | "medium" | "low";
+        dueDate?: string;
+        startDate?: string;
+      },
+      config?: ToolRunnableConfig,
+    ) => {
       if (!ctx.kanban) {
         ctx.onNoEffect?.("update_kanban_task");
         return didNothing(
@@ -2989,15 +2997,22 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
         );
       }
       const current = ctx.kanban.card.description;
+      const step = config?.metadata?.langgraph_step;
+      if (
+        returnedAtStep &&
+        !(step !== undefined && step === returnedAtStep.step)
+      ) {
+        wholeDescriptionRead = true;
+      }
       if (
         fields.description !== undefined &&
-        !wholeDescriptionReturned &&
+        !wholeDescriptionRead &&
         current &&
         descriptionShownCut(current)
       ) {
-        wholeDescriptionReturned = true;
+        returnedAtStep ??= { step };
         ctx.onNoEffect?.("update_kanban_task");
-        return didNothing(
+        return handedBack(
           `Nothing was written. \`<current_card>\` showed only the start of the card description, and \`description\` replaces the whole field. The whole current description is below. To change it, call update_kanban_task again with the whole description it should have.\n<current_description>${xmlEscape(current)}</current_description>`,
         );
       }

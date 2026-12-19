@@ -835,6 +835,38 @@ describe("native tools", () => {
         expect(out).toContain(cut);
       }
     });
+
+    // Calls written in one batch run in the same graph step, all written from the cut text: the
+    // second is not the rewrite the refusal asks for, since its result had not been read yet.
+    test("every call of the refused step is refused, and a later step writes", async () => {
+      const { client, calls } = recordingClient();
+      const tool = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          kanban: withDescription(long),
+        }),
+        "update_kanban_task",
+      );
+      const atStep = (step: number) => ({
+        metadata: { langgraph_step: step },
+      });
+      const first = String(
+        await tool.invoke({ description: "nota A" }, atStep(2)),
+      );
+      const second = String(
+        await tool.invoke({ description: "nota B" }, atStep(2)),
+      );
+      expect(calls).toEqual([]);
+      expect(first).toContain(long);
+      expect(second).toContain(long);
+      await tool.invoke({ dueDate: "2026-12-28" }, atStep(2));
+      await tool.invoke({ description: `${long} nota` }, atStep(4));
+      expect(calls).toEqual([
+        ["updateKanbanTask", [11, { dueDate: "2026-12-28" }]],
+        ["updateKanbanTask", [11, { description: `${long} nota` }]],
+      ]);
+    });
   });
 
   test("set_custom_attribute task scope adds to the linked card's attributes", async () => {

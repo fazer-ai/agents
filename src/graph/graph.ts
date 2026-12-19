@@ -64,6 +64,7 @@ import {
   isJsonHeld,
   isTurnRuleVeto,
   markedDeclaredActed,
+  markedHandedBack,
   markedJsonHeld,
   markedNoEffect,
   markedRuleRedo,
@@ -71,6 +72,7 @@ import {
   pairedResults,
   TURN_RULE_NOTE_TAG,
   turnReviewHeldToolResult,
+  wasHandedBack,
 } from "./markers";
 import { setAsideReviewedCalls } from "./reviewed-calls";
 import {
@@ -382,7 +384,7 @@ function toolCallsSinceLastHuman(history: BaseMessage[]): number {
   for (let i = history.length - 1; i >= 0; i--) {
     const t = history[i]?.getType();
     if (t === "human") break;
-    if (t === "tool") count++;
+    if (t === "tool" && !wasHandedBack(history[i] as BaseMessage)) count++;
   }
   return count;
 }
@@ -1945,18 +1947,20 @@ export function buildAgentGraph({
         // The operator's own declaration that this call acted (an HTTP tool's `actedWhen`), kept
         // on its result for the turn review the same way.
         let declared: string | null = null;
-        const { value, didNothing, failed } = await inCallScope((mark) =>
-          t.invoke(
-            input as never,
-            withFenceReporter(config ?? {}, (r: CallReport, callId) => {
-              if (reportsNothingDone(r)) mark();
-              if ("declaredActed" in r) declared = r.declaredActed;
-              outer?.(r, callId);
-            }),
-          ),
+        const { value, didNothing, failed, handedBack } = await inCallScope(
+          (mark) =>
+            t.invoke(
+              input as never,
+              withFenceReporter(config ?? {}, (r: CallReport, callId) => {
+                if (reportsNothingDone(r)) mark();
+                if ("declaredActed" in r) declared = r.declaredActed;
+                outer?.(r, callId);
+              }),
+            ),
         );
         const withFacts = <M extends BaseMessage>(m: M): M => {
-          const kept = didNothing ? markedNoEffect(m) : m;
+          const noted = didNothing ? markedNoEffect(m) : m;
+          const kept = handedBack ? markedHandedBack(noted) : noted;
           return declared !== null && !didNothing
             ? markedDeclaredActed(kept, declared)
             : kept;

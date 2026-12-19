@@ -582,6 +582,21 @@ export function markedNoEffect<M extends BaseMessage>(message: M): M {
 export const reportedNoEffect = (message: BaseMessage): boolean =>
   message.additional_kwargs?.[NO_EFFECT_KWARG] === true;
 
+// A call handed back to the model to be made again with what its result gives (a write over text the
+// model was shown cut, answered with the whole text). It did nothing, and it is not one of the turn's
+// tool calls: counted, it would spend the budget the call it asks for needs, and an agent allowed one
+// call could never make it. Bounded by the tool that hands it back, which does so once per turn.
+const HANDED_BACK_KWARG = "fazerHandedBack";
+export function markedHandedBack<M extends BaseMessage>(message: M): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [HANDED_BACK_KWARG]: true,
+  };
+  return message;
+}
+export const wasHandedBack = (message: BaseMessage): boolean =>
+  message.additional_kwargs?.[HANDED_BACK_KWARG] === true;
+
 // A call whose response met the condition its operator declared for "this call acted" (an HTTP
 // tool's `actedWhen`): the only proof an operator's tool gives a turn review rule
 // (docs/turn-review.md, "What excuses a rule").

@@ -148,9 +148,8 @@ describe("kanban_move_card on an agent that does not ask for the basis", () => {
         expect(w.noEffect).toEqual([]);
       });
 
-  // NOTE: with the basis the tool keeps the card's step in hand after its own move, so that a
-  // refusal later in the turn names it. Without it the step in hand is the one read at turn prep,
-  // and a second move to the same step is written again with no read before it.
+  // NOTE: the step in hand is the one read at turn prep, with the basis or without it: a second
+  // move to the same step is written again with no read before it. Only a refusal reads more.
   test("the requests a turn's two moves make are those of the tool with no basis", async () => {
     for (const [, flag] of NOT_ASKED) {
       const w = world(flag);
@@ -161,10 +160,12 @@ describe("kanban_move_card on an agent that does not ask for the basis", () => {
     const on = world({ kanbanRequireBasis: true });
     await on.move.invoke({ basis: "happened", targetStep: "Fechado" });
     await on.move.invoke({ basis: "happened", targetStep: "Fechado" });
+    expect(on.requests).toEqual(["moveKanbanTask", "moveKanbanTask"]);
+    await on.move.invoke({ basis: "asking", targetStep: "Fechado" });
     expect(on.requests).toEqual([
       "moveKanbanTask",
-      "getKanbanTask",
       "moveKanbanTask",
+      "getKanbanTask",
     ]);
   });
 });

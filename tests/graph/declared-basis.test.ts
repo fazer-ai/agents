@@ -33,7 +33,7 @@ function fakeContactDb(): PrismaClient {
 }
 
 // A conversation with a card, a label and a priority, on an agent that asks for the basis, and a
-// client that records every request.
+// client that records every request and keeps the card's step: a move is what the next read says.
 function world(over: Over = {}) {
   const requests: Array<{ method: string; args: unknown[] }> = [];
   const answers: Record<string, unknown> = {
@@ -56,6 +56,8 @@ function world(over: Over = {}) {
             )?.afterWrite?.();
           const answer = answers[method];
           if (answer instanceof Error) throw answer;
+          if (method === "moveKanbanTask")
+            answers.getKanbanTask = { board_step_id: args[1], labels: [] };
           return answer ?? {};
         };
       },
@@ -367,6 +369,112 @@ describe("kanban_move_card", () => {
     const out = await run(t, { basis: "asking", targetStep: "Novo" });
     expect(out.text).toEndWith('The card is in "Fechado".');
     expect(w.writes()).toEqual(["moveKanbanTask"]);
+  });
+
+  // The snapshot is from before the model wrote. An operator moved the card to "Fechado" since,
+  // and the board has a third step to ask about: a refusal reads the card before naming a step.
+  const movedSince = () =>
+    world({
+      answers: { getKanbanTask: { board_step_id: 2, labels: [] } },
+      kanban: {
+        ...world().ctx.kanban,
+        steps: [
+          ...(world().ctx.kanban?.steps ?? []),
+          { id: 3, name: "Cancelado", description: null, cancelled: true },
+        ],
+      },
+    });
+
+  test("a refusal names the step the card is in now, not the one read at turn prep", async () => {
+    const w = movedSince();
+    const out = await run(w.tool("kanban_move_card"), {
+      basis: "asking",
+      targetStep: "Cancelado",
+    });
+    expect(out.text).toBe(
+      `${refusalSentence("kanban_move_card", "asking")} The card is in "Fechado".`,
+    );
+    expect(w.reads()).toEqual(["getKanbanTask"]);
+    expect(w.writes()).toEqual([]);
+    expect(w.refused).toEqual([{ tool: "kanban_move_card", basis: "asking" }]);
+  });
+
+  test("a question about the step the card has reached since is answered with that step", async () => {
+    const w = movedSince();
+    const out = await run(w.tool("kanban_move_card"), {
+      basis: "pending",
+      targetStep: "Fechado",
+    });
+    expect(out.text).toBe('The card is already in "Fechado".');
+    expect(w.writes()).toEqual([]);
+    expect(w.refused).toEqual([]);
+  });
+
+  test("a refusal whose read of the card fails still refuses, and names no step", async () => {
+    const w = world({ answers: { getKanbanTask: new Error("Chatwoot 502") } });
+    const out = await run(w.tool("kanban_move_card"), {
+      basis: "asking",
+      targetStep: "Fechado",
+    });
+    expect(out.text).toBe(refusalSentence("kanban_move_card", "asking"));
+    expect(out.didNothing).toBe(true);
+    expect(w.writes()).toEqual([]);
+    expect(w.refused).toEqual([{ tool: "kanban_move_card", basis: "asking" }]);
+  });
+
+  // NOTE: the call names the step in hand, so the read is what answers it, with the basis or
+  // without it: the failure is the integration's and is said as one, not folded into a refusal.
+  test("a question about the step in hand whose read fails is a tool failure", async () => {
+    const w = world({ answers: { getKanbanTask: new Error("Chatwoot 502") } });
+    const out = await run(w.tool("kanban_move_card"), {
+      basis: "asking",
+      targetStep: "Novo",
+    });
+    expect(out.text).toContain("it could not be read just now (Chatwoot 502)");
+    expect(w.writes()).toEqual([]);
+    expect(w.refused).toEqual([]);
+  });
+
+  test("a call that runs reads nothing more than it does without the basis", async () => {
+    const w = world();
+    await run(w.tool("kanban_move_card"), {
+      basis: "happened",
+      targetStep: "Fechado",
+    });
+    expect(w.reads()).toEqual([]);
+    expect(w.writes()).toEqual(["moveKanbanTask"]);
+  });
+
+  // NOTE: two calls of one turn run side by side. The first names the step in hand and waits on
+  // its read of the card. The second moves the card meanwhile, and the turn is then called off:
+  // the first must still ask before it writes, or it puts the card back.
+  test("a call naming the step in hand still asks before it writes after a sibling call moved the card", async () => {
+    let stepId = 1;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const moved: number[] = [];
+    const client = {
+      muted: false,
+      getKanbanTask: async () => {
+        await held;
+        return { board_step_id: stepId };
+      },
+      moveKanbanTask: async (_task: number, to: number) => {
+        stepId = to;
+        moved.push(to);
+        return {};
+      },
+    };
+    const w = world({ client, stillWanted: async () => false });
+    const t = w.tool("kanban_move_card");
+    const back = run(t, { basis: "happened", targetStep: "Novo" });
+    await run(t, { basis: "happened", targetStep: "Fechado" });
+    release();
+    const out = await back;
+    expect(moved).toEqual([2]);
+    expect(out.text).toContain("called off");
   });
 
   test("a conversation with no card says so, whatever the basis", async () => {

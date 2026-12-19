@@ -97,10 +97,13 @@ function recordingClient() {
       get: (_t, method) => {
         if (typeof method !== "string" || method === "then") return undefined;
         if (method === "muted") return false;
-        return async () => {
+        return async (...args: unknown[]) => {
           if (Object.hasOwn(answers, method)) return answers[method];
           if (method.startsWith("get") || method.startsWith("list"))
             throw new Error(`${method} is not answered here`);
+          // The card's step is kept: a move is what the next read of the card says.
+          if (method === "moveKanbanTask")
+            answers.getKanbanTask = { board_step_id: args[1] };
           writes.push(method);
           return {};
         };

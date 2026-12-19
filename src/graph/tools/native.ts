@@ -2828,11 +2828,15 @@ function kanbanMoveTool(ctx: ToolCtx) {
         );
       }
       const taskId = ctx.kanban.taskId;
-      // Where the card is, for a refusal to say: the step in hand, or the one read just below.
-      let standsIn = ctx.kanban.currentStepName;
-      if (step.id === ctx.kanban.currentStepId) {
+      const noReason = basisRefusal("kanban_move_card", basis);
+      // Asked once, before any wait: the answer decides the read below and the ask after it.
+      const inHand = step.id === ctx.kanban.currentStepId;
+      // Where the card is, for a refusal to say. Always read, never the step in hand.
+      let standsIn: string | null = null;
+      if (inHand || noReason) {
         // The step in hand was read before the model wrote, and an operator or an automation may
-        // have moved the card since: read again before saying the card is where the call asked.
+        // have moved the card since: read again before saying the card is where the call asked,
+        // or where it is.
         let live: number;
         try {
           const fresh = (await ctx.client.getKanbanTask(taskId)) as {
@@ -2840,6 +2844,9 @@ function kanbanMoveTool(ctx: ToolCtx) {
           } | null;
           live = Number(fresh?.board_step_id);
         } catch (e) {
+          // A refusal stands without the read: it writes nothing, and says less.
+          if (noReason && !inHand)
+            return refusedOnBasis(ctx, config, "kanban_move_card", noReason);
           // Nothing was moved, and the read that failed is the integration failing: said as a
           // tool failure, so the flow log and the failure alerts see it.
           ctx.onNoEffect?.("kanban_move_card");
@@ -2856,7 +2863,6 @@ function kanbanMoveTool(ctx: ToolCtx) {
       }
       // After the two answers above, which are what a question about the card is owed: an
       // unknown step named back, and "already there" when it is. Before every write.
-      const noReason = basisRefusal("kanban_move_card", basis);
       if (noReason)
         return refusedOnBasis(
           ctx,
@@ -2865,7 +2871,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
           noReason,
           standsIn ? `The card is in "${standsIn}".` : "",
         );
-      if (step.id === ctx.kanban.currentStepId) {
+      if (inHand) {
         // Asked again: that read is a wait, and the graph's ask at the tool boundary came before
         // it. A turn withdrawn meanwhile must not move the card back.
         if (ctx.stillWanted && !(await ctx.stillWanted())) {
@@ -2876,12 +2882,6 @@ function kanbanMoveTool(ctx: ToolCtx) {
         }
       }
       await ctx.client.moveKanbanTask(taskId, step.id);
-      // NOTE: Kept in step with the move where a later call of this turn may be refused: the refusal
-      // says where the card is. Without the basis the tool keeps the step read at turn prep.
-      if (asksBasis) {
-        ctx.kanban.currentStepId = step.id;
-        ctx.kanban.currentStepName = step.name;
-      }
       // NOTE: Best-effort fleet event (ids only, no PII).
       if (ctx.base && ctx.tenantId != null) {
         const tenantId = ctx.tenantId;

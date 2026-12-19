@@ -415,6 +415,33 @@ describe("kanban tools", () => {
     expect(update.description).toMatch(/has no kanban card/);
   });
 
+  // NOTE: Any change to these texts moved the card more often in a status-only conversation, so
+  // what the model reads of this tool stays exactly as it is, with a card and without one.
+  test("update_kanban_task reads the same, with a card and without one", () => {
+    const schema =
+      '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"title":{"description":"New card title.","type":"string","minLength":1,"maxLength":255},"description":{"description":"New card description.","type":"string","maxLength":5000},"priority":{"description":"Card priority.","type":"string","enum":["urgent","high","medium","low"]},"dueDate":{"description":"Due date, ISO 8601 (date or datetime).","type":"string"},"startDate":{"description":"Start date, ISO 8601 (date or datetime).","type":"string"}},"additionalProperties":false}';
+    const withCard = byName(
+      buildNativeTools(fullCtx(), ["update_kanban_task"]),
+      "update_kanban_task",
+    );
+    expect(withCard.description).toBe(
+      `Update this conversation's kanban card: its title, description, priority (one of urgent/high/medium/low) and/or scheduled dates. Provide ONLY the fields you want to change; the card's current values are shown in \`<current_card>\` below. Dates are ISO 8601 (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00") and the start date must not be after the due date. To move the card between funnel steps, add a label, set a custom attribute or change the amount, use the dedicated tools instead.\n\n<current_card board="Entregas">\n  <title>Pedido B18</title>\n  <description truncated="true">${"x".repeat(79)}\u2026</description>\n</current_card>`,
+    );
+    expect(JSON.stringify(z.toJSONSchema(withCard.schema as z.ZodType))).toBe(
+      schema,
+    );
+    const noCard = byName(
+      buildNativeTools(fullCtx({ kanban: undefined }), ["update_kanban_task"]),
+      "update_kanban_task",
+    );
+    expect(noCard.description).toBe(
+      "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.",
+    );
+    expect(JSON.stringify(z.toJSONSchema(noCard.schema as z.ZodType))).toBe(
+      schema,
+    );
+  });
+
   test("with a card: the cut description is marked as cut", () => {
     const t = byName(buildNativeTools(fullCtx()), "update_kanban_task");
     expect(t.description).toContain('<description truncated="true">');

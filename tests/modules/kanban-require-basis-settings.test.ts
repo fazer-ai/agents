@@ -4,12 +4,14 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import type { TenantContext } from "@/lib/tenancy";
 import {
+  cloneAgent,
   createAgent,
   getAgent,
   InvalidSettingsValueError,
   updateAgent,
 } from "@/modules/agents/service";
 import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
+import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { agentSettingsGet, agentSettingsSet } from "@/modules/mcp/write";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -17,7 +19,8 @@ import { dbProbeFailed } from "@/tests/db-gate";
 // `kanban.requireBasis` through the two transports that are not the console: REST, which replaces
 // the settings bag, and MCP, which merges into the stored block. A value written through one is the
 // value the other reads, the funnel guidance beside it survives, and a value that is not a boolean
-// is refused by both and leaves the stored one standing.
+// is refused by both and leaves the stored one standing. It travels with the agent: an export, the
+// import of that file and a clone carry it.
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 let dbUp = false;
@@ -185,6 +188,50 @@ describe.skipIf(!dbUp)("kanban.requireBasis over REST and MCP", () => {
       expect((await overRest(id))?.requireBasis).toBe(true);
       expect((await overMcp(id))?.requireBasis).toBe(true);
     }
+  });
+
+  const TRAVELS = {
+    instructions: "keep the card up to date",
+    requireBasis: true,
+  };
+
+  test("an agent that has it on keeps it in its export, in the import of that file and in a clone", async () => {
+    const id = await newAgent("travels", TRAVELS);
+    const file = await exportAgent(ctx(), BigInt(id), appDb);
+    expect((file.agent.settings as { kanban?: Kanban }).kanban).toEqual(
+      TRAVELS,
+    );
+    // The file as an operator downloads and uploads it: through JSON.
+    const imported = await importAgent(
+      ctx(),
+      JSON.parse(JSON.stringify(file)),
+      appDb,
+    );
+    expect(imported.warnings).toEqual([]);
+    expect(imported.agent.id).not.toBe(id);
+    const clone = await cloneAgent(ctx(), BigInt(id), undefined, appDb);
+    for (const copy of [imported.agent.id, clone.id])
+      for (const read of [overRest, overMcp])
+        expect(await read(copy)).toEqual(TRAVELS);
+  });
+
+  test("an import whose value is not a boolean reads off, keeps the guidance and names the dropped key", async () => {
+    const id = await newAgent("edited-file", TRAVELS);
+    const file = JSON.parse(
+      JSON.stringify(await exportAgent(ctx(), BigInt(id), appDb)),
+    );
+    file.agent.settings.kanban.requireBasis = "sim";
+    const imported = await importAgent(ctx(), file, appDb);
+    expect(imported.warnings).toEqual([
+      {
+        code: "settingsValueDropped",
+        params: { field: "kanban.requireBasis" },
+      },
+    ]);
+    expect(await overRest(imported.agent.id)).toEqual({
+      instructions: TRAVELS.instructions,
+    });
+    expect((await overMcp(imported.agent.id))?.requireBasis).toBe(false);
   });
 });
 

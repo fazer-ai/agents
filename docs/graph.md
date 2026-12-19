@@ -297,7 +297,7 @@ A small model calls `kanban_move_card` when the customer only asks about a step,
 
 On `gpt-6-luna` nearly all of the wrong moves come under the generic prompt (first battery 84/210 off and 8/210 on, second 33/190 and 4/190). The two 19/420 of the second battery are different cases: with the setting off all 19 are one case where the agent quotes a price, and with it on 13 are that case and 6 are booking confirmations.
 
-**Checking it in the log.** Each refused call is one `tool` line marked `basis_refused` (`phase: "basis_refused"`, `level: info`, `status: skipped`, detail `{tool, phase, basis}`, `docs/logs.md`). Filter the agent's Logs by that phase to see how often the setting acts and on which value. A `pending` refused right before a reply that says the agent cannot confirm is the cost above.
+**Checking it in the log.** Each refused call is one `tool` line marked `basis_refused` (`phase: "basis_refused"`, `level: info`, `status: skipped`, detail `{tool, phase, basis}`, `docs/logs.md`). No filter reads the phase, which lives in the line's detail. On the Logs page, set the stage to `tool` and the period or the conversation: a refused call is a `kanban_move_card` line with status `skipped`, and opening it shows the phase and the value declared. To count them for an agent, export the period, or page `logs_query` with `stage: "tool"` and the agent, and count the rows whose detail carries `"phase":"basis_refused"`. A `pending` refused right before a reply that says the agent cannot confirm is the cost above.
 
 How it is built:
 

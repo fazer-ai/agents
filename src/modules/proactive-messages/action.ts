@@ -57,7 +57,12 @@ export type ActionToolRunner = (p: {
   base: PrismaClient;
   // The revision of an earlier call of the same tap: a definition changed since is not run.
   revision?: string;
+  // Sent as `Idempotency-Key` on an HTTP tool's request, the same on every call of one tap, so the
+  // business system can take the retries as one request.
+  idempotencyKey?: string;
 }) => Promise<ActionRun>;
+
+export const IDEMPOTENCY_HEADER = "Idempotency-Key";
 
 const DETAIL_MAX = 500;
 
@@ -192,28 +197,24 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   const revision = tool.updatedAt.toISOString();
   if (p.revision !== undefined && p.revision !== revision)
     return changed(toolName, sensitive);
-  // The provider's `Retry-After`, read off the exchange as it passes, and whether the request was
-  // refused before it was sent (a connection refused, a name that did not resolve). The global
-  // `fetch`, looked up per call, is what the run would use without this wrapper.
+  // The provider's `Retry-After`, read off the exchange as it passes. The global `fetch`, looked up
+  // per call, is what the run would use without this wrapper, which also sets the tap's key.
   let retryAfter: string | null = null;
-  let notSent = false;
   // A shutdown aborts a call still waiting for its answer: the drain lasts seconds, the call's timeout
   // tens of them, and the tap has to answer its failure and run its escape before the process exits.
   const stop = new AbortController();
   const fetchImpl = (async (url: string, init: RequestInit) => {
-    try {
-      const signal = init?.signal
-        ? AbortSignal.any([init.signal, stop.signal])
-        : stop.signal;
-      const res = await fetch(url, { ...init, signal });
-      retryAfter = res.headers.get("retry-after");
-      return res;
-    } catch (err) {
-      notSent = refusedBeforeSending(err);
-      throw err;
-    }
+    const signal = init?.signal
+      ? AbortSignal.any([init.signal, stop.signal])
+      : stop.signal;
+    // The tap's key wins over one the definition sets: a fixed value would make every tap the
+    // same request to a system that deduplicates.
+    const headers = new Headers(init?.headers);
+    if (p.idempotencyKey) headers.set(IDEMPOTENCY_HEADER, p.idempotencyKey);
+    const res = await fetch(url, { ...init, headers, signal });
+    retryAfter = res.headers.get("retry-after");
+    return res;
   }) as unknown as typeof fetch;
-  const idempotent = SAFE_METHODS.has(tool.method.toUpperCase());
   const watch = abortOnDrain(stop);
   try {
     const result = await runToolTest(
@@ -257,7 +258,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
               DETAIL_MAX,
             ),
         sensitive,
-        transient: transientStatus(result.status, idempotent),
+        transient: transientStatus(result.status),
         retryAfterMs: readRetryAfter(retryAfter, Date.now()),
         revision,
       };
@@ -274,12 +275,11 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   } catch (err) {
     // The run sorts what stopped the call to a status: 504 a timeout, 502 a connection or a body that
     // broke. Anything else it throws is the definition's or ours (400, 422, 500), the same next time.
-    // A tool that changes data may have been done by the provider before a timeout or a broken
-    // connection, so only one refused before it was sent is called again.
+    // A tool that changes data is called again too: its route has to take the same request, or the
+    // same key, as one (docs/proactive-messages.md), and an option whose system cannot turns retry off.
     const run = { ...failed(toolName, err, sensitive), revision };
     return err instanceof AppError &&
-      (err.statusCode === 502 || err.statusCode === 504) &&
-      (idempotent || notSent)
+      (err.statusCode === 502 || err.statusCode === 504)
       ? { ...run, transient: true }
       : run;
   } finally {
@@ -287,16 +287,10 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   }
 };
 
-// The methods that change nothing (RFC 9110, 9.2.1). Any other may have been done before it failed:
-// a POST called again can book twice, and a PUT or DELETE repeated after a pause can undo what the
-// customer chose meanwhile on another option.
-const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-
 // The statuses a later call may answer otherwise: a timeout the provider reports, too many calls, and
-// the provider's own trouble. Never for a tool that changes data: any answer, a 503 from a gateway
-// included, may come after the provider did it, so it is called again only when it was never sent.
-export function transientStatus(status: number, idempotent = true): boolean {
-  if (!idempotent) return false;
+// the provider's own trouble. For any method: a tool that changes data must be idempotent to have
+// retry on, and it gets the tap's `Idempotency-Key` to make that possible.
+export function transientStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
@@ -317,19 +311,6 @@ function abortOnDrain(stop: AbortController): { end: () => void } {
       watching = false;
     },
   };
-}
-
-// A fetch error raised before the request left: the connection refused, or the host not found.
-const NOT_SENT_CODES = new Set([
-  "ECONNREFUSED",
-  "ConnectionRefused",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-]);
-function refusedBeforeSending(err: unknown): boolean {
-  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
-  const code = e?.code ?? e?.cause?.code;
-  return typeof code === "string" && NOT_SENT_CODES.has(code);
 }
 
 // `Retry-After` as a wait from `nowMs`: whole seconds, or an HTTP date. Null when absent or unreadable.

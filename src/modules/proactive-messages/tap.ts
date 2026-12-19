@@ -289,6 +289,10 @@ export async function handleProactiveTap(p: {
   // The tool as the first call read it: a later call of a definition changed meanwhile (another
   // method, URL or credential) is not made with this customer's arguments.
   let revision: string | undefined;
+  // One key for every call of this tap, so a system that deduplicates takes the retries as one request.
+  // Random, not the tap's id: a database reset starts the ids over, and a system that keeps its keys
+  // for a day would drop a new tap as a repeat of an old one.
+  const idempotencyKey = randomUUID();
   const call = async (): Promise<ActionRun> => {
     try {
       const run = await (p.deps?.runTool ?? runActionTool)({
@@ -298,6 +302,7 @@ export async function handleProactiveTap(p: {
         timezone,
         base,
         revision,
+        idempotencyKey,
       });
       revision ??= run.revision;
       return run;

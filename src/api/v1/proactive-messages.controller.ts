@@ -132,7 +132,7 @@ const actionBehavior = t.Object(
             t.Boolean({
               default: ACTION_RETRY_DEFAULT.enabled,
               description:
-                "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx). A tool that changes data (any method but GET, HEAD or OPTIONS) only when its request was never sent. Default on.",
+                "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
             }),
           ),
           attempts: t.Optional(

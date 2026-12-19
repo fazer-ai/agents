@@ -213,11 +213,15 @@ function fakeConversation(live: { heldByPerson?: boolean } = {}) {
 // The tool as the operator's system sees it: every call with its arguments.
 function fakeTool(answer: (args: Record<string, unknown>) => ActionRun) {
   const calls: Array<Record<string, unknown>> = [];
+  const keys: Array<string | undefined> = [];
+  const revisions: Array<string | undefined> = [];
   const runTool: TapDeps["runTool"] = async (p) => {
     calls.push(p.args);
+    keys.push(p.idempotencyKey);
+    revisions.push(p.revision);
     return answer(p.args);
   };
-  return { calls, runTool };
+  return { calls, keys, revisions, runTool };
 }
 
 const succeeds = (): ActionRun => ({
@@ -433,6 +437,41 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       where: { dispatchId: d.dispatchId },
     });
     expect(tap?.outcome).toBe("succeeded");
+  });
+
+  // A system that deduplicates needs one key for the retries of a tap and another for a new tap; and
+  // the calls after the first carry the revision the first one read.
+  test("every call of one tap carries the same idempotency key and the first call's revision, and another tap gets another key", async () => {
+    const keysOf = async () => {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const clock = fakeClock();
+      const answers = [
+        { ...transient(), revision: "r1" },
+        { ...transient(), revision: "r2" },
+        succeeds(),
+      ];
+      const tool = fakeTool(() => answers.shift() as ActionRun);
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: clock.now,
+          sleep: clock.sleep,
+          actions: () => conv.actions,
+          runTool: tool.runTool,
+        },
+      });
+      expect(tool.revisions).toEqual([undefined, "r1", "r1"]);
+      return tool.keys;
+    };
+    const first = await keysOf();
+    expect(first).toHaveLength(3);
+    expect(first[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(first).size).toBe(1);
+    const second = await keysOf();
+    expect(second[0]).not.toBe(first[0]);
   });
 
   test("a system that keeps failing: the default three calls, one failure text, then the failure's labels and team, never the success's", async () => {
@@ -785,59 +824,77 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     expect(broken.transient).toBe(true);
   });
 
-  // A POST the provider may have done (a booking) before it failed is not called again: any answer may
-  // follow the booking, so only a request that never left is.
-  test("a write is retried only when the request never left", async () => {
-    for (const [status, transient] of [
-      [408, false],
-      [429, false],
-      [503, false],
-      [500, false],
-      [502, false],
-      [504, false],
-    ] as const) {
-      const run = await runWith(
-        async () => new Response("x", { status }),
-        write,
-      );
-      expect({ status, transient: run.transient }).toEqual({
-        status,
-        transient,
-      });
-    }
-    const reset = await runWith(async () => {
-      throw new TypeError("fetch failed: ECONNRESET");
-    }, write);
-    expect(reset.transient).toBe(false);
-    const refused = await runWith(async () => {
-      throw Object.assign(new TypeError("Unable to connect"), {
-        code: "ECONNREFUSED",
-      });
-    }, write);
-    expect(refused.ok).toBe(false);
-    expect(refused.transient).toBe(true);
-  });
-
-  // A PUT repeated after a pause can undo what the customer chose meanwhile on another option.
-  test("a PUT or DELETE is not called again after an answer either", async () => {
-    for (const method of ["PUT", "DELETE"]) {
+  // A tool that changes data is retried as a read is: its route must be idempotent, and the tap's key
+  // lets the provider spot the repeat.
+  test("a write is retried on the same failures as a read", async () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       await suDb.toolDefinition.update({
         where: { id: write },
         data: { method },
       });
-      const run = await runWith(
-        async () => new Response("x", { status: 503 }),
-        write,
-      );
-      expect({ method, transient: run.transient }).toEqual({
+      for (const [status, transient] of [
+        [408, true],
+        [429, true],
+        [500, true],
+        [503, true],
+        [404, false],
+      ] as const) {
+        const run = await runWith(
+          async () => new Response("x", { status }),
+          write,
+        );
+        expect({ method, status, transient: run.transient }).toEqual({
+          method,
+          status,
+          transient,
+        });
+      }
+      const reset = await runWith(async () => {
+        throw new TypeError("fetch failed: ECONNRESET");
+      }, write);
+      expect({ method, transient: reset.transient }).toEqual({
         method,
-        transient: false,
+        transient: true,
       });
     }
     await suDb.toolDefinition.update({
       where: { id: write },
       data: { method: "POST" },
     });
+  });
+
+  test("the call carries the tap's Idempotency-Key, over one the definition sets", async () => {
+    await suDb.toolDefinition.update({
+      where: { id: write },
+      data: { headers: { "Idempotency-Key": "fixo", "X-Outro": "1" } },
+    });
+    const seen: Array<Headers> = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      seen.push(new Headers(init?.headers));
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      for (const idempotencyKey of ["k-1", undefined]) {
+        const run = await runActionTool({
+          tenantId: tid,
+          tool: { kind: "http", id: String(write) },
+          args: {},
+          timezone: "America/Sao_Paulo",
+          base: appDb,
+          idempotencyKey,
+        });
+        expect(run.ok).toBe(true);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      await suDb.toolDefinition.update({
+        where: { id: write },
+        data: { headers: {} },
+      });
+    }
+    expect(seen[0]?.get("idempotency-key")).toBe("k-1");
+    expect(seen[0]?.get("x-outro")).toBe("1");
+    expect(seen[1]?.get("idempotency-key")).toBe("fixo");
   });
 
   // An operator who edits the tool during the pauses (another URL, method or credential) must not get

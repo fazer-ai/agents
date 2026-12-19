@@ -359,13 +359,13 @@ export function ProactiveOptionEditor({
               label={t("proactive.actionRetry", "Try again before giving up")}
               help={t(
                 "proactive.actionRetryHelp",
-                "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nAnother error, like a 404, is not retried. A tool that changes data (any method but GET) is called again only when its request never reached the system: it may have done it already.",
+                "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx, for any method. Another error, like a 404, is not retried.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nSo the tool's route must be idempotent: the same request, or the same key, has the same effect. Every call of one tap carries the same Idempotency-Key header for the system to spot the repeat. If it cannot, turn this off.",
               )}
             />
             <p className="text-text-muted text-xs">
               {t(
                 "proactive.actionRetryHint",
-                "Silent for the customer. Default on, 3 attempts within 60 seconds.",
+                "Silent for the customer. The tool's route must be idempotent (same request or same Idempotency-Key, same effect), or turn this off. Default on, 3 attempts within 60 s.",
               )}
             </p>
             {b.retry.enabled && (

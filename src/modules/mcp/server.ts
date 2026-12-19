@@ -3602,7 +3602,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             })
             .optional()
             .describe(
-              `Silent retry when it may pass, non-GET only if unsent. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s.`,
+              `Silent retry when it may pass, same Idempotency-Key per tap: the route must be idempotent. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s.`,
             ),
           on_failure: z
             .object({

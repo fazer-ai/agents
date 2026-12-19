@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 
@@ -49,7 +50,12 @@ function renderEditor(
   decides: boolean,
   handoffMode = "pinned",
   transferWithSummary = false,
-  saved: { extraNative?: string[]; onChange?: (g: unknown) => void } = {},
+  saved: {
+    extraNative?: string[];
+    onChange?: (g: unknown) => void;
+    kanbanRequireBasis?: boolean;
+    onRequireBasis?: (v: boolean) => void;
+  } = {},
 ) {
   const noop = () => undefined;
   return render(
@@ -100,6 +106,8 @@ function renderEditor(
               setHandoff={noop}
               kanbanInstructions=""
               setKanbanInstructions={noop}
+              kanbanRequireBasis={saved.kanbanRequireBasis ?? false}
+              setKanbanRequireBasis={saved.onRequireBasis ?? noop}
               customAttributeInstructions=""
               crossInboxCase={{
                 targetInboxId: "",
@@ -282,4 +290,98 @@ test("a grant this engine does not draw survives a toggle on a drawn one", async
   const native = last.find((g) => g.source === "NATIVE");
   expect(native?.enabledTools).toContain("skip_reply");
   expect(native?.enabledTools).not.toContain("private_note");
+});
+
+// What a model is asked before it moves the card (`kanban.requireBasis`): a switch in the kanban
+// card, beside the funnel guidance, with the decision of turning it on behind its `?`.
+async function kanbanCard(): Promise<HTMLElement> {
+  const card = await waitFor(() => {
+    const el = document.getElementById(nativeToolAnchor("kanban_move_card"));
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Settings" }));
+  return card;
+}
+
+test("the kanban card draws the basis switch for a model, off until turned on", async () => {
+  stubAuth();
+  const set: boolean[] = [];
+  renderEditor(false, "pinned", false, {
+    extraNative: ["kanban_move_card"],
+    onRequireBasis: (v) => set.push(v),
+  });
+  const card = await kanbanCard();
+  expect(card.textContent?.includes("Funnel guidance")).toBe(true);
+  const toggle = within(card).getByRole("switch", {
+    name: "Check what the customer said before moving the card",
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  expect(set).toEqual([true]);
+});
+
+test("the basis switch shows the stored value, and its help says when to leave it off", async () => {
+  stubAuth();
+  renderEditor(false, "pinned", false, {
+    extraNative: ["kanban_move_card"],
+    kanbanRequireBasis: true,
+  });
+  const card = await kanbanCard();
+  expect(within(card).getByRole("switch").getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  fireEvent.click(
+    within(card).getByRole("button", {
+      name: /Show help: Check what the customer said before moving the card/,
+    }),
+  );
+  const inHelp = { selector: "[data-radix-popper-content-wrapper] *" };
+  expect(await screen.findByText(/gpt-6-luna/, inHelp)).not.toBeNull();
+  expect(await screen.findByText(/leave this off/, inHelp)).not.toBeNull();
+});
+
+test("on questions and rules, the basis switch is not drawn", async () => {
+  stubAuth();
+  renderEditor(true, "pinned", false, {
+    extraNative: ["kanban_move_card"],
+    kanbanRequireBasis: true,
+  });
+  await openSettings();
+  expect(
+    screen.queryAllByRole("switch", { name: /before moving the card/ }),
+  ).toEqual([]);
+});
+
+// The dot a collapsed card and the section's header carry when a tool holds settings of its own.
+test("the basis switch on marks the kanban card and its section as configured", async () => {
+  stubAuth();
+  const dots = async (kanbanRequireBasis: boolean) => {
+    renderEditor(false, "route", true, {
+      extraNative: ["kanban_move_card"],
+      kanbanRequireBasis,
+    });
+    const card = await waitFor(() => {
+      const el = document.getElementById(nativeToolAnchor("kanban_move_card"));
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const found = {
+      card: card.querySelectorAll(
+        "span.bg-accent-solid.rounded-full[aria-hidden]",
+      ).length,
+      section: screen
+        .getByText(/\d+ active/)
+        .querySelectorAll("span.bg-accent-solid.rounded-full[aria-hidden]")
+        .length,
+    };
+    cleanup();
+    return found;
+  };
+  // The count with the switch off, which the one with it on is read against: a granted card draws a
+  // mark of its own.
+  const off = await dots(false);
+  const on = await dots(true);
+  expect(on.card - off.card).toBe(1);
+  expect(on.section - off.section).toBe(1);
 });

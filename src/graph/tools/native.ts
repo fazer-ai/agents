@@ -151,6 +151,12 @@ import {
   OPEN_CASE_TOOL_NAME,
   RESOLVE_DONE,
 } from "./catalog";
+import {
+  type BasisRefusal,
+  type BasisRefusalReporter,
+  basisRefusal,
+  basisShape,
+} from "./declared-basis";
 import type { NoEffectReporter } from "./effect-free";
 import { type FenceReporter, fenceReporterOf } from "./fence-report";
 import { describeLabelWrite, type LabelWriteReporter } from "./label-writes";
@@ -730,6 +736,13 @@ export interface ToolCtx {
   // Called by `set_custom_attribute` when it refused a write, before anything reached Chatwoot.
   // prepare.ts binds it to an info `tool` line; the value never travels, only the rule it broke.
   onAttributeRefused?: AttributeRefusalReporter;
+  // The agent's `kanban.requireBasis`: `kanban_move_card` asks the model what the conversation says
+  // about the target step and refuses a move it marks as no reason to move (declared-basis.ts).
+  // Absent or false, the tool has no such argument and refuses nothing over one.
+  kanbanRequireBasis?: boolean;
+  // Called by a write tool that refused a call on the basis it declared (declared-basis.ts), before
+  // anything was written. prepare.ts binds it to an info `tool` line carrying the declared value.
+  onBasisRefused?: BasisRefusalReporter;
 }
 
 // Assembles a tool's final model-facing description in a fixed order: the static capability text,
@@ -806,6 +819,28 @@ function handoffDestinationsXml(destinations: HandoffDestination[]): string {
 // answer an `Outcome`, so each answer says whether the call acted or did nothing.
 const nativeTool = outcomeTool;
 const nativeFailable = failableTool;
+
+// The answer to a call refused on its declared basis, said to everyone who counts calls: the flow
+// line with the value declared, the caller's no-effect counter and the call's own report. `state`
+// is where things stand, so the model can answer the question it was asked.
+function refusedOnBasis(
+  ctx: ToolCtx,
+  config: ToolRunnableConfig | undefined,
+  tool: NativeToolName,
+  refusal: BasisRefusal,
+  state = "",
+): Outcome {
+  ctx.onBasisRefused?.({ tool, basis: refusal.basis });
+  ctx.onNoEffect?.(tool);
+  fenceReporterOf(config)?.({ noEffect: true });
+  return didNothing(state ? `${refusal.sentence} ${state}` : refusal.sentence);
+}
+
+// Whether this agent asks for a declared basis. The one native with a list is the kanban move
+// (NATIVE_BASIS), so the switch is the agent's kanban setting.
+function asksBasisOf(ctx: ToolCtx): boolean {
+  return ctx.kanbanRequireBasis === true;
+}
 
 function handoffTool(ctx: ToolCtx, offers: Offers = everyTool) {
   const mode = ctx.handoff?.mode ?? "route";
@@ -2771,8 +2806,12 @@ function kanbanMoveTool(ctx: ToolCtx) {
       : "Move this conversation's kanban card to another funnel step. This card's steps could not be listed, so there is no step to move it to."
     : "Move this conversation's kanban card to another funnel step. This conversation has no kanban card, so this tool does nothing, and there is no step you can read. If the customer asks about the status of an order or a card, this tool cannot answer it: use another tool that can, or tell them you cannot see it from here.";
   const contextXml = k ? kanbanMoveContextXml(k) : undefined;
+  const asksBasis = asksBasisOf(ctx);
   return nativeFailable(
-    async ({ targetStep }: { targetStep: string }) => {
+    async (
+      { basis, targetStep }: { basis?: unknown; targetStep: string },
+      config?: ToolRunnableConfig,
+    ) => {
       if (!ctx.kanban) {
         ctx.onNoEffect?.("kanban_move_card");
         return didNothing(
@@ -2789,9 +2828,15 @@ function kanbanMoveTool(ctx: ToolCtx) {
         );
       }
       const taskId = ctx.kanban.taskId;
-      if (step.id === ctx.kanban.currentStepId) {
+      const noReason = basisRefusal("kanban_move_card", basis);
+      // Asked once, before any wait: the answer decides the read below and the ask after it.
+      const inHand = step.id === ctx.kanban.currentStepId;
+      // Where the card is, for a refusal to say. Always read, never the step in hand.
+      let standsIn: string | null = null;
+      if (inHand || noReason) {
         // The step in hand was read before the model wrote, and an operator or an automation may
-        // have moved the card since: read again before saying the card is where the call asked.
+        // have moved the card since: read again before saying the card is where the call asked,
+        // or where it is.
         let live: number;
         try {
           const fresh = (await ctx.client.getKanbanTask(taskId)) as {
@@ -2799,6 +2844,9 @@ function kanbanMoveTool(ctx: ToolCtx) {
           } | null;
           live = Number(fresh?.board_step_id);
         } catch (e) {
+          // A refusal stands without the read: it writes nothing, and says less.
+          if (noReason && !inHand)
+            return refusedOnBasis(ctx, config, "kanban_move_card", noReason);
           // Nothing was moved, and the read that failed is the integration failing: said as a
           // tool failure, so the flow log and the failure alerts see it.
           ctx.onNoEffect?.("kanban_move_card");
@@ -2811,6 +2859,19 @@ function kanbanMoveTool(ctx: ToolCtx) {
           // Already where the call asked: nothing to write, and the answer the model wanted.
           return acted(`The card is already in "${step.name}".`);
         }
+        standsIn = ctx.kanban.steps.find((s) => s.id === live)?.name ?? null;
+      }
+      // After the two answers above, which are what a question about the card is owed: an
+      // unknown step named back, and "already there" when it is. Before every write.
+      if (noReason)
+        return refusedOnBasis(
+          ctx,
+          config,
+          "kanban_move_card",
+          noReason,
+          standsIn ? `The card is in "${standsIn}".` : "",
+        );
+      if (inHand) {
         // Asked again: that read is a wait, and the graph's ask at the tool boundary came before
         // it. A turn withdrawn meanwhile must not move the card back.
         if (ctx.stillWanted && !(await ctx.stillWanted())) {
@@ -2856,6 +2917,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
         contextXml,
       ),
       schema: z.object({
+        ...basisShape("kanban_move_card", asksBasis),
         targetStep: z
           .string()
           .min(1)
@@ -4558,11 +4620,15 @@ export function buildChannelNativeTools(
 // name/description/schema so the agent can still decide to call it, but nothing happens for real.
 function simulatedTool(orig: StructuredToolInterface): StructuredToolInterface {
   return nativeTool(
-    // Said as acted: the playground stands in for the call having worked.
-    async () =>
-      acted(
+    // Said as acted: the playground stands in for the call having worked. A call production refuses
+    // on its declared basis is shown refused, since the operator is watching what the agent decides.
+    async (args: { basis?: unknown } | undefined) => {
+      const noReason = basisRefusal(orig.name, args?.basis);
+      if (noReason) return didNothing(`[simulated] ${noReason.sentence}`);
+      return acted(
         `[simulated] '${orig.name}' was called — no real effect in the playground.`,
-      ),
+      );
+    },
     {
       name: orig.name,
       description: orig.description,

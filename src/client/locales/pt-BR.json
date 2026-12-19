@@ -2869,6 +2869,8 @@
     "kanbanInstructions": "Guia do funil",
     "kanbanInstructionsHint": "Opcional: descreva seu funil e as regras para mover o card; a IA já recebe as etapas e os dados do card.",
     "kanbanInstructionsPlaceholder": "ex.: Mova para \"Proposta enviada\" só depois de enviar o preço. Nunca pule etapas.",
+    "kanbanRequireBasis": "Verificar o que o cliente disse antes de mover o card",
+    "kanbanRequireBasisHelp": "Antes de mover o card, a IA precisa escolher numa lista a opção que descreve o que a conversa diz sobre a etapa de destino. Se marcar que o cliente só está perguntando ou que aquilo ainda não aconteceu, o card fica onde está e a IA é informada da etapa atual.\n\nLigue se o agente usa gpt-6-luna e os clientes costumam perguntar sobre andamento, prazos, cancelamentos ou o que aconteceria em certas situações. Nos testes, isso ajudou a evitar que a IA movesse o card e confirmasse um cancelamento quando o cliente só perguntou sobre a multa.\n\nCom outros modelos, mantenha o padrão desligado, pois nos testes eles quase nunca moviam o card por engano e um deixou de anotar o preço no card. Com a opção ligada, mesmo após um “pode confirmar”, a IA pode dizer que não consegue confirmar a reserva e transferir para um humano.",
     "knowledge": {
       "bases": "Bases de conhecimento",
       "createNew": "Nova",

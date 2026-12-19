@@ -6,6 +6,7 @@ import { ToolInputParsingException } from "@langchain/core/tools";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { type DeclaredKeys, describeShape } from "@/modules/flowlog/shape";
+import { basisArgOf } from "./declared-basis";
 import { isSensitiveTool } from "./sensitive";
 
 // THE CALL THE SCHEMA REFUSED. LangChain validates arguments inside `StructuredTool.call` BEFORE the
@@ -40,8 +41,13 @@ function declarationOf(tool: StructuredToolInterface): Declared {
     if (!props || typeof props !== "object") {
       return { keys: null, required: [], types: {} };
     }
+    // A native write's declared basis is required in the declaration and never refuses a call,
+    // absent or in any type. It stays out of what a refusal can be about, or every call refused
+    // for another argument would also be reported as missing it.
+    const never = basisArgOf(tool.name);
     const types: Record<string, readonly string[]> = {};
     for (const [name, spec] of Object.entries(props)) {
+      if (name === never) continue;
       const t = spec?.type;
       if (typeof t === "string") types[name] = [t];
       else if (Array.isArray(t))
@@ -50,7 +56,9 @@ function declarationOf(tool: StructuredToolInterface): Declared {
     return {
       keys: new Set(Object.keys(props)),
       required: Array.isArray(schema.required)
-        ? schema.required.filter((x): x is string => typeof x === "string")
+        ? schema.required.filter(
+            (x): x is string => typeof x === "string" && x !== never,
+          )
         : [],
       types,
     };

@@ -187,6 +187,8 @@ function renderEditor(
               setHandoff={noop}
               kanbanInstructions=""
               setKanbanInstructions={noop}
+              kanbanRequireBasis={false}
+              setKanbanRequireBasis={noop}
               customAttributeInstructions=""
               crossInboxCase={{
                 targetInboxId: "",

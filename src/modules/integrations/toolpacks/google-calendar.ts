@@ -405,9 +405,10 @@ async function resolveSchedule(
   );
 }
 
-// An instant as the wall clock of `timeZone` (`2026-06-20T14:00:00`), the shape Google's MCP
-// tools take, sent together with that `timeZone`. Null for a value that names no instant.
-function toWallClock(ms: number, timeZone: string): string {
+// An instant as the wall clock of `timeZone` with its offset (`2027-11-07T01:00:00-05:00`). Sent
+// WITHOUT a `timeZone` argument: Google's MCP server ignores the offset when one is given, which
+// makes the repeated hour of a DST fallback ambiguous, and honors it exactly when none is.
+function toOffsetTime(ms: number, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
@@ -419,7 +420,15 @@ function toWallClock(ms: number, timeZone: string): string {
     hourCycle: "h23",
   }).formatToParts(new Date(ms));
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
-  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
+  const wall = `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
+  const offsetMin = Math.round(
+    (Date.parse(`${wall}Z`) - Math.floor(ms / 1000) * 1000) / 60_000,
+  );
+  const sign = offsetMin < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMin);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${wall}${sign}${hh}:${mm}`;
 }
 
 // The span an event OCCUPIES. Timed events parse as-is; an all-day `date` widens to local midnight
@@ -627,17 +636,13 @@ function notificationLevel(
   return { notificationLevel: mutedTurn(ctx) ? "NONE" : "ALL" };
 }
 
-// The Meet room of an event: `hangoutLink` when Google sends it, else the video entry point.
+// The Meet room of an event. Google's MCP server puts it at `conferenceData.videoEntryPoint.uri`,
+// with the deprecated `conferenceUrl` beside it; it never sends the REST API's `hangoutLink`.
 function meetLinkOf(ev: Record<string, unknown>): string | undefined {
-  if (typeof ev.hangoutLink === "string") return ev.hangoutLink;
-  const conf = asRecord(ev.conferenceData);
-  const points =
-    conf && Array.isArray(conf.entryPoints) ? conf.entryPoints : [];
-  for (const p of points) {
-    const r = asRecord(p);
-    if (r?.entryPointType === "video" && typeof r.uri === "string")
-      return r.uri;
-  }
+  const video = asRecord(asRecord(ev.conferenceData)?.videoEntryPoint);
+  if (typeof video?.uri === "string" && video.uri) return video.uri;
+  if (typeof ev.conferenceUrl === "string" && ev.conferenceUrl)
+    return ev.conferenceUrl;
   return undefined;
 }
 
@@ -869,7 +874,9 @@ async function readOwnedEvent(
     return { ok: false, gone: false, failure: failureFor(res, action) };
   }
   const ev = eventOf(res.data);
-  if (!ev || ev.status === "cancelled") {
+  // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
+  // confirm or a move on it would bring back a time the customer gave up.
+  if (!ev || ev.status === "cancelled" || cancelledHere(ev)) {
     if (ev) {
       await ctx.cancelAppointment?.(eventId);
       return { ok: false, gone: true };
@@ -944,9 +951,17 @@ function buildListEventsTool(
             calendarId,
             eventId: r.externalId,
           });
-          if (res.ok) return eventOf(res.data);
-          if (isNotFound(res)) return null;
-          throw res;
+          if (res.ok) {
+            const ev = eventOf(res.data);
+            if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
+              return ev;
+          } else if (!isNotFound(res)) {
+            throw res;
+          }
+          // NOTE: Gone from the calendar, or cancelled there: the record stops standing here too,
+          // or it keeps its reminders and keeps holding a place in this nearest-50 window.
+          await ctx.cancelAppointment?.(r.externalId);
+          return null;
         });
       } catch (err) {
         if (err && typeof err === "object" && "kind" in err) {
@@ -959,7 +974,6 @@ function buildListEventsTool(
       }
       const owned = live
         .filter((e): e is Record<string, unknown> => e !== null)
-        .filter((e) => e.status !== "cancelled")
         .filter((e) => {
           const w = eventBusyWindow(e, resolveTimeZone(sel.config));
           if (!w) return true;
@@ -1006,6 +1020,18 @@ function liveStartMs(ev: Record<string, unknown>, timeZone: string): number {
 // A busy interval, as both the booking-calendar reader and the blocking-calendar reader express it.
 type BusyWindow = { start: string; end: string };
 
+// Google's list_events returns only DEFAULT, OUT_OF_OFFICE, FOCUS_TIME and FROM_GMAIL when no
+// type is named, so a busy working-location block or birthday would never be read. Whether each
+// one takes its time is then decided by its own availability, like any other event.
+const EVERY_EVENT_TYPE = [
+  "DEFAULT",
+  "OUT_OF_OFFICE",
+  "FOCUS_TIME",
+  "WORKING_LOCATION",
+  "BIRTHDAY",
+  "FROM_GMAIL",
+];
+
 // Every event of one calendar overlapping a range, page by page. `tooMany` when the range holds
 // more than MAX_LIST_PAGES pages: reading only part of it could offer a slot that is taken.
 async function listRange(
@@ -1026,9 +1052,9 @@ async function listRange(
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
     const res = await gcal(sel, ctx, token, "list_events", {
       calendarId,
-      startTime: toWallClock(Date.parse(timeMin), timeZone),
-      endTime: toWallClock(Date.parse(timeMax), timeZone),
-      timeZone,
+      startTime: toOffsetTime(Date.parse(timeMin), timeZone),
+      endTime: toOffsetTime(Date.parse(timeMax), timeZone),
+      eventType: EVERY_EVENT_TYPE,
       pageSize: 250,
       orderBy: "startTime",
       ...(pageToken ? { pageToken } : {}),
@@ -1601,9 +1627,8 @@ function buildCreateEventTool(
       const args: Record<string, unknown> = {
         calendarId,
         summary: input.summary,
-        startTime: toWallClock(at.startMs, schedule.timezone),
-        endTime: toWallClock(at.endMs, schedule.timezone),
-        timeZone: schedule.timezone,
+        startTime: toOffsetTime(at.startMs, schedule.timezone),
+        endTime: toOffsetTime(at.endMs, schedule.timezone),
         ...(input.description ? { description: input.description } : {}),
         ...(meetEnabled ? { addGoogleMeetUrl: true } : {}),
       };
@@ -1820,9 +1845,8 @@ function buildUpdateEventTool(
         if (!next) return didNothing(UNREADABLE_TIME);
         // NOTE: Both ends, always: update_event keeps the duration when given only a start, which
         // would silently move the end the caller did not mention.
-        args.startTime = toWallClock(next.startMs, schedule.timezone);
-        args.endTime = toWallClock(next.endMs, schedule.timezone);
-        args.timeZone = schedule.timezone;
+        args.startTime = toOffsetTime(next.startMs, schedule.timezone);
+        args.endTime = toOffsetTime(next.endMs, schedule.timezone);
       }
       if (Object.keys(args).length === 2) {
         return acted(

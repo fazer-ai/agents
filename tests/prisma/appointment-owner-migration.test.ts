@@ -114,6 +114,33 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
       for (const [label, , want] of rows) {
         expect([label, byId.get(`ev-${label}`)]).toEqual([label, want]);
       }
+
+      // The repair docs/deploy.md gives for a rollback and re-upgrade: a record the earlier
+      // release wrote without an owner after the backfill ran is owned by a second run of the
+      // same statement, and the rows already settled do not move.
+      await db.query(
+        `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, contact_id, updated_at)
+         VALUES ($1, $2, 'ev-written by the earlier release', now(), '2099-01-01T10:00:00Z', 'google', NULL, now())`,
+        [tenantId, `${tenantId}:1:10`],
+      );
+      await db.query(backfillStatement(sql));
+      const again = await db.query<{
+        external_id: string;
+        contact_id: string | null;
+      }>(
+        "SELECT external_id, contact_id FROM appointments WHERE tenant_id = $1",
+        [tenantId],
+      );
+      const after = new Map(
+        again.rows.map((r) => [
+          r.external_id,
+          r.contact_id === null ? null : Number(r.contact_id),
+        ]),
+      );
+      expect(after.get("ev-written by the earlier release")).toBe(501);
+      for (const [label, , want] of rows) {
+        expect([label, after.get(`ev-${label}`)]).toEqual([label, want]);
+      }
     } finally {
       await db.query("ROLLBACK");
     }

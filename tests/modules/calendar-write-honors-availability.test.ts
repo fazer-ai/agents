@@ -301,8 +301,7 @@ describe.skipIf(!dbUp)(
       expect(out).not.toContain("not a bookable");
       expect(writes(h.fake)).toHaveLength(1);
       expect(writes(h.fake)[0]?.args).toMatchObject({
-        startTime: "2099-06-22T10:00:00",
-        timeZone: TOKYO,
+        startTime: "2099-06-22T10:00:00+09:00",
       });
     });
 
@@ -393,8 +392,8 @@ describe.skipIf(!dbUp)(
         end: "2200-06-22T15:00:00-03:00",
       })) as string;
       const read = reads(h.fake)[0]?.args ?? {};
-      const from = zonedWallClock(String(read.startTime), TZ).ms;
-      const to = zonedWallClock(String(read.endTime), TZ).ms;
+      const from = Date.parse(String(read.startTime));
+      const to = Date.parse(String(read.endTime));
       expect(to - from).toBeLessThan(36 * 3_600_000);
       expect(writes(h.fake)).toHaveLength(0);
       expect(out).toContain("not a bookable");

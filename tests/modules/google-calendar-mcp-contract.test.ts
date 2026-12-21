@@ -107,11 +107,20 @@ function contractBreaks(fake: FakeGoogleCalendar): string[] {
     const schema = schemas.get(c.tool);
     if (!schema) return [`${c.tool}: not a tool Google's server publishes`];
     const out = violations(c.args, schema, schema, c.tool);
+    // Measured live: with `timeZone` the server drops the offset and reads the wall clock, so the
+    // repeated hour of a DST fallback lands on its first occurrence. Every time goes with its own
+    // offset and the call carries no `timeZone`.
     for (const k of ["startTime", "endTime"]) {
       const v = c.args[k];
-      if (typeof v === "string" && OFFSET.test(v)) {
-        out.push(`${c.tool}.${k}: ${v} carries an offset`);
+      if (typeof v === "string" && !OFFSET.test(v)) {
+        out.push(`${c.tool}.${k}: ${v} carries no offset`);
       }
+    }
+    if (
+      "timeZone" in c.args &&
+      ("startTime" in c.args || "endTime" in c.args)
+    ) {
+      out.push(`${c.tool}: a timeZone would make Google drop the offset`);
     }
     return out;
   });

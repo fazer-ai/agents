@@ -1422,6 +1422,25 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
     expect(await googleIssues()).toEqual([]);
   });
 
+  test("a voice agent, which books by the same Calendar tools, is warned too", async () => {
+    await usage("approval_required", true);
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { kind: "voice" },
+    });
+    try {
+      expect((await googleIssues()).map((i) => i.googleProblem)).toEqual([
+        "agent_policy",
+      ]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { kind: "text" },
+      });
+      await usage("ok", true);
+    }
+  });
+
   test("an integration the agent is not granted is not its problem", async () => {
     await usage("unauthorized");
     await suDb.agentToolSelection.updateMany({

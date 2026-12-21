@@ -18,7 +18,9 @@ export interface FakeEvent {
   availability?: string;
   attendees?: Array<{ email: string; self?: boolean; organizer?: boolean }>;
   conferenceData?: Record<string, unknown>;
+  conferenceUrl?: string;
   recurringEventId?: string;
+  eventType?: string;
 }
 
 export interface FakeCall {
@@ -51,14 +53,18 @@ export interface FakeGoogleCalendar {
 
 const DEFAULT_TZ = "America/Sao_Paulo";
 
+// Measured on the live server: with a `timeZone` argument the offset is
+// DROPPED and the wall clock read in that zone, the repeated DST hour as its first occurrence.
+// Without one, the offset is honored exactly.
 function instant(wall: unknown, tz: unknown): string | null {
   if (typeof wall !== "string") return null;
-  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(wall)) {
+  const OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+  if (OFFSET.test(wall) && typeof tz !== "string") {
     const ms = Date.parse(wall);
     return Number.isNaN(ms) ? null : new Date(ms).toISOString();
   }
   const { ms, exists } = zonedWallClock(
-    wall,
+    wall.replace(OFFSET, ""),
     typeof tz === "string" ? tz : DEFAULT_TZ,
   );
   return exists ? new Date(ms).toISOString() : null;
@@ -124,6 +130,7 @@ export function fakeGoogleCalendar(
         ...(e.availability ? { availability: e.availability } : {}),
         ...(e.attendees ? { attendees: e.attendees } : {}),
         ...(e.status ? { status: e.status } : {}),
+        ...(e.eventType ? { eventType: e.eventType } : {}),
       };
       if (/^\d{4}-\d{2}-\d{2}$/.test(e.start)) {
         ev.start = { date: e.start };
@@ -199,7 +206,7 @@ export function fakeGoogleCalendar(
       ...rest,
       status: e.status ?? "confirmed",
       htmlLink: `https://calendar.example/${e.id}`,
-      eventType: "DEFAULT",
+      eventType: e.eventType ?? "DEFAULT",
     };
   }
 
@@ -232,8 +239,13 @@ export function fakeGoogleCalendar(
         const to = instant(args.endTime, args.timeZone);
         const fromMs = from ? Date.parse(from) : Number.NEGATIVE_INFINITY;
         const toMs = to ? Date.parse(to) : Number.POSITIVE_INFINITY;
+        // Google's own default when no type is named.
+        const types = Array.isArray(args.eventType)
+          ? (args.eventType as string[])
+          : ["DEFAULT", "OUT_OF_OFFICE", "FOCUS_TIME", "FROM_GMAIL"];
         const all = fake.events
           .filter((e) => e.calendarId === cal)
+          .filter((e) => types.includes(e.eventType ?? "DEFAULT"))
           .filter((e) => rangeMs(e.end) > fromMs && rangeMs(e.start) < toMs)
           .sort((a, b) => rangeMs(a.start) - rangeMs(b.start));
         const size = typeof args.pageSize === "number" ? args.pageSize : 100;
@@ -280,17 +292,19 @@ export function fakeGoogleCalendar(
                 ),
               }
             : {}),
-          conferenceData:
-            args.addGoogleMeetUrl === true
-              ? {
-                  entryPoints: [
-                    {
-                      entryPointType: "video",
-                      uri: `https://meet.google.com/fak-${seq}`,
-                    },
-                  ],
-                }
-              : {},
+          // The shape Google's MCP server returns, measured live: no `hangoutLink`, no
+          // `entryPoints`, the room under `videoEntryPoint` plus the deprecated `conferenceUrl`.
+          ...(args.addGoogleMeetUrl === true
+            ? {
+                conferenceData: {
+                  solutionName: "Google Meet",
+                  videoEntryPoint: {
+                    uri: `https://meet.google.com/fak-${seq}`,
+                  },
+                },
+                conferenceUrl: `https://meet.google.com/fak-${seq}`,
+              }
+            : {}),
         };
         fake.events.push(ev);
         return ok(project(ev), id);

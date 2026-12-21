@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PrismaClient } from "@/../generated/prisma/client";
+import { AppError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
 import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
 import {
@@ -25,6 +26,8 @@ function run(
     calendarId?: string;
     tokenValid?: boolean;
     resolveToken?: () => Promise<string>;
+    tokenInfo?: "down";
+    usage?: unknown[];
   } = {},
 ) {
   const tokeninfo: string[] = [];
@@ -32,6 +35,7 @@ function run(
     const url = String(input instanceof Request ? input.url : input);
     if (url === "https://oauth2.googleapis.com/tokeninfo") {
       tokeninfo.push(String(init?.body));
+      if (opts.tokenInfo === "down") return Response.json({}, { status: 503 });
       return opts.tokenValid === false
         ? Response.json({ error: "invalid_token" }, { status: 400 })
         : Response.json({ aud: "x", expires_in: 3000 });
@@ -41,7 +45,7 @@ function run(
   return {
     tokeninfo,
     report: testGoogleConnection(
-      ctx,
+      opts.usage ? ({ ...ctx, tenantId: 1n } as TenantContext) : ctx,
       1n,
       opts.calendarId ? { calendarId: opts.calendarId } : {},
       noBase,
@@ -50,6 +54,13 @@ function run(
         assertSafe: async () => undefined,
         resolveToken: opts.resolveToken ?? (async () => "tok"),
         now: () => NOW,
+        ...(opts.usage
+          ? {
+              recordUsage: async (_t, _r, event) => {
+                opts.usage?.push(event);
+              },
+            }
+          : {}),
       },
     ),
   };
@@ -97,6 +108,23 @@ describe("google connection test", () => {
     ]);
   });
 
+  test("a token endpoint that does not answer settles neither the token nor the flag", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = () => ({ http: 401, body: {} });
+    const r = await run(fake, { tokenInfo: "down" }).report;
+    expect(steps(r)).toEqual(["token:skipped", "calendar:failed:retry"]);
+  });
+
+  test("a refresh Google's token endpoint fails to answer asks for a retry, not a reconnect", async () => {
+    const fake = fakeGoogleCalendar();
+    const r = await run(fake, {
+      resolveToken: async () => {
+        throw new AppError("google token endpoint error: 503", 502);
+      },
+    }).report;
+    expect(steps(r)).toEqual(["token:failed:retry"]);
+  });
+
   test("a disabled MCP service points at enabling it, not at the flag", async () => {
     const fake = fakeGoogleCalendar();
     fake.refuse = () => ({
@@ -125,7 +153,7 @@ describe("google connection test", () => {
     const fake = fakeGoogleCalendar();
     const r = await run(fake, {
       resolveToken: async () => {
-        throw new Error("google_oauth credential is not connected");
+        throw new AppError("google_oauth credential is not connected", 400);
       },
     }).report;
     expect(steps(r)).toEqual(["token:failed:reconnect"]);
@@ -202,13 +230,33 @@ describe("google connection test", () => {
     expect(fake.callsTo("list_calendars")).toHaveLength(2);
   });
 
+  test("a failed later page of calendars fails the read instead of offering a partial list", async () => {
+    const fake = fakeGoogleCalendar({
+      calendars: Array.from({ length: 260 }, (_, i) => ({
+        id: `c${i}@example.com`,
+        summary: `C${i}`,
+      })),
+    });
+    fake.refuse = (tool, args) =>
+      tool === "list_calendars" && args.pageToken
+        ? { http: 503, body: {} }
+        : null;
+    const r = await run(fake).report;
+    expect(r.ok).toBe(false);
+    expect(steps(r)).toEqual(["token:ok", "calendar:failed:retry"]);
+  });
+
   test("an invite probe Google will not clean up is not reported as working", async () => {
     const fake = fakeGoogleCalendar();
     fake.refuse = (tool, args) =>
       tool === "update_event" && Array.isArray(args.removedAttendeeEmails)
         ? "approval"
         : null;
-    const r = await run(fake, { calendarId: "primary" }).report;
+    const usage: unknown[] = [];
+    const r = await run(fake, { calendarId: "primary", usage }).report;
+    // The guest's cleanup held for approval says nothing about guestless writes, which went through.
+    expect(JSON.stringify(usage)).not.toContain("agent_policy");
+    expect(JSON.stringify(usage)).toContain('"write":{"ok":true}');
     expect(steps(r)).toEqual([
       "token:ok",
       "calendar:ok",

@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
+import { AppError } from "@/lib/errors";
 import { fetchBounded } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import type { TenantContext } from "@/lib/tenancy";
@@ -65,6 +66,7 @@ export interface GoogleConnectionTestDeps {
   assertSafe?: (url: string) => Promise<void>;
   resolveToken?: () => Promise<string>;
   now?: () => Date;
+  recordUsage?: typeof recordGoogleMcpUsage;
 }
 
 function stepForFailure(f: GoogleMcpFailure): GoogleConnectionStep {
@@ -146,7 +148,7 @@ export async function testGoogleConnection(
   ) => {
     const tenantId = ctx.tenantId;
     if (tenantId != null)
-      void recordGoogleMcpUsage(
+      void (deps.recordUsage ?? recordGoogleMcpUsage)(
         tenantId,
         credentialRef,
         { record: rec, ...(write ? { write } : {}) },
@@ -157,7 +159,9 @@ export async function testGoogleConnection(
     tool: string,
     args: Record<string, unknown>,
     token: string,
-    kind: "read" | "write",
+    // NOTE: "invite" is a write that carries a guest. Google can hold it for approval under a
+    // policy that lets guestless writes through, so it never speaks for the write policy.
+    kind: "read" | "write" | "invite",
   ) =>
     callGoogleMcpTool({
       product: "calendar",
@@ -184,10 +188,14 @@ export async function testGoogleConnection(
       ? await deps.resolveToken()
       : await ensureFreshGoogleAccessToken(ctx, entryId, base);
   } catch (err) {
+    // Only a refusal of the stored grant (or no grant at all) means reconnecting. Google's
+    // token endpoint failing or not answering is worth a second try first.
+    const refused =
+      err instanceof AppError && err.statusCode >= 400 && err.statusCode < 500;
     checks.push({
       check: "token",
       status: "failed",
-      step: "reconnect",
+      step: refused ? "reconnect" : "retry",
       detail: err instanceof Error ? err.message : String(err),
     });
     return report(false);
@@ -197,17 +205,21 @@ export async function testGoogleConnection(
   if (!listed.ok) {
     if (listed.kind === "unauthorized") {
       const valid = await tokenIsValid(token, deps);
-      checks.push({
-        check: "token",
-        status: valid === false ? "failed" : "ok",
-        ...(valid === false ? { step: "reconnect" as const } : {}),
-      });
+      // NOTE: A token endpoint that did not answer settles nothing: neither the token nor the
+      // agent flag is named until a second try reads it.
+      checks.push(
+        valid === null
+          ? { check: "token", status: "skipped" }
+          : {
+              check: "token",
+              status: valid ? "ok" : "failed",
+              ...(valid ? {} : { step: "reconnect" as const }),
+            },
+      );
       checks.push({
         check: "calendar",
         status: "failed",
-        // NOTE: An unreadable token endpoint leaves the flag as the likelier cause: the token was
-        // just issued or refreshed by Google itself.
-        step: valid === false ? "reconnect" : "agent_flag",
+        step: valid === null ? "retry" : valid ? "agent_flag" : "reconnect",
         detail: listed.message,
       });
       return report(false);
@@ -227,9 +239,21 @@ export async function testGoogleConnection(
   const raw: unknown[] = [];
   let page: GoogleMcpResult = listed;
   for (let n = 1; ; n++) {
-    const data = page.ok
-      ? (page.data as { calendars?: unknown; nextPageToken?: unknown } | null)
-      : null;
+    if (!page.ok) {
+      // NOTE: A later page failing is a failed read too: a partial selector can hide the very
+      // calendar the operator came to test.
+      checks[checks.length - 1] = {
+        check: "calendar",
+        status: "failed",
+        step: stepForFailure(page),
+        detail: page.message,
+      };
+      return report(false);
+    }
+    const data = page.data as {
+      calendars?: unknown;
+      nextPageToken?: unknown;
+    } | null;
     if (Array.isArray(data?.calendars)) raw.push(...data.calendars);
     const next = data?.nextPageToken;
     if (typeof next !== "string" || !next || n >= MAX_CALENDAR_PAGES) break;
@@ -276,7 +300,7 @@ export async function testGoogleConnection(
           : {}),
       },
       token,
-      "write",
+      removeGuest ? "invite" : "write",
     );
 
   const created = await call(
@@ -334,7 +358,7 @@ export async function testGoogleConnection(
       notificationLevel: "NONE",
     },
     token,
-    "read",
+    "invite",
   );
   if (!invited.ok) {
     checks.push({

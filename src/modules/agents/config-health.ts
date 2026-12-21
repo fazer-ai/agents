@@ -503,6 +503,7 @@ export const VOICE_AGENT_ISSUES: ReadonlySet<string> = new Set([
   "embedding",
   "textCap",
   "mcpCredential",
+  "googleCredential",
 ]);
 
 export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {

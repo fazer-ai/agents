@@ -169,7 +169,7 @@ describe.skipIf(!dbUp)("google calendar toolpack — the MCP wire", () => {
     expect(h.fake.foreign).toEqual([]);
   });
 
-  test("a create sends the integration's wall clock and time zone, not the model's offset", async () => {
+  test("a create sends the integration's wall clock with its offset, and no timeZone that would drop it", async () => {
     const h = harness();
     await h.tool("calendar_create_event", { createMeetLink: false }).invoke({
       summary: "Consulta",
@@ -179,10 +179,48 @@ describe.skipIf(!dbUp)("google calendar toolpack — the MCP wire", () => {
     const args = h.fake.callsTo("create_event")[0]?.args ?? {};
     expect(args).toMatchObject({
       calendarId: "primary",
-      startTime: "2099-06-22T10:00:00",
-      endTime: "2099-06-22T11:00:00",
-      timeZone: TZ,
+      startTime: "2099-06-22T10:00:00-03:00",
+      endTime: "2099-06-22T11:00:00-03:00",
     });
+    expect(args).not.toHaveProperty("timeZone");
+  });
+
+  // 2099-11-01 is when New York falls back: 01:00 happens twice, at 05:00Z and at 06:00Z.
+  const NY = { timeZone: "America/New_York", createMeetLink: false };
+
+  test("the second 01:00 of a DST fallback is booked at its own instant, not the first", async () => {
+    const h = harness();
+    await h.tool("calendar_create_event", NY).invoke({
+      summary: "Consulta",
+      start: "2099-11-01T06:00:00Z",
+      end: "2099-11-01T06:30:00Z",
+    });
+    expect(h.fake.events.at(-1)?.start.dateTime).toBe(
+      "2099-11-01T06:00:00.000Z",
+    );
+  });
+
+  test("an availability range that ends inside the repeated hour still reads the events there", async () => {
+    const h = harness();
+    h.fake.addEvent({
+      start: "2099-11-01T06:00:00Z",
+      end: "2099-11-01T06:30:00Z",
+    });
+    const out = JSON.parse(
+      (await h
+        .tool("calendar_check_availability", {
+          ...NY,
+          slotDurationMinutes: 30,
+          slotGranularityMinutes: 30,
+        })
+        .invoke({
+          timeMin: "2099-11-01T05:30:00Z",
+          timeMax: "2099-11-01T06:30:00Z",
+        })) as string,
+    ) as { slots: { start: string }[] };
+    expect(out.slots.map((x) => new Date(x.start).toISOString())).toEqual([
+      "2099-11-01T05:30:00.000Z",
+    ]);
   });
 
   test("missing credential → friendly error, nothing sent", async () => {
@@ -297,6 +335,21 @@ describe.skipIf(!dbUp)(
         })) as string,
       ) as Array<{ id: string }>;
       expect(out.map((e) => e.id)).toEqual([String(created.id)]);
+    });
+
+    test("an appointment already cancelled by marking is not listed, and its record stops standing", async () => {
+      const h = harness(703n);
+      const created = await book(h, "10:00");
+      const id = String(created.id);
+      const ev = h.fake.events.find((e) => e.id === id);
+      if (!ev) throw new Error("no event");
+      ev.summary = "[CANCELADO] Consulta";
+      ev.availability = "AVAILABILITY_FREE";
+      const out = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect(out).toEqual([]);
+      expect((await rowOf(id))?.cancelledAt).not.toBeNull();
     });
 
     test("records whose events are gone in Google do not crowd out a live one", async () => {
@@ -697,6 +750,27 @@ describe.skipIf(!dbUp)(
       );
     });
 
+    test("confirm and move refuse an appointment already cancelled by marking, and retire its record", async () => {
+      const h = harness();
+      const created = await book(h, "10:00");
+      const id = String(created.id);
+      const ev = h.fake.events.find((e) => e.id === id);
+      if (!ev) throw new Error("no event");
+      ev.summary = "[CANCELADO] Consulta";
+      ev.availability = "AVAILABILITY_FREE";
+      const writesBefore = writesTo(h.fake).length;
+      await h.tool("calendar_confirm_appointment").invoke({ eventId: id });
+      await h
+        .tool("calendar_update_event", {
+          slotDurationMinutes: 60,
+          slotGranularityMinutes: 60,
+        })
+        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
+      expect(writesTo(h.fake).length).toBe(writesBefore);
+      expect(ev.summary).toBe("[CANCELADO] Consulta");
+      expect((await rowOf(id))?.cancelledAt).not.toBeNull();
+    });
+
     test("confirm prefixes the title once and records the confirmation locally", async () => {
       const h = harness();
       const created = await book(h);
@@ -720,10 +794,10 @@ describe.skipIf(!dbUp)(
         .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
       const move = h.fake.callsTo("update_event")[0]?.args ?? {};
       expect(move).toMatchObject({
-        startTime: `${DAY}T14:00:00`,
-        endTime: `${DAY}T15:00:00`,
-        timeZone: TZ,
+        startTime: `${DAY}T14:00:00-03:00`,
+        endTime: `${DAY}T15:00:00-03:00`,
       });
+      expect(move).not.toHaveProperty("timeZone");
       expect(localHM((await rowOf(id))?.startIso ?? "")).toBe("14:00");
       const listsBefore = h.fake.callsTo("list_events").length;
       await h
@@ -778,6 +852,29 @@ describe.skipIf(!dbUp)(
           .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
       ) as { slots: unknown[] };
       expect(out.slots).toEqual([]);
+    });
+
+    test("a busy working-location block or birthday blocks: every event type is read", async () => {
+      const h = harness();
+      h.fake.addEvent({
+        start: at("10:00"),
+        end: at("11:00"),
+        eventType: "WORKING_LOCATION",
+      });
+      h.fake.addEvent({
+        start: at("11:00"),
+        end: at("12:00"),
+        eventType: "BIRTHDAY",
+      });
+      const out = JSON.parse(
+        (await h
+          .tool("calendar_check_availability", {
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+          })
+          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
+      ) as { slots: { start: string }[] };
+      expect(out.slots.map((x) => localHM(x.start))).toEqual(["09:00"]);
     });
 
     test("an appointment cancelled by marking does not block another calendar; an unmarked free closure does", async () => {

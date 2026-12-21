@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
 import { ConfirmDialog } from "@/client/components/ConfirmDialog";
+import { DocsLink } from "@/client/components/DocsLink";
 import { FormField } from "@/client/components/FormField";
 import { GoogleConnectionTest } from "@/client/components/GoogleConnectionTest";
 import { Input } from "@/client/components/Input";
@@ -11,6 +12,7 @@ import { useToast } from "@/client/components/Toast";
 import { Tooltip } from "@/client/components/Tooltip";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { DOCS_PATHS } from "@/client/lib/docs";
 import { watchOAuthPopup } from "@/client/lib/oauthPopup";
 
 // Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
@@ -465,9 +467,17 @@ export function GoogleOAuthSection({
 
   return (
     <div className="border-border bg-bg-tertiary flex flex-col gap-4 rounded-lg border p-4">
-      <p className="text-text-primary text-sm font-medium">
-        {t("vault.googleOAuth.sectionTitle", "Google connection")}
-      </p>
+      <div className="flex flex-col gap-1">
+        <p className="text-text-primary text-sm font-medium">
+          {t("vault.googleOAuth.sectionTitle", "Google connection")}
+        </p>
+        <DocsLink path={DOCS_PATHS.agentsGoogle} className="self-start">
+          {t(
+            "vault.googleOAuth.setupDocs",
+            "How to set up the Google connection",
+          )}
+        </DocsLink>
+      </div>
 
       {/* Connection status + connect/disconnect actions */}
       {statusLoading ? (
@@ -518,7 +528,9 @@ export function GoogleOAuthSection({
             </div>
           )}
 
-          {entryId && <GoogleConnectionTest entryId={entryId} />}
+          {entryId && (
+            <GoogleConnectionTest entryId={entryId} email={status?.email} />
+          )}
 
           <div className="flex justify-end">
             <Button variant="danger" size="sm" onClick={askDisconnect}>

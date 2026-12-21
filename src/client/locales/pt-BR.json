@@ -6050,7 +6050,8 @@
       "scopeSheets": "Google Sheets",
       "scopesLabel": "Escopos",
       "scopeTasks": "Google Tasks",
-      "sectionTitle": "Conexão Google"
+      "sectionTitle": "Conexão Google",
+      "setupDocs": "Como configurar a conexão com o Google"
     },
     "googleTest": {
       "calendar": "Testar escrita em",
@@ -6062,6 +6063,7 @@
         "write": "Criar e cancelar um evento"
       },
       "failed": "O teste não conseguiu rodar.",
+      "howToFix": "Ver como resolver",
       "onCalendar": " (em {{calendar}})",
       "run": "Testar conexão",
       "runWrite": "Testar escrita",

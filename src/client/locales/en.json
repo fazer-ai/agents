@@ -5825,7 +5825,8 @@
       "scopeSheets": "Google Sheets",
       "scopesLabel": "Scopes",
       "scopeTasks": "Google Tasks",
-      "sectionTitle": "Google connection"
+      "sectionTitle": "Google connection",
+      "setupDocs": "How to set up the Google connection"
     },
     "googleTest": {
       "calendar": "Test writing on",
@@ -5837,6 +5838,7 @@
         "write": "Creating and cancelling an event"
       },
       "failed": "The test could not run.",
+      "howToFix": "See how to fix it",
       "onCalendar": " (on {{calendar}})",
       "run": "Test connection",
       "runWrite": "Test writing",

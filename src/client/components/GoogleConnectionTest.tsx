@@ -2,11 +2,13 @@ import { Check, CircleAlert, Minus, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
+import { DocsLink } from "@/client/components/DocsLink";
 import { FormField } from "@/client/components/FormField";
 import { Select } from "@/client/components/Select";
 import { useToast } from "@/client/components/Toast";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { DOCS_PATHS, GOOGLE_DOCS_ANCHORS } from "@/client/lib/docs";
 import { cn } from "@/client/lib/utils";
 
 // Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
@@ -45,6 +47,34 @@ const CHECK_KEYS: Record<TestCheck["check"], string> = {
   invite: "vault.googleTest.check.invite",
 };
 
+// The section of the Google docs page that fixes a result, or null when there is nothing for the
+// operator to do. What Google holds for approval is a Workspace policy, except on a personal account,
+// which has no admin to lift it. Only a Gmail address tells one: any other can be either, and that
+// section leads on to the personal account's.
+function fixAnchor(
+  step: NonNullable<TestCheck["step"]>,
+  email: string | undefined,
+): string | null {
+  switch (step) {
+    case "enable_service":
+      return GOOGLE_DOCS_ANCHORS.enableApis;
+    case "agent_flag":
+      return GOOGLE_DOCS_ANCHORS.aiAgentClient;
+    case "write_policy":
+    case "invite_policy":
+      return /@(gmail|googlemail)\.com$/i.test(email ?? "")
+        ? GOOGLE_DOCS_ANCHORS.personalAccount
+        : GOOGLE_DOCS_ANCHORS.workspacePolicy;
+    case "admin_policy":
+      return GOOGLE_DOCS_ANCHORS.workspacePolicy;
+    case "reconnect":
+    case "grant_calendar":
+      return GOOGLE_DOCS_ANCHORS.reconnect;
+    case "retry":
+      return null;
+  }
+}
+
 function CheckIcon({ check }: { check: TestCheck }) {
   if (check.status === "ok")
     return (
@@ -65,7 +95,14 @@ function CheckIcon({ check }: { check: TestCheck }) {
 }
 
 // The connection test and the call counter of a connected google_oauth credential.
-export function GoogleConnectionTest({ entryId }: { entryId: string }) {
+export function GoogleConnectionTest({
+  entryId,
+  email,
+}: {
+  entryId: string;
+  // The connected account's address, which tells a personal account from the rest.
+  email?: string;
+}) {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [report, setReport] = useState<TestReport | null>(null);
@@ -169,37 +206,48 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
 
       {report && (
         <ul className="flex flex-col gap-2" aria-live="polite">
-          {shown.map((c) => (
-            <li key={c.check} className="flex flex-col gap-0.5">
-              <span className="flex items-center gap-2 text-sm">
-                <CheckIcon check={c} />
-                <span
-                  className={cn("text-text-secondary", {
-                    "text-text-muted": c.status === "skipped",
-                  })}
-                >
-                  {/* biome-ignore lint/plugin/no-dynamic-i18n-key: check keys registered via magic comments above */}
-                  {t(CHECK_KEYS[c.check], c.check)}
-                  {calendarSpecific(c) && testedName
-                    ? t("vault.googleTest.onCalendar", " (on {{calendar}})", {
-                        calendar: testedName,
-                      })
-                    : ""}
+          {shown.map((c) => {
+            const anchor = c.step ? fixAnchor(c.step, email) : null;
+            return (
+              <li key={c.check} className="flex flex-col gap-0.5">
+                <span className="flex items-center gap-2 text-sm">
+                  <CheckIcon check={c} />
+                  <span
+                    className={cn("text-text-secondary", {
+                      "text-text-muted": c.status === "skipped",
+                    })}
+                  >
+                    {/* biome-ignore lint/plugin/no-dynamic-i18n-key: check keys registered via magic comments above */}
+                    {t(CHECK_KEYS[c.check], c.check)}
+                    {calendarSpecific(c) && testedName
+                      ? t("vault.googleTest.onCalendar", " (on {{calendar}})", {
+                          calendar: testedName,
+                        })
+                      : ""}
+                  </span>
                 </span>
-              </span>
-              {c.step && (
-                <span className="text-text-secondary pl-6 text-xs">
-                  {/* biome-ignore lint/plugin/no-dynamic-i18n-key: step keys registered via magic comments above */}
-                  {t(`vault.googleTest.step.${c.step}`, c.step)}
-                </span>
-              )}
-              {c.status === "failed" && c.detail && (
-                <span className="text-text-muted pl-6 font-mono text-xs break-all">
-                  {c.detail}
-                </span>
-              )}
-            </li>
-          ))}
+                {c.step && (
+                  <span className="text-text-secondary pl-6 text-xs">
+                    {/* biome-ignore lint/plugin/no-dynamic-i18n-key: step keys registered via magic comments above */}
+                    {t(`vault.googleTest.step.${c.step}`, c.step)}
+                  </span>
+                )}
+                {anchor && (
+                  <DocsLink
+                    path={`${DOCS_PATHS.agentsGoogle}${anchor}`}
+                    className="self-start pl-6"
+                  >
+                    {t("vault.googleTest.howToFix", "See how to fix it")}
+                  </DocsLink>
+                )}
+                {c.status === "failed" && c.detail && (
+                  <span className="text-text-muted pl-6 font-mono text-xs break-all">
+                    {c.detail}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 

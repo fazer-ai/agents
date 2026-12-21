@@ -283,6 +283,13 @@ export function fencedFetch(
       }
       throw new ToolpackCalledOffError();
     }
+    // The fence took its time: a deadline that ran out meanwhile has already aborted the signal, and
+    // the fetch below would reject without sending. Said here, before the dispatch counts as spent.
+    if (init?.signal?.aborted) {
+      throw new RequestNotSentError(
+        "the run's time budget ran out before the request was sent",
+      );
+    }
     // A request that LEFT, whatever it was. No pack tells this wrapper which of its calls writes,
     // and the two errors are not symmetric: treating a read as an effect costs one observation,
     // treating a write as none costs the write again in somebody else's system.

@@ -929,6 +929,86 @@ describe.skipIf(!dbUp)(
       ]).toEqual([false, true]);
     });
 
+    test("a booking moved in Google, its record still at the old start, does not keep the closed one waiting", async () => {
+      const h = harness(730n);
+      const ev = await closedBefore(h, 730n);
+      // The team rebooked the customer at that hour, then moved the new booking in Google only.
+      const moved = h.fake.addEvent({
+        id: `moved-730-${process.pid}`,
+        summary: "Consulta",
+        start: at("15:00"),
+        end: at("16:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: moved.id,
+        startISO: at("10:00"),
+        summary: "Consulta",
+        calendarId: "primary",
+        contactId: 730n,
+        credentialRef: "vault:1",
+        googleAccount: "clinica@example.com",
+        base: appDb,
+      });
+      const listed = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect({
+        standing: (await state(ev.id)).standing,
+        listed: listed.map((e) => e.id).sort(),
+      }).toEqual({ standing: true, listed: [ev.id, moved.id].sort() });
+    });
+
+    test("a record that kept no title is not reopened on a titled event, only on an untitled one", async () => {
+      const h = harness(731n);
+      const titled = await closedBefore(h, 731n, {
+        key: "titled",
+        summary: null,
+        eventSummary: "Consulta Maria",
+      });
+      const bare = await closedBefore(h, 731n, {
+        key: "bare",
+        summary: null,
+        eventSummary: "",
+        start: at("14:00"),
+        eventStart: at("14:00"),
+      });
+      await h.tool("calendar_list_events").invoke({});
+      expect({
+        titled: (await state(titled.id)).standing,
+        bare: (await state(bare.id)).standing,
+      }).toEqual({ titled: false, bare: true });
+    });
+
+    test("with no contact in scope the by-id tools refuse before touching the credential", async () => {
+      const h = harness(732n);
+      let reads = 0;
+      const over = {
+        contactDbId: null,
+        resolveGoogleAccess: async () => {
+          reads += 1;
+          return { token: "tok_live", account: "clinica@example.com" };
+        },
+      };
+      const outs = await Promise.all(
+        [
+          ["calendar_update_event", { eventId: "x", summary: "y" }],
+          ["calendar_cancel_event", { eventId: "x" }],
+          ["calendar_confirm_appointment", { eventId: "x" }],
+        ].map(([name, args]) =>
+          h
+            .tool(name as string, {}, over)
+            .invoke(args as Record<string, unknown>)
+            .then(String, (e: unknown) => String(e)),
+        ),
+      );
+      expect({
+        reads,
+        refused: outs.every((o) => o.includes("no contact in scope")),
+      }).toEqual({ reads: 0, refused: true });
+    });
+
     test("a reopen names the credential and the account that read the event", async () => {
       const h = harness(722n);
       const ev = await closedBefore(h, 722n);

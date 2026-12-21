@@ -384,6 +384,38 @@ export async function deferLegacyClosedAppointment(
   );
 }
 
+// The other live bookings of a closed record's contact at its start: what would keep it from
+// reopening. The caller reads each in Google, since a booking moved there keeps its old start here.
+export async function legacyConflicts(
+  tenantId: bigint,
+  externalId: string,
+  base: PrismaClient = basePrisma,
+): Promise<Array<{ externalId: string; calendarId: string | null }>> {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const row = await db.appointment.findFirst({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        legacyResetAt: { not: null },
+      },
+      select: { contactId: true, startAt: true },
+    });
+    if (!row || row.contactId === null) return [];
+    return db.appointment.findMany({
+      where: {
+        tenantId,
+        contactId: row.contactId,
+        startAt: row.startAt,
+        cancelledAt: null,
+        externalId: { not: externalId },
+      },
+      select: { externalId: true, calendarId: true },
+      take: 10,
+    });
+  });
+}
+
 // Settles one: `reopen` when its event still stands as it was booked (the close was a /reset), and
 // the record stands again, named after the credential and the account that read the event; `keep`
 // when the event was read and is gone or changed, and the record stays closed for good. Either way
@@ -397,6 +429,9 @@ export async function settleLegacyClosedAppointment(
   outcome: "reopen" | "keep",
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
+  // Live bookings of the contact at that start that a read of Google just found elsewhere (moved
+  // there, or cancelled): they do not hold the start, whatever their record still says.
+  notHolding: string[] = [],
 ): Promise<boolean> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const where = {
@@ -435,7 +470,7 @@ export async function settleLegacyClosedAppointment(
           contactId: row.contactId,
           startAt: row.startAt,
           cancelledAt: null,
-          externalId: { not: externalId },
+          externalId: { notIn: [externalId, ...notHolding] },
         },
       })) > 0
     ) {

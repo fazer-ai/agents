@@ -12,6 +12,7 @@ import {
   type LegacyClosedAppointment,
   legacyClosedAppointment,
   legacyClosedAppointments,
+  legacyConflicts,
   markAppointmentConfirmed,
   type OwnedAppointment,
   ownedAppointment,
@@ -840,8 +841,42 @@ function stillAsBooked(
   // NOTE: The cancel mark on the title is enough here, busy or not: reopening is the one direction
   // that must not guess.
   if (title.trim().startsWith(CANCELLED_PREFIX.trim())) return "changed";
-  if (row.summary === null) return "stands";
+  // NOTE: A record that kept no title can only be matched on an event that has none either: a titled
+  // one may be the same slot given to someone else.
+  if (row.summary === null) return title.trim() === "" ? "stands" : "changed";
   return bareTitle(title) === bareTitle(row.summary) ? "stands" : "changed";
+}
+
+// The contact's other live bookings at a closed record's start that Google shows elsewhere: moved
+// to another time, cancelled, or marked cancelled here. The team moves bookings in Google without
+// touching their record, so the record's start alone would keep the closed one waiting for good.
+// One that could not be read still holds the start: the reopen waits for a later call.
+async function notHoldingStart(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  row: LegacyClosedAppointment,
+): Promise<string[]> {
+  const others = await legacyConflicts(ctx.tenantId, row.externalId, ctx.base);
+  const read = await mapPool(others, READ_CONCURRENCY, async (o) => {
+    try {
+      const res = await gcal(sel, ctx, token, "get_event", {
+        calendarId: o.calendarId ?? calendarId,
+        eventId: o.externalId,
+      });
+      const ev = res.ok ? eventOf(res.data, o.externalId) : null;
+      if (!ev) return null;
+      if (ev.status === "cancelled" || cancelledHere(ev)) return o.externalId;
+      const start = timePoint(ev.start, "UTC");
+      return start !== null && start !== row.startAt.getTime()
+        ? o.externalId
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  return read.filter((id): id is string => id !== null);
 }
 
 // Settles records the previous release closed while their start was ahead. That release closed a
@@ -896,6 +931,9 @@ async function settleLegacy(
           read === "stands" ? "reopen" : "keep",
           caller,
           ctx.base,
+          read === "stands"
+            ? await notHoldingStart(sel, ctx, token, calendarId, row)
+            : [],
         );
         // NOTE: A reopen that waits on another live booking of the contact at that start is still open.
         return read === "stands" && !reopened ? "waiting" : "settled";
@@ -2036,6 +2074,8 @@ function buildUpdateEventTool(
       }
       // Ownership gate: the local record must name this event as THIS customer's, so the agent can
       // never edit another customer's (or a staff-created) appointment by guessing an id.
+      // NOTE: No contact, no appointment to act on: refused before the credential is touched.
+      if (ctx.contactDbId == null) return didNothing(NO_CONTACT);
       const access = await resolveAccess(sel, ctx);
       const own = await resolveOwned(
         sel,
@@ -2202,6 +2242,8 @@ function buildCancelEventTool(
   const labels = resolveCalendarLabels(sel.config);
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
+      // NOTE: No contact, no appointment to act on: refused before the credential is touched.
+      if (ctx.contactDbId == null) return didNothing(NO_CONTACT);
       const access = await resolveAccess(sel, ctx);
       const own = await resolveOwned(
         sel,
@@ -2312,6 +2354,8 @@ function buildConfirmAppointmentTool(
   const labels = resolveCalendarLabels(sel.config);
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
+      // NOTE: No contact, no appointment to act on: refused before the credential is touched.
+      if (ctx.contactDbId == null) return didNothing(NO_CONTACT);
       const access = await resolveAccess(sel, ctx);
       const own = await resolveOwned(
         sel,

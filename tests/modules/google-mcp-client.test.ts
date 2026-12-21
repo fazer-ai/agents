@@ -7,7 +7,10 @@ import {
   type GoogleMcpCallRecord,
   googleMcpUrl,
 } from "@/modules/integrations/google-mcp/client";
-import { ToolpackCalledOffError } from "@/modules/integrations/toolpacks/types";
+import {
+  fencedFetch,
+  ToolpackCalledOffError,
+} from "@/modules/integrations/toolpacks/types";
 import discoverFixture from "../fixtures/google-mcp/calendar-server-discover.json";
 import noTokenFixture from "../fixtures/google-mcp/calendar-tools-call-no-token.json";
 import serviceDisabledFixture from "../fixtures/google-mcp/calendar-tools-call-service-disabled.json";
@@ -422,6 +425,41 @@ describe("a request refused before it leaves", () => {
       calledOff: { kind: "unavailable", counted: 0 },
       deadline: { kind: "unavailable", counted: 0 },
       reset: { kind: "unavailable", counted: 1 },
+    });
+  });
+
+  // The turn's fence can outlast the provider timeout: the refusal then comes back wrapped in the
+  // timeout error, and Google still never saw the request.
+  test("a refusal that outlasts the provider timeout counts nothing, a provider that does not answer counts", async () => {
+    const run = async (sends: boolean) => {
+      const counted: unknown[] = [];
+      let sent = 0;
+      const inner = ((_u: string, init?: RequestInit) => {
+        sent += 1;
+        return new Promise((_, reject) =>
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          ),
+        );
+      }) as unknown as typeof fetch;
+      const out = await callGoogleMcpTool({
+        product: "calendar",
+        tool: "list_events",
+        args: {},
+        token: VALID,
+        timeoutMs: 5,
+        fetchImpl: fencedFetch(inner, async () => {
+          if (!sends) await Bun.sleep(25);
+          return true;
+        }),
+        assertSafe: async () => undefined,
+        onCall: (r) => counted.push(r),
+      });
+      return { ok: out.ok, sent, counted: counted.length };
+    };
+    expect({ fence: await run(false), provider: await run(true) }).toEqual({
+      fence: { ok: false, sent: 0, counted: 0 },
+      provider: { ok: false, sent: 1, counted: 1 },
     });
   });
 });

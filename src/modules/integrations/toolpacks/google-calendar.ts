@@ -854,36 +854,54 @@ function stillAsBooked(
   return bareTitle(title) === bareTitle(row.summary) ? "stands" : "changed";
 }
 
-// The contact's other live bookings at a closed record's start that Google shows elsewhere: moved
-// to another time, cancelled, or marked cancelled here. The team moves bookings in Google without
-// touching their record, so the record's start alone would keep the closed one waiting for good.
-// One that could not be read still holds the start: the reopen waits for a later call.
-async function notHoldingStart(
+// Which of the contact's other live bookings at a closed record's start still hold it. The team
+// moves bookings in Google without touching their record, so the record's start alone would keep the
+// closed one waiting for good: `elsewhere` are the ones Google shows moved to another time,
+// cancelled, or marked cancelled here. One that could not be read still holds the start, and
+// `unread` says that nothing else does, so the caller answers a failed read, not another booking.
+async function holdingStart(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
-  token: string,
+  access: { token: string; caller: CalendarCaller; allowed: string[] },
   calendarId: string,
   row: LegacyClosedAppointment,
-): Promise<string[]> {
-  const others = await legacyConflicts(ctx.tenantId, row.externalId, ctx.base);
-  const read = await mapPool(others, READ_CONCURRENCY, async (o) => {
-    try {
-      const res = await gcal(sel, ctx, token, "get_event", {
-        calendarId: o.calendarId ?? calendarId,
-        eventId: o.externalId,
-      });
-      const ev = res.ok ? eventOf(res.data, o.externalId) : null;
-      if (!ev) return null;
-      if (ev.status === "cancelled" || cancelledHere(ev)) return o.externalId;
-      const start = timePoint(ev.start, "UTC");
-      return start !== null && start !== row.startAt.getTime()
-        ? o.externalId
-        : null;
-    } catch {
-      return null;
-    }
-  });
-  return read.filter((id): id is string => id !== null);
+): Promise<{ elsewhere: bigint[]; unread: boolean }> {
+  const { readable, othersHold } = await legacyConflicts(
+    ctx.tenantId,
+    row.externalId,
+    access.caller,
+    access.allowed,
+    ctx.base,
+  );
+  const read = await mapPool(
+    readable,
+    READ_CONCURRENCY,
+    async (o): Promise<"elsewhere" | "holds" | "unread"> => {
+      try {
+        const res = await gcal(sel, ctx, access.token, "get_event", {
+          calendarId: o.calendarId ?? calendarId,
+          eventId: o.externalId,
+        });
+        // NOTE: Not found is no failed read: the credential may hold another Google account
+        // (readOwnedEvent says why), so the booking stands, and trying again changes nothing.
+        if (!res.ok) return isNotFound(res) ? "holds" : "unread";
+        const ev = eventOf(res.data, o.externalId);
+        if (!ev) return "unread";
+        if (ev.status === "cancelled" || cancelledHere(ev)) return "elsewhere";
+        const start = timePoint(ev.start, "UTC");
+        if (start === null) return "unread";
+        return start === row.startAt.getTime() ? "holds" : "elsewhere";
+      } catch {
+        return "unread";
+      }
+    },
+  );
+  return {
+    elsewhere: readable
+      .filter((_, i) => read[i] === "elsewhere")
+      .map((o) => o.id),
+    unread: read.includes("unread") && !read.includes("holds") && !othersHold,
+  };
 }
 
 // Settles records the previous release closed while their start was ahead. That release closed a
@@ -897,12 +915,12 @@ type LegacyOutcome = "settled" | "waiting" | "not-found" | "failed";
 async function settleLegacy(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
-  token: string,
-  caller: CalendarCaller,
+  access: { token: string; caller: CalendarCaller; allowed: string[] },
   calendarId: string,
   rows: LegacyClosedAppointment[],
 ): Promise<LegacyOutcome[]> {
   if (rows.length === 0) return [];
+  const { token, caller } = access;
   return mapPool(
     rows,
     READ_CONCURRENCY,
@@ -932,18 +950,21 @@ async function settleLegacy(
           );
           return "failed";
         }
+        const others =
+          read === "stands"
+            ? await holdingStart(sel, ctx, access, calendarId, row)
+            : null;
         const reopened = await settleLegacyClosedAppointment(
           ctx.tenantId,
           row.externalId,
           read === "stands" ? "reopen" : "keep",
           caller,
           ctx.base,
-          read === "stands"
-            ? await notHoldingStart(sel, ctx, token, calendarId, row)
-            : [],
+          others?.elsewhere,
         );
         // NOTE: A reopen that waits on another live booking of the contact at that start is still open.
-        return read === "stands" && !reopened ? "waiting" : "settled";
+        if (others === null || reopened) return "settled";
+        return others.unread ? "failed" : "waiting";
       } catch (err) {
         logger.warn({ err }, "gcal: settling a record closed before failed");
         await deferLegacyClosedAppointment(
@@ -1001,8 +1022,7 @@ async function resolveOwned(
       const [outcome] = await settleLegacy(
         sel,
         ctx,
-        access.token,
-        caller,
+        { token: access.token, caller, allowed },
         legacyCalendar,
         [legacy],
       );
@@ -1170,8 +1190,7 @@ function buildListEventsTool(
       const settled = await settleLegacy(
         sel,
         ctx,
-        token,
-        caller,
+        { token, caller, allowed },
         calendarId,
         legacy.slice(0, MAX_LEGACY_READS),
       );

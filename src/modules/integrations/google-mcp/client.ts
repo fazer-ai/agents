@@ -407,8 +407,13 @@ export async function callGoogleMcpTool(
         : `could not reach Google: ${(err as Error)?.message ?? String(err)}`,
       null,
     );
-    // NOTE: Refused before it left: Google never saw it, so its quota did not either.
-    if (!(err instanceof RequestNotSentError)) record(out.kind, out.reason);
+    // Refused before it left: Google never saw it, so its quota did not either. A refusal that
+    // came after the timeout ran out arrives as the cause of the timeout.
+    const unsent =
+      err instanceof RequestNotSentError ||
+      (err instanceof OutboundTimeoutError &&
+        err.cause instanceof RequestNotSentError);
+    if (!unsent) record(out.kind, out.reason);
     return out;
   }
   if (body.chars > cap) {

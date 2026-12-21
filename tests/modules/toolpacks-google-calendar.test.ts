@@ -510,7 +510,7 @@ describe.skipIf(!dbUp)(
         h: Harness,
         contact: bigint,
         key: string,
-        who: { googleAccount: string; googleSubject?: string | null },
+        who: { googleAccount: string | null; googleSubject?: string | null },
       ) => {
         const ev = h.fake.addEvent({
           id: `sub-${key}-${process.pid}`,
@@ -584,6 +584,20 @@ describe.skipIf(!dbUp)(
         expect(
           await listedBy(h, { account: "clinica@example.com", subject: null }),
         ).toEqual([ev.id]);
+      });
+
+      test("a record that names an account id but no email is never reached through the credential alone", async () => {
+        const h = harness(744n);
+        const ev = await seed(h, 744n, "noemail", {
+          googleAccount: null,
+          googleSubject: "S-744",
+        });
+        const over = { account: "clinica@example.com" };
+        expect({
+          other: await listedBy(h, { ...over, subject: "S-OTHER" }),
+          unknown: await listedBy(h, { ...over, subject: null }),
+          same: await listedBy(h, { ...over, subject: "S-744" }),
+        }).toEqual({ other: [], unknown: [], same: [ev.id] });
       });
 
       test("a record bound by email takes the id on the first read that confirms it, and a booking records both", async () => {
@@ -1071,6 +1085,124 @@ describe.skipIf(!dbUp)(
         standing: (await state(ev.id)).standing,
         listed: listed.map((e) => e.id).sort(),
       }).toEqual({ standing: true, listed: [ev.id, moved.id].sort() });
+    });
+
+    // What holds a closed record's start is any live booking of the contact, but only the ones this
+    // integration reaches are asked of Google: an id another system wrote, a calendar off the list
+    // or another account's booking never leaves in a get_event. They hold the start by their record.
+    describe("a conflicting booking outside this integration", () => {
+      const conflict = (
+        h: Harness,
+        contact: bigint,
+        externalId: string,
+        over: Partial<Parameters<typeof recordAppointment>[0]> = {},
+      ) =>
+        recordAppointment({
+          tenantId,
+          threadId: h.threadId,
+          externalId,
+          startISO: at("10:00"),
+          summary: "Consulta",
+          calendarId: "primary",
+          contactId: contact,
+          credentialRef: "vault:1",
+          googleAccount: "clinica@example.com",
+          base: appDb,
+          ...over,
+        });
+      const asked = (h: Harness) =>
+        h.fake.callsTo("get_event").map((c) => c.args.eventId);
+
+      for (const [key, contact, over] of [
+        [
+          "http-tool",
+          745n,
+          {
+            provider: "feegow",
+            calendarId: null,
+            credentialRef: null,
+            googleAccount: null,
+          },
+        ],
+        ["off-list", 746n, { calendarId: "diretoria@example.com" }],
+        ["other-account", 747n, { googleAccount: "outra@example.com" }],
+      ] as const) {
+        test(`${key}: its id is never sent to Google, and it still holds the start`, async () => {
+          const h = harness(contact);
+          const ev = await closedBefore(h, contact);
+          const id = `conflict-${key}-${process.pid}`;
+          await conflict(h, contact, id, over);
+          await h.tool("calendar_list_events").invoke({});
+          const s = await state(ev.id);
+          expect({
+            asked: asked(h),
+            standing: s.standing,
+            marked: s.marked,
+          }).toEqual({ asked: [ev.id], standing: false, marked: true });
+        });
+      }
+
+      test("another system's booking holds the start even when it shares the id of a Google one that moved away", async () => {
+        const h = harness(748n);
+        const ev = await closedBefore(h, 748n);
+        const id = `shared-748-${process.pid}`;
+        h.fake.addEvent({ id, start: at("15:00"), end: at("16:00") });
+        await conflict(h, 748n, id);
+        await conflict(h, 748n, id, {
+          provider: "feegow",
+          calendarId: null,
+          credentialRef: null,
+          googleAccount: null,
+        });
+        await h.tool("calendar_list_events").invoke({});
+        expect((await state(ev.id)).standing).toBe(false);
+      });
+
+      test("one that could not be read is a failure to retry, one read standing is another booking", async () => {
+        const run = async (contact: bigint, broken: boolean) => {
+          const h = harness(contact);
+          const ev = await closedBefore(h, contact);
+          const other = h.fake.addEvent({
+            id: `unread-${contact}-${process.pid}`,
+            start: at("10:00"),
+            end: at("11:00"),
+          });
+          await conflict(h, contact, other.id);
+          if (broken)
+            h.fake.refuse = (tool, args) =>
+              tool === "get_event" && args.eventId === other.id
+                ? { http: 503 }
+                : null;
+          const out = await h
+            .tool("calendar_confirm_appointment")
+            .invoke({ eventId: ev.id })
+            .then(String, (e: unknown) => String(e));
+          const s = await state(ev.id);
+          return {
+            another: out.includes("already has another appointment"),
+            retry: out.includes("Try again shortly"),
+            standing: s.standing,
+            marked: s.marked,
+          };
+        };
+        expect({
+          unread: await run(749n, true),
+          standing: await run(750n, false),
+        }).toEqual({
+          unread: {
+            another: false,
+            retry: true,
+            standing: false,
+            marked: true,
+          },
+          standing: {
+            another: true,
+            retry: false,
+            standing: false,
+            marked: true,
+          },
+        });
+      });
     });
 
     test("a record that kept no title is not reopened on a titled event, only on an untitled one", async () => {

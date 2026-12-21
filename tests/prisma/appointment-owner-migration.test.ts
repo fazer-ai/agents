@@ -41,6 +41,15 @@ function backfillStatement(text: string): string {
   return text.slice(start, end + 1);
 }
 
+// The marking, with the bound it reads first: the whole DO block.
+function markingBlock(text: string): string {
+  const start = text.indexOf("DO $$");
+  const close = "END $$;";
+  const end = text.indexOf(close, start);
+  if (start < 0 || end < 0) throw new Error("marking block not found");
+  return text.slice(start, end + close.length);
+}
+
 describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
   test("the casts are fenced by a CASE, not by an AND chain", () => {
     const stmt = backfillStatement(sql);
@@ -172,11 +181,7 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
   // under another account), and is never marked. With no row for that migration, the marking's own
   // start is the bound.
   test("marks only what was closed before the ownership migration finished, or before now with no row for it", async () => {
-    const start = marking.indexOf('SET "legacy_reset_at"');
-    const stmt = marking.slice(
-      marking.lastIndexOf('UPDATE "appointments"', start),
-      marking.indexOf(";", start) + 1,
-    );
+    const stmt = markingBlock(marking);
     const run = async (finished: "row" | "none") => {
       await db.query("BEGIN");
       try {
@@ -232,11 +237,7 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
   // The mark that lets the Calendar tools settle what the previous release closed: only a Google
   // Calendar record that was closed while its start was still ahead.
   test("marks the Google records closed with a start still ahead, and nothing else", async () => {
-    const start = marking.indexOf('SET "legacy_reset_at"');
-    const stmt = marking.slice(
-      marking.lastIndexOf('UPDATE "appointments"', start),
-      marking.indexOf(";", start) + 1,
-    );
+    const stmt = markingBlock(marking);
     await db.query("BEGIN");
     try {
       await db.query("SET LOCAL session_replication_role = replica");

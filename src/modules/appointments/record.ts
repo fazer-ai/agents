@@ -195,12 +195,14 @@ const OWNED_SELECT = {
 // credential that booked it, or by any credential when it names none either (written before records
 // named one).
 function reachedBy(caller: CalendarCaller) {
+  // An id with no email still names an account, so the credential alone does not reach it.
+  const unnamed = { googleAccount: null, googleSubject: null };
   const byCredential = caller.credentialRef
     ? {
-        googleAccount: null,
+        ...unnamed,
         OR: [{ credentialRef: caller.credentialRef }, { credentialRef: null }],
       }
-    : { googleAccount: null };
+    : unnamed;
   const subject = caller.googleSubject ?? null;
   const ways = [
     ...(subject ? [{ googleSubject: subject }] : []),
@@ -416,12 +418,24 @@ export async function deferLegacyClosedAppointment(
 }
 
 // The other live bookings of a closed record's contact at its start: what would keep it from
-// reopening. The caller reads each in Google, since a booking moved there keeps its old start here.
+// reopening. The caller reads the `readable` ones in Google, since a booking moved there keeps its
+// old start here. Only this caller's own Google bookings on a calendar it may use are readable: the
+// id another system wrote, a calendar off the list or another account's booking is never asked of
+// Google. Those (`othersHold`) hold the start by their record alone.
 export async function legacyConflicts(
   tenantId: bigint,
   externalId: string,
+  caller: CalendarCaller,
+  allowedCalendars: string[],
   base: PrismaClient = basePrisma,
-): Promise<Array<{ externalId: string; calendarId: string | null }>> {
+): Promise<{
+  readable: Array<{
+    id: bigint;
+    externalId: string;
+    calendarId: string | null;
+  }>;
+  othersHold: boolean;
+}> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const row = await db.appointment.findFirst({
       where: {
@@ -430,20 +444,36 @@ export async function legacyConflicts(
         externalId,
         legacyResetAt: { not: null },
       },
-      select: { contactId: true, startAt: true },
+      select: { id: true, contactId: true, startAt: true },
     });
-    if (!row || row.contactId === null) return [];
-    return db.appointment.findMany({
+    if (!row || row.contactId === null)
+      return { readable: [], othersHold: false };
+    const conflicting = {
+      tenantId,
+      contactId: row.contactId,
+      startAt: row.startAt,
+      cancelledAt: null,
+      id: { not: row.id },
+    };
+    const readable = await db.appointment.findMany({
       where: {
-        tenantId,
-        contactId: row.contactId,
-        startAt: row.startAt,
-        cancelledAt: null,
-        externalId: { not: externalId },
+        ...conflicting,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        AND: [
+          reachedBy(caller),
+          {
+            OR: [
+              { calendarId: { in: allowedCalendars } },
+              { calendarId: null },
+            ],
+          },
+        ],
       },
-      select: { externalId: true, calendarId: true },
+      select: { id: true, externalId: true, calendarId: true },
       take: 10,
     });
+    const all = await db.appointment.count({ where: conflicting });
+    return { readable, othersHold: all > readable.length };
   });
 }
 
@@ -461,8 +491,9 @@ export async function settleLegacyClosedAppointment(
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
   // Live bookings of the contact at that start that a read of Google just found elsewhere (moved
-  // there, or cancelled): they do not hold the start, whatever their record still says.
-  notHolding: string[] = [],
+  // there, or cancelled): they do not hold the start, whatever their record still says. By row, since
+  // another provider's booking can carry the same external id.
+  notHolding: bigint[] = [],
 ): Promise<boolean> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const where = {
@@ -481,7 +512,7 @@ export async function settleLegacyClosedAppointment(
     }
     const row = await db.appointment.findFirst({
       where,
-      select: { contactId: true, startAt: true },
+      select: { id: true, contactId: true, startAt: true },
     });
     if (!row) return false;
     // NOTE: Two closed records of one contact at one start settle one after the other, so the check
@@ -501,7 +532,7 @@ export async function settleLegacyClosedAppointment(
           contactId: row.contactId,
           startAt: row.startAt,
           cancelledAt: null,
-          externalId: { notIn: [externalId, ...notHolding] },
+          id: { notIn: [row.id, ...notHolding] },
         },
       })) > 0
     ) {

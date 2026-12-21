@@ -12,9 +12,13 @@ import { dbProbeFailed } from "@/tests/db-gate";
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 const MIGRATION =
   "prisma/migrations/20261220180000_appointment_owner_and_google_mcp_calls/migration.sql";
+// The account and legacy-reset columns, and the marking, come in the migration after it.
+const MARKING =
+  "prisma/migrations/20261221120000_appointment_google_account_and_legacy_reset/migration.sql";
 
 let dbUp = false;
 let sql = "";
+let marking = "";
 let su: Client | undefined;
 if (suUrl) {
   try {
@@ -22,6 +26,7 @@ if (suUrl) {
     await su.connect();
     await su.query("SELECT 1");
     sql = await Bun.file(MIGRATION).text();
+    marking = await Bun.file(MARKING).text();
     dbUp = true;
   } catch (err) {
     dbUp = dbProbeFailed(err);
@@ -146,13 +151,30 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
     }
   });
 
+  // Additive on top of 20261220180000: run again over a schema that already has its columns, the
+  // column statements change nothing and raise nothing.
+  test("the account and mark columns are added only where missing", async () => {
+    const adds = marking
+      .split(";")
+      .map((x) => x.trim())
+      .filter((x) => x.startsWith('ALTER TABLE "appointments" ADD COLUMN'));
+    await db.query("BEGIN");
+    try {
+      for (const add of adds) await db.query(add);
+      expect(adds.every((a) => a.includes("IF NOT EXISTS"))).toBe(true);
+      expect(adds.length).toBe(2);
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
+
   // The mark that lets the Calendar tools settle what the previous release closed: only a Google
   // Calendar record that was closed while its start was still ahead.
   test("marks the Google records closed with a start still ahead, and nothing else", async () => {
-    const start = sql.indexOf('SET "legacy_reset_at"');
-    const stmt = sql.slice(
-      sql.lastIndexOf('UPDATE "appointments"', start),
-      sql.indexOf(";", start) + 1,
+    const start = marking.indexOf('SET "legacy_reset_at"');
+    const stmt = marking.slice(
+      marking.lastIndexOf('UPDATE "appointments"', start),
+      marking.indexOf(";", start) + 1,
     );
     await db.query("BEGIN");
     try {

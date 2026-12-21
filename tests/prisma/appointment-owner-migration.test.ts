@@ -145,4 +145,76 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
       await db.query("ROLLBACK");
     }
   });
+
+  // The mark that lets the Calendar tools settle what the previous release closed: only a Google
+  // Calendar record that was closed while its start was still ahead.
+  test("marks the Google records closed with a start still ahead, and nothing else", async () => {
+    const start = sql.indexOf('SET "legacy_reset_at"');
+    const stmt = sql.slice(
+      sql.lastIndexOf('UPDATE "appointments"', start),
+      sql.indexOf(";", start) + 1,
+    );
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL session_replication_role = replica");
+      const t = await db.query<{ id: string }>(
+        "INSERT INTO tenants (name, slug, updated_at) VALUES ($1, $2, now()) RETURNING id",
+        [`ApLegacy ${process.pid}`, `aplegacy-${process.pid}`],
+      );
+      const tenantId = t.rows[0]?.id as string;
+      const rows: Array<[string, string, string, boolean, boolean]> = [
+        // label, provider, start, closed, marked
+        [
+          "closed ahead",
+          "google_calendar",
+          "now() + interval '2 days'",
+          true,
+          true,
+        ],
+        [
+          "closed past",
+          "google_calendar",
+          "now() - interval '2 days'",
+          true,
+          false,
+        ],
+        [
+          "open ahead",
+          "google_calendar",
+          "now() + interval '2 days'",
+          false,
+          false,
+        ],
+        ["other provider", "feegow", "now() + interval '2 days'", true, false],
+      ];
+      for (const [label, provider, at, closed] of rows) {
+        await db.query(
+          `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, cancelled_at, updated_at)
+           VALUES ($1, '1:1:1', $2, ${at}, '2099-01-01T10:00:00Z', $3, ${closed ? "now() - interval '1 day'" : "NULL"}, now())`,
+          [tenantId, `ev-${label}`, provider],
+        );
+      }
+      await db.query(stmt);
+      const got = await db.query<{
+        external_id: string;
+        marked: boolean;
+        same: boolean;
+      }>(
+        `SELECT external_id, legacy_reset_at IS NOT NULL AS marked,
+                legacy_reset_at IS NOT DISTINCT FROM cancelled_at AS same
+           FROM appointments WHERE tenant_id = $1`,
+        [tenantId],
+      );
+      const byId = new Map(got.rows.map((r) => [r.external_id, r]));
+      for (const [label, , , , marked] of rows) {
+        expect([label, byId.get(`ev-${label}`)?.marked]).toEqual([
+          label,
+          marked,
+        ]);
+      }
+      expect(byId.get("ev-closed ahead")?.same).toBe(true);
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
 });

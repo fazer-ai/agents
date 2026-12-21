@@ -65,6 +65,7 @@ export async function recordAppointment(
     calendarId: args.calendarId ?? null,
     calendarLabel: args.calendarLabel ?? null,
     cancelledAt: null,
+    legacyResetAt: null,
     ...(args.credentialRef ? { credentialRef: args.credentialRef } : {}),
     ...(args.googleAccount ? { googleAccount: args.googleAccount } : {}),
   };
@@ -281,6 +282,123 @@ export async function adoptAppointmentCredential(
       });
     }
   });
+}
+
+// A record the previous release closed while its start was ahead, and that this contact still has
+// to have settled (legacy_reset_at, set by the ownership migration). Read only by the Calendar tools,
+// which settle it against the live event.
+export interface LegacyClosedAppointment {
+  externalId: string;
+  calendarId: string | null;
+  startAt: Date;
+  summary: string | null;
+}
+
+const LEGACY_SELECT = {
+  externalId: true,
+  calendarId: true,
+  startAt: true,
+  summary: true,
+} as const;
+
+function legacyWhere(
+  tenantId: bigint,
+  contactId: bigint,
+  caller: CalendarCaller,
+  now: Date,
+) {
+  return {
+    tenantId,
+    provider: GOOGLE_CALENDAR_PROVIDER,
+    contactId,
+    cancelledAt: { not: null },
+    legacyResetAt: { not: null },
+    startAt: { gt: now },
+    AND: [reachedBy(caller)],
+  };
+}
+
+// The nearest `limit` of them on one calendar, the same calendar rule as ownedAppointments.
+export async function legacyClosedAppointments(
+  tenantId: bigint,
+  contactId: bigint,
+  calendarId: string,
+  includeUnplaced: boolean,
+  caller: CalendarCaller,
+  limit: number,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<LegacyClosedAppointment[]> {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findMany({
+      where: {
+        ...legacyWhere(tenantId, contactId, caller, now),
+        OR: includeUnplaced
+          ? [{ calendarId }, { calendarId: null }]
+          : [{ calendarId }],
+      },
+      select: LEGACY_SELECT,
+      orderBy: { startAt: "asc" },
+      take: limit,
+    }),
+  );
+}
+
+// The one an id names, when it is this contact's.
+export async function legacyClosedAppointment(
+  tenantId: bigint,
+  contactId: bigint,
+  externalId: string,
+  caller: CalendarCaller,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<LegacyClosedAppointment | null> {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findFirst({
+      where: { ...legacyWhere(tenantId, contactId, caller, now), externalId },
+      select: LEGACY_SELECT,
+    }),
+  );
+}
+
+// Settles one: `reopen` when its event still stands as it was booked (the close was a /reset), and
+// the record stands again, named after the credential and the account that read the event; `keep`
+// when the event was read and is gone or changed, and the record stays closed for good. Either way
+// the mark goes. The reopen is an update of the one row the id names (the record is unique per
+// tenant, provider and id), so it can never leave two records on one event. Reminders are not
+// re-armed: /reset retired them, and that stays.
+export async function settleLegacyClosedAppointment(
+  tenantId: bigint,
+  externalId: string,
+  outcome: "reopen" | "keep",
+  caller: CalendarCaller,
+  base: PrismaClient = basePrisma,
+): Promise<boolean> {
+  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        cancelledAt: { not: null },
+        legacyResetAt: { not: null },
+      },
+      data:
+        outcome === "reopen"
+          ? {
+              cancelledAt: null,
+              legacyResetAt: null,
+              ...(caller.credentialRef
+                ? { credentialRef: caller.credentialRef }
+                : {}),
+              ...(caller.googleAccount
+                ? { googleAccount: caller.googleAccount }
+                : {}),
+            }
+          : { legacyResetAt: null },
+    }),
+  );
+  return count > 0;
 }
 
 // The customer confirmed attendance. Idempotent: a second confirmation keeps the first instant.

@@ -8,10 +8,14 @@ import { xmlAttr } from "@/lib/xml";
 import {
   adoptAppointmentCredential,
   type CalendarCaller,
+  type LegacyClosedAppointment,
+  legacyClosedAppointment,
+  legacyClosedAppointments,
   markAppointmentConfirmed,
   type OwnedAppointment,
   ownedAppointment,
   ownedAppointments,
+  settleLegacyClosedAppointment,
 } from "@/modules/appointments/record";
 import { readAppointmentReminderConfig } from "@/modules/appointments/settings";
 import type { Schedule } from "@/modules/business-hours/hours";
@@ -799,6 +803,74 @@ const GCAL_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
+// How many records closed by the previous release one list call settles, nearest first. The rest
+// wait for the next call: each is one get_event.
+const MAX_LEGACY_READS = 10;
+
+function bareTitle(summary: string): string {
+  let t = summary.trim();
+  while (t.startsWith(CONFIRMED_PREFIX.trim()))
+    t = t.slice(CONFIRMED_PREFIX.trim().length).trim();
+  return t;
+}
+
+// Whether the event is still the booking the record was closed on. The previous release found its
+// events by a private property that Google's MCP server does not return, so the event is matched
+// by what that release also wrote on the record: the start, and the title when it kept one. An
+// event the staff moved, renamed or reused for someone else fails it and stays closed.
+function stillAsBooked(
+  ev: Record<string, unknown>,
+  row: LegacyClosedAppointment,
+): boolean {
+  const start = timePoint(ev.start, "UTC");
+  if (start === null || start !== row.startAt.getTime()) return false;
+  if (row.summary === null) return true;
+  const title = typeof ev.summary === "string" ? ev.summary : "";
+  return bareTitle(title) === bareTitle(row.summary);
+}
+
+// Settles records the previous release closed while their start was ahead. That release closed a
+// record on a cancel, which deleted the Google event, and on /reset, which left the event standing
+// for the customer: an event that still stands as booked reopens its record, one read gone or
+// changed closes it for good. One Google cannot find, or a call that fails, settles nothing: the
+// credential may hold another account, or Google may be down, and the next call tries again.
+// Never fails the caller's tool.
+async function settleLegacy(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  rows: LegacyClosedAppointment[],
+): Promise<void> {
+  if (rows.length === 0) return;
+  const caller = await callerOf(sel, ctx);
+  await mapPool(rows, READ_CONCURRENCY, async (row) => {
+    try {
+      const res = await gcal(sel, ctx, token, "get_event", {
+        calendarId: row.calendarId ?? calendarId,
+        eventId: row.externalId,
+      });
+      if (!res.ok) return null;
+      const ev = eventOf(res.data);
+      if (!ev) return null;
+      const stands =
+        ev.status !== "cancelled" &&
+        !cancelledHere(ev) &&
+        stillAsBooked(ev, row);
+      await settleLegacyClosedAppointment(
+        ctx.tenantId,
+        row.externalId,
+        stands ? "reopen" : "keep",
+        caller,
+        ctx.base,
+      );
+    } catch (err) {
+      logger.warn({ err }, "gcal: settling a record closed before failed");
+    }
+    return null;
+  });
+}
+
 // The appointment an id names, when it is THIS customer's, and the calendar it lives on. The record
 // decides both: an event with no standing record of this contact is foreign whatever the calendar
 // says, and a record that names its calendar is acted on there, whatever calendar the model passed.
@@ -813,13 +885,41 @@ async function resolveOwned(
   { owned: OwnedAppointment; calendarId: string } | { refusal: string }
 > {
   if (ctx.contactDbId == null) return { refusal: NO_CONTACT };
-  const owned = await ownedAppointment(
+  const caller = await callerOf(sel, ctx);
+  let owned = await ownedAppointment(
     ctx.tenantId,
     ctx.contactDbId,
     eventId,
-    await callerOf(sel, ctx),
+    caller,
     ctx.base,
   );
+  if (!owned) {
+    // A record the previous release closed is settled first: a /reset there left the booking
+    // standing for this customer.
+    const legacy = await legacyClosedAppointment(
+      ctx.tenantId,
+      ctx.contactDbId,
+      eventId,
+      caller,
+      ctx.base,
+    );
+    const legacyCalendar =
+      legacy?.calendarId ?? pinnedCalendarId(allowed) ?? null;
+    const token =
+      legacy && legacyCalendar && allowed.includes(legacyCalendar)
+        ? await resolveToken(sel, ctx)
+        : null;
+    if (legacy && legacyCalendar && token) {
+      await settleLegacy(sel, ctx, token, legacyCalendar, [legacy]);
+      owned = await ownedAppointment(
+        ctx.tenantId,
+        ctx.contactDbId,
+        eventId,
+        caller,
+        ctx.base,
+      );
+    }
+  }
   if (!owned) return { refusal: FOREIGN_EVENT };
   if (owned.calendarId) {
     if (!allowed.includes(owned.calendarId)) {
@@ -947,12 +1047,29 @@ function buildListEventsTool(
       // calendar would be the other customers' appointments to filter out. The range is applied to
       // the live event, because staff can move an appointment in Google without touching the record,
       // and the recorded start only orders the reads, nearest the range first.
+      const caller = await callerOf(sel, ctx);
+      const unplaced = pinnedCalendarId(allowed) === calendarId;
+      await settleLegacy(
+        sel,
+        ctx,
+        token,
+        calendarId,
+        await legacyClosedAppointments(
+          ctx.tenantId,
+          ctx.contactDbId,
+          calendarId,
+          unplaced,
+          caller,
+          MAX_LEGACY_READS,
+          ctx.base,
+        ),
+      );
       const all = await ownedAppointments(
         ctx.tenantId,
         ctx.contactDbId,
         calendarId,
-        pinnedCalendarId(allowed) === calendarId,
-        await callerOf(sel, ctx),
+        unplaced,
+        caller,
         ctx.base,
       );
       const distance = (iso: string) => {

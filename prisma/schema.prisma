@@ -2730,6 +2730,11 @@ model Appointment {
   // put another account under the same credential, so the account, when known, decides: a record of
   // another account is ignored, never retired. NULL: the credential rule above applies.
   googleAccount String?   @map("google_account")
+  // Set by the migration that moved ownership to this record, on a Google Calendar record the
+  // previous release had closed while its start was ahead: either a real cancel (the event was
+  // deleted) or a /reset (the event stands). The Calendar tools read the event and reopen the record
+  // only when it still stands as it was booked; a settled record loses the mark.
+  legacyResetAt DateTime? @map("legacy_reset_at")
   // Set when the appointment stops standing (cancelled, or gone from the calendar). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")

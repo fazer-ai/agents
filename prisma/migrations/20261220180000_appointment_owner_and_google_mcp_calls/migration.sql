@@ -17,6 +17,7 @@ ALTER TABLE "appointments" ADD COLUMN "contact_id" BIGINT;
 ALTER TABLE "appointments" ADD COLUMN "confirmed_at" TIMESTAMP(3);
 ALTER TABLE "appointments" ADD COLUMN "credential_ref" TEXT;
 ALTER TABLE "appointments" ADD COLUMN "google_account" TEXT;
+ALTER TABLE "appointments" ADD COLUMN "legacy_reset_at" TIMESTAMP(3);
 
 CREATE INDEX "appointments_tenant_id_contact_id_idx" ON "appointments"("tenant_id", "contact_id");
 
@@ -41,6 +42,17 @@ WHERE a."contact_id" IS NULL
     THEN split_part(a."thread_id", ':', 3)::integer
   END
   AND c."contact_id" IS NOT NULL;
+
+-- A Google Calendar record the previous release closed while its start was still ahead. That
+-- release closed a record two ways: a cancel, which also DELETED the Google event, and /reset, which
+-- left the event standing and the customer still reaching it by its private property. Only Google
+-- can tell them apart, so they are marked here and the Calendar tools settle each one the first
+-- time the customer's calls read its event (docs/integrations.md, "Google Calendar").
+UPDATE "appointments"
+SET "legacy_reset_at" = "cancelled_at"
+WHERE "provider" = 'google_calendar'
+  AND "cancelled_at" IS NOT NULL
+  AND "start_at" > now();
 
 ALTER TABLE "appointments" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "conversations" FORCE ROW LEVEL SECURITY;

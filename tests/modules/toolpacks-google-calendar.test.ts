@@ -493,6 +493,236 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    // What the previous release closed while the start was ahead: a /reset (event standing) or a
+    // cancel (event deleted). Seeded the way the ownership migration leaves it: owned, closed,
+    // marked, and naming no credential or account.
+    const closedBefore = async (
+      h: Harness,
+      contact: bigint,
+      over: {
+        summary?: string;
+        eventStart?: string;
+        eventSummary?: string;
+      } = {},
+    ) => {
+      const ev = h.fake.addEvent({
+        id: `legacy-${contact}-${process.pid}`,
+        summary: over.eventSummary ?? "Consulta",
+        start: over.eventStart ?? at("10:00"),
+        end: at("11:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: ev.id,
+        startISO: at("10:00"),
+        summary: over.summary ?? "Consulta",
+        calendarId: "primary",
+        contactId: contact,
+        base: appDb,
+      });
+      const closedAt = new Date("2026-12-01T12:00:00Z");
+      await suDb.appointment.updateMany({
+        where: { tenantId, externalId: ev.id },
+        data: { cancelledAt: closedAt, legacyResetAt: closedAt },
+      });
+      return ev;
+    };
+    const state = async (externalId: string) => {
+      const r = await suDb.appointment.findMany({
+        where: { tenantId, externalId },
+        select: {
+          cancelledAt: true,
+          legacyResetAt: true,
+          credentialRef: true,
+          googleAccount: true,
+        },
+      });
+      return {
+        rows: r.length,
+        standing: r[0]?.cancelledAt === null,
+        marked: r[0]?.legacyResetAt !== null,
+        credentialRef: r[0]?.credentialRef ?? null,
+        googleAccount: r[0]?.googleAccount ?? null,
+      };
+    };
+
+    test("a booking the old /reset closed is listed again, its record reopened under the credential and account that read it, with no reminder back", async () => {
+      const h = harness(710n);
+      const ev = await closedBefore(h, 710n);
+      const listed = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      const reminders = await suDb.schedulerJob.count({
+        where: {
+          tenantId,
+          kind: "APPOINTMENT_REMINDER",
+          dedupeKey: { contains: ev.id },
+        },
+      });
+      expect({
+        listed: listed.map((e) => e.id),
+        state: await state(ev.id),
+        reminders,
+      }).toEqual({
+        listed: [ev.id],
+        state: {
+          rows: 1,
+          standing: true,
+          marked: false,
+          credentialRef: "vault:1",
+          googleAccount: "clinica@example.com",
+        },
+        reminders: 0,
+      });
+    });
+
+    test("a booking the old release really cancelled stays closed, and one Google cannot find keeps its mark", async () => {
+      const h = harness(711n);
+      const ev = await closedBefore(h, 711n);
+      h.fake.events.splice(
+        h.fake.events.findIndex((e) => e.id === ev.id),
+        1,
+      );
+      const listed = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as unknown[];
+      expect({ listed, state: await state(ev.id) }).toEqual({
+        listed: [],
+        state: {
+          rows: 1,
+          standing: false,
+          marked: true,
+          credentialRef: null,
+          googleAccount: null,
+        },
+      });
+    });
+
+    test("an event the staff moved or renamed since is not taken back: the record stays closed for good", async () => {
+      const h = harness(712n);
+      const moved = await closedBefore(h, 712n, { eventStart: at("15:00") });
+      const h2 = harness(713n);
+      const renamed = await closedBefore(h2, 713n, {
+        eventSummary: "Reunião interna",
+      });
+      const h3 = harness(714n);
+      const confirmed = await closedBefore(h3, 714n, {
+        eventSummary: "[CONFIRMADO] Consulta",
+      });
+      for (const x of [h, h2, h3])
+        await x.tool("calendar_list_events").invoke({});
+      expect({
+        moved: await state(moved.id),
+        renamed: await state(renamed.id),
+        confirmed: (await state(confirmed.id)).standing,
+      }).toEqual({
+        moved: {
+          rows: 1,
+          standing: false,
+          marked: false,
+          credentialRef: null,
+          googleAccount: null,
+        },
+        renamed: {
+          rows: 1,
+          standing: false,
+          marked: false,
+          credentialRef: null,
+          googleAccount: null,
+        },
+        confirmed: true,
+      });
+    });
+
+    test("Google failing leaves the mark for the next call, and the list still answers", async () => {
+      const h = harness(715n);
+      const ev = await closedBefore(h, 715n);
+      h.fake.refuse = (tool, args) =>
+        tool === "get_event" && args.eventId === ev.id ? { http: 503 } : null;
+      const first = (await h.tool("calendar_list_events").invoke({})) as string;
+      const during = await state(ev.id);
+      h.fake.refuse = () => null;
+      const again = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect({
+        first: JSON.parse(first),
+        during: [during.standing, during.marked],
+        again: again.map((e) => e.id),
+        after: [(await state(ev.id)).standing, (await state(ev.id)).marked],
+      }).toEqual({
+        first: [],
+        during: [false, true],
+        again: [ev.id],
+        after: [true, false],
+      });
+    });
+
+    test("a move by id settles the closed record first, then moves it, on the one row the id names", async () => {
+      const h = harness(716n);
+      const ev = await closedBefore(h, 716n);
+      const out = (await h
+        .tool("calendar_update_event", {
+          slotDurationMinutes: 60,
+          slotGranularityMinutes: 60,
+        })
+        .invoke({
+          eventId: ev.id,
+          start: at("14:00"),
+          end: at("15:00"),
+        })) as string;
+      expect({
+        refused: out.includes("not associated"),
+        movedTo: localHM(
+          String(h.fake.events.find((e) => e.id === ev.id)?.start.dateTime),
+        ),
+        state: await state(ev.id),
+      }).toEqual({
+        refused: false,
+        movedTo: "14:00",
+        state: {
+          rows: 1,
+          standing: true,
+          marked: false,
+          credentialRef: "vault:1",
+          googleAccount: "clinica@example.com",
+        },
+      });
+      // One record per event, by the table's own key: a reopen can never leave a second one.
+      const duplicate = await suDb.appointment
+        .create({
+          data: {
+            tenantId,
+            threadId: h.threadId,
+            externalId: ev.id,
+            startAt: new Date(),
+            startIso: at("10:00"),
+          },
+        })
+        .then(
+          () => "inserted",
+          () => "refused",
+        );
+      expect(duplicate).toBe("refused");
+    });
+
+    test("another contact's closed record is never settled or reopened by this one", async () => {
+      const h = harness(717n);
+      const ev = await closedBefore(h, 717n);
+      const other = sameCalendar(h, 718n);
+      await other.tool("calendar_list_events").invoke({});
+      const moved = (await other.tool("calendar_update_event").invoke({
+        eventId: ev.id,
+        start: at("14:00"),
+        end: at("15:00"),
+      })) as string;
+      expect({
+        refused: moved.includes("not associated"),
+        state: [(await state(ev.id)).standing, (await state(ev.id)).marked],
+      }).toEqual({ refused: true, state: [false, true] });
+    });
+
     test("after /reset the customer still lists, moves and cancels the appointment", async () => {
       const h = harness(704n);
       const created = await book(h, "10:00");

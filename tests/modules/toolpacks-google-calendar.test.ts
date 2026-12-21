@@ -374,6 +374,50 @@ describe.skipIf(!dbUp)(
       expect(out.map((e) => e.id)).toEqual([String(live?.id)]);
     });
 
+    // A credential reconnected to another Google account finds none of the first account's events,
+    // so not-found is no proof the booking is gone: the record stays for when the right account
+    // is back, and only a cancel the customer asks for retires it.
+    test("an event Google cannot find is left out without retiring its record", async () => {
+      const h = harness(707n);
+      const created = await book(h, "10:00");
+      const id = String(created.id);
+      const kept = h.fake.events.splice(0, h.fake.events.length);
+      const listed = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as unknown[];
+      const moved = (await h
+        .tool("calendar_update_event", {
+          slotDurationMinutes: 60,
+          slotGranularityMinutes: 60,
+        })
+        .invoke({
+          eventId: id,
+          start: at("14:00"),
+          end: at("15:00"),
+        })) as string;
+      const confirmed = (await h
+        .tool("calendar_confirm_appointment")
+        .invoke({ eventId: id })) as string;
+      const standing = (await rowOf(id))?.cancelledAt ?? null;
+      h.fake.events.push(...kept);
+      const back = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect({
+        listed,
+        movedGone: moved.includes("no longer exists"),
+        confirmedGone: confirmed.includes("no longer exists"),
+        standing,
+        back: back.map((e) => e.id),
+      }).toEqual({
+        listed: [],
+        movedGone: true,
+        confirmedGone: true,
+        standing: null,
+        back: [id],
+      });
+    });
+
     test("after /reset the customer still lists, moves and cancels the appointment", async () => {
       const h = harness(704n);
       const created = await book(h, "10:00");

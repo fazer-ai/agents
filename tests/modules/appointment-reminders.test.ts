@@ -1445,6 +1445,44 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     expect(row?.lastError).toBe("google: 502 Bad Gateway");
   });
 
+  // The Google exception is Google's alone: an appointment an operator's own tool declared is not
+  // reached by the Calendar tools, so /reset still retires its record and the follow-ups it paused.
+  test("/reset retires another provider's appointment and keeps the Google one", async () => {
+    const thread = `${tenantId}:${instanceId}:${CONV_ID + 2}`;
+    const startISO = new Date(Date.now() + 86_400_000).toISOString();
+    await recordAppointment({
+      tenantId,
+      threadId: thread,
+      provider: "feegow",
+      externalId: "reset-feegow-1",
+      startISO,
+      base: appDb,
+    });
+    await recordAppointment({
+      tenantId,
+      threadId: thread,
+      externalId: "reset-gcal-1",
+      startISO,
+      calendarId: "primary",
+      base: appDb,
+    });
+    await cancelThreadAppointments(tenantId, thread, appDb);
+    const rows = await suDb.appointment.findMany({
+      where: { tenantId, threadId: thread },
+      select: { provider: true, cancelledAt: true },
+      orderBy: { provider: "asc" },
+    });
+    expect(
+      rows.map((r) => ({
+        provider: r.provider,
+        standing: r.cancelledAt === null,
+      })),
+    ).toEqual([
+      { provider: "feegow", standing: false },
+      { provider: "google_calendar", standing: true },
+    ]);
+  });
+
   test("an un-cancelled one still reaches the customer", async () => {
     const job = await armed("reminder:evt-2:60");
     const s = stubClient();

@@ -842,10 +842,10 @@ async function resolveOwned(
   return { owned, calendarId: pick.id };
 }
 
-// The event as Google holds it now. A deleted event retires the local record (it is this
-// customer's, the caller checked) and answers `gone`, but only when the record names this
-// credential: under another Google account a record written before records named one would read
-// as deleted while its event stands.
+// The event as Google holds it now. One Google reports cancelled retires the local record (it is
+// this customer's, the caller checked) and answers `gone`. One Google cannot find answers `gone` and
+// leaves the record alone: a credential reconnected to another Google account cannot find any event
+// of the first, and retiring on that would lose bookings that still stand.
 async function readOwnedEvent(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -873,10 +873,7 @@ async function readOwnedEvent(
     };
   }
   if (!res.ok) {
-    if (isNotFound(res)) {
-      if (owned.credentialRef) await ctx.cancelAppointment?.(eventId);
-      return { ok: false, gone: true };
-    }
+    if (isNotFound(res)) return { ok: false, gone: true };
     return { ok: false, gone: false, failure: failureFor(res, action) };
   }
   await adoptCredential(sel, ctx, owned);
@@ -981,12 +978,13 @@ function buildListEventsTool(
               return ev;
           } else if (!isNotFound(res)) {
             throw res;
-          } else if (!r.credentialRef) {
-            // NOTE: Not found under this credential says nothing about a record that names none.
+          } else {
+            // NOTE: Not found is left out without retiring the record: the credential may now hold
+            // another Google account (readOwnedEvent says why).
             return null;
           }
-          // NOTE: Gone from the calendar, or cancelled there: the record stops standing here too,
-          // or it keeps its reminders and keeps holding a place in this nearest-50 window.
+          // NOTE: Cancelled in the calendar: the record stops standing here too, or it keeps its
+          // reminders and keeps holding a place in this nearest-50 window.
           await ctx.cancelAppointment?.(r.externalId);
           return null;
         });
@@ -2020,8 +2018,8 @@ function buildCancelEventTool(
         own.owned,
       );
       // NOTE: Removed in Google already: the appointment is gone either way. The record is retired
-      // here too, since the customer asked for it to stop standing, even one that names no
-      // credential and that readOwnedEvent therefore left alone.
+      // here, since the customer asked for it to stop standing, which readOwnedEvent never does on a
+      // not-found.
       if (!cur.ok) {
         if (!cur.gone) return cur.failure;
         await ctx.cancelAppointment?.(input.eventId);

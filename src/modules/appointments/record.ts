@@ -127,6 +127,30 @@ export async function cancelAppointmentRecord(
   );
 }
 
+// The appointments THIS conversation holds in systems other than Google Calendar stop standing;
+// returns how many records it reached. /reset is the caller, and the scope is the thread: a command
+// that knows only the thread must not reach an appointment a later conversation now owns. A Google
+// Calendar record stays: it is what makes the customer the owner of a booking that still stands, and
+// the Calendar tools reach the booking only through it.
+export async function cancelThreadAppointmentRecords(
+  tenantId: bigint,
+  threadId: string,
+  base: PrismaClient = basePrisma,
+): Promise<number> {
+  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: {
+        tenantId,
+        threadId,
+        cancelledAt: null,
+        provider: { not: GOOGLE_CALENDAR_PROVIDER },
+      },
+      data: { cancelledAt: new Date() },
+    }),
+  );
+  return count;
+}
+
 export interface OwnedAppointment {
   externalId: string;
   calendarId: string | null;

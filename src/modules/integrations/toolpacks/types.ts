@@ -37,10 +37,14 @@ export interface ToolpackCtx {
   contactDbId?: bigint | null;
   // Resolves a vault secret by reference (short scoped DB read; no network).
   resolveCredential: (ref: string) => Promise<string | null>;
-  // The Google account a google_oauth credential is connected to (its verified email, lowercased),
-  // or null. Short scoped DB read. Absent (tests, playground) reads as null: the Calendar records
-  // are then matched by credential alone.
-  resolveCredentialAccount?: (ref: string) => Promise<string | null>;
+  // A google_oauth credential's fresh token AND the Google account it is connected to (its verified
+  // email, lowercased, or null), from one read of the entry, so the account recorded for a call is
+  // the one the token belongs to. Null when the entry is not a google_oauth one. Absent: the
+  // Calendar pack falls back to `resolveCredential` and an unknown account, and its records are then
+  // matched by credential alone.
+  resolveGoogleAccess?: (
+    ref: string,
+  ) => Promise<{ token: string; account: string | null } | null>;
   // The contact's own address, for the one pack that writes to an address instead of into the
   // conversation. A column rather than one of the attribute bags, so `contactDbId` cannot answer
   // it. Absent or null ⇒ the pack fails closed, like the Calendar stamp.

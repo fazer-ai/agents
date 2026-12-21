@@ -194,7 +194,19 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
           [tenantId, `ev-${label}`, provider],
         );
       }
+      // Already marked (a second run after a rollback): its mark is left as it is.
+      await db.query(
+        `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, cancelled_at, legacy_reset_at, updated_at)
+         VALUES ($1, '1:1:1', 'ev-already marked', now() + interval '2 days', '2099-01-01T10:00:00Z', 'google_calendar', now() - interval '1 day', '2026-01-01T00:00:00Z', now())`,
+        [tenantId],
+      );
       await db.query(stmt);
+      const kept = await db.query<{ at: string }>(
+        `SELECT to_char(legacy_reset_at, 'YYYY-MM-DD') AS at FROM appointments
+          WHERE tenant_id = $1 AND external_id = 'ev-already marked'`,
+        [tenantId],
+      );
+      expect(kept.rows[0]?.at).toBe("2026-01-01");
       const got = await db.query<{
         external_id: string;
         marked: boolean;

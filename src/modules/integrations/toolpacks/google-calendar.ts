@@ -8,6 +8,7 @@ import { xmlAttr } from "@/lib/xml";
 import {
   adoptAppointmentCredential,
   type CalendarCaller,
+  deferLegacyClosedAppointment,
   type LegacyClosedAppointment,
   legacyClosedAppointment,
   legacyClosedAppointments,
@@ -510,29 +511,34 @@ async function gcal(
   return res;
 }
 
-// Who this call acts as: the integration's credential and the Google account it is connected to
-// now. The account is a vault read, never a Google call.
-async function callerOf(
-  sel: IntegrationSelection,
-  ctx: ToolpackCtx,
-): Promise<CalendarCaller> {
-  const credentialRef = sel.credentialRef ?? null;
-  const googleAccount =
-    credentialRef && ctx.resolveCredentialAccount
-      ? await ctx.resolveCredentialAccount(credentialRef)
-      : null;
-  return { credentialRef, googleAccount };
+// What one tool call acts with: the bearer, and who it acts as (the integration's credential and
+// the Google account that bearer belongs to). Resolved once per call, from one read of the
+// credential, so a reconnect to another account in the middle of a call cannot record the booking
+// under an account the event is not in.
+interface Access {
+  token: string | null;
+  caller: CalendarCaller;
 }
 
-// Resolves the bearer (fresh access token for a google_oauth credential) once per tool call. Null when
-// the integration has no connected credential → a fail-closed message instead of an unauthenticated call.
-async function resolveToken(
+async function resolveAccess(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
-): Promise<string | null> {
-  return sel.credentialRef
-    ? await ctx.resolveCredential(sel.credentialRef)
-    : null;
+): Promise<Access> {
+  const credentialRef = sel.credentialRef ?? null;
+  if (!credentialRef) {
+    return { token: null, caller: { credentialRef, googleAccount: null } };
+  }
+  if (ctx.resolveGoogleAccess) {
+    const got = await ctx.resolveGoogleAccess(credentialRef);
+    return {
+      token: got?.token ?? null,
+      caller: { credentialRef, googleAccount: got?.account ?? null },
+    };
+  }
+  return {
+    token: await ctx.resolveCredential(credentialRef),
+    caller: { credentialRef, googleAccount: null },
+  };
 }
 
 const NOT_CONNECTED =
@@ -824,8 +830,11 @@ function stillAsBooked(
 ): boolean {
   const start = timePoint(ev.start, "UTC");
   if (start === null || start !== row.startAt.getTime()) return false;
-  if (row.summary === null) return true;
   const title = typeof ev.summary === "string" ? ev.summary : "";
+  // NOTE: The cancel mark on the title is enough here, busy or not: reopening is the one direction
+  // that must not guess.
+  if (title.trim().startsWith(CANCELLED_PREFIX.trim())) return false;
+  if (row.summary === null) return true;
   return bareTitle(title) === bareTitle(row.summary);
 }
 
@@ -839,20 +848,26 @@ async function settleLegacy(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
   token: string,
+  caller: CalendarCaller,
   calendarId: string,
   rows: LegacyClosedAppointment[],
 ): Promise<void> {
   if (rows.length === 0) return;
-  const caller = await callerOf(sel, ctx);
   await mapPool(rows, READ_CONCURRENCY, async (row) => {
     try {
       const res = await gcal(sel, ctx, token, "get_event", {
         calendarId: row.calendarId ?? calendarId,
         eventId: row.externalId,
       });
-      if (!res.ok) return null;
-      const ev = eventOf(res.data);
-      if (!ev) return null;
+      const ev = res.ok ? eventOf(res.data) : null;
+      if (!ev) {
+        await deferLegacyClosedAppointment(
+          ctx.tenantId,
+          row.externalId,
+          ctx.base,
+        );
+        return null;
+      }
       const stands =
         ev.status !== "cancelled" &&
         !cancelledHere(ev) &&
@@ -866,6 +881,11 @@ async function settleLegacy(
       );
     } catch (err) {
       logger.warn({ err }, "gcal: settling a record closed before failed");
+      await deferLegacyClosedAppointment(
+        ctx.tenantId,
+        row.externalId,
+        ctx.base,
+      ).catch(() => undefined);
     }
     return null;
   });
@@ -877,6 +897,7 @@ async function settleLegacy(
 async function resolveOwned(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
+  access: Access,
   eventId: string,
   allowed: string[],
   labels: Record<string, string>,
@@ -885,7 +906,7 @@ async function resolveOwned(
   { owned: OwnedAppointment; calendarId: string } | { refusal: string }
 > {
   if (ctx.contactDbId == null) return { refusal: NO_CONTACT };
-  const caller = await callerOf(sel, ctx);
+  const { caller } = access;
   let owned = await ownedAppointment(
     ctx.tenantId,
     ctx.contactDbId,
@@ -905,12 +926,15 @@ async function resolveOwned(
     );
     const legacyCalendar =
       legacy?.calendarId ?? pinnedCalendarId(allowed) ?? null;
-    const token =
-      legacy && legacyCalendar && allowed.includes(legacyCalendar)
-        ? await resolveToken(sel, ctx)
-        : null;
-    if (legacy && legacyCalendar && token) {
-      await settleLegacy(sel, ctx, token, legacyCalendar, [legacy]);
+    if (
+      legacy &&
+      legacyCalendar &&
+      allowed.includes(legacyCalendar) &&
+      access.token
+    ) {
+      await settleLegacy(sel, ctx, access.token, caller, legacyCalendar, [
+        legacy,
+      ]);
       owned = await ownedAppointment(
         ctx.tenantId,
         ctx.contactDbId,
@@ -947,6 +971,7 @@ async function readOwnedEvent(
   eventId: string,
   action: string,
   owned: OwnedAppointment,
+  caller: CalendarCaller,
 ): Promise<
   | { ok: true; ev: Record<string, unknown> }
   | { ok: false; gone: true }
@@ -969,7 +994,7 @@ async function readOwnedEvent(
     if (isNotFound(res)) return { ok: false, gone: true };
     return { ok: false, gone: false, failure: failureFor(res, action) };
   }
-  await adoptCredential(sel, ctx, owned);
+  await adoptCredential(ctx, caller, owned);
   const ev = eventOf(res.data);
   // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
   // confirm or a move on it would bring back a time the customer gave up.
@@ -990,15 +1015,14 @@ async function readOwnedEvent(
 // A record that does not yet name its credential or account, whose event this call just read, is
 // this caller's.
 async function adoptCredential(
-  sel: IntegrationSelection,
   ctx: ToolpackCtx,
+  caller: CalendarCaller,
   owned: Pick<
     OwnedAppointment,
     "externalId" | "credentialRef" | "googleAccount"
   >,
 ): Promise<void> {
   if (owned.credentialRef && owned.googleAccount) return;
-  const caller = await callerOf(sel, ctx);
   if (
     (owned.credentialRef || !caller.credentialRef) &&
     (owned.googleAccount || !caller.googleAccount)
@@ -1026,7 +1050,7 @@ function buildListEventsTool(
       calendarId?: string;
     }) => {
       if (ctx.contactDbId == null) return didNothing(NO_CONTACT);
-      const token = await resolveToken(sel, ctx);
+      const { token, caller } = await resolveAccess(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
       const pick = pickCalendarId(allowed, labels, input.calendarId);
       if ("error" in pick) return didNothing(pick.error);
@@ -1047,12 +1071,12 @@ function buildListEventsTool(
       // calendar would be the other customers' appointments to filter out. The range is applied to
       // the live event, because staff can move an appointment in Google without touching the record,
       // and the recorded start only orders the reads, nearest the range first.
-      const caller = await callerOf(sel, ctx);
       const unplaced = pinnedCalendarId(allowed) === calendarId;
       await settleLegacy(
         sel,
         ctx,
         token,
+        caller,
         calendarId,
         await legacyClosedAppointments(
           ctx.tenantId,
@@ -1092,7 +1116,7 @@ function buildListEventsTool(
             eventId: r.externalId,
           });
           if (res.ok) {
-            await adoptCredential(sel, ctx, r);
+            await adoptCredential(ctx, caller, r);
             const ev = eventOf(res.data);
             if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
               return ev;
@@ -1471,7 +1495,7 @@ function buildCheckAvailabilityTool(
           "Please search at most 24 hours at a time. Narrow the range to a single day and call again for other days.",
         );
       }
-      const token = await resolveToken(sel, ctx);
+      const { token } = await resolveAccess(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
       const pick = pickAvailabilityCalendars(allowed, labels, input.calendarId);
       if ("error" in pick) return didNothing(pick.error);
@@ -1787,7 +1811,7 @@ function buildCreateEventTool(
           "attendeeEmail must be one email address. Nothing was booked; ask the customer for their email again, or book without it.",
         );
       }
-      const token = await resolveToken(sel, ctx);
+      const { token, caller } = await resolveAccess(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
       const pick = pickCalendarId(allowed, labels, input.calendarId);
       if ("error" in pick) return didNothing(pick.error);
@@ -1896,7 +1920,7 @@ function buildCreateEventTool(
             calendarId,
             startISO,
             credentialRef: sel.credentialRef,
-            googleAccount: (await callerOf(sel, ctx)).googleAccount,
+            googleAccount: caller.googleAccount,
             reminders: apptCfg.enabled
               ? {
                   offsetsHours: apptCfg.offsetsHours,
@@ -1957,9 +1981,11 @@ function buildUpdateEventTool(
       }
       // Ownership gate: the local record must name this event as THIS customer's, so the agent can
       // never edit another customer's (or a staff-created) appointment by guessing an id.
+      const access = await resolveAccess(sel, ctx);
       const own = await resolveOwned(
         sel,
         ctx,
+        access,
         input.eventId,
         allowed,
         labels,
@@ -1967,7 +1993,7 @@ function buildUpdateEventTool(
       );
       if ("refusal" in own) return didNothing(own.refusal);
       const { calendarId } = own;
-      const token = await resolveToken(sel, ctx);
+      const { token, caller } = access;
       if (!token) return toolFailure(NOT_CONNECTED);
       const cur = await readOwnedEvent(
         sel,
@@ -1977,6 +2003,7 @@ function buildUpdateEventTool(
         input.eventId,
         "read the appointment",
         own.owned,
+        caller,
       );
       if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
       const ownerEv = cur.ev;
@@ -2078,7 +2105,7 @@ function buildUpdateEventTool(
               calendarId,
               startISO: newStartISO,
               credentialRef: sel.credentialRef,
-              googleAccount: (await callerOf(sel, ctx)).googleAccount,
+              googleAccount: caller.googleAccount,
               reminders: apptCfg.enabled
                 ? {
                     offsetsHours: apptCfg.offsetsHours,
@@ -2119,9 +2146,11 @@ function buildCancelEventTool(
   const labels = resolveCalendarLabels(sel.config);
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
+      const access = await resolveAccess(sel, ctx);
       const own = await resolveOwned(
         sel,
         ctx,
+        access,
         input.eventId,
         allowed,
         labels,
@@ -2129,7 +2158,7 @@ function buildCancelEventTool(
       );
       if ("refusal" in own) return didNothing(own.refusal);
       const { calendarId } = own;
-      const token = await resolveToken(sel, ctx);
+      const { token, caller } = access;
       if (!token) return toolFailure(NOT_CONNECTED);
       const cur = await readOwnedEvent(
         sel,
@@ -2139,6 +2168,7 @@ function buildCancelEventTool(
         input.eventId,
         "read the appointment",
         own.owned,
+        caller,
       );
       // NOTE: Removed in Google already: the appointment is gone either way. The record is retired
       // here, since the customer asked for it to stop standing, which readOwnedEvent never does on a
@@ -2225,9 +2255,11 @@ function buildConfirmAppointmentTool(
   const labels = resolveCalendarLabels(sel.config);
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
+      const access = await resolveAccess(sel, ctx);
       const own = await resolveOwned(
         sel,
         ctx,
+        access,
         input.eventId,
         allowed,
         labels,
@@ -2235,7 +2267,7 @@ function buildConfirmAppointmentTool(
       );
       if ("refusal" in own) return didNothing(own.refusal);
       const { calendarId } = own;
-      const token = await resolveToken(sel, ctx);
+      const { token, caller } = access;
       if (!token) return toolFailure(NOT_CONNECTED);
       const cur = await readOwnedEvent(
         sel,
@@ -2245,6 +2277,7 @@ function buildConfirmAppointmentTool(
         input.eventId,
         "read the appointment",
         own.owned,
+        caller,
       );
       if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
       const currentSummary =

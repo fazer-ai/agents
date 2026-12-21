@@ -338,7 +338,9 @@ export async function legacyClosedAppointments(
           : [{ calendarId }],
       },
       select: LEGACY_SELECT,
-      orderBy: { startAt: "asc" },
+      // The mark doubles as the turn: one that could not be settled is pushed to the back
+      // (deferLegacyClosedAppointment), so ten that Google keeps not finding cannot starve the rest.
+      orderBy: [{ legacyResetAt: "asc" }, { startAt: "asc" }],
       take: limit,
     }),
   );
@@ -357,6 +359,27 @@ export async function legacyClosedAppointment(
     db.appointment.findFirst({
       where: { ...legacyWhere(tenantId, contactId, caller, now), externalId },
       select: LEGACY_SELECT,
+    }),
+  );
+}
+
+// One that a call could not settle (Google did not find its event, or did not answer): it goes to
+// the back of the queue, keeping its mark for a later call.
+export async function deferLegacyClosedAppointment(
+  tenantId: bigint,
+  externalId: string,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        legacyResetAt: { not: null },
+      },
+      data: { legacyResetAt: now },
     }),
   );
 }

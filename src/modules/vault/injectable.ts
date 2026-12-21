@@ -2,7 +2,10 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { retryWhileTransactionNeverStarted } from "@/lib/pool-retry";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
-import { ensureFreshGoogleAccessToken } from "./google-oauth";
+import {
+  ensureFreshGoogleAccess,
+  ensureFreshGoogleAccessToken,
+} from "./google-oauth";
 import { ensureFreshMcpAccessToken } from "./mcp-oauth";
 import { secretTypeHasOperatorFields } from "./secret-types";
 import { storedOperatorFields, tryResolveVaultEntry } from "./service";
@@ -88,15 +91,16 @@ export async function resolveCredentialFields(
   return storedOperatorFields(entry.secret);
 }
 
-// The Google account a `google_oauth` credential is connected to (the verified email of the
-// consent), lowercased. Null when the entry is missing, of another kind, or holds no email. A
-// reconnect through OAuth can put another account under the same reference, which is why a booking
-// records the account and not only the reference.
-export async function resolveGoogleCredentialAccount(
+// A `google_oauth` credential's fresh access token and the Google account it is connected to (the
+// consent's verified email, lowercased, null when it holds none), from ONE read of the entry. A
+// reconnect through OAuth can put another account under the same reference, so a booking records
+// the account, and it has to be the account the token belongs to. Null when the entry is missing or
+// of another kind.
+export async function resolveGoogleCredentialAccess(
   base: PrismaClient,
   tenantId: bigint,
   ref: string,
-): Promise<string | null> {
+): Promise<{ token: string; account: string | null } | null> {
   const entry = await retryWhileTransactionNeverStarted(
     () =>
       runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -105,8 +109,12 @@ export async function resolveGoogleCredentialAccount(
     { label: "vault credential read" },
   );
   if (entry?.kind !== "google_oauth") return null;
-  const email = (entry.secret as { email?: unknown } | null)?.email;
-  return typeof email === "string" && email.trim()
-    ? email.trim().toLowerCase()
-    : null;
+  const id = readVaultRefId(ref);
+  if (id === null) return null;
+  const { accessToken, email } = await ensureFreshGoogleAccess(
+    sysCtx(tenantId),
+    id,
+    base,
+  );
+  return { token: accessToken, account: email };
 }

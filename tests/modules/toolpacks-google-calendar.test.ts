@@ -3,11 +3,14 @@ import type { ToolMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
-import { recordAppointment } from "@/modules/appointments/record";
+import {
+  recordAppointment,
+  settleLegacyClosedAppointment,
+} from "@/modules/appointments/record";
 import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
 import type { ToolpackCtx } from "@/modules/integrations/toolpacks/types";
-import { resolveGoogleCredentialAccount } from "@/modules/vault/injectable";
+import { resolveGoogleCredentialAccess } from "@/modules/vault/injectable";
 import { dbProbeFailed } from "@/tests/db-gate";
 import {
   type CalendarHarness,
@@ -432,7 +435,7 @@ describe.skipIf(!dbUp)(
           { slotDurationMinutes: 60, slotGranularityMinutes: 60 },
           {
             fetchImpl: other.fetchImpl,
-            resolveCredentialAccount: async () => "outra@example.com",
+            account: "outra@example.com",
           },
         );
       const listed = JSON.parse(
@@ -462,6 +465,40 @@ describe.skipIf(!dbUp)(
         moveRefused: true,
         row: { cancelledAt: null, googleAccount: "clinica@example.com" },
         back: [id],
+      });
+    });
+
+    // A reconnect to another account between two reads of the credential: the booking is recorded
+    // under the account its bearer belongs to, read once with it.
+    test("a booking records the account of the token it was made with, even if the credential moves on mid-call", async () => {
+      const h = harness(719n);
+      const answers = ["clinica@example.com", "outra@example.com"];
+      let reads = 0;
+      const out = (await h
+        .tool(
+          "calendar_create_event",
+          { createMeetLink: false },
+          {
+            resolveGoogleAccess: async () => {
+              const account = answers[Math.min(reads, 1)] ?? null;
+              reads += 1;
+              return { token: "tok_live", account };
+            },
+          },
+        )
+        .invoke({
+          summary: "Consulta",
+          start: at("16:00"),
+          end: at("17:00"),
+        })) as string;
+      const id = String((JSON.parse(out) as { id: string }).id);
+      const row = await suDb.appointment.findFirst({
+        where: { tenantId, externalId: id },
+        select: { googleAccount: true },
+      });
+      expect({ reads, account: row?.googleAccount }).toEqual({
+        reads: 1,
+        account: "clinica@example.com",
       });
     });
 
@@ -500,28 +537,31 @@ describe.skipIf(!dbUp)(
       h: Harness,
       contact: bigint,
       over: {
-        summary?: string;
+        summary?: string | null;
         eventStart?: string;
         eventSummary?: string;
+        key?: string;
+        closedAt?: Date;
+        start?: string;
       } = {},
     ) => {
       const ev = h.fake.addEvent({
-        id: `legacy-${contact}-${process.pid}`,
+        id: `legacy-${contact}-${over.key ?? "0"}-${process.pid}`,
         summary: over.eventSummary ?? "Consulta",
-        start: over.eventStart ?? at("10:00"),
+        start: over.eventStart ?? over.start ?? at("10:00"),
         end: at("11:00"),
       });
       await recordAppointment({
         tenantId,
         threadId: h.threadId,
         externalId: ev.id,
-        startISO: at("10:00"),
-        summary: over.summary ?? "Consulta",
+        startISO: over.start ?? at("10:00"),
+        summary: over.summary === undefined ? "Consulta" : over.summary,
         calendarId: "primary",
         contactId: contact,
         base: appDb,
       });
-      const closedAt = new Date("2026-12-01T12:00:00Z");
+      const closedAt = over.closedAt ?? new Date("2026-12-01T12:00:00Z");
       await suDb.appointment.updateMany({
         where: { tenantId, externalId: ev.id },
         data: { cancelledAt: closedAt, legacyResetAt: closedAt },
@@ -632,6 +672,74 @@ describe.skipIf(!dbUp)(
           googleAccount: null,
         },
         confirmed: true,
+      });
+    });
+
+    test("an event marked cancelled here is never taken back, even on a record that kept no title", async () => {
+      const h = harness(721n);
+      const ev = await closedBefore(h, 721n, {
+        summary: null,
+        eventSummary: "[CANCELADO] Consulta",
+      });
+      await h.tool("calendar_list_events").invoke({});
+      expect([
+        (await state(ev.id)).standing,
+        (await state(ev.id)).marked,
+      ]).toEqual([false, false]);
+    });
+
+    test("ten that Google cannot find do not keep the next one from being settled", async () => {
+      const h = harness(720n);
+      const lost: string[] = [];
+      for (let i = 0; i < 10; i++) {
+        const ev = await closedBefore(h, 720n, {
+          key: `lost${i}`,
+          closedAt: new Date(Date.UTC(2026, 10, 1 + i)),
+          start: `2099-06-2${i % 8}T08:00:00-03:00`,
+          eventStart: `2099-06-2${i % 8}T08:00:00-03:00`,
+        });
+        lost.push(ev.id);
+      }
+      h.fake.events.splice(0, h.fake.events.length);
+      const kept = await closedBefore(h, 720n, {
+        key: "kept",
+        closedAt: new Date("2026-12-15T12:00:00Z"),
+      });
+      const first = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as unknown[];
+      const second = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect({
+        first: first.length,
+        second: second.map((e) => e.id),
+        lostStillMarked: (await Promise.all(lost.map(state))).every(
+          (x) => x.marked && !x.standing,
+        ),
+      }).toEqual({ first: 0, second: [kept.id], lostStillMarked: true });
+    });
+
+    test("a reopen names the credential and the account that read the event", async () => {
+      const h = harness(722n);
+      const ev = await closedBefore(h, 722n);
+      const reopened = await settleLegacyClosedAppointment(
+        tenantId,
+        ev.id,
+        "reopen",
+        { credentialRef: "vault:9", googleAccount: "leu@example.com" },
+        appDb,
+      );
+      const after = await state(ev.id);
+      expect({ reopened, after }).toEqual({
+        reopened: true,
+        after: {
+          rows: 1,
+          standing: true,
+          marked: false,
+          credentialRef: "vault:9",
+          googleAccount: "leu@example.com",
+        },
       });
     });
 
@@ -774,7 +882,7 @@ describe.skipIf(!dbUp)(
             }),
             h.ctx({
               fetchImpl: b.fetchImpl,
-              resolveCredentialAccount: async () => "outra@example.com",
+              account: "outra@example.com",
             }),
           )[0] as unknown as ReturnType<Harness["tool"]>,
       };
@@ -1642,7 +1750,7 @@ describe.skipIf(!dbUp)(
 );
 
 describe.skipIf(!dbUp)("the Google account behind a credential", () => {
-  test("is the connected email, lowercased, and nothing for any other credential", async () => {
+  test("comes with the token from the same read: the connected email, lowercased, or none", async () => {
     const entry = async (name: string, kind: string, secret: unknown) =>
       `vault:${
         (
@@ -1652,10 +1760,11 @@ describe.skipIf(!dbUp)("the Google account behind a credential", () => {
           })
         ).id
       }`;
+    // Fresh for an hour, so no read reaches Google's token endpoint.
     const oauth = {
       clientId: "cid",
       clientSecret: "cs",
-      accessToken: "a",
+      accessToken: "fresh-token",
       refreshToken: "r",
       expiresAt: Date.now() + 3_600_000,
     };
@@ -1668,15 +1777,15 @@ describe.skipIf(!dbUp)("the Google account behind a credential", () => {
       apiKey: await entry(`acct-3-${process.pid}`, "api_key", "sk-x"),
     };
     const read = (ref: string) =>
-      resolveGoogleCredentialAccount(appDb, tenantId, ref);
+      resolveGoogleCredentialAccess(appDb, tenantId, ref);
     expect({
       connected: await read(refs.connected),
       noEmail: await read(refs.noEmail),
       apiKey: await read(refs.apiKey),
       missing: await read("vault:999999999"),
     }).toEqual({
-      connected: "clinica@example.com",
-      noEmail: null,
+      connected: { token: "fresh-token", account: "clinica@example.com" },
+      noEmail: { token: "fresh-token", account: null },
       apiKey: null,
       missing: null,
     });

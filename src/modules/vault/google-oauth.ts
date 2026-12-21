@@ -316,6 +316,17 @@ export async function ensureFreshGoogleAccessToken(
   entryId: bigint,
   base: PrismaClient = basePrisma,
 ): Promise<string> {
+  return (await ensureFreshGoogleAccess(ctx, entryId, base)).accessToken;
+}
+
+// The same, with the Google account (the consent's verified email, lowercased) read from the SAME
+// snapshot of the entry as the token. A reconnect can put another account under the entry between
+// two reads, so a caller that records which account a call went to takes both from here.
+export async function ensureFreshGoogleAccess(
+  ctx: TenantContext,
+  entryId: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<{ accessToken: string; email: string | null }> {
   const ref = `vault:${entryId}`;
   const cred = await runScopedOn(base, ctx, async (db) => {
     const entry = await db.vaultEntry.findFirst({
@@ -346,9 +357,10 @@ export async function ensureFreshGoogleAccessToken(
     );
   }
 
+  const email = cred.email?.trim() ? cred.email.trim().toLowerCase() : null;
   // Still fresh: nothing to do.
   if (cred.expiresAt && cred.expiresAt > Date.now() + REFRESH_BUFFER_MS) {
-    return cred.accessToken;
+    return { accessToken: cred.accessToken, email };
   }
 
   // Refresh (network, OUTSIDE any tx).
@@ -380,7 +392,7 @@ export async function ensureFreshGoogleAccessToken(
   // scopes the grant changed upstream). A renewed access token on its own is bookkeeping.
   await persistRefreshedOAuthSecret(ctx, entryId, refreshed, base);
 
-  return refreshed.accessToken as string;
+  return { accessToken: refreshed.accessToken as string, email };
 }
 
 // ── callback HTML (CSP-safe) ──

@@ -36,7 +36,7 @@ type TestCheck = TestReport["checks"][number];
 // t('vault.googleTest.step.admin_policy', 'A Google Workspace admin policy blocks AI agents for this account. The Workspace admin has to allow them.')
 // t('vault.googleTest.step.grant_calendar', 'Google denies calendar access to this token. Sign in again checking Google Calendar, and check that the Google Calendar API is enabled in the project.')
 // t('vault.googleTest.step.write_policy', 'Google holds writes to this calendar for a person\'s approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review.')
-// t('vault.googleTest.step.invite_policy', 'Google holds invites to guests outside the organization for approval. The agent books without inviting the customer and tells them so. To send the invite, the Workspace admin has to allow external collaboration for AI agents.')
+// t('vault.googleTest.step.invite_policy', 'Google holds invites to guests outside the organization for approval. The agent books without inviting the customer and tells them so. On Google Workspace, the admin can allow external collaboration for AI agents. On a personal account (@gmail.com), the agent cannot send the invite.')
 // t('vault.googleTest.step.retry', 'Google did not answer. Try again in a moment.')
 const CHECK_KEYS: Record<TestCheck["check"], string> = {
   token: "vault.googleTest.check.token",

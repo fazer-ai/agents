@@ -5845,7 +5845,7 @@
         "agent_flag": "The token is valid, but Google's MCP server refuses it: the OAuth client is not marked for an AI agent. In Google Cloud, open Google Auth Platform, Clients, this client, check \"Use this client for an AI-powered agent\" and save. It takes a few minutes to apply; test again afterwards.",
         "enable_service": "The Calendar MCP API is off in the Google Cloud project of this OAuth client. Enable calendarmcp.googleapis.com (and the Google Calendar API) in that project, then test again.",
         "grant_calendar": "Google denies calendar access to this token. Sign in again checking Google Calendar, and check that the Google Calendar API is enabled in the project.",
-        "invite_policy": "Google holds invites to guests outside the organization for approval. The agent books without inviting the customer and tells them so. To send the invite, the Workspace admin has to allow external collaboration for AI agents.",
+        "invite_policy": "Google holds invites to guests outside the organization for approval. The agent books without inviting the customer and tells them so. On Google Workspace, the admin can allow external collaboration for AI agents. On a personal account (@gmail.com), the agent cannot send the invite.",
         "reconnect": "Google no longer accepts this account's token. Sign in with Google again on this credential.",
         "retry": "Google did not answer. Try again in a moment.",
         "write_policy": "Google holds writes to this calendar for a person's approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review."

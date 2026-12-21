@@ -181,7 +181,7 @@ export function configIssueMessage(
       case "agent_policy":
         return t(
           "editor.configIssueGoogle.agentPolicy",
-          "Google holds every calendar write of “{{integration}}” for a person's approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review.",
+          "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. A calendar not shared with anyone, or a Workspace admin allowing AI agents to write without user review, lifts it.",
           params,
         );
       default:

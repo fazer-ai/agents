@@ -1,7 +1,10 @@
 -- The Calendar tools decide who owns an appointment by the local record instead of a private
 -- property on the Google event: Google's Calendar MCP server neither writes nor filters by one.
 -- So each record names its contact, backfilled from the conversation its thread points at, and
--- keeps the attendance confirmation that used to live on the event.
+-- keeps the attendance confirmation that used to live on the event. It also names the credential
+-- that booked it, since `primary` is another calendar under another Google account: the tools reach
+-- a record only through that credential. Records from before stay NULL, reached by any credential
+-- until one reads their event.
 --
 -- Plus a per-credential, per-day count of the calls made to Google's MCP servers.
 --
@@ -11,6 +14,7 @@ BEGIN;
 
 ALTER TABLE "appointments" ADD COLUMN "contact_id" BIGINT;
 ALTER TABLE "appointments" ADD COLUMN "confirmed_at" TIMESTAMP(3);
+ALTER TABLE "appointments" ADD COLUMN "credential_ref" TEXT;
 
 CREATE INDEX "appointments_tenant_id_contact_id_idx" ON "appointments"("tenant_id", "contact_id");
 

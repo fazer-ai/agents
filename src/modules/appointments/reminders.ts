@@ -20,7 +20,6 @@ import {
 } from "@/modules/appointments/provider";
 import {
   cancelAppointmentRecord,
-  cancelThreadAppointmentRecords,
   type RecordAppointmentResult,
   recordAppointment,
   storedAppointmentStart,
@@ -313,6 +312,7 @@ export async function appointmentBooked(
     calendarId: args.calendarId,
     calendarLabel: args.calendarLabel,
     contactId: args.contactId,
+    credentialRef: args.credentialRef ?? null,
     base: args.base,
   });
   // NOTE: Rethrown AFTER the record lands, so the caller still reports the failed arming (prepare.ts binds
@@ -380,8 +380,9 @@ async function retireReminderJobs(
 
 // Retire every appointment reminder THIS conversation armed; /reset is the caller. Returns the rows
 // reached. Scoped by the payload's thread, never widened to the event: a reschedule re-arms the
-// event's rows under the conversation that now owns it. The calendar event is NOT touched: deleting
-// a real booking is not what /reset asks for, and it is not undoable.
+// event's rows under the conversation that now owns it. Neither the calendar event nor its record is
+// touched: the booking still stands, and the record is what makes the customer its owner, so
+// clearing it would leave a real appointment the customer can no longer list, move or cancel.
 
 // The caller runs this BEFORE its slow work, so an arm landing afterwards revives its own row.
 // Sparing rows by age cannot work: the upsert on `reminder:<eventId>:<offset>` keeps `created_at`
@@ -393,7 +394,6 @@ export async function cancelThreadAppointments(
   threadId: string,
   base: PrismaClient = basePrisma,
 ): Promise<number> {
-  await cancelThreadAppointmentRecords(tenantId, threadId, base);
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
     return db.$executeRaw`

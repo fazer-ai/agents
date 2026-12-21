@@ -71,6 +71,9 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
   const [report, setReport] = useState<TestReport | null>(null);
   const [running, setRunning] = useState(false);
   const [calendarId, setCalendarId] = useState("");
+  // The calendar the report's write and invite checks were run on. Google's approval policy can
+  // differ between a private and a shared calendar, so those two results speak only for it.
+  const [testedOn, setTestedOn] = useState<string | null>(null);
   const [usage, setUsage] = useState<UsageResp | null>(null);
 
   const loadUsage = useCallback(async () => {
@@ -105,7 +108,11 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
         return;
       }
       setReport(data);
-      if (!calendarId && data.calendars[0]) setCalendarId(data.calendars[0].id);
+      setTestedOn(withCalendar && calendarId ? calendarId : null);
+      // A refreshed list can drop the selected calendar: the select would show the first option
+      // while a write test went to the one that is gone.
+      if (!data.calendars.some((c) => c.id === calendarId))
+        setCalendarId(data.calendars[0]?.id ?? "");
     } finally {
       setRunning(false);
       void loadUsage();
@@ -117,6 +124,16 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
   const readOk = report?.checks.some(
     (c) => c.check === "calendar" && c.status === "ok",
   );
+  const calendarSpecific = (c: TestCheck) =>
+    (c.check === "write" || c.check === "invite") && c.status !== "skipped";
+  const shown =
+    report?.checks.filter(
+      (c) => !calendarSpecific(c) || testedOn === calendarId,
+    ) ?? [];
+  const testedName =
+    testedOn === calendarId
+      ? report?.calendars.find((c) => c.id === testedOn)?.summary
+      : undefined;
 
   return (
     <div className="border-border flex flex-col gap-3 border-t pt-3">
@@ -136,7 +153,7 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
 
       {report && (
         <ul className="flex flex-col gap-2" aria-live="polite">
-          {report.checks.map((c) => (
+          {shown.map((c) => (
             <li key={c.check} className="flex flex-col gap-0.5">
               <span className="flex items-center gap-2 text-sm">
                 <CheckIcon check={c} />
@@ -147,6 +164,11 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
                 >
                   {/* biome-ignore lint/plugin/no-dynamic-i18n-key: check keys registered via magic comments above */}
                   {t(CHECK_KEYS[c.check], c.check)}
+                  {calendarSpecific(c) && testedName
+                    ? t("vault.googleTest.onCalendar", " (on {{calendar}})", {
+                        calendar: testedName,
+                      })
+                    : ""}
                 </span>
               </span>
               {c.step && (

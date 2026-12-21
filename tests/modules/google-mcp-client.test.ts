@@ -367,6 +367,27 @@ describe("Google MCP results", () => {
     });
     expect(seen).toEqual(["https://sheetsmcp.googleapis.com/mcp/v1self"]);
   });
+
+  test("a guard that cannot resolve the host is a failure that sends and counts nothing", async () => {
+    const g = fakeGoogle(() => ({ status: 200, body: ok(1, "{}") }));
+    const counted: unknown[] = [];
+    const out = await callGoogleMcpTool({
+      product: "calendar",
+      tool: "update_event",
+      args: {},
+      token: VALID,
+      fetchImpl: g.impl,
+      assertSafe: async () => {
+        throw new Error("getaddrinfo ENOTFOUND calendarmcp.googleapis.com");
+      },
+      onCall: (r) => counted.push(r),
+    });
+    expect({ ok: out.ok, kind: !out.ok && out.kind, counted }).toEqual({
+      ok: false,
+      kind: "unavailable",
+      counted: [],
+    });
+  });
 });
 
 describe("a disabled Calendar MCP service", () => {

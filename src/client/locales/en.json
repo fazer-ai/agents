@@ -1921,7 +1921,7 @@
     "configIssueGoogle": {
       "accessDenied": "Google denies the calendar calls of “{{integration}}”. Reconnect credential “{{credential}}” granting calendar access, and check that the Google Calendar API is enabled in its Cloud project.",
       "adminBlocked": "A Google Workspace admin policy blocks AI agents, so “{{integration}}” cannot use the calendar. Ask the Workspace admin to allow agents for this account.",
-      "agentPolicy": "Google holds every calendar write of “{{integration}}” for a person's approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review.",
+      "agentPolicy": "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. A calendar not shared with anyone, or a Workspace admin allowing AI agents to write without user review, lifts it.",
       "serviceDisabled": "Google refuses the calendar calls of “{{integration}}”: the Calendar MCP API is off in the Google Cloud project of credential “{{credential}}”. Enable calendarmcp.googleapis.com in that project.",
       "tokenRefused": "Google refuses credential “{{credential}}” on the calendar calls of “{{integration}}”. Mark its OAuth client as an AI-powered agent in Google Cloud and wait a few minutes, or reconnect the account. The credential's connection test says which."
     },
@@ -5837,6 +5837,7 @@
         "write": "Creating and cancelling an event"
       },
       "failed": "The test could not run.",
+      "onCalendar": " (on {{calendar}})",
       "run": "Test connection",
       "runWrite": "Test writing",
       "step": {

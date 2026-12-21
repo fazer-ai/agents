@@ -2722,7 +2722,11 @@ model Appointment {
   contactId     BigInt?   @map("contact_id")
   // When the customer confirmed attendance (calendar_confirm_appointment).
   confirmedAt   DateTime? @map("confirmed_at")
-  // Set when the appointment stops standing (cancelled, or the conversation was /reset). Never
+  // The credential (`vault:<id>`) whose Google account holds the event. `primary` names a different
+  // calendar under another account, so the Calendar tools reach a record only through the
+  // credential that booked it. NULL on a record written before the column: reached by any.
+  credentialRef String?   @map("credential_ref")
+  // Set when the appointment stops standing (cancelled, or gone from the calendar). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")
   createdAt     DateTime  @default(now()) @map("created_at")

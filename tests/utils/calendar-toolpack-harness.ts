@@ -35,8 +35,8 @@ export interface CalendarHarness {
     schema: unknown;
   };
   // Makes an event already in the fake this conversation's appointment, as a booking through the
-  // tool would have.
-  own: (ev: FakeEvent) => Promise<void>;
+  // tool would have: through `vault:1`, the credential `tool` builds with, unless another is named.
+  own: (ev: FakeEvent, credentialRef?: string) => Promise<void>;
 }
 
 export function calendarSel(
@@ -71,6 +71,7 @@ export function calendarHarness(opts: {
     summary?: string | null;
     calendarId?: string | null;
     calendarLabel?: string | null;
+    credentialRef?: string | null;
   }) =>
     recordAppointment({
       tenantId: opts.tenantId,
@@ -81,6 +82,7 @@ export function calendarHarness(opts: {
       calendarId: a.calendarId ?? null,
       calendarLabel: a.calendarLabel ?? null,
       contactId: contactDbId,
+      credentialRef: a.credentialRef ?? null,
       base: opts.db,
     });
   const ctx = (over: Partial<ToolpackCtx> = {}): ToolpackCtx => ({
@@ -115,12 +117,13 @@ export function calendarHarness(opts: {
         }),
         ctx(over),
       )[0] as unknown as ReturnType<CalendarHarness["tool"]>,
-    own: async (ev) => {
+    own: async (ev, credentialRef = "vault:1") => {
       await record({
         eventId: ev.id,
         startISO: ev.start.dateTime ?? ev.start.date ?? "",
         summary: ev.summary,
         calendarId: ev.calendarId,
+        credentialRef,
       });
     },
   };

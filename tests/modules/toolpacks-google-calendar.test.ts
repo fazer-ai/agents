@@ -3,6 +3,7 @@ import type { ToolMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { recordAppointment } from "@/modules/appointments/record";
+import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
 import type { ToolpackCtx } from "@/modules/integrations/toolpacks/types";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -11,7 +12,10 @@ import {
   calendarHarness,
   calendarSel,
 } from "../utils/calendar-toolpack-harness";
-import type { FakeGoogleCalendar } from "../utils/fake-google-calendar-mcp";
+import {
+  type FakeGoogleCalendar,
+  fakeGoogleCalendar,
+} from "../utils/fake-google-calendar-mcp";
 
 // The six Calendar tools against an in-memory Google Calendar behind the MCP wire
 // (tests/utils/fake-google-calendar-mcp.ts). Ownership is the local appointment record, so the
@@ -370,6 +374,125 @@ describe.skipIf(!dbUp)(
       expect(out.map((e) => e.id)).toEqual([String(live?.id)]);
     });
 
+    test("after /reset the customer still lists, moves and cancels the appointment", async () => {
+      const h = harness(704n);
+      const created = await book(h, "10:00");
+      const id = String(created.id);
+      await cancelThreadAppointments(tenantId, h.threadId, appDb);
+      const listed = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      await h
+        .tool("calendar_update_event", {
+          slotDurationMinutes: 60,
+          slotGranularityMinutes: 60,
+        })
+        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
+      const movedTo = localHM(
+        String(h.fake.events.find((e) => e.id === id)?.start.dateTime),
+      );
+      const cancelled = (await h
+        .tool("calendar_cancel_event")
+        .invoke({ eventId: id })) as string;
+      expect({
+        listed: listed.map((e) => e.id),
+        movedTo,
+        cancelled: cancelled.includes("cancelled"),
+        summary: h.fake.events.find((e) => e.id === id)?.summary,
+      }).toEqual({
+        listed: [id],
+        movedTo: "14:00",
+        cancelled: true,
+        summary: "[CANCELADO] Consulta",
+      });
+    });
+
+    // The same `primary` under another Google account is another calendar.
+    const otherAccount = (h: Harness, name: string) => {
+      const b = fakeGoogleCalendar();
+      return {
+        fake: b,
+        tool: () =>
+          googleCalendarToolpack.build(
+            sel({
+              enabledTools: [name],
+              credentialRef: "vault:2",
+              config: {
+                calendarIds: ["primary"],
+                slotDurationMinutes: 60,
+                slotGranularityMinutes: 60,
+              },
+            }),
+            h.ctx({ fetchImpl: b.fetchImpl }),
+          )[0] as unknown as ReturnType<Harness["tool"]>,
+      };
+    };
+
+    test("after the integration's credential changes, the old account's records are ignored, never retired", async () => {
+      const h = harness(705n);
+      const created = await book(h, "10:00");
+      const id = String(created.id);
+      const list = otherAccount(h, "calendar_list_events");
+      const underB = JSON.parse(
+        (await list.tool().invoke({})) as string,
+      ) as unknown[];
+      const move = otherAccount(h, "calendar_update_event");
+      const moved = (await move.tool().invoke({
+        eventId: id,
+        start: at("14:00"),
+        end: at("15:00"),
+      })) as string;
+      const underA = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect({
+        underB,
+        bCalls: [...list.fake.calls, ...move.fake.calls].map((c) => c.tool),
+        moveRefused: moved.includes("not associated with this customer"),
+        cancelledAt: (await rowOf(id))?.cancelledAt ?? null,
+        underA: underA.map((e) => e.id),
+      }).toEqual({
+        underB: [],
+        bCalls: [],
+        moveRefused: true,
+        cancelledAt: null,
+        underA: [id],
+      });
+    });
+
+    test("a record from before credentials were recorded is kept when another account cannot find it, and adopted by the one that can", async () => {
+      const h = harness(706n);
+      const ev = h.fake.addEvent({
+        id: `legacy-${process.pid}`,
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: ev.id,
+        startISO: at("10:00"),
+        calendarId: "primary",
+        contactId: 706n,
+        base: appDb,
+      });
+      const b = otherAccount(h, "calendar_list_events");
+      await b.tool().invoke({});
+      const afterB = await suDb.appointment.findFirst({
+        where: { tenantId, externalId: ev.id },
+        select: { cancelledAt: true, credentialRef: true },
+      });
+      await h.tool("calendar_list_events").invoke({});
+      const afterA = await suDb.appointment.findFirst({
+        where: { tenantId, externalId: ev.id },
+        select: { cancelledAt: true, credentialRef: true },
+      });
+      expect({ afterB, afterA }).toEqual({
+        afterB: { cancelledAt: null, credentialRef: null },
+        afterA: { cancelledAt: null, credentialRef: "vault:1" },
+      });
+    });
+
     test("contact B neither lists, moves, confirms nor cancels contact A's appointment", async () => {
       const a = harness(CONTACT_A);
       const created = await book(a);
@@ -714,6 +837,9 @@ describe.skipIf(!dbUp)(
           end: at("17:00"),
         })) as string;
       expect(JSON.parse(again).notRecorded).toContain("could not be saved");
+      // The move whose new record could not be written leaves the old one standing: the customer
+      // still owns the appointment the calendar holds.
+      expect((await rowOf(String(moved.id)))?.cancelledAt).toBeNull();
     });
 
     test("an accepted invite counts as an accepted write for the credential", async () => {
@@ -854,6 +980,37 @@ describe.skipIf(!dbUp)(
       expect(out.slots).toEqual([]);
     });
 
+    test("an all-day event is a day of its calendar's zone, not of the integration's", async () => {
+      const h = harness();
+      h.fake.calendars.push({
+        id: "la@example.com",
+        summary: "Los Angeles",
+        timeZone: "America/Los_Angeles",
+      });
+      h.fake.addEvent({
+        calendarId: "la@example.com",
+        start: "2099-06-22",
+        end: "2099-06-23",
+      });
+      // Monday in Los Angeles ends at 03:00 of Tuesday in New York.
+      const out = JSON.parse(
+        (await h
+          .tool("calendar_check_availability", {
+            calendarIds: ["la@example.com"],
+            timeZone: "America/New_York",
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+          })
+          .invoke({
+            timeMin: "2099-06-23T00:00:00-04:00",
+            timeMax: "2099-06-23T04:00:00-04:00",
+          })) as string,
+      ) as { slots: { start: string }[] };
+      expect(out.slots.map((x) => new Date(x.start).toISOString())).toEqual([
+        "2099-06-23T07:00:00.000Z",
+      ]);
+    });
+
     test("a busy working-location block or birthday blocks: every event type is read", async () => {
       const h = harness();
       h.fake.addEvent({
@@ -928,6 +1085,51 @@ describe.skipIf(!dbUp)(
       expect(out.slots.every((s) => s.calendarId === "a@example.com")).toBe(
         true,
       );
+    });
+
+    test("a list Google answers in a shape that cannot be read is unavailable, never free; an empty one is free", async () => {
+      const h = harness();
+      const answer = (structuredContent: unknown, text = "{}") => ({
+        http: 200,
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            content: [{ type: "text", text }],
+            ...(structuredContent === undefined ? {} : { structuredContent }),
+          },
+        },
+      });
+      h.fake.refuse = (tool, args) => {
+        if (tool !== "list_events") return null;
+        if (args.calendarId === "text@example.com")
+          return answer(undefined, "no events here");
+        if (args.calendarId === "notimes@example.com")
+          return answer({ events: [{ id: "x", summary: "Sem horário" }] });
+        if (args.calendarId === "empty@example.com")
+          return answer({ summary: "Vazia", timeZone: TZ });
+        return null;
+      };
+      const out = JSON.parse(
+        (await h
+          .tool("calendar_check_availability", {
+            calendarIds: [
+              "text@example.com",
+              "notimes@example.com",
+              "empty@example.com",
+            ],
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+          })
+          .invoke({ timeMin: at("09:00"), timeMax: at("11:00") })) as string,
+      ) as { slots: { calendarId: string }[]; unavailableCalendars?: string[] };
+      expect({
+        unavailable: [...(out.unavailableCalendars ?? [])].sort(),
+        slotCalendars: [...new Set(out.slots.map((x) => x.calendarId))],
+      }).toEqual({
+        unavailable: ["notimes@example.com", "text@example.com"],
+        slotCalendars: ["empty@example.com"],
+      });
     });
 
     test("a blocking calendar with more pages than can be read refuses", async () => {

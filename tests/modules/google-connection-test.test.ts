@@ -27,6 +27,7 @@ function run(
     tokenValid?: boolean;
     resolveToken?: () => Promise<string>;
     tokenInfo?: "down";
+    assertSafe?: (url: string) => Promise<void>;
     usage?: unknown[];
   } = {},
 ) {
@@ -51,7 +52,7 @@ function run(
       noBase,
       {
         fetchImpl,
-        assertSafe: async () => undefined,
+        assertSafe: opts.assertSafe ?? (async () => undefined),
         resolveToken: opts.resolveToken ?? (async () => "tok"),
         now: () => NOW,
         ...(opts.usage
@@ -264,6 +265,26 @@ describe("google connection test", () => {
       "invite:failed:invite_policy",
     ]);
     expect(r.checks.at(-1)?.detail).toContain("delete it by hand");
+  });
+
+  test("a cleanup that cannot resolve Google's host still names the event left behind", async () => {
+    const fake = fakeGoogleCalendar();
+    let calls = 0;
+    const r = await run(fake, {
+      calendarId: "primary",
+      assertSafe: async () => {
+        calls += 1;
+        // list_calendars, create_event, then the cleanup.
+        if (calls === 3) throw new Error("getaddrinfo ENOTFOUND");
+      },
+    }).report;
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:failed:retry",
+      "invite:skipped",
+    ]);
+    expect(r.checks[2]?.detail).toContain("delete it by hand");
   });
 
   test("a probe created without an id is a failed write that names the event to delete", async () => {

@@ -122,6 +122,7 @@ export function appointmentSideEffects(
         calendarId: a.calendarId,
         calendarLabel: a.calendarLabel,
         contactId: deps.contactId ?? null,
+        credentialRef: a.credentialRef ?? null,
         base: deps.base,
       });
       return again === "recorded";

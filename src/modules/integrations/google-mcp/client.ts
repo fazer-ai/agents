@@ -375,7 +375,17 @@ export async function callGoogleMcpTool(
       outcome,
       ...(reason ? { reason } : {}),
     });
-  await (opts.assertSafe ?? assertSafeOutboundUrl)(url);
+  try {
+    await (opts.assertSafe ?? assertSafeOutboundUrl)(url);
+  } catch (err) {
+    // NOTE: Nothing was sent, so nothing is counted. Returned rather than thrown so a caller in
+    // the middle of a sequence (the connection test's cleanup) can still say what it left behind.
+    return fail(
+      "unavailable",
+      `could not reach Google: ${(err as Error)?.message ?? String(err)}`,
+      null,
+    );
+  }
   const cap = opts.cap ?? DEFAULT_CAP;
   let res: Response;
   let body: { text: string; chars: number };

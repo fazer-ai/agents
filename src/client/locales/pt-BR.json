@@ -2005,7 +2005,7 @@
     "configIssueGoogle": {
       "accessDenied": "O Google nega as chamadas de agenda de “{{integration}}”. Reconecte a credencial “{{credential}}” concedendo acesso à agenda e confira se a Google Calendar API está ativa no projeto do Cloud dela.",
       "adminBlocked": "Uma política do administrador do Google Workspace bloqueia agentes de IA, então “{{integration}}” não consegue usar a agenda. Peça ao administrador do Workspace para liberar agentes nesta conta.",
-      "agentPolicy": "O Google segura toda escrita de agenda de “{{integration}}” para aprovação de uma pessoa, então o agente não consegue agendar, remarcar nem cancelar. Use uma agenda que não seja compartilhada com ninguém, ou peça ao administrador do Workspace para permitir que agentes de IA escrevam sem revisão do usuário.",
+      "agentPolicy": "A última escrita de agenda pela credencial “{{credential}}” ficou retida pelo Google para aprovação de uma pessoa, então o agente pode não conseguir agendar, remarcar nem cancelar em “{{integration}}”. O Google retém escritas em agendas compartilhadas com alguém. Uma agenda que não seja compartilhada com ninguém, ou o administrador do Workspace permitindo que agentes de IA escrevam sem revisão do usuário, resolve.",
       "serviceDisabled": "O Google recusa as chamadas de agenda de “{{integration}}”: a Calendar MCP API está desligada no projeto do Google Cloud da credencial “{{credential}}”. Ative calendarmcp.googleapis.com nesse projeto.",
       "tokenRefused": "O Google recusa a credencial “{{credential}}” nas chamadas de agenda de “{{integration}}”. Marque o cliente OAuth dela como agente com tecnologia de IA no Google Cloud e espere alguns minutos, ou reconecte a conta. O teste de conexão da credencial diz qual dos dois."
     },
@@ -6062,6 +6062,7 @@
         "write": "Criar e cancelar um evento"
       },
       "failed": "O teste não conseguiu rodar.",
+      "onCalendar": " (em {{calendar}})",
       "run": "Testar conexão",
       "runWrite": "Testar escrita",
       "step": {

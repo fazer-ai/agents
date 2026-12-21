@@ -1432,7 +1432,8 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
 
     await cancelThreadAppointments(tenantId, deadThread, appDb);
 
-    expect(await hasLiveAppointment(tenantId, deadThread, appDb)).toBe(false);
+    // The reset retires reminders only: the booking still stands, and so does its record.
+    expect(await hasLiveAppointment(tenantId, deadThread, appDb)).toBe(true);
     const row = await suDb.schedulerJob.findFirst({
       where: {
         tenantId,

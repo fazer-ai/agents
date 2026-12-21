@@ -32,6 +32,8 @@ export interface RecordAppointmentArgs {
   // The customer who booked it, from the turn's trusted context. Null leaves an existing owner as it
   // is: a re-statement from a path without a contact in scope must not orphan the appointment.
   contactId?: bigint | null;
+  // The credential whose account holds the booking. Null leaves an existing one as it is.
+  credentialRef?: string | null;
   base?: PrismaClient;
 }
 
@@ -61,6 +63,7 @@ export async function recordAppointment(
     calendarId: args.calendarId ?? null,
     calendarLabel: args.calendarLabel ?? null,
     cancelledAt: null,
+    ...(args.credentialRef ? { credentialRef: args.credentialRef } : {}),
   };
   await runScopedOn(base, sysCtx(args.tenantId), (db) =>
     db.appointment.upsert({
@@ -124,29 +127,13 @@ export async function cancelAppointmentRecord(
   );
 }
 
-// Every appointment THIS conversation holds stops standing; returns how many records it reached.
-// /reset is the caller, and the scope is the thread: a command that knows only the thread must not
-// reach an appointment a later conversation now owns.
-export async function cancelThreadAppointmentRecords(
-  tenantId: bigint,
-  threadId: string,
-  base: PrismaClient = basePrisma,
-): Promise<number> {
-  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.appointment.updateMany({
-      where: { tenantId, threadId, cancelledAt: null },
-      data: { cancelledAt: new Date() },
-    }),
-  );
-  return count;
-}
-
 export interface OwnedAppointment {
   externalId: string;
   calendarId: string | null;
   startIso: string;
   summary: string | null;
   confirmedAt: Date | null;
+  credentialRef: string | null;
 }
 
 const OWNED_SELECT = {
@@ -155,7 +142,15 @@ const OWNED_SELECT = {
   startIso: true,
   summary: true,
   confirmedAt: true,
+  credentialRef: true,
 } as const;
+
+// The records a credential reaches: its own, and the ones written before records named one.
+function reachedBy(credentialRef: string | null) {
+  return credentialRef
+    ? { OR: [{ credentialRef }, { credentialRef: null }] }
+    : {};
+}
 
 // THE Google Calendar appointment `externalId` when it is still standing AND belongs to this contact,
 // or null. The Calendar tools' ownership gate: an event with no record (made by the staff, or before
@@ -164,6 +159,7 @@ export async function ownedAppointment(
   tenantId: bigint,
   contactId: bigint,
   externalId: string,
+  credentialRef: string | null,
   base: PrismaClient = basePrisma,
 ): Promise<OwnedAppointment | null> {
   return runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -174,6 +170,7 @@ export async function ownedAppointment(
         externalId,
         contactId,
         cancelledAt: null,
+        ...reachedBy(credentialRef),
       },
       select: OWNED_SELECT,
     }),
@@ -188,6 +185,7 @@ export async function ownedAppointments(
   contactId: bigint,
   calendarId: string,
   includeUnplaced: boolean,
+  credentialRef: string | null,
   base: PrismaClient = basePrisma,
 ): Promise<OwnedAppointment[]> {
   return runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -197,12 +195,38 @@ export async function ownedAppointments(
         provider: GOOGLE_CALENDAR_PROVIDER,
         contactId,
         cancelledAt: null,
-        OR: includeUnplaced
-          ? [{ calendarId }, { calendarId: null }]
-          : [{ calendarId }],
+        AND: [
+          {
+            OR: includeUnplaced
+              ? [{ calendarId }, { calendarId: null }]
+              : [{ calendarId }],
+          },
+          reachedBy(credentialRef),
+        ],
       },
       select: OWNED_SELECT,
       orderBy: { startAt: "asc" },
+    }),
+  );
+}
+
+// A record written before records named a credential, once its event is read through this one: from
+// then on only this credential reaches it.
+export async function adoptAppointmentCredential(
+  tenantId: bigint,
+  externalId: string,
+  credentialRef: string,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        credentialRef: null,
+      },
+      data: { credentialRef },
     }),
   );
 }

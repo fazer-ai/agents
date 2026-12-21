@@ -6,6 +6,7 @@ import { failableTool, ToolFailure, toolFailure } from "@/graph/tools/failure";
 import { clipText } from "@/lib/text";
 import { xmlAttr } from "@/lib/xml";
 import {
+  adoptAppointmentCredential,
   markAppointmentConfirmed,
   type OwnedAppointment,
   ownedAppointment,
@@ -809,6 +810,7 @@ const GCAL_TOOL_SPECS: ToolSpec[] = [
 // decides both: an event with no standing record of this contact is foreign whatever the calendar
 // says, and a record that names its calendar is acted on there, whatever calendar the model passed.
 async function resolveOwned(
+  sel: IntegrationSelection,
   ctx: ToolpackCtx,
   eventId: string,
   allowed: string[],
@@ -822,6 +824,7 @@ async function resolveOwned(
     ctx.tenantId,
     ctx.contactDbId,
     eventId,
+    sel.credentialRef ?? null,
     ctx.base,
   );
   if (!owned) return { refusal: FOREIGN_EVENT };
@@ -840,7 +843,9 @@ async function resolveOwned(
 }
 
 // The event as Google holds it now. A deleted event retires the local record (it is this
-// customer's, the caller checked) and answers `gone`.
+// customer's, the caller checked) and answers `gone`, but only when the record names this
+// credential: under another Google account a record written before records named one would read
+// as deleted while its event stands.
 async function readOwnedEvent(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -848,6 +853,7 @@ async function readOwnedEvent(
   calendarId: string,
   eventId: string,
   action: string,
+  owned: OwnedAppointment,
 ): Promise<
   | { ok: true; ev: Record<string, unknown> }
   | { ok: false; gone: true }
@@ -868,11 +874,12 @@ async function readOwnedEvent(
   }
   if (!res.ok) {
     if (isNotFound(res)) {
-      await ctx.cancelAppointment?.(eventId);
+      if (owned.credentialRef) await ctx.cancelAppointment?.(eventId);
       return { ok: false, gone: true };
     }
     return { ok: false, gone: false, failure: failureFor(res, action) };
   }
+  await adoptCredential(sel, ctx, owned);
   const ev = eventOf(res.data);
   // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
   // confirm or a move on it would bring back a time the customer gave up.
@@ -888,6 +895,21 @@ async function readOwnedEvent(
     };
   }
   return { ok: true, ev };
+}
+
+// A record without a credential whose event this credential just read is this credential's.
+async function adoptCredential(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  owned: Pick<OwnedAppointment, "externalId" | "credentialRef">,
+): Promise<void> {
+  if (owned.credentialRef || !sel.credentialRef) return;
+  await adoptAppointmentCredential(
+    ctx.tenantId,
+    owned.externalId,
+    sel.credentialRef,
+    ctx.base,
+  );
 }
 
 function buildListEventsTool(
@@ -930,6 +952,7 @@ function buildListEventsTool(
         ctx.contactDbId,
         calendarId,
         pinnedCalendarId(allowed) === calendarId,
+        sel.credentialRef ?? null,
         ctx.base,
       );
       const distance = (iso: string) => {
@@ -952,11 +975,15 @@ function buildListEventsTool(
             eventId: r.externalId,
           });
           if (res.ok) {
+            await adoptCredential(sel, ctx, r);
             const ev = eventOf(res.data);
             if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
               return ev;
           } else if (!isNotFound(res)) {
             throw res;
+          } else if (!r.credentialRef) {
+            // NOTE: Not found under this credential says nothing about a record that names none.
+            return null;
           }
           // NOTE: Gone from the calendar, or cancelled there: the record stops standing here too,
           // or it keeps its reminders and keeps holding a place in this nearest-50 window.
@@ -1032,6 +1059,33 @@ const EVERY_EVENT_TYPE = [
   "FROM_GMAIL",
 ];
 
+// An IANA zone this runtime can compute with: a calendar's zone Google sends but Intl does not
+// know is not one to read dates in.
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Whether an event names when it happens. A zero-length event does, and takes no time.
+function hasTimes(ev: Record<string, unknown>): boolean {
+  const named = (t: unknown) => {
+    const o = asRecord(t);
+    return typeof o?.dateTime === "string" || typeof o?.date === "string";
+  };
+  return named(ev.start) && named(ev.end);
+}
+
+const UNREADABLE_LIST: GoogleMcpFailure = {
+  ok: false,
+  kind: "protocol",
+  message: "Google Calendar returned an unexpected response.",
+  httpStatus: null,
+};
+
 // Every event of one calendar overlapping a range, page by page. `tooMany` when the range holds
 // more than MAX_LIST_PAGES pages: reading only part of it could offer a slot that is taken.
 async function listRange(
@@ -1043,11 +1097,13 @@ async function listRange(
   timeMax: string,
   timeZone: string,
 ): Promise<
-  | { ok: true; events: Record<string, unknown>[] }
+  // `timeZone` is the calendar's own, which is the zone its all-day dates are days of.
+  | { ok: true; events: Record<string, unknown>[]; timeZone: string }
   | { ok: false; failure: GoogleMcpFailure }
   | { ok: false; tooMany: true }
 > {
   const events: Record<string, unknown>[] = [];
+  let calendarZone = timeZone;
   let pageToken: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
     const res = await gcal(sel, ctx, token, "list_events", {
@@ -1060,13 +1116,24 @@ async function listRange(
       ...(pageToken ? { pageToken } : {}),
     });
     if (!res.ok) return { ok: false, failure: res };
-    const data = asRecord(res.data) ?? {};
-    for (const e of Array.isArray(data.events) ? data.events : []) {
-      const r = asRecord(e);
-      if (r) events.push(r);
+    // Google leaves `events` out of an empty list, so its absence is an empty range. What
+    // cannot be read (no object, `events` not a list, a live entry without times) makes the calendar
+    // unreadable instead: read as free, it would offer a slot that is taken.
+    const data = asRecord(res.data);
+    const listed = data?.events ?? [];
+    const page = Array.isArray(listed) ? listed.map(asRecord) : null;
+    if (
+      !data ||
+      !page ||
+      page.some((r) => !r || (r.status !== "cancelled" && !hasTimes(r)))
+    ) {
+      return { ok: false, failure: UNREADABLE_LIST };
     }
+    for (const r of page) if (r) events.push(r);
+    if (typeof data.timeZone === "string" && isValidTimeZone(data.timeZone))
+      calendarZone = data.timeZone;
     if (typeof data.nextPageToken !== "string" || !data.nextPageToken) {
-      return { ok: true, events };
+      return { ok: true, events, timeZone: calendarZone };
     }
     pageToken = data.nextPageToken;
   }
@@ -1142,7 +1209,7 @@ async function readBusySources(
     const busy: BusyWindow[] = [];
     for (const ev of r.events) {
       if (!takesTime(ev)) continue;
-      const w = eventBusyWindow(ev, timeZone);
+      const w = eventBusyWindow(ev, r.timeZone);
       if (w) busy.push(w);
     }
     sources.push({ calendarId: id, calendarLabel: labels[id] ?? null, busy });
@@ -1234,7 +1301,7 @@ async function readBlockingWindows(
     const windows: BusyWindow[] = [];
     for (const ev of r.events) {
       if (ev.status === "cancelled" || cancelledHere(ev)) continue;
-      const w = eventBusyWindow(ev, timeZone);
+      const w = eventBusyWindow(ev, r.timeZone);
       if (w) windows.push(w);
     }
     out.push({ id: blocking[i] as string, windows });
@@ -1771,6 +1838,7 @@ function buildUpdateEventTool(
       // Ownership gate: the local record must name this event as THIS customer's, so the agent can
       // never edit another customer's (or a staff-created) appointment by guessing an id.
       const own = await resolveOwned(
+        sel,
         ctx,
         input.eventId,
         allowed,
@@ -1788,6 +1856,7 @@ function buildUpdateEventTool(
         calendarId,
         input.eventId,
         "read the appointment",
+        own.owned,
       );
       if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
       const ownerEv = cur.ev;
@@ -1871,16 +1940,18 @@ function buildUpdateEventTool(
       }
       if (!res.ok) return failureFor(res, "update the appointment");
       const data = eventOf(res.data) ?? ownerEv;
-      // A reschedule re-states the appointment against the new time: retire the old record and
-      // reminders, then book again (best-effort). The cancel always runs so a stale reminder clears
-      // even if reminders are now off; the re-book restores the record the cancel just retired.
+      // A reschedule re-states the appointment against the new time. The booking notice retires
+      // the old reminders itself and rewrites the record in place, so the record that makes this
+      // customer the owner is never retired in between. Only with no notice to send are the
+      // reminders retired here.
       let recorded = true;
       if (moved) {
-        await ctx.cancelAppointment?.(input.eventId);
         const newStartISO =
           eventTime(data.start, schedule.timezone) ?? nextStart;
         const apptCfg = readAppointmentReminderConfig(sel.config);
-        if (newStartISO && ctx.appointmentBooked) {
+        if (!newStartISO || !ctx.appointmentBooked) {
+          await ctx.cancelAppointment?.(input.eventId);
+        } else {
           recorded =
             (await ctx.appointmentBooked({
               eventId: input.eventId,
@@ -1928,6 +1999,7 @@ function buildCancelEventTool(
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
       const own = await resolveOwned(
+        sel,
         ctx,
         input.eventId,
         allowed,
@@ -1945,13 +2017,15 @@ function buildCancelEventTool(
         calendarId,
         input.eventId,
         "read the appointment",
+        own.owned,
       );
-      // NOTE: Removed in Google already: the appointment is gone either way, and readOwnedEvent
-      // has retired the record.
+      // NOTE: Removed in Google already: the appointment is gone either way. The record is retired
+      // here too, since the customer asked for it to stop standing, even one that names no
+      // credential and that readOwnedEvent therefore left alone.
       if (!cur.ok) {
-        return cur.gone
-          ? acted("The appointment was already cancelled.")
-          : cur.failure;
+        if (!cur.gone) return cur.failure;
+        await ctx.cancelAppointment?.(input.eventId);
+        return acted("The appointment was already cancelled.");
       }
       // The event is kept, marked and freed: the slot opens for availability, the history stays
       // in the calendar, and Google's v1self server has no delete_event to call anyway.
@@ -2031,6 +2105,7 @@ function buildConfirmAppointmentTool(
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
       const own = await resolveOwned(
+        sel,
         ctx,
         input.eventId,
         allowed,
@@ -2048,6 +2123,7 @@ function buildConfirmAppointmentTool(
         calendarId,
         input.eventId,
         "read the appointment",
+        own.owned,
       );
       if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
       const currentSummary =

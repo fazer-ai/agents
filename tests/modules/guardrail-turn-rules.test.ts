@@ -2563,7 +2563,7 @@ describe("the rules in the graph", () => {
         db: appDb,
         fake,
         contactDbId: owner,
-      }).own(ev);
+      }).own(ev, "gcal-cred");
     // NOTE: After the record, which reads the times of the event as it was booked.
     o.setup?.(fake, ev);
     const h = calendarHarness({ tenantId, db: appDb, fake });

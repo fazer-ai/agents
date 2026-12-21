@@ -70,9 +70,10 @@ function instant(wall: unknown, tz: unknown): string | null {
   return exists ? new Date(ms).toISOString() : null;
 }
 
-function rangeMs(t: FakeEvent["start"]): number {
+// An all-day date is a day of its calendar's zone.
+function rangeMs(t: FakeEvent["start"], tz = DEFAULT_TZ): number {
   if (t.dateTime) return Date.parse(t.dateTime);
-  if (t.date) return Date.parse(`${t.date}T03:00:00Z`);
+  if (t.date) return zonedWallClock(`${t.date}T00:00:00`, tz).ms;
   return Number.NaN;
 }
 
@@ -243,10 +244,15 @@ export function fakeGoogleCalendar(
         const types = Array.isArray(args.eventType)
           ? (args.eventType as string[])
           : ["DEFAULT", "OUT_OF_OFFICE", "FOCUS_TIME", "FROM_GMAIL"];
+        const zone =
+          fake.calendars.find((c) => c.id === cal)?.timeZone ?? DEFAULT_TZ;
         const all = fake.events
           .filter((e) => e.calendarId === cal)
           .filter((e) => types.includes(e.eventType ?? "DEFAULT"))
-          .filter((e) => rangeMs(e.end) > fromMs && rangeMs(e.start) < toMs)
+          .filter(
+            (e) =>
+              rangeMs(e.end, zone) > fromMs && rangeMs(e.start, zone) < toMs,
+          )
           .sort((a, b) => rangeMs(a.start) - rangeMs(b.start));
         const size = typeof args.pageSize === "number" ? args.pageSize : 100;
         const offset =
@@ -256,7 +262,7 @@ export function fakeGoogleCalendar(
         return ok(
           {
             events: page.map(project),
-            timeZone: DEFAULT_TZ,
+            timeZone: zone,
             ...(next ? { nextPageToken: next } : {}),
           },
           id,

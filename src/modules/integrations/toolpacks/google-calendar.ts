@@ -868,10 +868,8 @@ async function settleLegacy(
         );
         return null;
       }
-      const stands =
-        ev.status !== "cancelled" &&
-        !cancelledHere(ev) &&
-        stillAsBooked(ev, row);
+      // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
+      const stands = ev.status !== "cancelled" && stillAsBooked(ev, row);
       await settleLegacyClosedAppointment(
         ctx.tenantId,
         row.externalId,

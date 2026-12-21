@@ -389,7 +389,8 @@ export async function deferLegacyClosedAppointment(
 // when the event was read and is gone or changed, and the record stays closed for good. Either way
 // the mark goes. The reopen is an update of the one row the id names (the record is unique per
 // tenant, provider and id), so it can never leave two records on one event. Reminders are not
-// re-armed: /reset retired them, and that stays.
+// re-armed: /reset retired them, and that stays. A reopen of a contact that already has a live
+// booking at the same hour closes for good instead. True only when the record was reopened.
 export async function settleLegacyClosedAppointment(
   tenantId: bigint,
   externalId: string,
@@ -397,17 +398,43 @@ export async function settleLegacyClosedAppointment(
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<boolean> {
-  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.appointment.updateMany({
-      where: {
-        tenantId,
-        provider: GOOGLE_CALENDAR_PROVIDER,
-        externalId,
-        cancelledAt: { not: null },
-        legacyResetAt: { not: null },
-      },
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const where = {
+      tenantId,
+      provider: GOOGLE_CALENDAR_PROVIDER,
+      externalId,
+      cancelledAt: { not: null },
+      legacyResetAt: { not: null },
+    };
+    let settle = outcome;
+    if (settle === "reopen") {
+      // The same contact already holds a live booking at that hour (the team booked it again by
+      // hand, or a later call did): reopening would put two on one slot, so this one closes for
+      // good. The unique (tenant, provider, external id) already keeps two live rows off one event.
+      const row = await db.appointment.findFirst({
+        where,
+        select: { contactId: true, startAt: true },
+      });
+      if (!row) return false;
+      if (
+        row.contactId !== null &&
+        (await db.appointment.count({
+          where: {
+            tenantId,
+            contactId: row.contactId,
+            startAt: row.startAt,
+            cancelledAt: null,
+            externalId: { not: externalId },
+          },
+        })) > 0
+      ) {
+        settle = "keep";
+      }
+    }
+    const { count } = await db.appointment.updateMany({
+      where,
       data:
-        outcome === "reopen"
+        settle === "reopen"
           ? {
               cancelledAt: null,
               legacyResetAt: null,
@@ -419,9 +446,9 @@ export async function settleLegacyClosedAppointment(
                 : {}),
             }
           : { legacyResetAt: null },
-    }),
-  );
-  return count > 0;
+    });
+    return count > 0 && settle === outcome;
+  });
 }
 
 // The customer confirmed attendance. Idempotent: a second confirmation keeps the first instant.

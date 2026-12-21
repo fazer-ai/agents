@@ -720,6 +720,59 @@ describe.skipIf(!dbUp)(
       }).toEqual({ first: 0, second: [kept.id], lostStillMarked: true });
     });
 
+    test("no reopen when the same contact already has a live booking at that hour, and the unique id keeps a second row off the event", async () => {
+      const h = harness(723n);
+      const ev = await closedBefore(h, 723n);
+      // The team booked the customer again by hand, on a new event, at the same hour.
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: `rebooked-723-${process.pid}`,
+        startISO: at("10:00"),
+        summary: "Consulta",
+        calendarId: "primary",
+        contactId: 723n,
+        base: appDb,
+      });
+      const reopened = await settleLegacyClosedAppointment(
+        tenantId,
+        ev.id,
+        "reopen",
+        { credentialRef: "vault:1", googleAccount: "clinica@example.com" },
+        appDb,
+      );
+      const duplicate = await suDb.appointment
+        .create({
+          data: {
+            tenantId,
+            threadId: h.threadId,
+            externalId: ev.id,
+            provider: "google_calendar",
+            startAt: new Date(at("10:00")),
+            startIso: at("10:00"),
+          },
+        })
+        .then(
+          () => "inserted",
+          () => "refused",
+        );
+      expect({
+        reopened,
+        after: await state(ev.id),
+        duplicate,
+      }).toEqual({
+        reopened: false,
+        after: {
+          rows: 1,
+          standing: false,
+          marked: false,
+          credentialRef: null,
+          googleAccount: null,
+        },
+        duplicate: "refused",
+      });
+    });
+
     test("a reopen names the credential and the account that read the event", async () => {
       const h = harness(722n);
       const ev = await closedBefore(h, 722n);

@@ -7,6 +7,7 @@
 
 import type { AdditionalContactField } from "@/modules/chatwoot/contact-fields";
 import type { UnreadFile } from "@/modules/vision/unread";
+import type { AdReferral } from "./ad-referral";
 
 export type ChatwootStatus = "open" | "pending" | "resolved" | "snoozed";
 export type ChatwootAssigneeType = "User" | "AgentBot" | "Team";
@@ -88,6 +89,9 @@ export interface NormalizedChatwootMessage {
   // The email's Subject header, from `content_attributes.email.subject`. Only a mailbox writes that
   // bag, so its presence is the channel gate. Null on every other channel.
   emailSubject?: string | null;
+  // The Click-to-WhatsApp ad or post the contact came from, from `content_attributes.referral`. Null
+  // on every message that followed no ad click.
+  adReferral?: AdReferral | null;
   // Chatwoot blob URLs of the images a mailbox kept inside the email body instead of attaching them.
   // Empty on every other channel.
   emailBodyImages?: string[];

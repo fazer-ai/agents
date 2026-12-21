@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import config from "@/config";
+import { AD_THUMBNAIL_SOURCES } from "@/lib/ad-media";
 import { ELEVENLABS_MEDIA_SOURCES } from "@/lib/elevenlabs-media";
 import { OAUTH_CALLBACK_SCRIPT } from "@/modules/vault/oauth-core";
 
@@ -99,7 +100,8 @@ export function buildCspDirectives(
     styleSrc: ["'self'", "'unsafe-inline'", ...cdn, ...gsi],
     // `blob:` covers object URLs: media (voice notes/images proxied through our origin and the
     // playground replay) is fetched as bytes and rendered via URL.createObjectURL — a blob: src.
-    imgSrc: ["'self'", "data:", "blob:", ...cdn],
+    // The thumbnail of a Click-to-WhatsApp ad loads straight from Meta's CDNs.
+    imgSrc: ["'self'", "data:", "blob:", ...cdn, ...AD_THUMBNAIL_SOURCES],
     // Inter and JetBrains Mono are self-hosted under /assets/fonts/ (public/index.html).
     fontSrc: ["'self'", "data:", ...cdn],
     // The voice picker plays ElevenLabs' voice samples from where ElevenLabs serves them.

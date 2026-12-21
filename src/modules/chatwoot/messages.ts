@@ -1,5 +1,6 @@
 import type { VisualAttachment } from "@/modules/vision/extract-message";
 import type { UnreadFile } from "@/modules/vision/unread";
+import { type AdReferral, adReferralFrom } from "./ad-referral";
 import {
   ACTIVITY_NOTE_KINDS,
   type ActivityNoteKind,
@@ -94,6 +95,9 @@ export interface ChatwootMessageRow {
   // The email's Subject header, from `content_attributes.email.subject`. Null on every message no
   // mailbox wrote.
   emailSubject: string | null;
+  // The Click-to-WhatsApp ad or post the contact came from, from `content_attributes.referral`.
+  // Absent or null on every message that followed no ad click.
+  adReferral?: AdReferral | null;
   // `content_attributes.activity.type`: non-null on activity rows that declare what they narrate (a
   // status change, a Linear event), null on those that carry only a localized sentence, which is
   // where a label change lives.
@@ -378,6 +382,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       inReplyTo: ca ? num(ca.in_reply_to) : null,
       isReaction: ca?.is_reaction === true,
       emailSubject: emailSubjectFrom(ca),
+      adReferral: adReferralFrom(ca),
       activityType: activityTypeFrom(ca),
       activityStatus: activityStatusFrom(ca),
       senderType: senderTypeOf(item.sender),
@@ -457,6 +462,7 @@ export function toRenderable(row: ChatwootMessageRow): RenderableMessage {
     inReplyTo: row.inReplyTo,
     isReaction: row.isReaction,
     emailSubject: row.emailSubject,
+    adReferral: row.adReferral ?? null,
   };
 }
 
@@ -500,14 +506,15 @@ export function toAttendantRenderable(
 export function hasAnswerableContent(
   m: Pick<
     ChatwootMessageRow,
-    "content" | "attachmentTypes" | "emailSubject" | "bodyImages"
+    "content" | "attachmentTypes" | "emailSubject" | "bodyImages" | "adReferral"
   >,
 ): boolean {
   return (
     m.content.trim().length > 0 ||
     m.attachmentTypes.length > 0 ||
     (m.emailSubject ?? "").trim().length > 0 ||
-    (m.bodyImages ?? 0) > 0
+    (m.bodyImages ?? 0) > 0 ||
+    m.adReferral != null
   );
 }
 

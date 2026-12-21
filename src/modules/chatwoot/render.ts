@@ -1,6 +1,7 @@
 import type { LatePart } from "@/graph/markers";
 import { clipText } from "@/lib/text";
 import type { UnreadCause, UnreadFile } from "@/modules/vision/unread";
+import type { AdReferral } from "./ad-referral";
 // Renders ONE inbound customer message into the text the agent sees, mirroring the n8n "Extrair
 // mensagem" node: audio becomes its transcription in <mensagem-de-audio> (or a "não audível" marker
 // when it is empty or failed), an image or other file a marker, text itself, and a quoted message is
@@ -48,6 +49,9 @@ export interface RenderableMessage {
   // cannot live here (the flush path builds this from a REST row with no channel on it), and asking it
   // only on the direct path would make the two paths disagree.
   emailSubject?: string | null;
+  // The Click-to-WhatsApp ad or post the contact came from, from the message's own
+  // `content_attributes.referral`. Null/absent on every message that followed no ad click.
+  adReferral?: AdReferral | null;
 }
 
 // Free-form text from a stranger, made safe to sit inside one of the markers above: whitespace
@@ -287,6 +291,39 @@ function anexosNaoLidos(
 // title never gets here (location is null) and falls through to the generic marker. The title is
 // provider/user text inside a quoted pseudo-attribute: a double quote in it would read as closing
 // the attribute early; swap for single quotes (no full XML escaping, per this file's convention).
+const AD_TITLE_MAX = 200;
+const AD_BODY_MAX = 500;
+const AD_ID_MAX = 100;
+const AD_LINK_MAX = 500;
+
+// One value of the ad marker as a quoted pseudo-attribute: defanged like the subject, a double quote
+// swapped for a single one like the location title, and cut with an ellipsis so a partial text does
+// not read as the whole ad. The marker is read again on every later turn, and an ad's text can run to
+// thousands of characters.
+function adAttribute(name: string, value: string | null, max: number): string {
+  const clean = defangMarkerText(value).replace(/"/g, "'");
+  if (!clean) return "";
+  const shown =
+    clean.length > max ? `${clipText(clean, max).trimEnd()}…` : clean;
+  return ` ${name}="${shown}"`;
+}
+
+// The ad or post a contact came from, named as a fact with nothing to ask for, so the responder and
+// the observer read the same line. The click id is left out: it tells the model nothing. A link too
+// long to name whole is left out too, since a cut link opens another page.
+function adReferralMarker(ad: AdReferral): string {
+  const link =
+    ad.sourceUrl && ad.sourceUrl.length <= AD_LINK_MAX ? ad.sourceUrl : null;
+  const origem = ad.sourceType === "post" ? "uma publicação" : "um anúncio";
+  return `<cliente chegou por ${origem}${adAttribute("titulo", ad.title, AD_TITLE_MAX)}${adAttribute("texto", ad.body, AD_BODY_MAX)}${adAttribute("id", ad.sourceId, AD_ID_MAX)}${adAttribute("link", link, AD_LINK_MAX)}>`;
+}
+
+// The text Chatwoot writes into an ad click that arrived with no words, so the message is not blank:
+// the ad's headline, or its text when it has no headline.
+function adFillerText(ad: AdReferral): string {
+  return (ad.title ?? "").trim() || (ad.body ?? "").trim();
+}
+
 function locationMarker(
   location: NonNullable<RenderableMessage["location"]>,
 ): string {
@@ -309,7 +346,13 @@ export function renderInboundMessage(
 ): string {
   const observer = ctx.audience === "observer";
   const types = new Set(m.attachmentTypes);
-  const text = (m.text ?? "").trim();
+  const ad = m.adReferral ? adReferralMarker(m.adReferral) : "";
+  const typed = (m.text ?? "").trim();
+  // An ad click that carried no words arrives with the ad's own headline as its content. Those are
+  // the ad's words, already in the marker: rendered as the body they would read as the contact
+  // asking the ad's question.
+  const text =
+    m.adReferral && typed === adFillerText(m.adReferral) ? "" : typed;
   const withText = (marker: string) => (text ? `${text}\n${marker}` : marker);
 
   // The subject is collapsed, never clipped: folded across lines it would stop being the FIRST
@@ -335,7 +378,9 @@ export function renderInboundMessage(
     // it on this one branch would be the predicate and the renderer disagreeing again, on a shape the
     // type allows. The fence walks it.
     const reaction = `<reação do cliente emoji="${emoji}"${para}>`;
-    return subject ? `<assunto>${subject}</assunto>\n${reaction}` : reaction;
+    return [subject ? `<assunto>${subject}</assunto>` : "", ad, reaction]
+      .filter(Boolean)
+      .join("\n");
   }
   const imageDescription = (m.imageDescription ?? "").trim();
   const extractedText = (m.extractedText ?? "").trim();
@@ -411,9 +456,10 @@ export function renderInboundMessage(
       : "";
     body = `<usuário enviou um arquivo do tipo '${ty}'${named}; não foi possível extrair o conteúdo>`;
     pediuReenvio = true;
-  } else if (subject) {
+  } else if (subject || ad) {
     // The subject is the whole message. An email whose body is empty or a client footer is NOT a
-    // blank message, and the branch below would have dropped the turn with the request in it.
+    // blank message, and the branch below would have dropped the turn with the request in it. The
+    // same holds for an ad click that carried no words: the ad is what the contact answered.
     body = "";
   } else if (m.bodyImages) {
     // NOTE: an email whose only content is an image in its body. Unread ones are named below.
@@ -438,8 +484,10 @@ export function renderInboundMessage(
   if (m.inReplyTo != null && ctx.resolveQuoted) {
     const quoted = ctx.resolveQuoted(m.inReplyTo);
     const marker = quoted ? quoteMarker(quoted) : null;
-    if (marker) body = `${marker}\n${body}`;
+    if (marker) body = body ? `${marker}\n${body}` : marker;
   }
+  // Above the quote, which is context for the body: the ad is where the whole message came from.
+  if (ad) body = body ? `${ad}\n${body}` : ad;
   // OUTERMOST, and after the quote marker for that reason: the quote is context for the body, the
   // subject is the envelope both sit in, and an email client shows it above everything else.
   if (subject) {

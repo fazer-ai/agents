@@ -951,6 +951,12 @@
     }
   },
   "conversations": {
+    "adReferral": {
+      "adLabel": "Anúncio",
+      "postLabel": "Publicação",
+      "viewAd": "Ver anúncio",
+      "viewPost": "Ver publicação"
+    },
     "allAgents": "Todos os agentes",
     "allStatuses": "Todos",
     "assignee": {

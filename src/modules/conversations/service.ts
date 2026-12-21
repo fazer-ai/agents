@@ -36,6 +36,10 @@ import {
 } from "@/modules/business-hours/hours";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import {
+  type AdReferral,
+  adReferralFrom,
+} from "@/modules/chatwoot/ad-referral";
 import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
 import {
   attachmentFetchTarget,
@@ -477,6 +481,9 @@ export interface ConversationMessage {
   // The refused message this one was sent to replace, read off our resend's send id. null on every
   // other message.
   resendOf: number | null;
+  // The Click-to-WhatsApp ad or post the contact came from, from content_attributes.referral. The
+  // console draws it inside the message as Chatwoot does. null on every other message.
+  adReferral: AdReferral | null;
 }
 
 // Metadata shell of a conversation (a single scoped DB read, NO network) — renders the detail page
@@ -787,6 +794,7 @@ function normalizeMessages(raw: unknown): ConversationMessage[] {
           ? ca.external_error
           : null,
       resendOf: replacedMessageId(asStr(ca?.[CHATWOOT_SEND_ID_KEY])),
+      adReferral: adReferralFrom(ca),
     };
   });
 }

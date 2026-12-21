@@ -99,6 +99,76 @@
       ],
       "type": "object"
     },
+    "AdReferral": {
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceType": {
+          "enum": [
+            "ad",
+            "post"
+          ],
+          "type": "string"
+        },
+        "sourceUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnailUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "body",
+        "sourceId",
+        "sourceType",
+        "sourceUrl",
+        "thumbnailUrl",
+        "title"
+      ],
+      "type": "object"
+    },
     "AgentConfigHealthIssue": {
       "properties": {
         "field": {
@@ -2881,6 +2951,16 @@
     },
     "ConversationMessage": {
       "properties": {
+        "adReferral": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/AdReferral"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "attachments": {
           "items": {
             "$ref": "#/components/schemas/ConversationAttachment"
@@ -2995,6 +3075,7 @@
         }
       },
       "required": [
+        "adReferral",
         "attachments",
         "content",
         "createdAt",

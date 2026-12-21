@@ -52,8 +52,16 @@ describe("buildCspDirectives", () => {
     const d = buildCspDirectives(baseOpts);
     expect(d.scriptSrc).toEqual(["'self'"]);
     expect(d.styleSrc).toEqual(["'self'", "'unsafe-inline'"]);
-    // blob: lets media (proxied voice notes/images + playground replay) render via object URLs.
-    expect(d.imgSrc).toEqual(["'self'", "data:", "blob:"]);
+    // blob: lets media (proxied voice notes/images + playground replay) render via object URLs, and
+    // the thumbnail of a Click-to-WhatsApp ad loads from Meta's CDNs.
+    expect(d.imgSrc).toEqual([
+      "'self'",
+      "data:",
+      "blob:",
+      "https://*.fbcdn.net",
+      "https://*.cdninstagram.com",
+      "https://*.whatsapp.net",
+    ]);
     // Inter + JetBrains Mono load as woff2 from Google's font CDN (public/index.css @font-face).
     expect(d.fontSrc).toEqual(["'self'", "data:"]);
     // ElevenLabs' voice samples play from where ElevenLabs serves them.

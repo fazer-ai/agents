@@ -237,7 +237,10 @@ export function GoogleConnectionTest({
                     path={`${DOCS_PATHS.agentsGoogle}${anchor}`}
                     className="self-start pl-6"
                   >
-                    {t("vault.googleTest.howToFix", "See how to fix it")}
+                    {/* A personal account has nothing to lift the hold, so its link promises no fix. */}
+                    {anchor === GOOGLE_DOCS_ANCHORS.personalAccount
+                      ? t("vault.googleTest.learnMore", "Learn more")
+                      : t("vault.googleTest.howToFix", "See how to fix it")}
                   </DocsLink>
                 )}
                 {c.status === "failed" && c.detail && (

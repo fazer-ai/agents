@@ -6064,6 +6064,7 @@
       },
       "failed": "O teste não conseguiu rodar.",
       "howToFix": "Ver como resolver",
+      "learnMore": "Saiba mais",
       "onCalendar": " (em {{calendar}})",
       "run": "Testar conexão",
       "runWrite": "Testar escrita",

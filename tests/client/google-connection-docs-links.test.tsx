@@ -29,6 +29,7 @@ const EN = "https://docs.fazer.ai/en/docs/agents/google";
 const SETUP =
   /^(how to set up the Google connection|como configurar a conexão com o Google)$/i;
 const FIX = /^(see how to fix it|ver como resolver)$/i;
+const MORE = /^(learn more|saiba mais)$/i;
 const RAW = "Google's own words";
 
 type Check = { check: string; status: string; step?: string; detail?: string };
@@ -68,6 +69,7 @@ async function fixLinks(
   check: Check,
   email = "clinica@example.com",
   lng = "en",
+  label = FIX,
 ) {
   serve({ connected: true, email, checks: [{ detail: RAW, ...check }] });
   show(lng);
@@ -79,7 +81,7 @@ async function fixLinks(
   await waitFor(() => {
     if (!document.body.textContent?.includes(RAW)) throw new Error("not yet");
   });
-  return hrefs(FIX);
+  return hrefs(label);
 }
 
 describe("the Google connection block links its setup page", () => {
@@ -124,21 +126,28 @@ describe("a result the operator can fix links the section that fixes it", () => 
     });
   }
 
-  test("a personal account opens its own section, whatever Google held", async () => {
-    const got: Array<string | null> = [];
-    for (const [step, check] of [
-      ["write_policy", "write"],
-      ["invite_policy", "invite"],
+  // Nothing lifts Google's hold on a personal account, so its link never promises a fix.
+  test("a personal account opens its own section, whatever Google held, and is offered no fix", async () => {
+    const got: unknown[] = [];
+    for (const [step, check, lng] of [
+      ["write_policy", "write", "en"],
+      ["invite_policy", "invite", "en"],
+      ["invite_policy", "invite", "pt-BR"],
     ] as const) {
-      got.push(
-        ...(await fixLinks(
-          { check, status: "failed", step },
-          "@Gmail.com",
-        )),
+      const more = await fixLinks(
+        { check, status: "failed", step },
+        "@Gmail.com",
+        lng,
+        MORE,
       );
+      got.push({ more, fix: hrefs(FIX) });
       cleanup();
     }
-    expect(got).toEqual([`${EN}#personal-account`, `${EN}#personal-account`]);
+    expect(got).toEqual([
+      { more: [`${EN}#personal-account`], fix: [] },
+      { more: [`${EN}#personal-account`], fix: [] },
+      { more: [`${PT}#personal-account`], fix: [] },
+    ]);
   });
 
   test("Portuguese opens the same section of the Portuguese page", async () => {

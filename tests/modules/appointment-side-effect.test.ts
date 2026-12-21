@@ -274,6 +274,17 @@ describe("appointment side effects: whether the record stands", () => {
     expect(h.rewrites()).toBe(0);
   });
 
+  test("a move whose record still holds the old start is written once more, and says when it cannot be", async () => {
+    const old = async () => new Date("2099-09-01T17:00:00Z");
+    const retried = harness({ book: throws, stored: old });
+    const stuck = harness({ book: throws, stored: old, record: throws });
+    expect({
+      retried: await retried.fx.booked(NOTICE),
+      rewrites: retried.rewrites(),
+      stuck: await stuck.fx.booked(NOTICE),
+    }).toEqual({ retried: true, rewrites: 1, stuck: false });
+  });
+
   test("the record failed: it is written once more on its own", async () => {
     const h = harness({ book: throws });
     expect(await h.fx.booked(NOTICE)).toBe(true);

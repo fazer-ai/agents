@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { RequestNotSentError } from "@/lib/outbound";
 import {
   buildToolsCallRequest,
   callGoogleMcpTool,
@@ -6,6 +7,7 @@ import {
   type GoogleMcpCallRecord,
   googleMcpUrl,
 } from "@/modules/integrations/google-mcp/client";
+import { ToolpackCalledOffError } from "@/modules/integrations/toolpacks/types";
 import discoverFixture from "../fixtures/google-mcp/calendar-server-discover.json";
 import noTokenFixture from "../fixtures/google-mcp/calendar-tools-call-no-token.json";
 import serviceDisabledFixture from "../fixtures/google-mcp/calendar-tools-call-service-disabled.json";
@@ -386,6 +388,40 @@ describe("Google MCP results", () => {
       ok: false,
       kind: "unavailable",
       counted: [],
+    });
+  });
+});
+
+describe("a request refused before it leaves", () => {
+  // The turn's own fence and deadline refuse inside fetchImpl, before anything is sent. Google
+  // never saw those, so the credential's count does not either; a transport failure still counts.
+  const attempt = async (thrown: Error) => {
+    const counted: unknown[] = [];
+    const out = await callGoogleMcpTool({
+      product: "calendar",
+      tool: "list_events",
+      args: {},
+      token: VALID,
+      fetchImpl: (async () => {
+        throw thrown;
+      }) as unknown as typeof fetch,
+      assertSafe: async () => undefined,
+      onCall: (r) => counted.push(r),
+    });
+    return { kind: !out.ok && out.kind, counted: counted.length };
+  };
+
+  test("a called-off or out-of-budget request counts nothing, a broken connection counts", async () => {
+    expect({
+      calledOff: await attempt(new ToolpackCalledOffError()),
+      deadline: await attempt(
+        new RequestNotSentError("the run's time budget ran out"),
+      ),
+      reset: await attempt(new Error("ECONNRESET")),
+    }).toEqual({
+      calledOff: { kind: "unavailable", counted: 0 },
+      deadline: { kind: "unavailable", counted: 0 },
+      reset: { kind: "unavailable", counted: 1 },
     });
   });
 });

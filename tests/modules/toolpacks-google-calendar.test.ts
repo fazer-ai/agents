@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { encryptJson } from "@/api/lib/crypto";
 import { recordAppointment } from "@/modules/appointments/record";
 import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
 import type { ToolpackCtx } from "@/modules/integrations/toolpacks/types";
+import { resolveGoogleCredentialAccount } from "@/modules/vault/injectable";
 import { dbProbeFailed } from "@/tests/db-gate";
 import {
   type CalendarHarness,
@@ -418,6 +420,79 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    // A reconnect through OAuth can put another Google account under the same credential.
+    test("a record of another Google account under the same credential is ignored, never retired", async () => {
+      const h = harness(708n);
+      const created = await book(h, "10:00");
+      const id = String(created.id);
+      const other = fakeGoogleCalendar();
+      const asOther = (name: string) =>
+        h.tool(
+          name,
+          { slotDurationMinutes: 60, slotGranularityMinutes: 60 },
+          {
+            fetchImpl: other.fetchImpl,
+            resolveCredentialAccount: async () => "outra@example.com",
+          },
+        );
+      const listed = JSON.parse(
+        (await asOther("calendar_list_events").invoke({})) as string,
+      ) as unknown[];
+      const moved = (await asOther("calendar_update_event").invoke({
+        eventId: id,
+        start: at("14:00"),
+        end: at("15:00"),
+      })) as string;
+      const back = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      const row = await suDb.appointment.findFirst({
+        where: { tenantId, externalId: id },
+        select: { cancelledAt: true, googleAccount: true },
+      });
+      expect({
+        listed,
+        otherCalls: other.calls.length,
+        moveRefused: moved.includes("not associated with this customer"),
+        row,
+        back: back.map((e) => e.id),
+      }).toEqual({
+        listed: [],
+        otherCalls: 0,
+        moveRefused: true,
+        row: { cancelledAt: null, googleAccount: "clinica@example.com" },
+        back: [id],
+      });
+    });
+
+    test("a record that names no Google account takes the one that reads its event", async () => {
+      const h = harness(709n);
+      const ev = h.fake.addEvent({
+        id: `noacct-${process.pid}`,
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: ev.id,
+        startISO: at("10:00"),
+        calendarId: "primary",
+        contactId: 709n,
+        credentialRef: "vault:1",
+        base: appDb,
+      });
+      await h.tool("calendar_list_events").invoke({});
+      const row = await suDb.appointment.findFirst({
+        where: { tenantId, externalId: ev.id },
+        select: { googleAccount: true, credentialRef: true },
+      });
+      expect(row).toEqual({
+        googleAccount: "clinica@example.com",
+        credentialRef: "vault:1",
+      });
+    });
+
     test("after /reset the customer still lists, moves and cancels the appointment", async () => {
       const h = harness(704n);
       const created = await book(h, "10:00");
@@ -467,7 +542,10 @@ describe.skipIf(!dbUp)(
                 slotGranularityMinutes: 60,
               },
             }),
-            h.ctx({ fetchImpl: b.fetchImpl }),
+            h.ctx({
+              fetchImpl: b.fetchImpl,
+              resolveCredentialAccount: async () => "outra@example.com",
+            }),
           )[0] as unknown as ReturnType<Harness["tool"]>,
       };
     };
@@ -1176,6 +1254,56 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("an event whose time does not parse, or that ends before it starts, makes its calendar unavailable; a zero-length one does not", async () => {
+      const h = harness();
+      const one = (start: string, end: string) => ({
+        http: 200,
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            content: [{ type: "text", text: "{}" }],
+            structuredContent: {
+              timeZone: TZ,
+              events: [
+                { id: "x", start: { dateTime: start }, end: { dateTime: end } },
+              ],
+            },
+          },
+        },
+      });
+      h.fake.refuse = (tool, args) => {
+        if (tool !== "list_events") return null;
+        if (args.calendarId === "garbled@example.com")
+          return one("amanhã cedo", at("10:00"));
+        if (args.calendarId === "reversed@example.com")
+          return one(at("10:00"), at("09:00"));
+        if (args.calendarId === "instant@example.com")
+          return one(at("09:30"), at("09:30"));
+        return null;
+      };
+      const out = JSON.parse(
+        (await h
+          .tool("calendar_check_availability", {
+            calendarIds: [
+              "garbled@example.com",
+              "reversed@example.com",
+              "instant@example.com",
+            ],
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+          })
+          .invoke({ timeMin: at("09:00"), timeMax: at("11:00") })) as string,
+      ) as { slots: { calendarId: string }[]; unavailableCalendars?: string[] };
+      expect({
+        unavailable: [...(out.unavailableCalendars ?? [])].sort(),
+        slotCalendars: [...new Set(out.slots.map((x) => x.calendarId))],
+      }).toEqual({
+        unavailable: ["garbled@example.com", "reversed@example.com"],
+        slotCalendars: ["instant@example.com"],
+      });
+    });
+
     test("a blocking calendar with more pages than can be read refuses", async () => {
       const h = harness();
       for (let i = 0; i < 1001; i++) {
@@ -1282,3 +1410,45 @@ describe.skipIf(!dbUp)(
     });
   },
 );
+
+describe.skipIf(!dbUp)("the Google account behind a credential", () => {
+  test("is the connected email, lowercased, and nothing for any other credential", async () => {
+    const entry = async (name: string, kind: string, secret: unknown) =>
+      `vault:${
+        (
+          await suDb.vaultEntry.create({
+            data: { tenantId, name, kind, secret: encryptJson(secret) },
+            select: { id: true },
+          })
+        ).id
+      }`;
+    const oauth = {
+      clientId: "cid",
+      clientSecret: "cs",
+      accessToken: "a",
+      refreshToken: "r",
+      expiresAt: Date.now() + 3_600_000,
+    };
+    const refs = {
+      connected: await entry(`acct-1-${process.pid}`, "google_oauth", {
+        ...oauth,
+        email: " Clinica@Example.com ",
+      }),
+      noEmail: await entry(`acct-2-${process.pid}`, "google_oauth", oauth),
+      apiKey: await entry(`acct-3-${process.pid}`, "api_key", "sk-x"),
+    };
+    const read = (ref: string) =>
+      resolveGoogleCredentialAccount(appDb, tenantId, ref);
+    expect({
+      connected: await read(refs.connected),
+      noEmail: await read(refs.noEmail),
+      apiKey: await read(refs.apiKey),
+      missing: await read("vault:999999999"),
+    }).toEqual({
+      connected: "clinica@example.com",
+      noEmail: null,
+      apiKey: null,
+      missing: null,
+    });
+  });
+});

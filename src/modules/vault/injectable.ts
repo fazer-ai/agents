@@ -87,3 +87,26 @@ export async function resolveCredentialFields(
   if (!entry || !secretTypeHasOperatorFields(entry.kind)) return null;
   return storedOperatorFields(entry.secret);
 }
+
+// The Google account a `google_oauth` credential is connected to (the verified email of the
+// consent), lowercased. Null when the entry is missing, of another kind, or holds no email. A
+// reconnect through OAuth can put another account under the same reference, which is why a booking
+// records the account and not only the reference.
+export async function resolveGoogleCredentialAccount(
+  base: PrismaClient,
+  tenantId: bigint,
+  ref: string,
+): Promise<string | null> {
+  const entry = await retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(base, sysCtx(tenantId), (db) =>
+        tryResolveVaultEntry(db, ref),
+      ),
+    { label: "vault credential read" },
+  );
+  if (entry?.kind !== "google_oauth") return null;
+  const email = (entry.secret as { email?: unknown } | null)?.email;
+  return typeof email === "string" && email.trim()
+    ? email.trim().toLowerCase()
+    : null;
+}

@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import { sensitiveFailureCause } from "@/graph/tools/sensitive";
+import { parseStartMs } from "@/modules/appointments/context";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
 import {
   recordAppointment,
@@ -31,6 +32,8 @@ export interface AppointmentBookedNotice {
   calendarId?: string | null;
   startISO: string;
   credentialRef: string | null;
+  // The Google account the credential is connected to, for the record (record.ts).
+  googleAccount?: string | null;
   reminders: { offsetsHours: number[]; askConfirmationOnLast: boolean } | null;
   summary: string | null;
   calendarLabel: string | null;
@@ -102,14 +105,14 @@ export function appointmentSideEffects(
   const rewrite = deps.record ?? recordAppointment;
   const provider = (a: AppointmentBookedNotice) =>
     a.provider ?? GOOGLE_CALENDAR_PROVIDER;
-  // After a failed booking: the record may still stand (the arming failed after it was written),
-  // and when it does not, it is written once more on its own, without touching reminders.
+  // After a failed booking: the record may still stand AT THIS START (the arming failed after it
+  // was written), and when it does not, it is written once more on its own, without touching
+  // reminders. A record at another start is the one a failed move left behind: it still names the
+  // old time, which the prompt, the console and the follow-up pause would go on reading.
   const recordStands = async (a: AppointmentBookedNotice) => {
     try {
-      if (
-        (await stored(deps.tenantId, a.eventId, deps.base, provider(a))) !==
-        null
-      ) {
+      const at = await stored(deps.tenantId, a.eventId, deps.base, provider(a));
+      if (at !== null && at.getTime() === parseStartMs(a.startISO)) {
         return true;
       }
       const again = await rewrite({
@@ -123,6 +126,7 @@ export function appointmentSideEffects(
         calendarLabel: a.calendarLabel,
         contactId: deps.contactId ?? null,
         credentialRef: a.credentialRef ?? null,
+        googleAccount: a.googleAccount ?? null,
         base: deps.base,
       });
       return again === "recorded";
@@ -144,6 +148,7 @@ export function appointmentSideEffects(
           calendarId: a.calendarId,
           calendarLabel: a.calendarLabel,
           credentialRef: a.credentialRef,
+          googleAccount: a.googleAccount ?? null,
           contactId: deps.contactId ?? null,
           reminders: a.reminders,
           ...(a.sensitive ? { sensitive: true } : {}),

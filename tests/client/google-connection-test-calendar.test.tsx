@@ -137,3 +137,41 @@ test("a refreshed list without the selected calendar moves the selection to one 
   });
   expect(bodies[2]).toEqual({ calendarId: "shared" });
 });
+
+test("a failed cleanup on a calendar that left the list stays on screen, under that calendar's name", async () => {
+  serve([
+    listed(),
+    {
+      ok: false,
+      checks: [
+        { check: "token", status: "ok" },
+        { check: "calendar", status: "ok" },
+        { check: "write", status: "failed", step: "retry" },
+        { check: "invite", status: "ok" },
+      ],
+      calendars: [{ id: "shared", summary: "Recepção" }],
+    },
+  ]);
+  render(
+    <ToastProvider>
+      <GoogleConnectionTest entryId="1" />
+    </ToastProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
+  await waitFor(() => {
+    if (!screen.queryByRole("combobox")) throw new Error("no select");
+  });
+  fireEvent.click(screen.getByRole("button", { name: /test writing/i }));
+  await waitFor(() => {
+    if (text().includes("Particular") && !text().includes("(on Particular)"))
+      throw new Error("old list");
+    if (!text().includes("Recepção")) throw new Error("not yet");
+  });
+  const after = text();
+  expect({
+    writeShown: after.includes(
+      "Creating and cancelling an event (on Particular)",
+    ),
+    inviteShown: after.includes("Inviting a guest"),
+  }).toEqual({ writeShown: true, inviteShown: false });
+});

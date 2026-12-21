@@ -3,7 +3,7 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { z } from "zod";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { markRead } from "@/graph/tools/reads";
-import { withDeadline } from "@/lib/outbound";
+import { RequestNotSentError, withDeadline } from "@/lib/outbound";
 import type { SafeUrlOptions } from "@/lib/ssrf";
 import type { Schedule } from "@/modules/business-hours/hours";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
@@ -37,6 +37,10 @@ export interface ToolpackCtx {
   contactDbId?: bigint | null;
   // Resolves a vault secret by reference (short scoped DB read; no network).
   resolveCredential: (ref: string) => Promise<string | null>;
+  // The Google account a google_oauth credential is connected to (its verified email, lowercased),
+  // or null. Short scoped DB read. Absent (tests, playground) reads as null: the Calendar records
+  // are then matched by credential alone.
+  resolveCredentialAccount?: (ref: string) => Promise<string | null>;
   // The contact's own address, for the one pack that writes to an address instead of into the
   // conversation. A column rather than one of the attribute bags, so `contactDbId` cannot answer
   // it. Absent or null ⇒ the pack fails closed, like the Calendar stamp.
@@ -102,6 +106,7 @@ export interface ToolpackCtx {
     calendarId?: string | null;
     startISO: string;
     credentialRef: string | null;
+    googleAccount?: string | null;
     reminders: {
       offsetsHours: number[];
       askConfirmationOnLast: boolean;
@@ -224,7 +229,7 @@ export function deadlineFetch(
     // rather than sending. Thrown rather than returned: a toolpack's helper reads a Response, and
     // handing it a synthetic one would be a failure the pack reports as the provider's.
     if (expiresOn.aborted) {
-      throw new Error(
+      throw new RequestNotSentError(
         "the run's time budget ran out before the request was sent",
       );
     }
@@ -240,7 +245,7 @@ export function deadlineFetch(
 // than returning a shape: a pack's request helper reads a Response, and a synthetic one would have
 // to lie about a status. The packs already answer a thrown transport error as a tool failure, which
 // is the honest reading — the call did not happen.
-export class ToolpackCalledOffError extends Error {
+export class ToolpackCalledOffError extends RequestNotSentError {
   constructor() {
     super("the run was called off before the request was sent");
     this.name = "ToolpackCalledOffError";

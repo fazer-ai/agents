@@ -5,7 +5,11 @@
 // every other customer's bookings. Failures come back as a classified `GoogleMcpFailure`, not a
 // throw, so each toolpack can say what the operator has to fix instead of echoing a JSON-RPC error.
 
-import { fetchBounded, OutboundTimeoutError } from "@/lib/outbound";
+import {
+  fetchBounded,
+  OutboundTimeoutError,
+  RequestNotSentError,
+} from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 
 export type GoogleMcpProduct = "calendar" | "drive" | "sheets";
@@ -403,7 +407,8 @@ export async function callGoogleMcpTool(
         : `could not reach Google: ${(err as Error)?.message ?? String(err)}`,
       null,
     );
-    record(out.kind, out.reason);
+    // NOTE: Refused before it left: Google never saw it, so its quota did not either.
+    if (!(err instanceof RequestNotSentError)) record(out.kind, out.reason);
     return out;
   }
   if (body.chars > cap) {

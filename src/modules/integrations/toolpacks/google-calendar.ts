@@ -7,6 +7,7 @@ import { clipText } from "@/lib/text";
 import { xmlAttr } from "@/lib/xml";
 import {
   adoptAppointmentCredential,
+  type CalendarCaller,
   markAppointmentConfirmed,
   type OwnedAppointment,
   ownedAppointment,
@@ -406,9 +407,25 @@ async function resolveSchedule(
   );
 }
 
+// One end of an event as an instant: a dateTime as written, an all-day date as its midnight in the
+// calendar's zone. Null when it does not parse.
+function timePoint(t: unknown, timeZone: string): number | null {
+  if (!t || typeof t !== "object") return null;
+  const o = t as Record<string, unknown>;
+  if (typeof o.dateTime === "string") {
+    const ms = Date.parse(o.dateTime);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof o.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(o.date)) {
+    const ms = zonedMidnightMs(o.date, timeZone);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return null;
+}
+
 // The span an event OCCUPIES. Timed events parse as-is; an all-day `date` widens to local midnight
-// in the integration timezone (Google's all-day end.date is already exclusive). Unparseable shapes
-// → null (skipped defensively).
+// in the calendar's timezone (Google's all-day end.date is already exclusive). Null for a
+// zero-length event, which blocks nothing: an unreadable one never gets here, listRange refuses it.
 //
 // Two callers, and the all-day half is load-bearing for both: a holiday is the all-day shape, and
 // so is a legacy appointment being converted to a timed slot, whose own day-long busy window has to
@@ -417,20 +434,8 @@ function eventBusyWindow(
   ev: Record<string, unknown>,
   timeZone: string,
 ): { start: string; end: string } | null {
-  const point = (t: unknown): number | null => {
-    if (!t || typeof t !== "object") return null;
-    const o = t as Record<string, unknown>;
-    if (typeof o.dateTime === "string") {
-      const ms = Date.parse(o.dateTime);
-      return Number.isNaN(ms) ? null : ms;
-    }
-    if (typeof o.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(o.date)) {
-      return zonedMidnightMs(o.date, timeZone);
-    }
-    return null;
-  };
-  const start = point(ev.start);
-  const end = point(ev.end);
+  const start = timePoint(ev.start, timeZone);
+  const end = timePoint(ev.end, timeZone);
   if (start === null || end === null || end <= start) return null;
   return {
     start: new Date(start).toISOString(),
@@ -499,6 +504,20 @@ async function gcal(
     });
   }
   return res;
+}
+
+// Who this call acts as: the integration's credential and the Google account it is connected to
+// now. The account is a vault read, never a Google call.
+async function callerOf(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+): Promise<CalendarCaller> {
+  const credentialRef = sel.credentialRef ?? null;
+  const googleAccount =
+    credentialRef && ctx.resolveCredentialAccount
+      ? await ctx.resolveCredentialAccount(credentialRef)
+      : null;
+  return { credentialRef, googleAccount };
 }
 
 // Resolves the bearer (fresh access token for a google_oauth credential) once per tool call. Null when
@@ -798,7 +817,7 @@ async function resolveOwned(
     ctx.tenantId,
     ctx.contactDbId,
     eventId,
-    sel.credentialRef ?? null,
+    await callerOf(sel, ctx),
     ctx.base,
   );
   if (!owned) return { refusal: FOREIGN_EVENT };
@@ -868,17 +887,27 @@ async function readOwnedEvent(
   return { ok: true, ev };
 }
 
-// A record without a credential whose event this credential just read is this credential's.
+// A record that does not yet name its credential or account, whose event this call just read, is
+// this caller's.
 async function adoptCredential(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
-  owned: Pick<OwnedAppointment, "externalId" | "credentialRef">,
+  owned: Pick<
+    OwnedAppointment,
+    "externalId" | "credentialRef" | "googleAccount"
+  >,
 ): Promise<void> {
-  if (owned.credentialRef || !sel.credentialRef) return;
+  if (owned.credentialRef && owned.googleAccount) return;
+  const caller = await callerOf(sel, ctx);
+  if (
+    (owned.credentialRef || !caller.credentialRef) &&
+    (owned.googleAccount || !caller.googleAccount)
+  )
+    return;
   await adoptAppointmentCredential(
     ctx.tenantId,
     owned.externalId,
-    sel.credentialRef,
+    caller,
     ctx.base,
   );
 }
@@ -923,7 +952,7 @@ function buildListEventsTool(
         ctx.contactDbId,
         calendarId,
         pinnedCalendarId(allowed) === calendarId,
-        sel.credentialRef ?? null,
+        await callerOf(sel, ctx),
         ctx.base,
       );
       const distance = (iso: string) => {
@@ -1044,11 +1073,11 @@ function isValidTimeZone(tz: string): boolean {
 
 // Whether an event names when it happens. A zero-length event does, and takes no time.
 function hasTimes(ev: Record<string, unknown>): boolean {
-  const named = (t: unknown) => {
-    const o = asRecord(t);
-    return typeof o?.dateTime === "string" || typeof o?.date === "string";
-  };
-  return named(ev.start) && named(ev.end);
+  const start = timePoint(ev.start, "UTC");
+  const end = timePoint(ev.end, "UTC");
+  // NOTE: A zero-length event is Google's and legitimate (it blocks nothing). One that ends before
+  // it starts, or whose time does not parse, cannot be judged, and skipping it would offer its slot.
+  return start !== null && end !== null && end >= start;
 }
 
 const UNREADABLE_LIST: GoogleMcpFailure = {
@@ -1750,6 +1779,7 @@ function buildCreateEventTool(
             calendarId,
             startISO,
             credentialRef: sel.credentialRef,
+            googleAccount: (await callerOf(sel, ctx)).googleAccount,
             reminders: apptCfg.enabled
               ? {
                   offsetsHours: apptCfg.offsetsHours,
@@ -1931,6 +1961,7 @@ function buildUpdateEventTool(
               calendarId,
               startISO: newStartISO,
               credentialRef: sel.credentialRef,
+              googleAccount: (await callerOf(sel, ctx)).googleAccount,
               reminders: apptCfg.enabled
                 ? {
                     offsetsHours: apptCfg.offsetsHours,

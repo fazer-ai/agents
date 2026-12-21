@@ -2726,6 +2726,10 @@ model Appointment {
   // calendar under another account, so the Calendar tools reach a record only through the
   // credential that booked it. NULL on a record written before the column: reached by any.
   credentialRef String?   @map("credential_ref")
+  // The Google account (the credential's verified email, lowercased) that booked it. A reconnect can
+  // put another account under the same credential, so the account, when known, decides: a record of
+  // another account is ignored, never retired. NULL: the credential rule above applies.
+  googleAccount String?   @map("google_account")
   // Set when the appointment stops standing (cancelled, or gone from the calendar). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")

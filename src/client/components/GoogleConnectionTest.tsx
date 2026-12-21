@@ -71,9 +71,12 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
   const [report, setReport] = useState<TestReport | null>(null);
   const [running, setRunning] = useState(false);
   const [calendarId, setCalendarId] = useState("");
-  // The calendar the report's write and invite checks were run on. Google's approval policy can
-  // differ between a private and a shared calendar, so those two results speak only for it.
-  const [testedOn, setTestedOn] = useState<string | null>(null);
+  // The calendar the report's write and invite checks were run on, and its name as the operator
+  // picked it. Google's approval policy can differ between a private and a shared calendar, so those
+  // two results speak only for it.
+  const [testedOn, setTestedOn] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   const [usage, setUsage] = useState<UsageResp | null>(null);
 
   const loadUsage = useCallback(async () => {
@@ -107,8 +110,19 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
         );
         return;
       }
+      // The name from the list the operator picked from: a refreshed list may no longer hold it.
+      const picked =
+        withCalendar && calendarId
+          ? {
+              id: calendarId,
+              name:
+                (report?.calendars ?? data.calendars).find(
+                  (c) => c.id === calendarId,
+                )?.summary ?? calendarId,
+            }
+          : null;
       setReport(data);
-      setTestedOn(withCalendar && calendarId ? calendarId : null);
+      setTestedOn(picked);
       // A refreshed list can drop the selected calendar: the select would show the first option
       // while a write test went to the one that is gone.
       if (!data.calendars.some((c) => c.id === calendarId))
@@ -126,14 +140,16 @@ export function GoogleConnectionTest({ entryId }: { entryId: string }) {
   );
   const calendarSpecific = (c: TestCheck) =>
     (c.check === "write" || c.check === "invite") && c.status !== "skipped";
+  // A failure stays whatever is selected now: it can name an event the test left behind, which the
+  // operator has to delete on THAT calendar, and the label says which one.
   const shown =
     report?.checks.filter(
-      (c) => !calendarSpecific(c) || testedOn === calendarId,
+      (c) =>
+        !calendarSpecific(c) ||
+        testedOn?.id === calendarId ||
+        c.status === "failed",
     ) ?? [];
-  const testedName =
-    testedOn === calendarId
-      ? report?.calendars.find((c) => c.id === testedOn)?.summary
-      : undefined;
+  const testedName = testedOn?.name;
 
   return (
     <div className="border-border flex flex-col gap-3 border-t pt-3">

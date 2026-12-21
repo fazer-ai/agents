@@ -188,6 +188,7 @@ import { resolveNormalizeModel } from "@/modules/tts/normalize-model";
 import { readTtsConfig, type TtsConfig } from "@/modules/tts/settings";
 import {
   resolveCredentialFields,
+  resolveGoogleCredentialAccount,
   resolveInjectableCredential,
 } from "@/modules/vault/injectable";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
@@ -1809,6 +1810,8 @@ export async function buildToolset(
     // null on the playground (no mirrored contact) → such tools fail closed.
     contactDbId: cfg.contactDbId,
     resolveCredential,
+    resolveCredentialAccount: (ref: string) =>
+      resolveGoogleCredentialAccount(ctx.base, ctx.tenantId, ref),
     // NOTE: Read at call time, like every other resolver here: a turn that sends no email pays no query.
     resolveContactEmail: async () => {
       const id = cfg.contactDbId;

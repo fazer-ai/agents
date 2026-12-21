@@ -91,6 +91,7 @@ export function calendarHarness(opts: {
     threadId,
     contactDbId,
     resolveCredential: async () => "tok_live",
+    resolveCredentialAccount: async () => "clinica@example.com",
     assertSafe: async () => undefined,
     readContactEmail: async () => "ana@example.com",
     fetchImpl: fake.fetchImpl,

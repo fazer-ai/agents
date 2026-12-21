@@ -32,8 +32,10 @@ export interface RecordAppointmentArgs {
   // The customer who booked it, from the turn's trusted context. Null leaves an existing owner as it
   // is: a re-statement from a path without a contact in scope must not orphan the appointment.
   contactId?: bigint | null;
-  // The credential whose account holds the booking. Null leaves an existing one as it is.
+  // The credential whose account holds the booking, and that account. Null leaves an existing one
+  // as it is.
   credentialRef?: string | null;
+  googleAccount?: string | null;
   base?: PrismaClient;
 }
 
@@ -64,6 +66,7 @@ export async function recordAppointment(
     calendarLabel: args.calendarLabel ?? null,
     cancelledAt: null,
     ...(args.credentialRef ? { credentialRef: args.credentialRef } : {}),
+    ...(args.googleAccount ? { googleAccount: args.googleAccount } : {}),
   };
   await runScopedOn(base, sysCtx(args.tenantId), (db) =>
     db.appointment.upsert({
@@ -158,6 +161,14 @@ export interface OwnedAppointment {
   summary: string | null;
   confirmedAt: Date | null;
   credentialRef: string | null;
+  googleAccount: string | null;
+}
+
+// Who the Calendar tools are calling as: the integration's credential and the Google account it is
+// connected to now. A null account is one the platform cannot tell (no email on the credential).
+export interface CalendarCaller {
+  credentialRef: string | null;
+  googleAccount: string | null;
 }
 
 const OWNED_SELECT = {
@@ -167,13 +178,22 @@ const OWNED_SELECT = {
   summary: true,
   confirmedAt: true,
   credentialRef: true,
+  googleAccount: true,
 } as const;
 
-// The records a credential reaches: its own, and the ones written before records named one.
-function reachedBy(credentialRef: string | null) {
-  return credentialRef
-    ? { OR: [{ credentialRef }, { credentialRef: null }] }
-    : {};
+// The records a caller reaches. A record that names its Google account is reached only by that
+// account. One that does not is reached by the credential that booked it, or by any credential when
+// it names none either (written before records named one).
+function reachedBy(caller: CalendarCaller) {
+  const byCredential = caller.credentialRef
+    ? {
+        googleAccount: null,
+        OR: [{ credentialRef: caller.credentialRef }, { credentialRef: null }],
+      }
+    : { googleAccount: null };
+  return caller.googleAccount
+    ? { OR: [{ googleAccount: caller.googleAccount }, byCredential] }
+    : byCredential;
 }
 
 // THE Google Calendar appointment `externalId` when it is still standing AND belongs to this contact,
@@ -183,7 +203,7 @@ export async function ownedAppointment(
   tenantId: bigint,
   contactId: bigint,
   externalId: string,
-  credentialRef: string | null,
+  caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<OwnedAppointment | null> {
   return runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -194,7 +214,7 @@ export async function ownedAppointment(
         externalId,
         contactId,
         cancelledAt: null,
-        ...reachedBy(credentialRef),
+        AND: [reachedBy(caller)],
       },
       select: OWNED_SELECT,
     }),
@@ -209,7 +229,7 @@ export async function ownedAppointments(
   contactId: bigint,
   calendarId: string,
   includeUnplaced: boolean,
-  credentialRef: string | null,
+  caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<OwnedAppointment[]> {
   return runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -225,7 +245,7 @@ export async function ownedAppointments(
               ? [{ calendarId }, { calendarId: null }]
               : [{ calendarId }],
           },
-          reachedBy(credentialRef),
+          reachedBy(caller),
         ],
       },
       select: OWNED_SELECT,
@@ -234,25 +254,33 @@ export async function ownedAppointments(
   );
 }
 
-// A record written before records named a credential, once its event is read through this one: from
-// then on only this credential reaches it.
+// A record that does not yet name what booked it, once its event is read through this caller: from
+// then on only this credential and this account reach it. Each field is filled only where empty.
 export async function adoptAppointmentCredential(
   tenantId: bigint,
   externalId: string,
-  credentialRef: string,
+  caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<void> {
-  await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.appointment.updateMany({
-      where: {
-        tenantId,
-        provider: GOOGLE_CALENDAR_PROVIDER,
-        externalId,
-        credentialRef: null,
-      },
-      data: { credentialRef },
-    }),
-  );
+  await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const where = {
+      tenantId,
+      provider: GOOGLE_CALENDAR_PROVIDER,
+      externalId,
+    };
+    if (caller.credentialRef) {
+      await db.appointment.updateMany({
+        where: { ...where, credentialRef: null },
+        data: { credentialRef: caller.credentialRef },
+      });
+    }
+    if (caller.googleAccount) {
+      await db.appointment.updateMany({
+        where: { ...where, googleAccount: null },
+        data: { googleAccount: caller.googleAccount },
+      });
+    }
+  });
 }
 
 // The customer confirmed attendance. Idempotent: a second confirmation keeps the first instant.

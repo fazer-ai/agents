@@ -827,18 +827,21 @@ function bareTitle(summary: string): string {
 // events by a private property that Google's MCP server does not return, so the event is matched
 // by what that release also wrote on the record: the start, and the title when it kept one. An
 // event the staff moved, renamed or reused for someone else fails it and stays closed.
+// An event whose start cannot be read says nothing either way: `unreadable`, and the record keeps
+// its mark for a later read.
 function stillAsBooked(
   ev: Record<string, unknown>,
   row: LegacyClosedAppointment,
-): boolean {
+): "stands" | "changed" | "unreadable" {
   const start = timePoint(ev.start, "UTC");
-  if (start === null || start !== row.startAt.getTime()) return false;
+  if (start === null) return "unreadable";
+  if (start !== row.startAt.getTime()) return "changed";
   const title = typeof ev.summary === "string" ? ev.summary : "";
   // NOTE: The cancel mark on the title is enough here, busy or not: reopening is the one direction
   // that must not guess.
-  if (title.trim().startsWith(CANCELLED_PREFIX.trim())) return false;
-  if (row.summary === null) return true;
-  return bareTitle(title) === bareTitle(row.summary);
+  if (title.trim().startsWith(CANCELLED_PREFIX.trim())) return "changed";
+  if (row.summary === null) return "stands";
+  return bareTitle(title) === bareTitle(row.summary) ? "stands" : "changed";
 }
 
 // Settles records the previous release closed while their start was ahead. That release closed a
@@ -847,7 +850,7 @@ function stillAsBooked(
 // changed closes it for good. One Google cannot find, or a call that fails, settles nothing: the
 // credential may hold another account, or Google may be down, and the next call tries again.
 // Never fails the caller's tool: it answers, per row in order, how the read went.
-type LegacyOutcome = "settled" | "not-found" | "failed";
+type LegacyOutcome = "settled" | "waiting" | "not-found" | "failed";
 
 async function settleLegacy(
   sel: IntegrationSelection,
@@ -877,15 +880,25 @@ async function settleLegacy(
           return !res.ok && isNotFound(res) ? "not-found" : "failed";
         }
         // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
-        const stands = ev.status !== "cancelled" && stillAsBooked(ev, row);
-        await settleLegacyClosedAppointment(
+        const read =
+          ev.status === "cancelled" ? "changed" : stillAsBooked(ev, row);
+        if (read === "unreadable") {
+          await deferLegacyClosedAppointment(
+            ctx.tenantId,
+            row.externalId,
+            ctx.base,
+          );
+          return "failed";
+        }
+        const reopened = await settleLegacyClosedAppointment(
           ctx.tenantId,
           row.externalId,
-          stands ? "reopen" : "keep",
+          read === "stands" ? "reopen" : "keep",
           caller,
           ctx.base,
         );
-        return "settled";
+        // NOTE: A reopen that waits on another live booking of the contact at that start is still open.
+        return read === "stands" && !reopened ? "waiting" : "settled";
       } catch (err) {
         logger.warn({ err }, "gcal: settling a record closed before failed");
         await deferLegacyClosedAppointment(
@@ -916,6 +929,9 @@ async function resolveOwned(
   | { failure: ToolFailure }
 > {
   if (ctx.contactDbId == null) return { refusal: NO_CONTACT };
+  // NOTE: Before the ownership lookup: with no credential there is no account to match, and every
+  // booking that names one would read as someone else's.
+  if (!access.token) return { failure: toolFailure(NOT_CONNECTED) };
   const { caller } = access;
   let owned = await ownedAppointment(
     ctx.tenantId,
@@ -937,8 +953,6 @@ async function resolveOwned(
     const legacyCalendar =
       legacy?.calendarId ?? pinnedCalendarId(allowed) ?? null;
     if (legacy && legacyCalendar && allowed.includes(legacyCalendar)) {
-      // NOTE: This customer's booking, still to be settled: a refusal as foreign would be false.
-      if (!access.token) return { failure: toolFailure(NOT_CONNECTED) };
       const [outcome] = await settleLegacy(
         sel,
         ctx,
@@ -948,6 +962,12 @@ async function resolveOwned(
         [legacy],
       );
       if (outcome === "not-found") return { refusal: GONE_EVENT };
+      if (outcome === "waiting") {
+        return {
+          refusal:
+            "This customer already has another appointment at that time, so this older one was not reopened. Work with the other one.",
+        };
+      }
       if (outcome === "failed") {
         return {
           failure: toolFailure(
@@ -1092,22 +1112,26 @@ function buildListEventsTool(
       // the live event, because staff can move an appointment in Google without touching the record,
       // and the recorded start only orders the reads, nearest the range first.
       const unplaced = pinnedCalendarId(allowed) === calendarId;
-      await settleLegacy(
+      // One past the batch, to know whether any are left for a later call.
+      const legacy = await legacyClosedAppointments(
+        ctx.tenantId,
+        ctx.contactDbId,
+        calendarId,
+        unplaced,
+        caller,
+        MAX_LEGACY_READS + 1,
+        ctx.base,
+      );
+      const settled = await settleLegacy(
         sel,
         ctx,
         token,
         caller,
         calendarId,
-        await legacyClosedAppointments(
-          ctx.tenantId,
-          ctx.contactDbId,
-          calendarId,
-          unplaced,
-          caller,
-          MAX_LEGACY_READS,
-          ctx.base,
-        ),
+        legacy.slice(0, MAX_LEGACY_READS),
       );
+      const legacyPending =
+        legacy.length > MAX_LEGACY_READS || settled.some((o) => o === "failed");
       const all = await ownedAppointments(
         ctx.tenantId,
         ctx.contactDbId,
@@ -1178,13 +1202,24 @@ function buildListEventsTool(
         .slice(0, limit);
       const { timezone } = await resolveSchedule(sel.config, ctx);
       const listed = owned.map((ev) => projectEvent(ev, timezone));
+      const notes = [
+        ...(all.length > MAX_LIST_READS
+          ? [
+              `Only the ${MAX_LIST_READS} recorded appointments nearest this range were checked. Narrow the range if the one you need is missing.`,
+            ]
+          : []),
+        // NOTE: Earlier bookings still to be checked against Google: an empty or short list is not
+        // proof the customer has nothing booked.
+        ...(legacyPending
+          ? [
+              "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
+            ]
+          : []),
+      ];
       return acted(
         JSON.stringify(
-          all.length > MAX_LIST_READS
-            ? {
-                appointments: listed,
-                note: `Only the ${MAX_LIST_READS} recorded appointments nearest this range were checked. Narrow the range if the one you need is missing.`,
-              }
+          notes.length > 0
+            ? { appointments: listed, note: notes.join(" ") }
             : listed,
         ),
       );

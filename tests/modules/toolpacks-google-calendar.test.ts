@@ -738,22 +738,32 @@ describe.skipIf(!dbUp)(
         key: "kept",
         closedAt: new Date("2026-12-15T12:00:00Z"),
       });
+      type Listed = { appointments: Array<{ id: string }>; note: string };
       const first = JSON.parse(
         (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as unknown[];
+      ) as Listed;
       const second = JSON.parse(
         (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
+      ) as Listed;
       expect({
-        first: first.length,
-        second: second.map((e) => e.id),
+        first: first.appointments.length,
+        // Both say the list may be missing one: ten are left to check, then the lost ones failed.
+        warned: [first.note, second.note].every((n) =>
+          n.includes("could not be checked"),
+        ),
+        second: second.appointments.map((e) => e.id),
         lostStillMarked: (await Promise.all(lost.map(state))).every(
           (x) => x.marked && !x.standing,
         ),
-      }).toEqual({ first: 0, second: [kept.id], lostStillMarked: true });
+      }).toEqual({
+        first: 0,
+        warned: true,
+        second: [kept.id],
+        lostStillMarked: true,
+      });
     });
 
-    test("no reopen when the same contact already has a live booking at that hour, and the unique id keeps a second row off the event", async () => {
+    test("no reopen while the same contact has a live booking at that start, the mark kept, and the unique id keeps a second row off the event", async () => {
       const h = harness(723n);
       const ev = await closedBefore(h, 723n);
       // The team booked the customer again by hand, on a new event, at the same hour.
@@ -795,15 +805,128 @@ describe.skipIf(!dbUp)(
         duplicate,
       }).toEqual({
         reopened: false,
+        // Kept for a later read: the other booking's local start may be stale.
         after: {
           rows: 1,
           standing: false,
-          marked: false,
+          marked: true,
           credentialRef: null,
           googleAccount: null,
         },
         duplicate: "refused",
       });
+    });
+
+    test("once the other booking at that start stops standing, the next read reopens the waiting one", async () => {
+      const h = harness(726n);
+      const ev = await closedBefore(h, 726n);
+      const other = `rebooked-726-${process.pid}`;
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: other,
+        startISO: at("10:00"),
+        summary: "Consulta",
+        calendarId: "primary",
+        contactId: 726n,
+        base: appDb,
+      });
+      const caller = {
+        credentialRef: "vault:1",
+        googleAccount: "clinica@example.com",
+      };
+      const waiting = await settleLegacyClosedAppointment(
+        tenantId,
+        ev.id,
+        "reopen",
+        caller,
+        appDb,
+      );
+      await suDb.appointment.updateMany({
+        where: { tenantId, externalId: other },
+        data: { cancelledAt: new Date() },
+      });
+      const reopened = await settleLegacyClosedAppointment(
+        tenantId,
+        ev.id,
+        "reopen",
+        caller,
+        appDb,
+      );
+      expect({
+        waiting,
+        reopened,
+        standing: (await state(ev.id)).standing,
+      }).toEqual({ waiting: false, reopened: true, standing: true });
+    });
+
+    test("two closed records of one contact at one start, settled at once, reopen only one", async () => {
+      const h = harness(727n);
+      const a = await closedBefore(h, 727n, { key: "a" });
+      const b = await closedBefore(h, 727n, { key: "b" });
+      const caller = {
+        credentialRef: "vault:1",
+        googleAccount: "clinica@example.com",
+      };
+      const both = await Promise.all(
+        [a.id, b.id].map((id) =>
+          settleLegacyClosedAppointment(tenantId, id, "reopen", caller, appDb),
+        ),
+      );
+      const standing = [
+        (await state(a.id)).standing,
+        (await state(b.id)).standing,
+      ];
+      expect({
+        reopened: both.filter(Boolean).length,
+        standing: standing.filter(Boolean).length,
+      }).toEqual({ reopened: 1, standing: 1 });
+    });
+
+    test("an event whose start cannot be read keeps the mark", async () => {
+      const h = harness(728n);
+      const ev = await closedBefore(h, 728n);
+      h.fake.refuse = (tool, args) =>
+        tool === "get_event" && args.eventId === ev.id
+          ? { answer: { id: ev.id, summary: "Consulta", start: {} } }
+          : null;
+      await h.tool("calendar_list_events").invoke({});
+      const s = await state(ev.id);
+      expect([s.standing, s.marked]).toEqual([false, true]);
+    });
+
+    test("with no credential a call by id says not connected, never that the booking is someone else's", async () => {
+      const h = harness(729n);
+      const ev = h.fake.addEvent({
+        id: `nocred-${process.pid}`,
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: ev.id,
+        startISO: at("10:00"),
+        calendarId: "primary",
+        contactId: 729n,
+        credentialRef: "vault:1",
+        googleAccount: "clinica@example.com",
+        base: appDb,
+      });
+      const out = await h
+        .tool(
+          "calendar_confirm_appointment",
+          {},
+          {
+            resolveGoogleAccess: async () => null,
+          },
+        )
+        .invoke({ eventId: ev.id })
+        .then(String, (e: unknown) => String(e));
+      expect([
+        out.includes("not associated"),
+        out.includes("not connected"),
+      ]).toEqual([false, true]);
     });
 
     test("a reopen names the credential and the account that read the event", async () => {
@@ -846,7 +969,10 @@ describe.skipIf(!dbUp)(
         again: again.map((e) => e.id),
         after: [(await state(ev.id)).standing, (await state(ev.id)).marked],
       }).toEqual({
-        first: [],
+        first: {
+          appointments: [],
+          note: "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
+        },
         during: [false, true],
         again: [ev.id],
         after: [true, false],

@@ -563,8 +563,8 @@ const BARE_SLICES: Record<
   // The refusal a calendar write answers with lists the nearest bookable slots; the cut bounds that
   // LIST, and each entry is a slot object this code built, never received text.
   "src/modules/integrations/toolpacks/calendar-slots.ts": [1, "array"],
-  // The events listed for the model, capped at a count.
-  "src/modules/integrations/toolpacks/google-calendar.ts": [2, "array"],
+  // The events listed for the model, and the closed records settled per call, capped at a count.
+  "src/modules/integrations/toolpacks/google-calendar.ts": [3, "array"],
   // The tabs whose header row is read in one batch: a list of tabs, never text.
   // The drift signal's left-out statements: an array of rows, capped at a count.
   "src/modules/instance-health/database/drift.ts": [1, "array"],

@@ -390,7 +390,7 @@ export async function deferLegacyClosedAppointment(
 // the mark goes. The reopen is an update of the one row the id names (the record is unique per
 // tenant, provider and id), so it can never leave two records on one event. Reminders are not
 // re-armed: /reset retired them, and that stays. A reopen of a contact that already has a live
-// booking at the same hour closes for good instead. True only when the record was reopened.
+// booking at the same start waits instead, its mark kept. True only when the record was reopened.
 export async function settleLegacyClosedAppointment(
   tenantId: bigint,
   externalId: string,
@@ -406,48 +406,59 @@ export async function settleLegacyClosedAppointment(
       cancelledAt: { not: null },
       legacyResetAt: { not: null },
     };
-    let settle = outcome;
-    if (settle === "reopen") {
-      // The same contact already holds a live booking at that hour (the team booked it again by
-      // hand, or a later call did): reopening would put two on one slot, so this one closes for
-      // good. The unique (tenant, provider, external id) already keeps two live rows off one event.
-      const row = await db.appointment.findFirst({
+    if (outcome === "keep") {
+      const { count } = await db.appointment.updateMany({
         where,
-        select: { contactId: true, startAt: true },
+        data: { legacyResetAt: null },
       });
-      if (!row) return false;
-      if (
-        row.contactId !== null &&
-        (await db.appointment.count({
-          where: {
-            tenantId,
-            contactId: row.contactId,
-            startAt: row.startAt,
-            cancelledAt: null,
-            externalId: { not: externalId },
-          },
-        })) > 0
-      ) {
-        settle = "keep";
-      }
+      return count > 0;
+    }
+    const row = await db.appointment.findFirst({
+      where,
+      select: { contactId: true, startAt: true },
+    });
+    if (!row) return false;
+    // NOTE: Two closed records of one contact at one start settle one after the other, so the check
+    // below sees the first one reopened before it decides on the second.
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`appointment-settle:${tenantId}:${row.contactId ?? "-"}:${row.startAt.toISOString()}`})::bigint)`;
+    // The same contact already holds a live booking at that start (the team booked it again by
+    // hand, or a later call did): this one is not reopened, so one slot never holds two. The mark
+    // stays, at the back of the queue, rather than being cleared: the local start of that other
+    // booking can be stale (the team may have moved it in Google), and once it stops standing at
+    // this start the next read reopens this one. The unique (tenant, provider, external id) already
+    // keeps two live rows off one event.
+    if (
+      row.contactId !== null &&
+      (await db.appointment.count({
+        where: {
+          tenantId,
+          contactId: row.contactId,
+          startAt: row.startAt,
+          cancelledAt: null,
+          externalId: { not: externalId },
+        },
+      })) > 0
+    ) {
+      await db.appointment.updateMany({
+        where,
+        data: { legacyResetAt: new Date() },
+      });
+      return false;
     }
     const { count } = await db.appointment.updateMany({
       where,
-      data:
-        settle === "reopen"
-          ? {
-              cancelledAt: null,
-              legacyResetAt: null,
-              ...(caller.credentialRef
-                ? { credentialRef: caller.credentialRef }
-                : {}),
-              ...(caller.googleAccount
-                ? { googleAccount: caller.googleAccount }
-                : {}),
-            }
-          : { legacyResetAt: null },
+      data: {
+        cancelledAt: null,
+        legacyResetAt: null,
+        ...(caller.credentialRef
+          ? { credentialRef: caller.credentialRef }
+          : {}),
+        ...(caller.googleAccount
+          ? { googleAccount: caller.googleAccount }
+          : {}),
+      },
     });
-    return count > 0 && settle === outcome;
+    return count > 0;
   });
 }
 

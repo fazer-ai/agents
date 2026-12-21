@@ -32,11 +32,13 @@ export interface FakeCall {
 }
 
 // What a test can make Google answer instead of doing the call. `approval` is the measured
-// `-32021` MissingRequiredClientCapability; `isError` is a tool error with that text.
+// `-32021` MissingRequiredClientCapability; `isError` is a tool error with that text; `answer` is a
+// successful result carrying that object, whatever the call asked for.
 export type FakeRefusal =
   | "approval"
   | { isError: string }
-  | { http: number; body?: unknown };
+  | { http: number; body?: unknown }
+  | { answer: unknown };
 
 export interface FakeGoogleCalendar {
   fetchImpl: typeof fetch;
@@ -180,6 +182,8 @@ export function fakeGoogleCalendar(
         return frame(toolError(refusal.isError, body.id));
       if (refusal && "http" in refusal)
         return Response.json(refusal.body ?? {}, { status: refusal.http });
+      if (refusal && "answer" in refusal)
+        return frame(ok(refusal.answer, body.id));
       return frame(answer(tool, args, body.id));
     }) as unknown as typeof fetch,
   };

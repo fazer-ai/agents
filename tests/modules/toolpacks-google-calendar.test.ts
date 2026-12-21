@@ -530,6 +530,39 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("an answer about another event, or none, adopts no account", async () => {
+      const h = harness(724n);
+      const ev = h.fake.addEvent({
+        id: `wrongid-${process.pid}`,
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: ev.id,
+        startISO: at("10:00"),
+        calendarId: "primary",
+        contactId: 724n,
+        credentialRef: "vault:1",
+        base: appDb,
+      });
+      h.fake.refuse = (tool) =>
+        tool === "get_event"
+          ? { answer: { id: "some-other-event", summary: "Outra" } }
+          : null;
+      await h.tool("calendar_list_events").invoke({});
+      await h
+        .tool("calendar_confirm_appointment")
+        .invoke({ eventId: ev.id })
+        .catch(() => undefined);
+      const row = await suDb.appointment.findFirst({
+        where: { tenantId, externalId: ev.id },
+        select: { googleAccount: true },
+      });
+      expect(row?.googleAccount).toBeNull();
+    });
+
     // What the previous release closed while the start was ahead: a /reset (event standing) or a
     // cancel (event deleted). Seeded the way the ownership migration leaves it: owned, closed,
     // marked, and naming no credential or account.
@@ -817,6 +850,56 @@ describe.skipIf(!dbUp)(
         during: [false, true],
         again: [ev.id],
         after: [true, false],
+      });
+    });
+
+    test("a call by id on a closed record Google could not read says so, never that the booking is someone else's", async () => {
+      const h = harness(725n);
+      const ev = await closedBefore(h, 725n);
+      const move = () =>
+        h
+          .tool("calendar_update_event", {
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+          })
+          .invoke({ eventId: ev.id, start: at("14:00"), end: at("15:00") })
+          .then(String, (e: unknown) => String(e));
+      h.fake.refuse = (tool, args) =>
+        tool === "get_event" && args.eventId === ev.id ? { http: 503 } : null;
+      const failing = await move();
+      const disconnected = await h
+        .tool(
+          "calendar_update_event",
+          { slotDurationMinutes: 60, slotGranularityMinutes: 60 },
+          { resolveGoogleAccess: async () => null },
+        )
+        .invoke({ eventId: ev.id, start: at("14:00"), end: at("15:00") })
+        .then(String, (e: unknown) => String(e));
+      h.fake.events.splice(
+        h.fake.events.findIndex((e) => e.id === ev.id),
+        1,
+      );
+      h.fake.refuse = () => null;
+      const deleted = await move();
+      expect({
+        failing: [
+          failing.includes("not associated"),
+          failing.includes("Try again"),
+        ],
+        disconnected: [
+          disconnected.includes("not associated"),
+          disconnected.includes("not connected"),
+        ],
+        deleted: [
+          deleted.includes("not associated"),
+          deleted.includes("no longer exists"),
+        ],
+        marked: (await state(ev.id)).marked,
+      }).toEqual({
+        failing: [false, true],
+        disconnected: [false, true],
+        deleted: [false, true],
+        marked: true,
       });
     });
 

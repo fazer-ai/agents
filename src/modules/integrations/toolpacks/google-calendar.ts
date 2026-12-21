@@ -612,9 +612,12 @@ function asRecord(v: unknown): Record<string, unknown> | null {
 }
 
 // An event object from a get/create/update answer, or null when the answer is not one.
-function eventOf(data: unknown): Record<string, unknown> | null {
+// The event in a get_event answer. With `id`, only that event: an answer about another one, or no
+// event at all, is unreadable, and nothing is taken from it (an account adopted, a record settled).
+function eventOf(data: unknown, id?: string): Record<string, unknown> | null {
   const ev = asRecord(data);
-  return ev && typeof ev.id === "string" ? ev : null;
+  if (!ev || typeof ev.id !== "string") return null;
+  return id === undefined || ev.id === id ? ev : null;
 }
 
 // The guests Google would email: every attendee that is not the calendar itself or a room.
@@ -843,7 +846,9 @@ function stillAsBooked(
 // for the customer: an event that still stands as booked reopens its record, one read gone or
 // changed closes it for good. One Google cannot find, or a call that fails, settles nothing: the
 // credential may hold another account, or Google may be down, and the next call tries again.
-// Never fails the caller's tool.
+// Never fails the caller's tool: it answers, per row in order, how the read went.
+type LegacyOutcome = "settled" | "not-found" | "failed";
+
 async function settleLegacy(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -851,42 +856,47 @@ async function settleLegacy(
   caller: CalendarCaller,
   calendarId: string,
   rows: LegacyClosedAppointment[],
-): Promise<void> {
-  if (rows.length === 0) return;
-  await mapPool(rows, READ_CONCURRENCY, async (row) => {
-    try {
-      const res = await gcal(sel, ctx, token, "get_event", {
-        calendarId: row.calendarId ?? calendarId,
-        eventId: row.externalId,
-      });
-      const ev = res.ok ? eventOf(res.data) : null;
-      if (!ev) {
+): Promise<LegacyOutcome[]> {
+  if (rows.length === 0) return [];
+  return mapPool(
+    rows,
+    READ_CONCURRENCY,
+    async (row): Promise<LegacyOutcome> => {
+      try {
+        const res = await gcal(sel, ctx, token, "get_event", {
+          calendarId: row.calendarId ?? calendarId,
+          eventId: row.externalId,
+        });
+        const ev = res.ok ? eventOf(res.data, row.externalId) : null;
+        if (!ev) {
+          await deferLegacyClosedAppointment(
+            ctx.tenantId,
+            row.externalId,
+            ctx.base,
+          );
+          return !res.ok && isNotFound(res) ? "not-found" : "failed";
+        }
+        // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
+        const stands = ev.status !== "cancelled" && stillAsBooked(ev, row);
+        await settleLegacyClosedAppointment(
+          ctx.tenantId,
+          row.externalId,
+          stands ? "reopen" : "keep",
+          caller,
+          ctx.base,
+        );
+        return "settled";
+      } catch (err) {
+        logger.warn({ err }, "gcal: settling a record closed before failed");
         await deferLegacyClosedAppointment(
           ctx.tenantId,
           row.externalId,
           ctx.base,
-        );
-        return null;
+        ).catch(() => undefined);
+        return "failed";
       }
-      // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
-      const stands = ev.status !== "cancelled" && stillAsBooked(ev, row);
-      await settleLegacyClosedAppointment(
-        ctx.tenantId,
-        row.externalId,
-        stands ? "reopen" : "keep",
-        caller,
-        ctx.base,
-      );
-    } catch (err) {
-      logger.warn({ err }, "gcal: settling a record closed before failed");
-      await deferLegacyClosedAppointment(
-        ctx.tenantId,
-        row.externalId,
-        ctx.base,
-      ).catch(() => undefined);
-    }
-    return null;
-  });
+    },
+  );
 }
 
 // The appointment an id names, when it is THIS customer's, and the calendar it lives on. The record
@@ -901,7 +911,9 @@ async function resolveOwned(
   labels: Record<string, string>,
   requested: string | undefined,
 ): Promise<
-  { owned: OwnedAppointment; calendarId: string } | { refusal: string }
+  | { owned: OwnedAppointment; calendarId: string }
+  | { refusal: string }
+  | { failure: ToolFailure }
 > {
   if (ctx.contactDbId == null) return { refusal: NO_CONTACT };
   const { caller } = access;
@@ -924,15 +936,25 @@ async function resolveOwned(
     );
     const legacyCalendar =
       legacy?.calendarId ?? pinnedCalendarId(allowed) ?? null;
-    if (
-      legacy &&
-      legacyCalendar &&
-      allowed.includes(legacyCalendar) &&
-      access.token
-    ) {
-      await settleLegacy(sel, ctx, access.token, caller, legacyCalendar, [
-        legacy,
-      ]);
+    if (legacy && legacyCalendar && allowed.includes(legacyCalendar)) {
+      // NOTE: This customer's booking, still to be settled: a refusal as foreign would be false.
+      if (!access.token) return { failure: toolFailure(NOT_CONNECTED) };
+      const [outcome] = await settleLegacy(
+        sel,
+        ctx,
+        access.token,
+        caller,
+        legacyCalendar,
+        [legacy],
+      );
+      if (outcome === "not-found") return { refusal: GONE_EVENT };
+      if (outcome === "failed") {
+        return {
+          failure: toolFailure(
+            "Google Calendar could not be read to check that appointment, so nothing was changed. Try again shortly.",
+          ),
+        };
+      }
       owned = await ownedAppointment(
         ctx.tenantId,
         ctx.contactDbId,
@@ -992,8 +1014,8 @@ async function readOwnedEvent(
     if (isNotFound(res)) return { ok: false, gone: true };
     return { ok: false, gone: false, failure: failureFor(res, action) };
   }
-  await adoptCredential(ctx, caller, owned);
-  const ev = eventOf(res.data);
+  const ev = eventOf(res.data, eventId);
+  if (ev) await adoptCredential(ctx, caller, owned);
   // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
   // confirm or a move on it would bring back a time the customer gave up.
   if (!ev || ev.status === "cancelled" || cancelledHere(ev)) {
@@ -1114,8 +1136,8 @@ function buildListEventsTool(
             eventId: r.externalId,
           });
           if (res.ok) {
-            await adoptCredential(ctx, caller, r);
-            const ev = eventOf(res.data);
+            const ev = eventOf(res.data, r.externalId);
+            if (ev) await adoptCredential(ctx, caller, r);
             if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
               return ev;
           } else if (!isNotFound(res)) {
@@ -1989,6 +2011,7 @@ function buildUpdateEventTool(
         labels,
         input.calendarId,
       );
+      if ("failure" in own) return own.failure;
       if ("refusal" in own) return didNothing(own.refusal);
       const { calendarId } = own;
       const { token, caller } = access;
@@ -2154,6 +2177,7 @@ function buildCancelEventTool(
         labels,
         input.calendarId,
       );
+      if ("failure" in own) return own.failure;
       if ("refusal" in own) return didNothing(own.refusal);
       const { calendarId } = own;
       const { token, caller } = access;
@@ -2263,6 +2287,7 @@ function buildConfirmAppointmentTool(
         labels,
         input.calendarId,
       );
+      if ("failure" in own) return own.failure;
       if ("refusal" in own) return didNothing(own.refusal);
       const { calendarId } = own;
       const { token, caller } = access;

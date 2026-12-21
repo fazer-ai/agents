@@ -47,9 +47,9 @@ WHERE a."contact_id" IS NULL
 -- release closed a record two ways: a cancel, which also DELETED the Google event, and /reset, which
 -- left the event standing and the customer still reaching it by its private property. Only Google
 -- can tell them apart, so they are marked here and the Calendar tools settle each one the first
--- time the customer's calls read its event (docs/integrations.md, "Google Calendar"). Safe to run
--- again after a rollback and roll forward (docs/deploy.md): a record this release closed reads as
--- closed when its event is read, and a mark already set is left as it is.
+-- time the customer's calls read its event (docs/integrations.md, "Google Calendar"). After a
+-- rollback and roll forward it runs again bounded to the rollback's start (docs/deploy.md), so it
+-- marks only what the earlier release closed, and a mark already set is left as it is.
 UPDATE "appointments"
 SET "legacy_reset_at" = "cancelled_at"
 WHERE "provider" = 'google_calendar'

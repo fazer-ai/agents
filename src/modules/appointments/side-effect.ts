@@ -109,12 +109,17 @@ export function appointmentSideEffects(
   // was written), and when it does not, it is written once more on its own, without touching
   // reminders. A record at another start is the one a failed move left behind: it still names the
   // old time, which the prompt, the console and the follow-up pause would go on reading.
+  // Except for a record-only move (an observation): there the failure was the retirement of the
+  // old start's reminders, and the record keeps the old start on purpose so a retry sees the move
+  // and retires them again (appointmentBooked). Rewriting it here would hide the move and leave
+  // reminders for a time the customer no longer has.
   const recordStands = async (a: AppointmentBookedNotice) => {
     try {
       const at = await stored(deps.tenantId, a.eventId, deps.base, provider(a));
       if (at !== null && at.getTime() === parseStartMs(a.startISO)) {
         return true;
       }
+      if (at !== null && deps.armReminders === false) return false;
       const again = await rewrite({
         tenantId: deps.tenantId,
         threadId: deps.threadId,

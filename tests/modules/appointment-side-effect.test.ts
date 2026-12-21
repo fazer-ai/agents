@@ -285,6 +285,20 @@ describe("appointment side effects: whether the record stands", () => {
     }).toEqual({ retried: true, rewrites: 1, stuck: false });
   });
 
+  // An observation (no reminders armed here) moved the booking and the old start's reminders could
+  // not be retired: the record keeps the old start, so the next observation sees the move again.
+  test("a record-only move whose cleanup failed keeps the old start for the retry", async () => {
+    const h = harness({
+      book: throws,
+      armReminders: false,
+      stored: async () => new Date("2099-09-01T17:00:00Z"),
+    });
+    expect({
+      stands: await h.fx.booked(NOTICE),
+      rewrites: h.rewrites(),
+    }).toEqual({ stands: false, rewrites: 0 });
+  });
+
   test("the record failed: it is written once more on its own", async () => {
     const h = harness({ book: throws });
     expect(await h.fx.booked(NOTICE)).toBe(true);

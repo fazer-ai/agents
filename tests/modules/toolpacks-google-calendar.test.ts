@@ -283,6 +283,40 @@ describe.skipIf(!dbUp)("google calendar toolpack — the MCP wire", () => {
 describe.skipIf(!dbUp)(
   "google calendar toolpack — per-contact isolation by the local record",
   () => {
+    test("an appointment the staff moved in Google is listed by its live time, not the recorded one", async () => {
+      const h = harness(701n);
+      const created = await book(h, "10:00");
+      const ev = h.fake.events.find((e) => e.id === created.id);
+      if (!ev) throw new Error("no event");
+      ev.start = { dateTime: "2099-06-26T14:00:00-03:00" };
+      ev.end = { dateTime: "2099-06-26T15:00:00-03:00" };
+      const out = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({
+          timeMin: "2099-06-26T00:00:00-03:00",
+          timeMax: "2099-06-27T00:00:00-03:00",
+        })) as string,
+      ) as Array<{ id: string }>;
+      expect(out.map((e) => e.id)).toEqual([String(created.id)]);
+    });
+
+    test("records whose events are gone in Google do not crowd out a live one", async () => {
+      const h = harness(702n);
+      for (let i = 0; i < 26; i++) {
+        const day = String(1 + (i % 28)).padStart(2, "0");
+        const ev = h.fake.addEvent({
+          start: `2099-03-${day}T10:00:00-03:00`,
+          end: `2099-03-${day}T11:00:00-03:00`,
+        });
+        await h.own(ev);
+      }
+      const live = h.fake.events[25];
+      h.fake.events.splice(0, 25);
+      const out = JSON.parse(
+        (await h.tool("calendar_list_events").invoke({})) as string,
+      ) as Array<{ id: string }>;
+      expect(out.map((e) => e.id)).toEqual([String(live?.id)]);
+    });
+
     test("contact B neither lists, moves, confirms nor cancels contact A's appointment", async () => {
       const a = harness(CONTACT_A);
       const created = await book(a);
@@ -585,6 +619,56 @@ describe.skipIf(!dbUp)(
       ).toEqual(["ALL"]);
     });
 
+    test("a muted cancel that has to leave the guest on keeps the guest unemailed", async () => {
+      const h = harness();
+      const created = await book(h, "10:00", {}, { inviteCustomer: "contact" });
+      h.fake.refuse = (tool, args) =>
+        tool === "update_event" && Array.isArray(args.removedAttendeeEmails)
+          ? "approval"
+          : null;
+      await h
+        .tool("calendar_cancel_event", {}, { muted: true })
+        .invoke({ eventId: String(created.id) });
+      expect(
+        h.fake.callsTo("update_event").map((c) => c.args.notificationLevel),
+      ).toEqual(["NONE", "NONE"]);
+    });
+
+    test("a booking whose record could not be written tells the model the customer cannot manage it", async () => {
+      const h = harness();
+      const out = (await h
+        .tool(
+          "calendar_create_event",
+          { createMeetLink: false },
+          { appointmentBooked: async () => false },
+        )
+        .invoke({
+          summary: "Consulta",
+          start: at("10:00"),
+          end: at("11:00"),
+        })) as string;
+      expect(JSON.parse(out).notRecorded).toContain("could not be saved");
+      const moved = await book(h, "14:00");
+      const again = (await h
+        .tool(
+          "calendar_update_event",
+          {},
+          { appointmentBooked: async () => false },
+        )
+        .invoke({
+          eventId: String(moved.id),
+          start: at("16:00"),
+          end: at("17:00"),
+        })) as string;
+      expect(JSON.parse(again).notRecorded).toContain("could not be saved");
+    });
+
+    test("an accepted invite counts as an accepted write for the credential", async () => {
+      const h = harness();
+      await book(h, "10:00", {}, { inviteCustomer: "contact" });
+      expect(h.usage.some((u) => u.write?.ok === true)).toBe(true);
+    });
+
     test("cancel of an event the staff deleted in Google retires the record and says so", async () => {
       const h = harness();
       const created = await book(h);
@@ -694,6 +778,37 @@ describe.skipIf(!dbUp)(
           .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
       ) as { slots: unknown[] };
       expect(out.slots).toEqual([]);
+    });
+
+    test("an appointment cancelled by marking does not block another calendar; an unmarked free closure does", async () => {
+      const h = harness();
+      h.fake.addEvent({
+        calendarId: "feriados",
+        summary: "[CANCELADO] Consulta",
+        start: at("10:00"),
+        end: at("11:00"),
+        availability: "AVAILABILITY_FREE",
+      });
+      h.fake.addEvent({
+        calendarId: "feriados",
+        summary: "Fechado",
+        start: at("11:00"),
+        end: at("12:00"),
+        availability: "AVAILABILITY_FREE",
+      });
+      const out = JSON.parse(
+        (await h
+          .tool("calendar_check_availability", {
+            blockingCalendarIds: ["feriados"],
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+          })
+          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
+      ) as { slots: { start: string }[] };
+      expect(out.slots.map((s) => localHM(s.start))).toEqual([
+        "09:00",
+        "10:00",
+      ]);
     });
 
     test("a calendar Google refuses is excluded and named, never treated as free", async () => {

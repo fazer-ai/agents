@@ -3,6 +3,10 @@ import logger from "@/api/lib/logger";
 import { sensitiveFailureCause } from "@/graph/tools/sensitive";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
 import {
+  recordAppointment,
+  storedAppointmentStart,
+} from "@/modules/appointments/record";
+import {
   appointmentBooked,
   cancelAppointment,
 } from "@/modules/appointments/reminders";
@@ -46,6 +50,9 @@ export interface AppointmentSideEffectDeps {
   // Injectable so a test can make the write fail and check what the REPORT says.
   book?: typeof appointmentBooked;
   cancel?: typeof cancelAppointment;
+  // The record alone, read and written again after a booking that threw.
+  stored?: typeof storedAppointmentStart;
+  record?: typeof recordAppointment;
   // WHETHER A BOOKING MADE ON THIS TURN MAY TOUCH CUSTOMER REMINDERS. Default true (every reactive
   // turn). False for an OBSERVATION: a reminder is a later job with its own client, so the turn's
   // mute never reaches it. The record is kept; reminders are left alone, neither armed nor cancelled.
@@ -53,7 +60,9 @@ export interface AppointmentSideEffectDeps {
 }
 
 export interface AppointmentSideEffects {
-  booked: (a: AppointmentBookedNotice) => Promise<void>;
+  // Resolves to whether the record stands afterwards. The Calendar tools reach a booking only
+  // through it, so a false is a booking this customer can no longer manage, and the tool says so.
+  booked: (a: AppointmentBookedNotice) => Promise<boolean>;
   cancel: (
     eventId: string,
     opts?: { provider?: string; tool?: string; sensitive?: boolean },
@@ -89,6 +98,37 @@ export function appointmentSideEffects(
 ): AppointmentSideEffects {
   const book = deps.book ?? appointmentBooked;
   const drop = deps.cancel ?? cancelAppointment;
+  const stored = deps.stored ?? storedAppointmentStart;
+  const rewrite = deps.record ?? recordAppointment;
+  const provider = (a: AppointmentBookedNotice) =>
+    a.provider ?? GOOGLE_CALENDAR_PROVIDER;
+  // After a failed booking: the record may still stand (the arming failed after it was written),
+  // and when it does not, it is written once more on its own, without touching reminders.
+  const recordStands = async (a: AppointmentBookedNotice) => {
+    try {
+      if (
+        (await stored(deps.tenantId, a.eventId, deps.base, provider(a))) !==
+        null
+      ) {
+        return true;
+      }
+      const again = await rewrite({
+        tenantId: deps.tenantId,
+        threadId: deps.threadId,
+        provider: a.provider,
+        externalId: a.eventId,
+        startISO: a.startISO,
+        summary: a.summary,
+        calendarId: a.calendarId,
+        calendarLabel: a.calendarLabel,
+        contactId: deps.contactId ?? null,
+        base: deps.base,
+      });
+      return again === "recorded";
+    } catch {
+      return false;
+    }
+  };
   return {
     async booked(a) {
       const tool = reporter(a.tool);
@@ -136,6 +176,7 @@ export function appointmentSideEffects(
             ),
           );
         }
+        return res.record === "recorded";
       } catch (e) {
         logger.warn(
           "appointment booked handling failed: %s",
@@ -156,6 +197,7 @@ export function appointmentSideEffects(
             a.sensitive,
           ),
         );
+        return recordStands(a);
       }
     },
     async cancel(eventId, opts) {

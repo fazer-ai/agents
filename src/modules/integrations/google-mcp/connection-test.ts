@@ -23,6 +23,9 @@ const TIMEOUT_MS = 12_000;
 const TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
 const INVITE_PROBE_EMAIL = "connection-test@example.com";
 const PROBE_TITLE = "fazer.ai agents: connection test";
+const MAX_CALENDAR_PAGES = 4;
+const LEFT_BEHIND =
+  "The test event could not be cancelled and is still in the calendar, in the past, titled";
 
 // What the operator does next. `reconnect`: sign in with Google again on this credential.
 // `agent_flag`: mark the OAuth client "for an AI-powered agent" in Google Cloud, then wait minutes.
@@ -220,8 +223,24 @@ export async function testGoogleConnection(
   }
   checks.push({ check: "token", status: "ok" });
   checks.push({ check: "calendar", status: "ok" });
-  const raw = (listed.data as { calendars?: unknown } | null)?.calendars;
-  const calendars = (Array.isArray(raw) ? raw : []).flatMap((c) => {
+  // The selector offers every calendar the integration picker offers, page by page and as bounded.
+  const raw: unknown[] = [];
+  let page: GoogleMcpResult = listed;
+  for (let n = 1; ; n++) {
+    const data = page.ok
+      ? (page.data as { calendars?: unknown; nextPageToken?: unknown } | null)
+      : null;
+    if (Array.isArray(data?.calendars)) raw.push(...data.calendars);
+    const next = data?.nextPageToken;
+    if (typeof next !== "string" || !next || n >= MAX_CALENDAR_PAGES) break;
+    page = await call(
+      "list_calendars",
+      { pageSize: 250, pageToken: next },
+      token,
+      "read",
+    );
+  }
+  const calendars = raw.flatMap((c) => {
     const o = c as { id?: unknown; summary?: unknown };
     return typeof o.id === "string"
       ? [
@@ -280,8 +299,17 @@ export async function testGoogleConnection(
     return report(false, calendars);
   }
   const probeId = eventIdOf(created);
-  const freed = probeId ? await cancel(probeId, false) : null;
-  if (freed && !freed.ok) {
+  if (!probeId) {
+    checks.push({
+      check: "write",
+      status: "failed",
+      detail: `Google created the test event without returning its id. ${LEFT_BEHIND} "${PROBE_TITLE}": delete it by hand.`,
+    });
+    checks.push({ check: "invite", status: "skipped" });
+    return report(false, calendars);
+  }
+  const freed = await cancel(probeId, false);
+  if (!freed.ok) {
     checks.push({
       check: "write",
       status: "failed",
@@ -289,7 +317,7 @@ export async function testGoogleConnection(
         freed.kind === "approval_required"
           ? "write_policy"
           : stepForFailure(freed),
-      detail: freed.message,
+      detail: `${freed.message} ${LEFT_BEHIND} "${PROBE_TITLE}": delete it by hand.`,
     });
     checks.push({ check: "invite", status: "skipped" });
     return report(false, calendars);
@@ -320,8 +348,25 @@ export async function testGoogleConnection(
     });
     return report(true, calendars);
   }
+  // Removing the guest is an update on an event with a guest, which Google can hold for approval
+  // even after the invite went through, so the invite counts only once the event is cleaned up.
   const inviteId = eventIdOf(invited);
-  if (inviteId) await cancel(inviteId, true);
+  const uninvited = inviteId ? await cancel(inviteId, true) : null;
+  if (!uninvited?.ok) {
+    const step = !uninvited
+      ? null
+      : uninvited.kind === "approval_required" ||
+          uninvited.kind === "user_denied"
+        ? ("invite_policy" as const)
+        : stepForFailure(uninvited);
+    checks.push({
+      check: "invite",
+      status: "failed",
+      ...(step ? { step } : {}),
+      detail: `${uninvited ? `${uninvited.message} ` : "Google created the test event without returning its id. "}${LEFT_BEHIND} "${PROBE_TITLE}", with the test guest: delete it by hand.`,
+    });
+    return report(true, calendars);
+  }
   checks.push({ check: "invite", status: "ok" });
   return report(true, calendars);
 }

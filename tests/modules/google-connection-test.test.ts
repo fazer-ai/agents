@@ -189,4 +189,59 @@ describe("google connection test", () => {
     ]);
     expect(fake.events).toHaveLength(1);
   });
+
+  test("the selector offers calendars past the first page", async () => {
+    const fake = fakeGoogleCalendar({
+      calendars: Array.from({ length: 260 }, (_, i) => ({
+        id: `c${i}@example.com`,
+        summary: `C${i}`,
+      })),
+    });
+    const r = await run(fake).report;
+    expect(r.calendars).toHaveLength(260);
+    expect(fake.callsTo("list_calendars")).toHaveLength(2);
+  });
+
+  test("an invite probe Google will not clean up is not reported as working", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = (tool, args) =>
+      tool === "update_event" && Array.isArray(args.removedAttendeeEmails)
+        ? "approval"
+        : null;
+    const r = await run(fake, { calendarId: "primary" }).report;
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:ok",
+      "invite:failed:invite_policy",
+    ]);
+    expect(r.checks.at(-1)?.detail).toContain("delete it by hand");
+  });
+
+  test("a probe created without an id is a failed write that names the event to delete", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = (tool) =>
+      tool === "create_event"
+        ? {
+            http: 200,
+            body: {
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                content: [{ type: "text", text: "{}" }],
+                structuredContent: {},
+              },
+            },
+          }
+        : null;
+    const r = await run(fake, { calendarId: "primary" }).report;
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:failed",
+      "invite:skipped",
+    ]);
+    expect(r.checks[2]?.detail).toContain("delete it by hand");
+    expect(r.ok).toBe(false);
+  });
 });

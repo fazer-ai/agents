@@ -110,7 +110,9 @@ export interface ToolpackCtx {
     // appointment context describe the event without a Google call.
     summary: string | null;
     calendarLabel: string | null;
-  }) => Promise<void>;
+    // Resolves to false when the record could not be written: the booking exists, and this customer cannot
+    // manage it through the Calendar tools.
+  }) => Promise<unknown>;
   // The appointment stopped standing: retire the record and its pending reminders (Calendar cancel;
   // the toolpack re-arms on reschedule by calling appointmentBooked again). Same gating as
   // appointmentBooked.

@@ -33,11 +33,14 @@ function harness(
     book?: () => Promise<{ record: string; remindersArmed: number }>;
     cancel?: () => Promise<void>;
     armReminders?: boolean;
+    stored?: () => Promise<Date | null>;
+    record?: () => Promise<string>;
   } = {},
 ) {
   const reports: Report[] = [];
   const bookCalls: Array<Record<string, unknown>> = [];
   const cancelCalls: Array<unknown[]> = [];
+  let rewrites = 0;
   const fx = appointmentSideEffects({
     tenantId: 7n,
     threadId: "7:1:42",
@@ -58,11 +61,16 @@ function harness(
       cancelCalls.push(args);
       if (over.cancel) await over.cancel();
     }) as never,
+    stored: (async () => (over.stored ? await over.stored() : null)) as never,
+    record: (async () => {
+      rewrites += 1;
+      return over.record ? await over.record() : "recorded";
+    }) as never,
     ...(over.armReminders === undefined
       ? {}
       : { armReminders: over.armReminders }),
   });
-  return { fx, reports, bookCalls, cancelCalls };
+  return { fx, reports, bookCalls, cancelCalls, rewrites: () => rewrites };
 }
 
 describe("appointment side effects: what the report names", () => {
@@ -159,7 +167,7 @@ describe("appointment side effects: what the report names", () => {
   // real in a system this platform does not own.
   test("no failure reaches the caller, with or without a reporter", async () => {
     const thrower = { book: async () => Promise.reject(new Error("x")) };
-    await expect(harness(thrower).fx.booked(NOTICE)).resolves.toBeUndefined();
+    await expect(harness(thrower).fx.booked(NOTICE)).resolves.toBe(true);
     const silent = appointmentSideEffects({
       tenantId: 7n,
       threadId: "7:1:42",
@@ -169,8 +177,11 @@ describe("appointment side effects: what the report names", () => {
       cancel: (async () => {
         throw new Error("x");
       }) as never,
+      stored: (async () => {
+        throw new Error("x");
+      }) as never,
     });
-    await expect(silent.booked(NOTICE)).resolves.toBeUndefined();
+    await expect(silent.booked(NOTICE)).resolves.toBe(false);
     await expect(silent.cancel("ap_1")).resolves.toBeUndefined();
   });
 });
@@ -235,5 +246,43 @@ describe("appointment side effects of a sensitive tool", () => {
     await h.fx.booked({ ...NOTICE, tool: "agenda" });
     expect(h.reports[0]?.detail).toEqual({ eventId: "ap_1" });
     expect(h.reports[0]?.message).toContain("2099-09-02");
+  });
+});
+
+describe("appointment side effects: whether the record stands", () => {
+  const throws = async () => {
+    throw new Error("connection reset");
+  };
+
+  test("a booking that recorded says so", async () => {
+    expect(await harness().fx.booked(NOTICE)).toBe(true);
+  });
+
+  test("an unreadable start leaves no record, and says so", async () => {
+    const h = harness({
+      book: async () => ({ record: "unreadable-start", remindersArmed: 0 }),
+    });
+    expect(await h.fx.booked(NOTICE)).toBe(false);
+  });
+
+  test("arming failed after the record landed: the record stands and is not written again", async () => {
+    const h = harness({
+      book: throws,
+      stored: async () => new Date("2099-09-02T17:00:00Z"),
+    });
+    expect(await h.fx.booked(NOTICE)).toBe(true);
+    expect(h.rewrites()).toBe(0);
+  });
+
+  test("the record failed: it is written once more on its own", async () => {
+    const h = harness({ book: throws });
+    expect(await h.fx.booked(NOTICE)).toBe(true);
+    expect(h.rewrites()).toBe(1);
+    expect(h.reports.map((r) => r.phase)).toEqual(["appointment_booked"]);
+  });
+
+  test("the record cannot be written at all: the booking is reported as not recorded", async () => {
+    const h = harness({ book: throws, record: throws });
+    expect(await h.fx.booked(NOTICE)).toBe(false);
   });
 });

@@ -8,6 +8,10 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import {
+  type FakeCall,
+  fakeGoogleCalendar,
+} from "../utils/fake-google-calendar-mcp";
 
 // A Calendar integration with ONE allowed calendar and a pinned slot grid (1h visits on the half
 // hour). With one calendar the block listing calendars is suppressed, so a model has no valid
@@ -17,8 +21,8 @@ import { seedChatwootInstance } from "../utils/chatwoot";
 // on the wire, and a model that sends one anyway still gets slots on the operator's grid and the
 // customer still gets an answer.
 
-// The turn's SSRF guard is not injectable (prepare.ts builds the toolpack ctx without one), so
-// this test resolves www.googleapis.com for real. Every HTTP response is stubbed; only DNS is live.
+// The turn's SSRF guard is not injectable (prepare.ts builds the toolpack ctx without one), so it
+// resolves Google's MCP host through tests/dns-guard.ts, which answers it a fixed address.
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -58,24 +62,23 @@ interface Call {
 }
 
 // Personifies both hosts the turn talks to: the OpenAI-shaped provider (tool call first, answer
-// second) and Google Calendar's freeBusy (a day with nothing busy).
+// second) and Google's Calendar MCP server (an empty calendar).
 function fakeHosts() {
   const llm: Call[] = [];
-  const google: Call[] = [];
+  const calendar = fakeGoogleCalendar({
+    calendars: [{ id: PINNED, summary: "Clinic" }],
+  });
   const original = globalThis.fetch;
   globalThis.fetch = (async (
     url: string | URL | Request,
     init?: RequestInit,
   ) => {
     const href = String(url instanceof Request ? url.url : url);
+    if (href.includes("googleapis.com")) return calendar.fetchImpl(url, init);
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<
       string,
       unknown
     >;
-    if (href.includes("googleapis.com")) {
-      google.push({ url: href, body });
-      return Response.json({ calendars: { [PINNED]: { busy: [] } } });
-    }
     llm.push({ url: href, body });
     if (llm.length === 1) {
       return Response.json({
@@ -131,7 +134,8 @@ function fakeHosts() {
   }) as unknown as typeof fetch;
   return {
     llm,
-    google,
+    google: (): FakeCall[] => calendar.calls,
+    foreign: () => calendar.foreign,
     restore: () => {
       globalThis.fetch = original;
     },
@@ -333,9 +337,10 @@ describe.skipIf(!dbUp)("a turn on an integration with one calendar", () => {
     }
 
     // 1. The model sent a calendarId that is not a calendar, and the pinned one was queried anyway.
-    expect(fake.google).toHaveLength(1);
-    expect(fake.google[0]?.url).toContain("/freeBusy");
-    expect(fake.google[0]?.body).toMatchObject({ items: [{ id: PINNED }] });
+    expect(fake.google().map((c) => [c.tool, c.args.calendarId])).toEqual([
+      ["list_events", PINNED],
+    ]);
+    expect(fake.foreign()).toEqual([]);
 
     // 2. What the model read back is availability, not a refusal.
     const followUp = fake.llm[1]?.body.messages as Array<

@@ -52,6 +52,9 @@ const TIMEOUT_MS = 12_000;
 // Generous bound: a page of 250 verbose events parses; a runaway response is still capped.
 const MAX_RESPONSE_CHARS = 1_000_000;
 const MAX_LIST_RESULTS = 25;
+// Recorded appointments read live per listing, nearest the range first: each read is a Google call
+// counted against the project's daily quota.
+const MAX_LIST_READS = 50;
 // Blocking-calendar fan-out bound: each configured blocking calendar costs one events.list request
 // per availability call, so a runaway list would multiply latency + quota. Fail-closed above the
 // cap (refuse, never silently check a subset).
@@ -496,12 +499,14 @@ async function gcal(
     },
   });
   if (record) {
+    // An accepted invite is an accepted write too, while a refused one says nothing about writes
+    // without a guest, which is what the write-policy warning is about.
     const write =
-      kind !== "write"
+      kind === "read"
         ? undefined
         : res.ok
           ? ({ ok: true } as const)
-          : res.kind === "approval_required"
+          : kind === "write" && res.kind === "approval_required"
             ? ({ ok: false, cause: "agent_policy" } as const)
             : undefined;
     ctx.onGoogleMcpUsage?.(sel.credentialRef, {
@@ -543,6 +548,9 @@ const WRITE_NEEDS_APPROVAL =
 
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
+
+const NOT_RECORDED =
+  "The appointment stands in Google Calendar, but it could not be saved as this customer's, so you cannot list, move, confirm or cancel it later. Tell the customer it is booked, and that a staff member handles any change to it.";
 
 const UNINVITE_NEEDS_APPROVAL =
   "the guest could not be removed from the event (Google requires a person's approval for it), so their calendar may still show the appointment, marked as cancelled";
@@ -906,39 +914,40 @@ function buildListEventsTool(
         Math.max(input.maxResults ?? 10, 1),
         MAX_LIST_RESULTS,
       );
-      // The candidates come from THIS contact's records, never from the calendar: a
-      // listing of the calendar would be the other customers' appointments to filter out. The
-      // range is applied coarsely to the recorded start here and exactly to the live event below.
-      const rows = (
-        await ownedAppointments(
-          ctx.tenantId,
-          ctx.contactDbId,
-          calendarId,
-          pinnedCalendarId(allowed) === calendarId,
-          ctx.base,
-        )
-      ).filter((r) => {
-        const ms = Date.parse(r.startIso);
-        if (Number.isNaN(ms)) return true;
-        if (minMs !== null && ms < minMs - 86_400_000) return false;
-        if (maxMs !== null && ms >= maxMs) return false;
-        return true;
-      });
+      // The candidates come from THIS contact's records, never from the calendar: a listing of the
+      // calendar would be the other customers' appointments to filter out. The range is applied to
+      // the live event, because staff can move an appointment in Google without touching the record,
+      // and the recorded start only orders the reads, nearest the range first.
+      const all = await ownedAppointments(
+        ctx.tenantId,
+        ctx.contactDbId,
+        calendarId,
+        pinnedCalendarId(allowed) === calendarId,
+        ctx.base,
+      );
+      const distance = (iso: string) => {
+        const ms = Date.parse(iso);
+        if (Number.isNaN(ms)) return 0;
+        if (minMs !== null && ms < minMs) return minMs - ms;
+        if (maxMs !== null && ms >= maxMs) return ms - maxMs;
+        return 0;
+      };
+      const rows = all
+        .map((r) => ({ r, d: distance(r.startIso) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, MAX_LIST_READS)
+        .map(({ r }) => r);
       let live: Array<Record<string, unknown> | null>;
       try {
-        live = await mapPool(
-          rows.slice(0, MAX_LIST_RESULTS),
-          READ_CONCURRENCY,
-          async (r) => {
-            const res = await gcal(sel, ctx, token, "get_event", {
-              calendarId,
-              eventId: r.externalId,
-            });
-            if (res.ok) return eventOf(res.data);
-            if (isNotFound(res)) return null;
-            throw res;
-          },
-        );
+        live = await mapPool(rows, READ_CONCURRENCY, async (r) => {
+          const res = await gcal(sel, ctx, token, "get_event", {
+            calendarId,
+            eventId: r.externalId,
+          });
+          if (res.ok) return eventOf(res.data);
+          if (isNotFound(res)) return null;
+          throw res;
+        });
       } catch (err) {
         if (err && typeof err === "object" && "kind" in err) {
           return failureFor(err as GoogleMcpFailure, "list the appointments");
@@ -958,10 +967,23 @@ function buildListEventsTool(
           if (maxMs !== null && Date.parse(w.start) >= maxMs) return false;
           return true;
         })
+        .sort(
+          (a, b) =>
+            liveStartMs(a, resolveTimeZone(sel.config)) -
+            liveStartMs(b, resolveTimeZone(sel.config)),
+        )
         .slice(0, limit);
       const { timezone } = await resolveSchedule(sel.config, ctx);
+      const listed = owned.map((ev) => projectEvent(ev, timezone));
       return acted(
-        JSON.stringify(owned.map((ev) => projectEvent(ev, timezone))),
+        JSON.stringify(
+          all.length > MAX_LIST_READS
+            ? {
+                appointments: listed,
+                note: `Only the ${MAX_LIST_READS} recorded appointments nearest this range were checked. Narrow the range if the one you need is missing.`,
+              }
+            : listed,
+        ),
       );
     },
     {
@@ -973,6 +995,12 @@ function buildListEventsTool(
       schema: calendarArgSchema(LIST_EVENTS_SCHEMA, allowed),
     },
   );
+}
+
+// The live start as a number, for ordering a listing; an unreadable start sorts last.
+function liveStartMs(ev: Record<string, unknown>, timeZone: string): number {
+  const ms = Date.parse(eventBusyWindow(ev, timeZone)?.start ?? "");
+  return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
 }
 
 // A busy interval, as both the booking-calendar reader and the blocking-calendar reader express it.
@@ -1021,6 +1049,17 @@ async function listRange(
 
 // Whether an event on a BOOKING calendar takes its time: Google's own "Busy". An event marked free
 // (a freed cancellation, an all-day note) leaves the slot open, as the calendar shows it.
+// An appointment the cancel tool kept and freed: marked and free together. A free event without
+// the mark is an ordinary transparent closure, which a blocking calendar must still count.
+function cancelledHere(ev: Record<string, unknown>): boolean {
+  return (
+    typeof ev.summary === "string" &&
+    ev.summary.startsWith(CANCELLED_PREFIX) &&
+    (ev.availability === "AVAILABILITY_FREE" ||
+      ev.transparency === "transparent")
+  );
+}
+
 function takesTime(ev: Record<string, unknown>): boolean {
   if (ev.status === "cancelled") return false;
   if (ev.transparency === "transparent") return false;
@@ -1168,7 +1207,7 @@ async function readBlockingWindows(
     }
     const windows: BusyWindow[] = [];
     for (const ev of r.events) {
-      if (ev.status === "cancelled") continue;
+      if (ev.status === "cancelled" || cancelledHere(ev)) continue;
       const w = eventBusyWindow(ev, timeZone);
       if (w) windows.push(w);
     }
@@ -1306,8 +1345,7 @@ const HAS_OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 // The instant a Calendar start/end names, or null when it names a whole DAY or nothing readable.
 //
 // A value WITHOUT an offset is a local wall clock, and the zone that resolves it has to be the zone
-// the model reads times in, the
-// schedule's. `Date.parse` would read it in the SERVER's zone instead, so a UTC deployment
+// the model reads times in: the schedule's. `Date.parse` would read it in the SERVER's zone instead, so a UTC deployment
 // serving a São Paulo calendar judges "18:00" as 15:00 and stores it as 18:00 — three hours of
 // service hours and bookings the rule never looked at.
 function timedInstantMs(value: string, timeZone: string): number | null {
@@ -1639,28 +1677,31 @@ function buildCreateEventTool(
       // pause, the console indicator and the agent's prompt read it.
       const startISO = eventTime(data.start, schedule.timezone) ?? input.start;
       const apptCfg = readAppointmentReminderConfig(sel.config);
+      let recorded = true;
       if (ctx.appointmentBooked && startISO) {
-        await ctx.appointmentBooked({
-          eventId,
-          calendarId,
-          startISO,
-          credentialRef: sel.credentialRef,
-          reminders: apptCfg.enabled
-            ? {
-                offsetsHours: apptCfg.offsetsHours,
-                askConfirmationOnLast: apptCfg.askConfirmationOnLast,
-              }
-            : null,
-          summary:
-            typeof data.summary === "string" ? data.summary : input.summary,
-          calendarLabel: labels[calendarId] ?? null,
-        });
+        recorded =
+          (await ctx.appointmentBooked({
+            eventId,
+            calendarId,
+            startISO,
+            credentialRef: sel.credentialRef,
+            reminders: apptCfg.enabled
+              ? {
+                  offsetsHours: apptCfg.offsetsHours,
+                  askConfirmationOnLast: apptCfg.askConfirmationOnLast,
+                }
+              : null,
+            summary:
+              typeof data.summary === "string" ? data.summary : input.summary,
+            calendarLabel: labels[calendarId] ?? null,
+          })) !== false;
       }
       return acted(
         JSON.stringify({
           ...projectEvent(data, schedule.timezone),
           ...(invitedEmail ? { invitedEmail } : {}),
           ...(inviteNotSent ? { inviteNotSent } : {}),
+          ...(!recorded ? { notRecorded: NOT_RECORDED } : {}),
         }),
       );
     },
@@ -1809,32 +1850,39 @@ function buildUpdateEventTool(
       // A reschedule re-states the appointment against the new time: retire the old record and
       // reminders, then book again (best-effort). The cancel always runs so a stale reminder clears
       // even if reminders are now off; the re-book restores the record the cancel just retired.
+      let recorded = true;
       if (moved) {
         await ctx.cancelAppointment?.(input.eventId);
         const newStartISO =
           eventTime(data.start, schedule.timezone) ?? nextStart;
         const apptCfg = readAppointmentReminderConfig(sel.config);
         if (newStartISO && ctx.appointmentBooked) {
-          await ctx.appointmentBooked({
-            eventId: input.eventId,
-            calendarId,
-            startISO: newStartISO,
-            credentialRef: sel.credentialRef,
-            reminders: apptCfg.enabled
-              ? {
-                  offsetsHours: apptCfg.offsetsHours,
-                  askConfirmationOnLast: apptCfg.askConfirmationOnLast,
-                }
-              : null,
-            summary:
-              typeof data.summary === "string"
-                ? data.summary
-                : (input.summary ?? null),
-            calendarLabel: labels[calendarId] ?? null,
-          });
+          recorded =
+            (await ctx.appointmentBooked({
+              eventId: input.eventId,
+              calendarId,
+              startISO: newStartISO,
+              credentialRef: sel.credentialRef,
+              reminders: apptCfg.enabled
+                ? {
+                    offsetsHours: apptCfg.offsetsHours,
+                    askConfirmationOnLast: apptCfg.askConfirmationOnLast,
+                  }
+                : null,
+              summary:
+                typeof data.summary === "string"
+                  ? data.summary
+                  : (input.summary ?? null),
+              calendarLabel: labels[calendarId] ?? null,
+            })) !== false;
         }
       }
-      return acted(JSON.stringify(projectEvent(data, schedule.timezone)));
+      return acted(
+        JSON.stringify({
+          ...projectEvent(data, schedule.timezone),
+          ...(!recorded ? { notRecorded: NOT_RECORDED } : {}),
+        }),
+      );
     },
     {
       name: "calendar_update_event",
@@ -1915,7 +1963,14 @@ function buildCancelEventTool(
         // NOTE: The same one retry as the create: removing a guest can need the approval that
         // inviting one did. The slot is freed regardless, and the reply says the guest stayed.
         if (!res.ok && res.kind === "approval_required" && guests.length > 0) {
-          res = await gcal(sel, ctx, token, "update_event", base, "write");
+          res = await gcal(
+            sel,
+            ctx,
+            token,
+            "update_event",
+            { ...base, ...notificationLevel(cur.ev, ctx) },
+            "write",
+          );
           if (res.ok) guestNote = UNINVITE_NEEDS_APPROVAL;
         }
       } catch (err) {

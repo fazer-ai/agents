@@ -153,7 +153,7 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
 
   // Additive on top of 20261220180000: run again over a schema that already has its columns, the
   // column statements change nothing and raise nothing.
-  test("the account and mark columns are added only where missing", async () => {
+  test("the account, subject and mark columns are added only where missing", async () => {
     const adds = marking
       .split(";")
       .map((x) => x.trim())
@@ -162,10 +162,71 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
     try {
       for (const add of adds) await db.query(add);
       expect(adds.every((a) => a.includes("IF NOT EXISTS"))).toBe(true);
-      expect(adds.length).toBe(2);
+      expect(adds.length).toBe(3);
     } finally {
       await db.query("ROLLBACK");
     }
+  });
+
+  // A close made after the ownership migration finished is this release's (a cancel, or a not-found
+  // under another account), and is never marked. With no row for that migration, the marking's own
+  // start is the bound.
+  test("marks only what was closed before the ownership migration finished, or before now with no row for it", async () => {
+    const start = marking.indexOf('SET "legacy_reset_at"');
+    const stmt = marking.slice(
+      marking.lastIndexOf('UPDATE "appointments"', start),
+      marking.indexOf(";", start) + 1,
+    );
+    const run = async (finished: "row" | "none") => {
+      await db.query("BEGIN");
+      try {
+        await db.query("SET LOCAL session_replication_role = replica");
+        const t = await db.query<{ id: string }>(
+          "INSERT INTO tenants (name, slug, updated_at) VALUES ($1, $2, now()) RETURNING id",
+          [
+            `ApCut ${finished} ${process.pid}`,
+            `apcut-${finished}-${process.pid}`,
+          ],
+        );
+        const tenantId = t.rows[0]?.id as string;
+        if (finished === "row") {
+          await db.query(
+            `UPDATE _prisma_migrations SET finished_at = now() - interval '3 days'
+              WHERE migration_name = '20261220180000_appointment_owner_and_google_mcp_calls'`,
+          );
+        } else {
+          await db.query(
+            `DELETE FROM _prisma_migrations
+              WHERE migration_name = '20261220180000_appointment_owner_and_google_mcp_calls'`,
+          );
+        }
+        for (const [id, closedAgo] of [
+          ["before", "5 days"],
+          ["after", "1 day"],
+        ] as const) {
+          await db.query(
+            `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, cancelled_at, updated_at)
+             VALUES ($1, '1:1:1', $2, now() + interval '2 days', '2099-01-01T10:00:00Z', 'google_calendar', (now() AT TIME ZONE 'UTC') - interval '${closedAgo}', now())`,
+            [tenantId, `ev-${id}`],
+          );
+        }
+        await db.query(stmt);
+        const got = await db.query<{ external_id: string; marked: boolean }>(
+          `SELECT external_id, legacy_reset_at IS NOT NULL AS marked
+             FROM appointments WHERE tenant_id = $1 ORDER BY external_id`,
+          [tenantId],
+        );
+        return Object.fromEntries(
+          got.rows.map((r) => [r.external_id, r.marked]),
+        );
+      } finally {
+        await db.query("ROLLBACK");
+      }
+    };
+    expect({ row: await run("row"), none: await run("none") }).toEqual({
+      row: { "ev-after": false, "ev-before": true },
+      none: { "ev-after": true, "ev-before": true },
+    });
   });
 
   // The mark that lets the Calendar tools settle what the previous release closed: only a Google
@@ -209,6 +270,11 @@ describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
         ],
         ["other provider", "feegow", "now() + interval '2 days'", true, false],
       ];
+      // The ownership migration finished an hour ago: closes before it are the previous release's.
+      await db.query(
+        `UPDATE _prisma_migrations SET finished_at = now() - interval '1 hour'
+          WHERE migration_name = '20261220180000_appointment_owner_and_google_mcp_calls'`,
+      );
       for (const [label, provider, at, closed] of rows) {
         await db.query(
           `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, cancelled_at, updated_at)

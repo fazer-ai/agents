@@ -100,7 +100,11 @@ export async function resolveGoogleCredentialAccess(
   base: PrismaClient,
   tenantId: bigint,
   ref: string,
-): Promise<{ token: string; account: string | null } | null> {
+): Promise<{
+  token: string;
+  account: string | null;
+  subject: string | null;
+} | null> {
   const entry = await retryWhileTransactionNeverStarted(
     () =>
       runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -111,10 +115,10 @@ export async function resolveGoogleCredentialAccess(
   if (entry?.kind !== "google_oauth") return null;
   const id = readVaultRefId(ref);
   if (id === null) return null;
-  const { accessToken, email } = await ensureFreshGoogleAccess(
+  const { accessToken, email, sub } = await ensureFreshGoogleAccess(
     sysCtx(tenantId),
     id,
     base,
   );
-  return { token: accessToken, account: email };
+  return { token: accessToken, account: email, subject: sub };
 }

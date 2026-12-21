@@ -42,9 +42,13 @@ export interface ToolpackCtx {
   // the one the token belongs to. Null when the entry is not a google_oauth one. Absent: the
   // Calendar pack falls back to `resolveCredential` and an unknown account, and its records are then
   // matched by credential alone.
-  resolveGoogleAccess?: (
-    ref: string,
-  ) => Promise<{ token: string; account: string | null } | null>;
+  // `subject` is the account's stable Google id (the id_token's `sub`), null on a credential
+  // connected before it was kept.
+  resolveGoogleAccess?: (ref: string) => Promise<{
+    token: string;
+    account: string | null;
+    subject?: string | null;
+  } | null>;
   // The contact's own address, for the one pack that writes to an address instead of into the
   // conversation. A column rather than one of the attribute bags, so `contactDbId` cannot answer
   // it. Absent or null ⇒ the pack fails closed, like the Calendar stamp.
@@ -111,6 +115,7 @@ export interface ToolpackCtx {
     startISO: string;
     credentialRef: string | null;
     googleAccount?: string | null;
+    googleSubject?: string | null;
     reminders: {
       offsetsHours: number[];
       askConfirmationOnLast: boolean;

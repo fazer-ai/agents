@@ -25,12 +25,18 @@ export interface CalendarHarness {
   threadId: string;
   contactDbId: bigint | null;
   ctx: (
-    over?: Partial<ToolpackCtx> & { account?: string | null },
+    over?: Partial<ToolpackCtx> & {
+      account?: string | null;
+      subject?: string | null;
+    },
   ) => ToolpackCtx;
   tool: (
     name: string,
     config?: Record<string, unknown>,
-    over?: Partial<ToolpackCtx> & { account?: string | null },
+    over?: Partial<ToolpackCtx> & {
+      account?: string | null;
+      subject?: string | null;
+    },
   ) => {
     invoke: (args: Record<string, unknown>) => Promise<unknown>;
     description: string;
@@ -75,6 +81,7 @@ export function calendarHarness(opts: {
     calendarLabel?: string | null;
     credentialRef?: string | null;
     googleAccount?: string | null;
+    googleSubject?: string | null;
   }) =>
     recordAppointment({
       tenantId: opts.tenantId,
@@ -87,14 +94,18 @@ export function calendarHarness(opts: {
       contactId: contactDbId,
       credentialRef: a.credentialRef ?? null,
       googleAccount: a.googleAccount ?? null,
+      googleSubject: a.googleSubject ?? null,
       base: opts.db,
     });
   // `account` is the Google account the credential is connected to: the token comes from the ctx's
   // own `resolveCredential` (a test that replaces it still decides the bearer), paired with it.
   const ctx = (
-    over: Partial<ToolpackCtx> & { account?: string | null } = {},
+    over: Partial<ToolpackCtx> & {
+      account?: string | null;
+      subject?: string | null;
+    } = {},
   ): ToolpackCtx => {
-    const { account = "clinica@example.com", ...rest } = over;
+    const { account = "clinica@example.com", subject = null, ...rest } = over;
     const built: ToolpackCtx = {
       tenantId: opts.tenantId,
       base: opts.db,
@@ -116,7 +127,7 @@ export function calendarHarness(opts: {
     if (!rest.resolveGoogleAccess) {
       built.resolveGoogleAccess = async (ref) => {
         const token = await built.resolveCredential(ref);
-        return token ? { token, account } : null;
+        return token ? { token, account, subject } : null;
       };
     }
     return built;

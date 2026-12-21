@@ -2730,6 +2730,9 @@ model Appointment {
   // put another account under the same credential, so the account, when known, decides: a record of
   // another account is ignored, never retired. NULL: the credential rule above applies.
   googleAccount String?   @map("google_account")
+  // The same account's stable Google id (the id_token's `sub`), which survives an email rename: the
+  // account is matched by it when the record and the caller both have one.
+  googleSubject String?   @map("google_subject")
   // Set by the migration that moved ownership to this record, on a Google Calendar record the
   // previous release had closed while its start was ahead: either a real cancel (the event was
   // deleted) or a /reset (the event stands). The Calendar tools read the event and reopen the record

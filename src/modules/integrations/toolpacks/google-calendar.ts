@@ -527,18 +527,25 @@ async function resolveAccess(
 ): Promise<Access> {
   const credentialRef = sel.credentialRef ?? null;
   if (!credentialRef) {
-    return { token: null, caller: { credentialRef, googleAccount: null } };
+    return {
+      token: null,
+      caller: { credentialRef, googleAccount: null, googleSubject: null },
+    };
   }
   if (ctx.resolveGoogleAccess) {
     const got = await ctx.resolveGoogleAccess(credentialRef);
     return {
       token: got?.token ?? null,
-      caller: { credentialRef, googleAccount: got?.account ?? null },
+      caller: {
+        credentialRef,
+        googleAccount: got?.account ?? null,
+        googleSubject: got?.subject ?? null,
+      },
     };
   }
   return {
     token: await ctx.resolveCredential(credentialRef),
-    caller: { credentialRef, googleAccount: null },
+    caller: { credentialRef, googleAccount: null, googleSubject: null },
   };
 }
 
@@ -1097,13 +1104,13 @@ async function adoptCredential(
   caller: CalendarCaller,
   owned: Pick<
     OwnedAppointment,
-    "externalId" | "credentialRef" | "googleAccount"
+    "externalId" | "credentialRef" | "googleAccount" | "googleSubject"
   >,
 ): Promise<void> {
-  if (owned.credentialRef && owned.googleAccount) return;
   if (
     (owned.credentialRef || !caller.credentialRef) &&
-    (owned.googleAccount || !caller.googleAccount)
+    (owned.googleAccount || !caller.googleAccount) &&
+    (owned.googleSubject || !caller.googleSubject)
   )
     return;
   await adoptAppointmentCredential(
@@ -2014,6 +2021,7 @@ function buildCreateEventTool(
             startISO,
             credentialRef: sel.credentialRef,
             googleAccount: caller.googleAccount,
+            googleSubject: caller.googleSubject ?? null,
             reminders: apptCfg.enabled
               ? {
                   offsetsHours: apptCfg.offsetsHours,
@@ -2202,6 +2210,7 @@ function buildUpdateEventTool(
               startISO: newStartISO,
               credentialRef: sel.credentialRef,
               googleAccount: caller.googleAccount,
+              googleSubject: caller.googleSubject ?? null,
               reminders: apptCfg.enabled
                 ? {
                     offsetsHours: apptCfg.offsetsHours,

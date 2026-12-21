@@ -34,6 +34,7 @@ export interface AppointmentBookedNotice {
   credentialRef: string | null;
   // The Google account the credential is connected to, for the record (record.ts).
   googleAccount?: string | null;
+  googleSubject?: string | null;
   reminders: { offsetsHours: number[]; askConfirmationOnLast: boolean } | null;
   summary: string | null;
   calendarLabel: string | null;
@@ -132,6 +133,7 @@ export function appointmentSideEffects(
         contactId: deps.contactId ?? null,
         credentialRef: a.credentialRef ?? null,
         googleAccount: a.googleAccount ?? null,
+        googleSubject: a.googleSubject ?? null,
         base: deps.base,
       });
       return again === "recorded";
@@ -154,6 +156,7 @@ export function appointmentSideEffects(
           calendarLabel: a.calendarLabel,
           credentialRef: a.credentialRef,
           googleAccount: a.googleAccount ?? null,
+          googleSubject: a.googleSubject ?? null,
           contactId: deps.contactId ?? null,
           reminders: a.reminders,
           ...(a.sensitive ? { sensitive: true } : {}),

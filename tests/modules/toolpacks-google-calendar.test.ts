@@ -502,6 +502,119 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    // The account's stable id (`sub`) decides when the record and the caller both have one, so a
+    // Workspace admin renaming the account's email does not lose its bookings. Without one on either
+    // side, the email decides, as before.
+    describe("the account's stable id", () => {
+      const seed = async (
+        h: Harness,
+        contact: bigint,
+        key: string,
+        who: { googleAccount: string; googleSubject?: string | null },
+      ) => {
+        const ev = h.fake.addEvent({
+          id: `sub-${key}-${process.pid}`,
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+        await recordAppointment({
+          tenantId,
+          threadId: h.threadId,
+          externalId: ev.id,
+          startISO: at("10:00"),
+          calendarId: "primary",
+          contactId: contact,
+          credentialRef: "vault:1",
+          googleAccount: who.googleAccount,
+          googleSubject: who.googleSubject ?? null,
+          base: appDb,
+        });
+        return ev;
+      };
+      const listedBy = async (
+        h: Harness,
+        over: { account: string | null; subject: string | null },
+      ) =>
+        (
+          JSON.parse(
+            (await h
+              .tool("calendar_list_events", {}, over)
+              .invoke({})) as string,
+          ) as Array<{ id: string }>
+        ).map((e) => e.id);
+      const subjectOf = async (id: string) =>
+        (
+          await suDb.appointment.findFirst({
+            where: { tenantId, externalId: id },
+            select: { googleSubject: true },
+          })
+        )?.googleSubject ?? null;
+
+      test("an email renamed by an admin still reaches the account's bookings", async () => {
+        const h = harness(740n);
+        const ev = await seed(h, 740n, "rename", {
+          googleAccount: "antigo@example.com",
+          googleSubject: "S-740",
+        });
+        expect(
+          await listedBy(h, { account: "novo@example.com", subject: "S-740" }),
+        ).toEqual([ev.id]);
+      });
+
+      test("the same email under another account id never reaches them", async () => {
+        const h = harness(741n);
+        await seed(h, 741n, "other", {
+          googleAccount: "clinica@example.com",
+          googleSubject: "S-741",
+        });
+        expect(
+          await listedBy(h, {
+            account: "clinica@example.com",
+            subject: "S-OTHER",
+          }),
+        ).toEqual([]);
+      });
+
+      test("a credential connected before the id was kept still reaches them by email", async () => {
+        const h = harness(742n);
+        const ev = await seed(h, 742n, "old", {
+          googleAccount: "clinica@example.com",
+          googleSubject: "S-742",
+        });
+        expect(
+          await listedBy(h, { account: "clinica@example.com", subject: null }),
+        ).toEqual([ev.id]);
+      });
+
+      test("a record bound by email takes the id on the first read that confirms it, and a booking records both", async () => {
+        const h = harness(743n);
+        const ev = await seed(h, 743n, "adopt", {
+          googleAccount: "clinica@example.com",
+        });
+        const listed = await listedBy(h, {
+          account: "clinica@example.com",
+          subject: "S-743",
+        });
+        const out = (await h
+          .tool(
+            "calendar_create_event",
+            { createMeetLink: false },
+            { account: "clinica@example.com", subject: "S-743" },
+          )
+          .invoke({
+            summary: "Consulta",
+            start: at("16:00"),
+            end: at("17:00"),
+          })) as string;
+        const booked = String((JSON.parse(out) as { id: string }).id);
+        expect({
+          listed,
+          adopted: await subjectOf(ev.id),
+          booked: await subjectOf(booked),
+        }).toEqual({ listed: [ev.id], adopted: "S-743", booked: "S-743" });
+      });
+    });
+
     test("a record that names no Google account takes the one that reads its event", async () => {
       const h = harness(709n);
       const ev = h.fake.addEvent({
@@ -2114,6 +2227,7 @@ describe.skipIf(!dbUp)("the Google account behind a credential", () => {
       connected: await entry(`acct-1-${process.pid}`, "google_oauth", {
         ...oauth,
         email: " Clinica@Example.com ",
+        sub: "1074",
       }),
       noEmail: await entry(`acct-2-${process.pid}`, "google_oauth", oauth),
       apiKey: await entry(`acct-3-${process.pid}`, "api_key", "sk-x"),
@@ -2126,8 +2240,12 @@ describe.skipIf(!dbUp)("the Google account behind a credential", () => {
       apiKey: await read(refs.apiKey),
       missing: await read("vault:999999999"),
     }).toEqual({
-      connected: { token: "fresh-token", account: "clinica@example.com" },
-      noEmail: { token: "fresh-token", account: null },
+      connected: {
+        token: "fresh-token",
+        account: "clinica@example.com",
+        subject: "1074",
+      },
+      noEmail: { token: "fresh-token", account: null, subject: null },
       apiKey: null,
       missing: null,
     });

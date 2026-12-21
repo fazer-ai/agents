@@ -36,6 +36,7 @@ export interface RecordAppointmentArgs {
   // as it is.
   credentialRef?: string | null;
   googleAccount?: string | null;
+  googleSubject?: string | null;
   base?: PrismaClient;
 }
 
@@ -68,6 +69,7 @@ export async function recordAppointment(
     legacyResetAt: null,
     ...(args.credentialRef ? { credentialRef: args.credentialRef } : {}),
     ...(args.googleAccount ? { googleAccount: args.googleAccount } : {}),
+    ...(args.googleSubject ? { googleSubject: args.googleSubject } : {}),
   };
   await runScopedOn(base, sysCtx(args.tenantId), (db) =>
     db.appointment.upsert({
@@ -163,13 +165,16 @@ export interface OwnedAppointment {
   confirmedAt: Date | null;
   credentialRef: string | null;
   googleAccount: string | null;
+  googleSubject: string | null;
 }
 
 // Who the Calendar tools are calling as: the integration's credential and the Google account it is
-// connected to now. A null account is one the platform cannot tell (no email on the credential).
+// connected to now, by email and by its stable id (`sub`). A null account is one the platform cannot
+// tell (no email on the credential). A null subject is a credential connected before it was kept.
 export interface CalendarCaller {
   credentialRef: string | null;
   googleAccount: string | null;
+  googleSubject?: string | null;
 }
 
 const OWNED_SELECT = {
@@ -180,11 +185,15 @@ const OWNED_SELECT = {
   confirmedAt: true,
   credentialRef: true,
   googleAccount: true,
+  googleSubject: true,
 } as const;
 
 // The records a caller reaches. A record that names its Google account is reached only by that
-// account. One that does not is reached by the credential that booked it, or by any credential when
-// it names none either (written before records named one).
+// account: by its stable id when the record and the caller both have one (an email renamed by a
+// Workspace admin still matches), by its email otherwise. A caller with an id never reaches, by
+// email alone, a record that names another id. One that names no account is reached by the
+// credential that booked it, or by any credential when it names none either (written before records
+// named one).
 function reachedBy(caller: CalendarCaller) {
   const byCredential = caller.credentialRef
     ? {
@@ -192,9 +201,19 @@ function reachedBy(caller: CalendarCaller) {
         OR: [{ credentialRef: caller.credentialRef }, { credentialRef: null }],
       }
     : { googleAccount: null };
-  return caller.googleAccount
-    ? { OR: [{ googleAccount: caller.googleAccount }, byCredential] }
-    : byCredential;
+  const subject = caller.googleSubject ?? null;
+  const ways = [
+    ...(subject ? [{ googleSubject: subject }] : []),
+    ...(caller.googleAccount
+      ? [
+          subject
+            ? { googleAccount: caller.googleAccount, googleSubject: null }
+            : { googleAccount: caller.googleAccount },
+        ]
+      : []),
+    byCredential,
+  ];
+  return ways.length === 1 ? byCredential : { OR: ways };
 }
 
 // THE Google Calendar appointment `externalId` when it is still standing AND belongs to this contact,
@@ -279,6 +298,18 @@ export async function adoptAppointmentCredential(
       await db.appointment.updateMany({
         where: { ...where, googleAccount: null },
         data: { googleAccount: caller.googleAccount },
+      });
+    }
+    // NOTE: Only onto a record of this same account by email: the caller just reached it, and from
+    // now on an email rename does not lose it.
+    if (caller.googleSubject && caller.googleAccount) {
+      await db.appointment.updateMany({
+        where: {
+          ...where,
+          googleSubject: null,
+          googleAccount: caller.googleAccount,
+        },
+        data: { googleSubject: caller.googleSubject },
       });
     }
   });
@@ -490,6 +521,9 @@ export async function settleLegacyClosedAppointment(
           : {}),
         ...(caller.googleAccount
           ? { googleAccount: caller.googleAccount }
+          : {}),
+        ...(caller.googleSubject
+          ? { googleSubject: caller.googleSubject }
           : {}),
       },
     });

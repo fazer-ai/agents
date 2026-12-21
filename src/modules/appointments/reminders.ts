@@ -183,6 +183,7 @@ export interface AppointmentBookedArgs {
   credentialRef?: string | null;
   // The Google account the credential is connected to (record.ts).
   googleAccount?: string | null;
+  googleSubject?: string | null;
   // The customer who booked it, from the turn's trusted context (record.ts).
   contactId?: bigint | null;
   // The tool that declared the booking is sensitive (docs/logs.md): its reminders carry the mark.
@@ -317,6 +318,7 @@ export async function appointmentBooked(
     contactId: args.contactId,
     credentialRef: args.credentialRef ?? null,
     googleAccount: args.googleAccount ?? null,
+    googleSubject: args.googleSubject ?? null,
     base: args.base,
   });
   // NOTE: Rethrown AFTER the record lands, so the caller still reports the failed arming (prepare.ts binds

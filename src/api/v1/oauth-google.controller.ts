@@ -351,6 +351,7 @@ export const oauthGoogleCallbackController = new Elysia({
           expiresAt: Date.now() + tokens.expiresIn * 1000,
           scopes: tokens.scopes.length > 0 ? tokens.scopes : state.scopes,
           email: tokens.email || undefined,
+          sub: tokens.sub || undefined,
         };
         // NOTE: The consent came back to the operator who started it (`state.userId` is checked
         // above), so the write is theirs and the row names them. Through the vault's own seam, or

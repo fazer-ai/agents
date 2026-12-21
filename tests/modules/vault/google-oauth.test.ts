@@ -42,8 +42,10 @@ function withStubbedFetch<T>(
 }
 
 // Minimal valid id_token: header.payload.signature with the email claim in the (base64url) payload.
-function idTokenWithEmail(email: string): string {
-  const payload = Buffer.from(JSON.stringify({ email })).toString("base64url");
+function idTokenWithEmail(email: string, sub?: string): string {
+  const payload = Buffer.from(
+    JSON.stringify(sub ? { email, sub } : { email }),
+  ).toString("base64url");
   return `eyJhbGciOiJSUzI1NiJ9.${payload}.sig`;
 }
 
@@ -160,7 +162,7 @@ describe("google-oauth: token exchange (stubbed fetch)", () => {
             refresh_token: "rt-1",
             expires_in: 3600,
             scope: "openid email",
-            id_token: idTokenWithEmail("user@example.com"),
+            id_token: idTokenWithEmail("user@example.com", "1074"),
           }),
           { status: 200 },
         ),
@@ -180,6 +182,8 @@ describe("google-oauth: token exchange (stubbed fetch)", () => {
     expect(result.accessToken).toBe("at-1");
     expect(result.refreshToken).toBe("rt-1");
     expect(result.email).toBe("user@example.com");
+    // The account's stable id, kept next to the email: a rename of the email does not change it.
+    expect(result.sub).toBe("1074");
     expect(result.scopes).toEqual(["openid", "email"]);
   });
 
@@ -214,8 +218,11 @@ describe("google-oauth: projectStatus", () => {
       expiresAt: 1_700_000_000_000,
       scopes: ["openid", "email"],
       email: "u@e.com",
+      sub: "subject-1074",
     });
     expect(status.connected).toBe(true);
+    // The account id stays on the server, like the tokens.
+    expect(JSON.stringify(status)).not.toContain("subject-1074");
     expect(status.email).toBe("u@e.com");
     expect(status.scopes).toEqual(["openid", "email"]);
     // tokens / secret are not present on the projection at all.

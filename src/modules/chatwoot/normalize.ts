@@ -3,6 +3,7 @@ import {
   type AdditionalContactField,
 } from "@/modules/chatwoot/contact-fields";
 import { closedByTheAgentSide } from "@/modules/conversations/resolution-origin";
+import { adReferralFrom } from "./ad-referral";
 import {
   CHATWOOT_ACTIVITY_NOTE_KEY,
   CHATWOOT_PLATFORM_SENT_KEY,
@@ -254,6 +255,7 @@ export function normalizeChatwootEvent(
       // NOTE: The Subject header of an inbound email. Read through the shared reader so
       // the delivered event and the REST page cannot disagree about what the subject is.
       emailSubject: emailSubjectFrom(ca),
+      adReferral: adReferralFrom(ca),
       emailBodyImages: emailBodyImageUrlsFrom(ca),
       imported: ca?.imported === true,
       externalError: ca ? str(ca.external_error) || null : null,
@@ -961,6 +963,7 @@ export function incomingRenderable(
     inReplyTo: n.message?.inReplyTo,
     isReaction: n.message?.isReaction,
     emailSubject: n.message?.emailSubject,
+    adReferral: n.message?.adReferral,
   };
 }
 

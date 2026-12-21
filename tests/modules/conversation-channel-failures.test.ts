@@ -270,6 +270,61 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     ]);
   });
 
+  test("the thread carries the ad a contact came from, and nothing on a message from no ad", async () => {
+    const makeClient = async () =>
+      ({
+        getMessages: async () => ({
+          payload: [
+            {
+              id: 910,
+              content: "Olá! Posso ter mais informações sobre isso?",
+              message_type: 0,
+              private: false,
+              created_at: 100,
+              content_attributes: {
+                referral: {
+                  source_type: "ad",
+                  source_id: "120210000000000",
+                  source_url: "https://fb.me/abc123",
+                  title: "Aulas de violão para iniciantes",
+                  body: "Primeira aula grátis, vagas limitadas.",
+                  thumbnail_url: "https://scontent.xx.fbcdn.net/v/thumb.jpg",
+                  ctwa_clid: "ARAkLkA8rmlFeiCktEJQ",
+                },
+              },
+            },
+            {
+              id: 911,
+              content: "Bom dia",
+              message_type: 0,
+              private: false,
+              created_at: 110,
+            },
+          ],
+        }),
+      }) as unknown as ChatwootClient;
+    const { messages } = await getConversationMessages(
+      ctx(),
+      convId,
+      { makeClient },
+      appDb,
+    );
+    expect(messages.map((m) => [m.id, m.adReferral])).toEqual([
+      [
+        910,
+        {
+          sourceType: "ad",
+          sourceId: "120210000000000",
+          sourceUrl: "https://fb.me/abc123",
+          title: "Aulas de violão para iniciantes",
+          body: "Primeira aula grátis, vagas limitadas.",
+          thumbnailUrl: "https://scontent.xx.fbcdn.net/v/thumb.jpg",
+        },
+      ],
+      [911, null],
+    ]);
+  });
+
   test("the detail carries what the agents did about each refused reply of this conversation", async () => {
     await clearFlowLog(suDb, { tenantId });
     await channelErrorLine(convId, {

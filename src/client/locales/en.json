@@ -917,6 +917,12 @@
     }
   },
   "conversations": {
+    "adReferral": {
+      "adLabel": "Ad",
+      "postLabel": "Post",
+      "viewAd": "View ad",
+      "viewPost": "View post"
+    },
     "allAgents": "All agents",
     "allStatuses": "All statuses",
     "assignee": {

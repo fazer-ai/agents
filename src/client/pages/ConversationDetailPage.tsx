@@ -56,6 +56,7 @@ import {
   Tooltip,
   useToast,
 } from "@/client/components";
+import { AdReferralCard } from "@/client/components/AdReferralCard";
 import { MonitoringBadge } from "@/client/components/MonitoringBadge";
 import { UsageFigure } from "@/client/components/TokenUsage";
 import { useAuth } from "@/client/contexts/AuthContext";
@@ -302,6 +303,7 @@ function MessageBubble({
             {m.senderName}
           </p>
         )}
+        {m.adReferral && <AdReferralCard referral={m.adReferral} />}
         {quotedText && (
           <div
             className={cn(

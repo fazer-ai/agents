@@ -21,6 +21,7 @@ describe("parseChatwootMessages", () => {
       content: "a",
       createdAt: null,
       emailSubject: null,
+      adReferral: null,
       messageType: "incoming",
       platformSent: false,
       private: false,

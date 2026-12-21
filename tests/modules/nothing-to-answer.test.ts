@@ -68,6 +68,7 @@ interface Msg {
   type?: number;
   reaction?: boolean;
   subject?: string;
+  referral?: Record<string, unknown>;
   attachments?: Array<{ file_type: string }>;
 }
 
@@ -82,6 +83,7 @@ function page(msgs: Msg[]) {
       ...(m.subject
         ? { content_attributes: { email: { subject: m.subject } } }
         : {}),
+      ...(m.referral ? { content_attributes: { referral: m.referral } } : {}),
       ...(m.attachments
         ? {
             attachments: m.attachments.map((a, i) => ({
@@ -732,6 +734,100 @@ describe.skipIf(!dbUp)(
         expect(
           `${convId}: ${model.prompts.join("\n").includes("<assunto>Reembolso</assunto>")}`,
         ).toBe(`${convId}: true`);
+        expect(await armedRow(convId)).toBeNull();
+      }
+    });
+
+    // A click on a Click-to-WhatsApp ad that carried no words arrives with the ad's headline as its
+    // content. Both paths hand the model the ad as a marker instead of the headline as the
+    // customer's question, and neither arms the close. The event goes through the real parser, so
+    // the `content_attributes.referral` Chatwoot sends is what reaches the prompt.
+    const REFERRAL = {
+      source_type: "ad",
+      source_id: "120210000000000",
+      source_url: "https://fb.me/abc123",
+      title: "Aulas de violão para iniciantes",
+      body: "Primeira aula grátis, vagas limitadas.",
+      thumbnail_url: "https://scontent.xx.fbcdn.net/v/t45/thumb.jpg",
+    };
+    const MARKER =
+      '<cliente chegou por um anúncio titulo="Aulas de violão para iniciantes" texto="Primeira aula grátis, vagas limitadas." id="120210000000000" link="https://fb.me/abc123">';
+
+    function adEvent(convId: number, content: string) {
+      const n = normalizeChatwootEvent({
+        event: "message_created",
+        id: 2,
+        content,
+        message_type: "incoming",
+        private: false,
+        content_attributes: { referral: REFERRAL },
+        sender: { type: "contact", id: 31 },
+        conversation: {
+          id: convId,
+          inbox_id: INBOX,
+          status: "pending",
+          meta: {
+            assignee_type: "AgentBot",
+            assignee: { id: OUR_BOT, name: "x" },
+          },
+        },
+      });
+      if (!n) throw new Error("unreachable: the fixture is a valid event");
+      return n;
+    }
+
+    // The prompt is held as JSON, so the marker's quotes arrive escaped.
+    const sawMarker = (model: Reads) =>
+      model.prompts.join("\n").includes(JSON.stringify(MARKER).slice(1, -1));
+
+    test("an ad click with no words of its own reaches the model as the ad on the flush", async () => {
+      await seedConversation(89_720);
+      const cw = chatwoot([
+        { id: 2, content: REFERRAL.title, referral: REFERRAL },
+      ]);
+      const model = new Reads();
+      await flush(89_720, cw, model);
+      expect(sawMarker(model)).toBe(true);
+      expect(
+        model.prompts
+          .join("\n")
+          .replaceAll(JSON.stringify(MARKER).slice(1, -1), "")
+          .includes(REFERRAL.title),
+      ).toBe(false);
+      expect(await armedRow(89_720)).toBeNull();
+    });
+
+    test("and on the direct turn, from the webhook Chatwoot sends", async () => {
+      for (const [convId, content] of [
+        [89_721, REFERRAL.title],
+        [89_722, "Olá! Posso ter mais informações sobre isso?"],
+      ] as const) {
+        await seedConversation(convId);
+        const cw = chatwoot([{ id: 2, content, referral: REFERRAL }]);
+        const model = new Reads();
+        await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: OUR_BOT,
+          event: adEvent(convId, content),
+          base: appDb,
+          deps: {
+            makeModel: () => model as never,
+            makeClient: cw.makeClient as never,
+            checkpointer: new MemorySaver(),
+          },
+        });
+        expect(`${convId}: ${sawMarker(model)}`).toBe(`${convId}: true`);
+        // Outside the marker, the headline is gone when it was Chatwoot's filler, and the words
+        // the contact typed are still there.
+        const outside = model.prompts
+          .join("\n")
+          .replaceAll(JSON.stringify(MARKER).slice(1, -1), "");
+        expect(`${convId}: ${outside.includes(REFERRAL.title)}`).toBe(
+          `${convId}: false`,
+        );
+        if (content !== REFERRAL.title)
+          expect(outside.includes(content)).toBe(true);
         expect(await armedRow(convId)).toBeNull();
       }
     });

@@ -1,0 +1,213 @@
+import { Check, CircleAlert, Minus, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/client/components/Button";
+import { FormField } from "@/client/components/FormField";
+import { Select } from "@/client/components/Select";
+import { useToast } from "@/client/components/Toast";
+import { api } from "@/client/lib/api";
+import { apiErrorMessage } from "@/client/lib/apiError";
+import { cn } from "@/client/lib/utils";
+
+// Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
+type TestReport = NonNullable<
+  Awaited<
+    ReturnType<
+      ReturnType<typeof api.api.v1.vault>["oauth"]["google"]["test"]["post"]
+    >
+  >["data"]
+>;
+type UsageResp = NonNullable<
+  Awaited<
+    ReturnType<
+      ReturnType<typeof api.api.v1.vault>["oauth"]["google"]["usage"]["get"]
+    >
+  >["data"]
+>;
+type TestCheck = TestReport["checks"][number];
+
+// t('vault.googleTest.check.token', 'Google account token')
+// t('vault.googleTest.check.calendar', 'Reading calendars through Google\'s MCP server')
+// t('vault.googleTest.check.write', 'Creating and cancelling an event')
+// t('vault.googleTest.check.invite', 'Inviting a guest from outside the organization')
+// t('vault.googleTest.step.reconnect', 'Google no longer accepts this account\'s token. Sign in with Google again on this credential.')
+// t('vault.googleTest.step.agent_flag', 'The token is valid, but Google\'s MCP server refuses it: the OAuth client is not marked for an AI agent. In Google Cloud, open Google Auth Platform, Clients, this client, check "Use this client for an AI-powered agent" and save. It takes a few minutes to apply; test again afterwards.')
+// t('vault.googleTest.step.enable_service', 'The Calendar MCP API is off in the Google Cloud project of this OAuth client. Enable calendarmcp.googleapis.com (and the Google Calendar API) in that project, then test again.')
+// t('vault.googleTest.step.admin_policy', 'A Google Workspace admin policy blocks AI agents for this account. The Workspace admin has to allow them.')
+// t('vault.googleTest.step.grant_calendar', 'Google denies calendar access to this token. Sign in again checking Google Calendar, and check that the Google Calendar API is enabled in the project.')
+// t('vault.googleTest.step.write_policy', 'Google holds writes to this calendar for a person\'s approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review.')
+// t('vault.googleTest.step.invite_policy', 'Google holds invites to guests outside the organization for approval. The agent books without inviting the customer and tells them so. To send the invite, the Workspace admin has to allow external collaboration for AI agents.')
+// t('vault.googleTest.step.retry', 'Google did not answer. Try again in a moment.')
+const CHECK_KEYS: Record<TestCheck["check"], string> = {
+  token: "vault.googleTest.check.token",
+  calendar: "vault.googleTest.check.calendar",
+  write: "vault.googleTest.check.write",
+  invite: "vault.googleTest.check.invite",
+};
+
+function CheckIcon({ check }: { check: TestCheck }) {
+  if (check.status === "ok")
+    return (
+      <Check className="text-success h-4 w-4 shrink-0" aria-hidden="true" />
+    );
+  if (check.status === "skipped")
+    return (
+      <Minus className="text-text-muted h-4 w-4 shrink-0" aria-hidden="true" />
+    );
+  if (check.check === "invite")
+    return (
+      <CircleAlert
+        className="text-warning h-4 w-4 shrink-0"
+        aria-hidden="true"
+      />
+    );
+  return <X className="text-error h-4 w-4 shrink-0" aria-hidden="true" />;
+}
+
+// The connection test and the call counter of a connected google_oauth credential.
+export function GoogleConnectionTest({ entryId }: { entryId: string }) {
+  const { t } = useTranslation();
+  const { showToast } = useToast();
+  const [report, setReport] = useState<TestReport | null>(null);
+  const [running, setRunning] = useState(false);
+  const [calendarId, setCalendarId] = useState("");
+  const [usage, setUsage] = useState<UsageResp | null>(null);
+
+  const loadUsage = useCallback(async () => {
+    try {
+      const { data } = await api.api.v1
+        .vault({ id: entryId })
+        .oauth.google.usage.get();
+      setUsage(data ?? null);
+    } catch {
+      setUsage(null);
+    }
+  }, [entryId]);
+
+  useEffect(() => {
+    void loadUsage();
+  }, [loadUsage]);
+
+  async function runTest(withCalendar: boolean) {
+    setRunning(true);
+    try {
+      const { data, error } = await api.api.v1
+        .vault({ id: entryId })
+        .oauth.google.test.post(
+          withCalendar && calendarId ? { calendarId } : {},
+        );
+      if (error || !data) {
+        showToast(
+          apiErrorMessage(error) ||
+            t("vault.googleTest.failed", "The test could not run."),
+          "error",
+        );
+        return;
+      }
+      setReport(data);
+      if (!calendarId && data.calendars[0]) setCalendarId(data.calendars[0].id);
+    } finally {
+      setRunning(false);
+      void loadUsage();
+    }
+  }
+
+  const calls = usage?.days.reduce((n, d) => n + d.calls, 0) ?? 0;
+  const failures = usage?.days.reduce((n, d) => n + d.failures, 0) ?? 0;
+  const readOk = report?.checks.some(
+    (c) => c.check === "calendar" && c.status === "ok",
+  );
+
+  return (
+    <div className="border-border flex flex-col gap-3 border-t pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-text-primary text-sm font-medium">
+          {t("vault.googleTest.title", "Connection test")}
+        </p>
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={running}
+          onClick={() => void runTest(false)}
+        >
+          {t("vault.googleTest.run", "Test connection")}
+        </Button>
+      </div>
+
+      {report && (
+        <ul className="flex flex-col gap-2" aria-live="polite">
+          {report.checks.map((c) => (
+            <li key={c.check} className="flex flex-col gap-0.5">
+              <span className="flex items-center gap-2 text-sm">
+                <CheckIcon check={c} />
+                <span
+                  className={cn("text-text-secondary", {
+                    "text-text-muted": c.status === "skipped",
+                  })}
+                >
+                  {/* biome-ignore lint/plugin/no-dynamic-i18n-key: check keys registered via magic comments above */}
+                  {t(CHECK_KEYS[c.check], c.check)}
+                </span>
+              </span>
+              {c.step && (
+                <span className="text-text-secondary pl-6 text-xs">
+                  {/* biome-ignore lint/plugin/no-dynamic-i18n-key: step keys registered via magic comments above */}
+                  {t(`vault.googleTest.step.${c.step}`, c.step)}
+                </span>
+              )}
+              {c.status === "failed" && c.detail && (
+                <span className="text-text-muted pl-6 font-mono text-xs break-all">
+                  {c.detail}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {readOk && report && report.calendars.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <FormField
+            label={t("vault.googleTest.calendar", "Test writing on")}
+            description={t(
+              "vault.googleTest.calendarHint",
+              "Creates a past event on this calendar and cancels it the way the agent does. Then tries again with a guest at example.com, without sending any email.",
+            )}
+          >
+            <Select
+              value={calendarId}
+              onChange={(e) => setCalendarId(e.target.value)}
+            >
+              {report.calendars.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.summary}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+          <div className="flex justify-end">
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={running}
+              disabled={!calendarId}
+              onClick={() => void runTest(true)}
+            >
+              {t("vault.googleTest.runWrite", "Test writing")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {usage && (
+        <p className="text-text-muted text-xs">
+          {t(
+            "vault.googleTest.usage",
+            "Calls to Google's MCP servers in the last 7 days: {{calls}} ({{failures}} failed). Google's daily quota counts the failed ones too.",
+            { calls, failures },
+          )}
+        </p>
+      )}
+    </div>
+  );
+}

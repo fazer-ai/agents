@@ -1,0 +1,121 @@
+import { describe, expect, test } from "bun:test";
+import { Client } from "pg";
+import { dbProbeFailed } from "@/tests/db-gate";
+
+// The owner backfill of 20261220180000_appointment_owner_and_google_mcp_calls, run VERBATIM inside
+// a rolled-back transaction against rows shaped like production's. The thread id is free text on
+// old rows, so a value that does not parse, or whose numbers do not fit the column types, must
+// leave the owner NULL instead of raising, which would abort `migrate deploy` and keep the
+// container from starting. Foreign keys are switched off for the transaction only, so the seeded
+// conversations need no instance, contact or deployment behind them.
+
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+const MIGRATION =
+  "prisma/migrations/20261220180000_appointment_owner_and_google_mcp_calls/migration.sql";
+
+let dbUp = false;
+let sql = "";
+let su: Client | undefined;
+if (suUrl) {
+  try {
+    su = new Client({ connectionString: suUrl });
+    await su.connect();
+    await su.query("SELECT 1");
+    sql = await Bun.file(MIGRATION).text();
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const db = su as Client;
+
+function backfillStatement(text: string): string {
+  const start = text.indexOf('UPDATE "appointments"');
+  const end = text.indexOf(";", start);
+  if (start < 0 || end < 0) throw new Error("backfill statement not found");
+  return text.slice(start, end + 1);
+}
+
+describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
+  test("the casts are fenced by a CASE, not by an AND chain", () => {
+    const stmt = backfillStatement(sql);
+    expect(
+      stmt.match(/WHEN[\s\S]{0,120}THEN[\s\S]{0,80}::(bigint|integer)/g),
+    ).toHaveLength(2);
+    expect(stmt).not.toMatch(/AND\s+a\."thread_id"\s*~/);
+  });
+
+  test("each record gets its thread's contact, and an unparsable or unmatched thread keeps none", async () => {
+    await db.query("BEGIN");
+    try {
+      await db.query("SET LOCAL session_replication_role = replica");
+      const t = await db.query<{ id: string }>(
+        "INSERT INTO tenants (name, slug, updated_at) VALUES ($1, $2, now()) RETURNING id",
+        [`ApOwner ${process.pid}`, `apowner-${process.pid}`],
+      );
+      const tenantId = t.rows[0]?.id as string;
+      const other = await db.query<{ id: string }>(
+        "INSERT INTO tenants (name, slug, updated_at) VALUES ($1, $2, now()) RETURNING id",
+        [`ApOwner2 ${process.pid}`, `apowner2-${process.pid}`],
+      );
+      const otherId = other.rows[0]?.id as string;
+      const conv = (
+        tenant: string,
+        inst: number,
+        cv: number,
+        contact: number | null,
+      ) =>
+        db.query(
+          `INSERT INTO conversations (tenant_id, chatwoot_instance_id, chatwoot_conversation_id, contact_id, status, thread_id, updated_at)
+           VALUES ($1, $2, $3, $4, 'open', $5, now())`,
+          [tenant, inst, cv, contact, `${tenant}:${inst}:${cv}`],
+        );
+      await conv(tenantId, 1, 10, 501);
+      await conv(tenantId, 1, 11, null);
+      // Same instance and conversation numbers in another tenant: never a match across tenants.
+      await conv(otherId, 1, 12, 777);
+      const rows: Array<[string, string, number | null]> = [
+        ["matched", `${tenantId}:1:10`, 501],
+        ["already owned", `${tenantId}:1:10`, 999],
+        ["no contact on the conversation", `${tenantId}:1:11`, null],
+        ["no conversation", `${tenantId}:1:99`, null],
+        ["another tenant's conversation", `${tenantId}:1:12`, null],
+        ["playground thread", `${tenantId}:playground:abc`, null],
+        ["conversation id past int4", `${tenantId}:1:99999999999`, null],
+        ["instance id past int8", `${tenantId}:99999999999999999999:10`, null],
+        ["garbage", "not-a-thread", null],
+      ];
+      for (const [label, thread] of rows) {
+        await db.query(
+          `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, contact_id, updated_at)
+           VALUES ($1, $2, $3, now(), '2099-01-01T10:00:00Z', 'google', $4, now())`,
+          [
+            tenantId,
+            thread,
+            `ev-${label}`,
+            label === "already owned" ? 999 : null,
+          ],
+        );
+      }
+      await db.query(backfillStatement(sql));
+      const got = await db.query<{
+        external_id: string;
+        contact_id: string | null;
+      }>(
+        "SELECT external_id, contact_id FROM appointments WHERE tenant_id = $1",
+        [tenantId],
+      );
+      const byId = new Map(
+        got.rows.map((r) => [
+          r.external_id,
+          r.contact_id === null ? null : Number(r.contact_id),
+        ]),
+      );
+      for (const [label, , want] of rows) {
+        expect([label, byId.get(`ev-${label}`)]).toEqual([label, want]);
+      }
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
+});

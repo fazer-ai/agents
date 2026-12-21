@@ -29,6 +29,9 @@ export interface RecordAppointmentArgs {
   summary?: string | null;
   calendarId?: string | null;
   calendarLabel?: string | null;
+  // The customer who booked it, from the turn's trusted context. Null leaves an existing owner as it
+  // is: a re-statement from a path without a contact in scope must not orphan the appointment.
+  contactId?: bigint | null;
   base?: PrismaClient;
 }
 
@@ -72,9 +75,11 @@ export async function recordAppointment(
         tenantId: args.tenantId,
         provider,
         externalId: args.externalId,
+        contactId: args.contactId ?? null,
         ...data,
       },
-      update: data,
+      update:
+        args.contactId != null ? { ...data, contactId: args.contactId } : data,
     }),
   );
   return "recorded";
@@ -134,4 +139,89 @@ export async function cancelThreadAppointmentRecords(
     }),
   );
   return count;
+}
+
+export interface OwnedAppointment {
+  externalId: string;
+  calendarId: string | null;
+  startIso: string;
+  summary: string | null;
+  confirmedAt: Date | null;
+}
+
+const OWNED_SELECT = {
+  externalId: true,
+  calendarId: true,
+  startIso: true,
+  summary: true,
+  confirmedAt: true,
+} as const;
+
+// THE Google Calendar appointment `externalId` when it is still standing AND belongs to this contact,
+// or null. The Calendar tools' ownership gate: an event with no record (made by the staff, or before
+// records existed) and a record of another contact answer the same null.
+export async function ownedAppointment(
+  tenantId: bigint,
+  contactId: bigint,
+  externalId: string,
+  base: PrismaClient = basePrisma,
+): Promise<OwnedAppointment | null> {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findFirst({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        contactId,
+        cancelledAt: null,
+      },
+      select: OWNED_SELECT,
+    }),
+  );
+}
+
+// Every standing Google Calendar appointment of this contact on one calendar. A record written
+// without a calendar id belongs to whichever calendar the caller asks about only when it is the
+// single one configured, which the caller decides by passing `includeUnplaced`.
+export async function ownedAppointments(
+  tenantId: bigint,
+  contactId: bigint,
+  calendarId: string,
+  includeUnplaced: boolean,
+  base: PrismaClient = basePrisma,
+): Promise<OwnedAppointment[]> {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        contactId,
+        cancelledAt: null,
+        OR: includeUnplaced
+          ? [{ calendarId }, { calendarId: null }]
+          : [{ calendarId }],
+      },
+      select: OWNED_SELECT,
+      orderBy: { startAt: "asc" },
+    }),
+  );
+}
+
+// The customer confirmed attendance. Idempotent: a second confirmation keeps the first instant.
+export async function markAppointmentConfirmed(
+  tenantId: bigint,
+  externalId: string,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        confirmedAt: null,
+      },
+      data: { confirmedAt: new Date() },
+    }),
+  );
 }

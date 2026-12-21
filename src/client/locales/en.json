@@ -1918,6 +1918,13 @@
       "vision": "Image/document reading is on but has no API key set."
     },
     "configIssueDecisionsRuleNotGranted": "This agent is not allowed to use {{tools}}, so the rules that run it do not run. Allow it on the Tools tab, or point those rules at another tool.",
+    "configIssueGoogle": {
+      "accessDenied": "Google denies the calendar calls of “{{integration}}”. Reconnect credential “{{credential}}” granting calendar access, and check that the Google Calendar API is enabled in its Cloud project.",
+      "adminBlocked": "A Google Workspace admin policy blocks AI agents, so “{{integration}}” cannot use the calendar. Ask the Workspace admin to allow agents for this account.",
+      "agentPolicy": "Google holds every calendar write of “{{integration}}” for a person's approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review.",
+      "serviceDisabled": "Google refuses the calendar calls of “{{integration}}”: the Calendar MCP API is off in the Google Cloud project of credential “{{credential}}”. Enable calendarmcp.googleapis.com in that project.",
+      "tokenRefused": "Google refuses credential “{{credential}}” on the calendar calls of “{{integration}}”. Mark its OAuth client as an AI-powered agent in Google Cloud and wait a few minutes, or reconnect the account. The credential's connection test says which."
+    },
     "configIssueGuardrailsFailing": "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. Check “Guardrails model”, “Base URL” and “API key”.",
     "configIssueGuardrailsFailingCause": "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. The last one said: {{error}}",
     "configIssueKnowledge": "Knowledge base \"{{name}}\" has documents that need indexing.",
@@ -5787,6 +5794,7 @@
     "getKeyLink": "Get yours at {{service}}",
     "getKeyPrompt": "Need an API key?",
     "googleOAuth": {
+      "agentFlagHint": "The calendar tools need the OAuth client marked \"Use this client for an AI-powered agent\" (Google Auth Platform, Clients) and the Calendar MCP API enabled. The connection test checks both.",
       "authFailed": "Authorization failed: {{message}}",
       "connect": "Sign in with Google",
       "connected": "Connected as {{email}}",
@@ -5818,6 +5826,31 @@
       "scopesLabel": "Scopes",
       "scopeTasks": "Google Tasks",
       "sectionTitle": "Google connection"
+    },
+    "googleTest": {
+      "calendar": "Test writing on",
+      "calendarHint": "Creates a past event on this calendar and cancels it the way the agent does. Then tries again with a guest at example.com, without sending any email.",
+      "check": {
+        "calendar": "Reading calendars through Google's MCP server",
+        "invite": "Inviting a guest from outside the organization",
+        "token": "Google account token",
+        "write": "Creating and cancelling an event"
+      },
+      "failed": "The test could not run.",
+      "run": "Test connection",
+      "runWrite": "Test writing",
+      "step": {
+        "admin_policy": "A Google Workspace admin policy blocks AI agents for this account. The Workspace admin has to allow them.",
+        "agent_flag": "The token is valid, but Google's MCP server refuses it: the OAuth client is not marked for an AI agent. In Google Cloud, open Google Auth Platform, Clients, this client, check \"Use this client for an AI-powered agent\" and save. It takes a few minutes to apply; test again afterwards.",
+        "enable_service": "The Calendar MCP API is off in the Google Cloud project of this OAuth client. Enable calendarmcp.googleapis.com (and the Google Calendar API) in that project, then test again.",
+        "grant_calendar": "Google denies calendar access to this token. Sign in again checking Google Calendar, and check that the Google Calendar API is enabled in the project.",
+        "invite_policy": "Google holds invites to guests outside the organization for approval. The agent books without inviting the customer and tells them so. To send the invite, the Workspace admin has to allow external collaboration for AI agents.",
+        "reconnect": "Google no longer accepts this account's token. Sign in with Google again on this credential.",
+        "retry": "Google did not answer. Try again in a moment.",
+        "write_policy": "Google holds writes to this calendar for a person's approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review."
+      },
+      "title": "Connection test",
+      "usage": "Calls to Google's MCP servers in the last 7 days: {{calls}} ({{failures}} failed). Google's daily quota counts the failed ones too."
     },
     "invalidName": "Letters, digits, . _ - only (max 128).",
     "langfuseEnvError": "Couldn't recognize the format. Expected LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL.",

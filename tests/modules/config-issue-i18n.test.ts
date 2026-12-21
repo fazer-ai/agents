@@ -53,6 +53,7 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   textCap: true,
   langfuse: true,
   mcpCredential: true,
+  googleCredential: true,
 };
 
 // Keys raised ONLY for a credential that is pending or gone, never for a missing one: the gate runs
@@ -90,6 +91,15 @@ function everyIssue(): ConfigIssue[] {
     out.push({ key, undecryptable: true, mcpConnectionName: "crm" });
   }
   out.push({ key: "textCap", tab: "behavior" });
+  for (const googleProblem of [
+    "token_refused",
+    "service_disabled",
+    "admin_blocked",
+    "access_denied",
+    "agent_policy",
+  ] as const) {
+    out.push({ key: "googleCredential", googleProblem });
+  }
   return out;
 }
 

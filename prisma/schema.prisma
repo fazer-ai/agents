@@ -191,6 +191,7 @@ model Tenant {
   mcpOAuthRefreshTokens         McpOAuthRefreshToken[]
   mcpOAuthPendingAuthorizations McpOAuthPendingAuthorization[]
   appointments                  Appointment[]
+  googleMcpCallCounts           GoogleMcpCallCount[]
   externalUsers                 ExternalUser[]
   detachedThreads               DetachedThread[]
   clientThreadMessages          ClientThreadMessage[]
@@ -2171,7 +2172,8 @@ model VaultEntry {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  googleMcpCallCounts GoogleMcpCallCount[]
 
   @@unique([tenantId, name, kind])
   @@map("vault_entries")
@@ -2714,6 +2716,12 @@ model Appointment {
   summary       String?
   calendarId    String?   @map("calendar_id")
   calendarLabel String?   @map("calendar_label")
+  // The customer who booked it (Contact.id), from the turn's trusted context, never a model arg. The
+  // Calendar tools decide ownership by this column: an event with no row, or a row of another
+  // contact, is not this customer's (docs/integrations.md, "Google Calendar").
+  contactId     BigInt?   @map("contact_id")
+  // When the customer confirmed attendance (calendar_confirm_appointment).
+  confirmedAt   DateTime? @map("confirmed_at")
   // Set when the appointment stops standing (cancelled, or the conversation was /reset). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")
@@ -2725,7 +2733,39 @@ model Appointment {
   @@unique([tenantId, provider, externalId])
   // The access path of all four readers: this tenant's conversation, live rows first.
   @@index([tenantId, threadId])
+  @@index([tenantId, contactId])
   @@map("appointments")
+}
+
+// Calls this deployment made to Google's MCP servers with one google_oauth credential, per UTC day.
+// Google bills its quota per call, failed ones included, so every call counts here whatever it
+// answered. Read by the credential screen (docs/integrations.md, "Google Calendar").
+model GoogleMcpCallCount {
+  tenantId        BigInt    @map("tenant_id")
+  vaultEntryId    BigInt    @map("vault_entry_id")
+  day             DateTime  @db.Date
+  calls           Int       @default(0)
+  failures        Int       @default(0)
+  // The last Calendar write Google refused for this credential that day, and why ("agent_policy":
+  // the Workspace agent policy asks for a person's approval this deployment cannot give), and the
+  // last write it accepted. Config health warns while a refusal is newer than an acceptance.
+  writeBlockedAt  DateTime? @map("write_blocked_at")
+  writeBlockCause String?   @map("write_block_cause")
+  writeOkAt       DateTime? @map("write_ok_at")
+  // The last call Google refused before running any tool, and why ("token_refused": the token or
+  // the OAuth client's agent flag; "service_disabled": the MCP service is off in the Cloud
+  // project; "admin_blocked": a Workspace admin policy), and the last call it answered. Config
+  // health warns while a refusal is newer than an answer.
+  accessFailedAt  DateTime? @map("access_failed_at")
+  accessFailure   String?   @map("access_failure")
+  accessOkAt      DateTime? @map("access_ok_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vaultEntry VaultEntry @relation(fields: [vaultEntryId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, vaultEntryId, day])
+  @@map("google_mcp_call_counts")
 }
 
 // ──────────────────────────────────────────────────── scheduler ──

@@ -154,6 +154,7 @@ import {
   type SendImageConfig,
 } from "@/modules/images/settings";
 import { ensureConversationRef } from "@/modules/integrations/conversation-ref";
+import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   buildToolpackTools,
   type IntegrationSelection,
@@ -1685,6 +1686,7 @@ export async function buildToolset(
     ? appointmentSideEffects({
         tenantId: ctx.tenantId,
         threadId: apptThreadId,
+        contactId: cfg.contactDbId ?? null,
         base: ctx.base,
         report: onSideEffectError,
         // NOTE: A MUTED CLIENT DOES NOT REACH A JOB THAT RUNS LATER. A reminder is armed now and
@@ -1832,6 +1834,10 @@ export async function buildToolset(
     appointmentBooked: appointmentBookedFn,
     cancelAppointment: cancelAppointmentFn,
     onSideEffectError,
+    // NOTE: Fire-and-forget: the count never holds the tool call, and its own failure is logged.
+    onGoogleMcpUsage: (credentialRef, event) => {
+      void recordGoogleMcpUsage(ctx.tenantId, credentialRef, event, ctx.base);
+    },
     ...(ctx.client.muted ? { muted: true } : {}),
     // NOTE: Only a real conversation gets the live handle (mirrors the emitAck gate); the playground
     // builds with conversationId 0 + a stub client, so customer-delivery tools degrade.

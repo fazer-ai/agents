@@ -7,6 +7,7 @@ import { withDeadline } from "@/lib/outbound";
 import type { SafeUrlOptions } from "@/lib/ssrf";
 import type { Schedule } from "@/modules/business-hours/hours";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import type { GoogleMcpUsageEvent } from "@/modules/integrations/google-mcp/usage";
 
 // Outbound toolpacks: the per-agent activation of a catalog integration's OUTBOUND tools (the
 // inbound side is the pure mapper). A toolpack is curated code (not a free-form ToolDefinition)
@@ -122,6 +123,13 @@ export interface ToolpackCtx {
   // flowlog `tool`-stage warn so the failure reaches the Logs page and alert channels; absent
   // (playground/tests) ⇒ the failure stays log-only. NEVER changes the tool's return value.
   onSideEffectError?: SideEffectErrorReporter;
+  // Every call a pack made to one of Google's MCP servers, with the credential it used, for the
+  // per-credential count (google-mcp/usage.ts). Bound in prepare.ts; absent on tests, where nothing
+  // is counted.
+  onGoogleMcpUsage?: (
+    credentialRef: string | null,
+    event: GoogleMcpUsageEvent,
+  ) => void;
 }
 
 // The single declaration of the side-effect reporter contract — shared by ToolpackCtx (here),

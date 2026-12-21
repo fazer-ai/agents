@@ -1,0 +1,192 @@
+import { describe, expect, test } from "bun:test";
+import type { PrismaClient } from "@/../generated/prisma/client";
+import type { TenantContext } from "@/lib/tenancy";
+import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
+import {
+  type FakeGoogleCalendar,
+  fakeGoogleCalendar,
+} from "../utils/fake-google-calendar-mcp";
+
+// The connection test of a Google credential, against the fake Calendar MCP server: each refusal
+// Google can give comes back as the one step that fixes it, and the write and invite probes leave
+// the calendar the way the agent's own cancel does.
+
+const ctx = {
+  tenantId: null,
+  userId: null,
+  role: "TENANT_ADMIN",
+} as unknown as TenantContext;
+const noBase = undefined as unknown as PrismaClient;
+const NOW = new Date("2099-06-22T15:00:00Z");
+
+function run(
+  fake: FakeGoogleCalendar,
+  opts: {
+    calendarId?: string;
+    tokenValid?: boolean;
+    resolveToken?: () => Promise<string>;
+  } = {},
+) {
+  const tokeninfo: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === "https://oauth2.googleapis.com/tokeninfo") {
+      tokeninfo.push(String(init?.body));
+      return opts.tokenValid === false
+        ? Response.json({ error: "invalid_token" }, { status: 400 })
+        : Response.json({ aud: "x", expires_in: 3000 });
+    }
+    return fake.fetchImpl(input, init);
+  }) as typeof fetch;
+  return {
+    tokeninfo,
+    report: testGoogleConnection(
+      ctx,
+      1n,
+      opts.calendarId ? { calendarId: opts.calendarId } : {},
+      noBase,
+      {
+        fetchImpl,
+        assertSafe: async () => undefined,
+        resolveToken: opts.resolveToken ?? (async () => "tok"),
+        now: () => NOW,
+      },
+    ),
+  };
+}
+
+const steps = (r: Awaited<ReturnType<typeof testGoogleConnection>>) =>
+  r.checks.map((c) => `${c.check}:${c.status}${c.step ? `:${c.step}` : ""}`);
+
+describe("google connection test", () => {
+  test("a working credential lists its calendars and skips the write without a calendar", async () => {
+    const fake = fakeGoogleCalendar({
+      calendars: [{ id: "c1@example.com", summary: "Clínica" }],
+    });
+    const r = await run(fake).report;
+    expect(r.ok).toBe(true);
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:skipped",
+      "invite:skipped",
+    ]);
+    expect(r.calendars).toEqual([{ id: "c1@example.com", summary: "Clínica" }]);
+    expect(fake.callsTo("create_event")).toEqual([]);
+  });
+
+  test("a valid token the MCP server refuses points at the AI agent flag, not at reconnecting", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = () => ({ http: 401, body: {} });
+    const { report, tokeninfo } = run(fake);
+    const r = await report;
+    expect(r.ok).toBe(false);
+    expect(steps(r)).toEqual(["token:ok", "calendar:failed:agent_flag"]);
+    // The token goes in the body, never in the URL.
+    expect(tokeninfo).toEqual(["access_token=tok"]);
+    expect(JSON.stringify(r)).not.toContain('tok"');
+  });
+
+  test("a token Google itself rejects points at reconnecting", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = () => ({ http: 401, body: {} });
+    const r = await run(fake, { tokenValid: false }).report;
+    expect(steps(r)).toEqual([
+      "token:failed:reconnect",
+      "calendar:failed:reconnect",
+    ]);
+  });
+
+  test("a disabled MCP service points at enabling it, not at the flag", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = () => ({
+      http: 403,
+      body: {
+        error: {
+          code: 403,
+          message:
+            "Calendar MCP API has not been used in project 1 before or it is disabled.",
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "SERVICE_DISABLED",
+            },
+          ],
+        },
+      },
+    });
+    const r = await run(fake).report;
+    expect(steps(r)).toEqual(["token:ok", "calendar:failed:enable_service"]);
+    expect(steps(r).join()).not.toContain("agent_flag");
+  });
+
+  test("a credential that cannot be refreshed asks to reconnect before calling Google", async () => {
+    const fake = fakeGoogleCalendar();
+    const r = await run(fake, {
+      resolveToken: async () => {
+        throw new Error("google_oauth credential is not connected");
+      },
+    }).report;
+    expect(steps(r)).toEqual(["token:failed:reconnect"]);
+    expect(fake.calls).toEqual([]);
+  });
+
+  test("with a calendar, the write and the invite are tried and both probes end cancelled and free", async () => {
+    const fake = fakeGoogleCalendar();
+    const r = await run(fake, { calendarId: "c1@example.com" }).report;
+    expect(r.ok).toBe(true);
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:ok",
+      "invite:ok",
+    ]);
+    expect(fake.events).toHaveLength(2);
+    for (const e of fake.events) {
+      expect(e.calendarId).toBe("c1@example.com");
+      expect(e.summary).toBe("[CANCELADO] fazer.ai agents: connection test");
+      expect(e.availability).toBe("AVAILABILITY_FREE");
+      expect(e.attendees ?? []).toEqual([]);
+      // In the past, so it never sits in an upcoming view.
+      expect(Date.parse(String(e.start.dateTime))).toBeLessThan(NOW.getTime());
+    }
+    const invite = fake.callsTo("create_event")[1]?.args;
+    expect(invite).toMatchObject({
+      attendees: [{ email: "connection-test@example.com" }],
+      notificationLevel: "NONE",
+    });
+    expect(fake.calls.map((c) => c.tool)).not.toContain("delete_event");
+  });
+
+  test("writes held for approval point at the write policy and leave no event", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = (tool) => (tool === "create_event" ? "approval" : null);
+    const r = await run(fake, { calendarId: "c1@example.com" }).report;
+    expect(r.ok).toBe(false);
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:failed:write_policy",
+      "invite:skipped",
+    ]);
+    expect(fake.events).toEqual([]);
+  });
+
+  test("an invite held for approval is reported, and the test still passes", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = (tool, args) =>
+      tool === "create_event" && Array.isArray(args.attendees)
+        ? "approval"
+        : null;
+    const r = await run(fake, { calendarId: "c1@example.com" }).report;
+    expect(r.ok).toBe(true);
+    expect(steps(r)).toEqual([
+      "token:ok",
+      "calendar:ok",
+      "write:ok",
+      "invite:failed:invite_policy",
+    ]);
+    expect(fake.events).toHaveLength(1);
+  });
+});

@@ -374,6 +374,11 @@ type Agent = NonNullable<AgentResp["data"]>["agent"];
 // Derived, never hand-declared (docs/eden-treaty.md): a mirrored interface drifts the moment the
 // controller adds a field, and a missing `lastError` (the part that names the vendor's refusal)
 // leaves the warning it feeds with generic advice about a cause the server already identified.
+type GoogleHealthResp = NonNullable<
+  Awaited<
+    ReturnType<ReturnType<typeof api.api.v1.agents>["google-health"]["get"]>
+  >["data"]
+>;
 type GuardrailHealthResp = NonNullable<
   Awaited<
     ReturnType<
@@ -2845,6 +2850,31 @@ function AgentEditor() {
     };
   }, [id, guardrailsOn, serverSyncTick]);
 
+  // Google's refusals of this agent's calendar credentials, read from the calls Google answered:
+  // same snapshot rule as the guardrail reading above.
+  const [googleHealth, setGoogleHealth] = useState<GoogleHealthResp | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!id || serverSyncTick === 0) {
+      setGoogleHealth(null);
+      return;
+    }
+    let alive = true;
+    api.api.v1
+      .agents({ id })
+      ["google-health"].get()
+      .then(({ data }) => {
+        if (alive) setGoogleHealth(data ?? null);
+      })
+      .catch(() => {
+        if (alive) setGoogleHealth(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [id, serverSyncTick]);
+
   // Chatwoot's OWN out-of-hours reply, on the inboxes this agent is bound to. Same snapshot rule as
   // the reading above, and live on the server rather than read off the inbox mirror: the mirror is
   // only as fresh as the last time somebody pressed Sync, so a mirrored copy would keep warning
@@ -3216,6 +3246,7 @@ function AgentEditor() {
     embeddingCredentialRef,
     langfuseCredentialRef,
     mcpConnections: grantedMcpConnections,
+    googleCredentialIssues: googleHealth?.issues,
     redirectEnabled: channelRedirect.enabled,
     redirectEntryInboxId: channelRedirect.entryInboxId,
     redirectWidgetInboxId: channelRedirect.widgetInboxId,

@@ -210,6 +210,19 @@
           "field": {
             "type": "string"
           },
+          "googleProblem": {
+            "enum": [
+              "access_denied",
+              "admin_blocked",
+              "agent_policy",
+              "service_disabled",
+              "token_refused"
+            ],
+            "type": "string"
+          },
+          "integrationName": {
+            "type": "string"
+          },
           "key": {
             "enum": [
               "choiceCheckModel",
@@ -221,6 +234,7 @@
               "decisionsRuleNotGranted",
               "embedding",
               "followUpModel",
+              "googleCredential",
               "groundingKey",
               "guardrails",
               "guardrailsBadEndpoint",
@@ -387,6 +401,44 @@
           "systemPrompt",
           "transferWithSummary",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "AgentGoogleCredentialIssue": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "catalogType": {
+            "type": "string"
+          },
+          "credentialName": {
+            "type": "string"
+          },
+          "integrationName": {
+            "type": "string"
+          },
+          "problem": {
+            "enum": [
+              "access_denied",
+              "admin_blocked",
+              "agent_policy",
+              "service_disabled",
+              "token_refused"
+            ],
+            "type": "string"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "catalogType",
+          "credentialName",
+          "integrationName",
+          "problem",
+          "vaultId"
         ],
         "type": "object"
       },
@@ -6111,6 +6163,67 @@
           "tokensDark",
           "tokensLight",
           "version"
+        ],
+        "type": "object"
+      },
+      "GoogleConnectionCheck": {
+        "properties": {
+          "check": {
+            "enum": [
+              "calendar",
+              "invite",
+              "token",
+              "write"
+            ],
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "failed",
+              "ok",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "step": {
+            "enum": [
+              "admin_policy",
+              "agent_flag",
+              "enable_service",
+              "grant_calendar",
+              "invite_policy",
+              "reconnect",
+              "retry",
+              "write_policy"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "check",
+          "status"
+        ],
+        "type": "object"
+      },
+      "GoogleMcpUsageDay": {
+        "properties": {
+          "calls": {
+            "type": "number"
+          },
+          "day": {
+            "type": "string"
+          },
+          "failures": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "calls",
+          "day",
+          "failures"
         ],
         "type": "object"
       },
@@ -23078,6 +23191,85 @@
           }
         },
         "operationId": "getV1AgentsByIdGuardrailsHealth"
+      }
+    },
+    "/v1/agents/{id}/google-health": {
+      "get": {
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Get Google credential health",
+        "description": "Lists the Google Calendar integrations of this agent whose credential Google refused on its latest calls in the last seven days, with the cause: token_refused, service_disabled, admin_blocked, access_denied or agent_policy (writes held for a person's approval). A later answered call clears the entry.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Agent id, a BigInt encoded as a decimal string.",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "issues": {
+                      "items": {
+                        "$ref": "#/components/schemas/AgentGoogleCredentialIssue"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "issues"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1AgentsByIdGoogle-health"
       }
     },
     "/v1/agents/{id}/config-health": {
@@ -42242,6 +42434,228 @@
           }
         },
         "operationId": "getV1VaultByIdOauthGoogleStatus"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/test": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Test a Google connection",
+        "description": "Checks a google_oauth credential against Google's Calendar MCP server: the token, the calendar read and, when calendarId is given, a write and a guest invite on that calendar, each one cancelled right after. Every failed check names the step that fixes it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "calendarId": {
+                    "description": "Calendar to try a write and an invite on. Without it only the token and the read are checked.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "calendarId": {
+                    "description": "Calendar to try a write and an invite on. Without it only the token and the read are checked.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "calendarId": {
+                    "description": "Calendar to try a write and an invite on. Without it only the token and the read are checked.",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "calendars": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "summary"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "checks": {
+                      "items": {
+                        "$ref": "#/components/schemas/GoogleConnectionCheck"
+                      },
+                      "type": "array"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "calendars",
+                    "checks",
+                    "instance",
+                    "ok"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleTest"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/usage": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Google MCP call count",
+        "description": "Counts the calls made to Google's MCP servers with a google_oauth credential over the last seven UTC days, failures included, since Google's daily quota counts them too.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "days": {
+                      "items": {
+                        "$ref": "#/components/schemas/GoogleMcpUsageDay"
+                      },
+                      "type": "array"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "days",
+                    "instance"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1VaultByIdOauthGoogleUsage"
       }
     },
     "/v1/vault/{id}/oauth/google/disconnect": {

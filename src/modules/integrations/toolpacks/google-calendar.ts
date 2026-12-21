@@ -3,12 +3,23 @@ import { z } from "zod";
 import logger from "@/api/lib/logger";
 import { acted, didNothing, type Outcome } from "@/graph/tools/call-scope";
 import { failableTool, ToolFailure, toolFailure } from "@/graph/tools/failure";
-import { fetchBounded } from "@/lib/outbound";
-import { assertSafeOutboundUrl } from "@/lib/ssrf";
+import { clipText } from "@/lib/text";
 import { xmlAttr } from "@/lib/xml";
+import {
+  markAppointmentConfirmed,
+  type OwnedAppointment,
+  ownedAppointment,
+  ownedAppointments,
+} from "@/modules/appointments/record";
 import { readAppointmentReminderConfig } from "@/modules/appointments/settings";
 import type { Schedule } from "@/modules/business-hours/hours";
 import { CALENDAR_CONFIG_RANGES } from "@/modules/integrations/calendar-config-ranges";
+import {
+  callGoogleMcpTool,
+  type GoogleMcpCallRecord,
+  type GoogleMcpFailure,
+  type GoogleMcpResult,
+} from "@/modules/integrations/google-mcp/client";
 import {
   bookingWindow,
   type CalendarSource,
@@ -29,19 +40,17 @@ import {
   type ToolSpec,
 } from "./types";
 
-// Google Calendar OUTBOUND toolpack: events and availability on an ALLOWLIST of calendars from the
-// instance config (`calendarIds`, default "primary"; `timeZone` too); a `calendarId` arg is
-// validated against it, fail-closed. The vault OAuth bearer (kind `google_oauth`, refreshed by
-// prepare.ts) goes ONLY into the Authorization header. Per-CUSTOMER isolation: each event carries a
-// private stamp from ctx.contactDbId (never a model arg), listing filters and re-verifies it,
-// updates refuse a foreign stamp, availability reads freeBusy only, and with no contact in scope
-// the per-contact tools refuse. Fixed origin (SSRF-guarded anyway), https-only, no redirects,
-// bounded.
+// Google Calendar OUTBOUND toolpack, over Google's Calendar MCP server (`/mcp/v1self`), never the
+// REST API. Events and availability on an ALLOWLIST of calendars from the instance config
+// (`calendarIds`; `timeZone` too); a `calendarId` arg is validated against it, fail-closed. The
+// vault OAuth bearer goes ONLY into the Authorization header. Per-CUSTOMER isolation is the local
+// appointment record: a tool reaches an event only when a standing record of THIS contact names it
+// (ctx.contactDbId, never a model arg), so an event with no record is invisible to every customer.
+// Availability reads busy windows with list_events and exposes no event details.
 
-const GCAL_ORIGIN = "https://www.googleapis.com/calendar/v3";
 const TIMEOUT_MS = 12_000;
-// Generous bound: a list of 25 verbose event objects parses; a runaway response is still capped.
-const MAX_RESPONSE_CHARS = 100_000;
+// Generous bound: a page of 250 verbose events parses; a runaway response is still capped.
+const MAX_RESPONSE_CHARS = 1_000_000;
 const MAX_LIST_RESULTS = 25;
 // Blocking-calendar fan-out bound: each configured blocking calendar costs one events.list request
 // per availability call, so a runaway list would multiply latency + quota. Fail-closed above the
@@ -49,21 +58,14 @@ const MAX_LIST_RESULTS = 25;
 const MAX_BLOCKING_CALENDARS = 10;
 
 // Brazilian clinics are the default audience; absent an explicit config timeZone, anchor every timed
-// event and freeBusy query to São Paulo so the agent's "14:00" is unambiguous.
+// event and availability read to São Paulo so the agent's "14:00" is unambiguous.
 const DEFAULT_TIME_ZONE = "America/Sao_Paulo";
 
-// The private-event key carrying the owning contact's stamp, visible only to our OAuth app. FROZEN
-// through the brand rename: it is stamped on real events in customers' calendars, and Google takes
-// ONE private-property filter per request, so a second key name would mean two listings per read or
-// a backfill self-hosted instances cannot run. Do NOT rename it outside the 2.0 cut.
-const SECV4_CONTACT_KEY = "secv4Contact";
-
-// The private-event key recording the attendance-confirmation timestamp (set by
-// calendar_confirm_appointment, injected from code, never surfaced to the model). Frozen for the
-// same reason as SECV4_CONTACT_KEY above.
-const SECV4_CONFIRMED_KEY = "secv4Confirmed";
 // Title prefix that marks a confirmed appointment (applied idempotently).
 const CONFIRMED_PREFIX = "[CONFIRMADO] ";
+// Title prefix of a cancelled appointment. The event is kept and freed instead of deleted: the
+// MCP server's `/mcp/v1self` has no delete_event.
+export const CANCELLED_PREFIX = "[CANCELADO] ";
 
 // The allowlist of calendars the agent may operate on, bound to config. Empty/missing → [] (NO
 // calendar): fail-closed, so the tools refuse until the operator explicitly picks a calendar, instead
@@ -89,7 +91,7 @@ function resolveAllowedCalendarIds(config: Record<string, unknown>): string[] {
 // Calendars the agent must RESPECT but never operates on (holidays, closures, staff time off),
 // designated by the operator in the instance config. Availability treats EVERY event on them as
 // busy. De-duplicated; the active booking calendar is filtered out at the call site (its bookings
-// already count via freeBusy, and "blocking" semantics on the booking calendar would also turn its
+// already count as busy, and "blocking" semantics on the booking calendar would also turn its
 // transparent events into blocks).
 function resolveBlockingCalendarIds(config: Record<string, unknown>): string[] {
   const raw = config.blockingCalendarIds;
@@ -123,24 +125,12 @@ function resolveInviteMode(config: Record<string, unknown>): InviteMode {
 // event carries at most one invited customer.
 const EMAIL_SHAPE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 
-// Whether an event already has guests. Update and cancel notify them (sendUpdates=all) by this, not
-// by the current config: an invite sent while the mode was on still sits in the customer's calendar
-// after the operator turns it off, and a move or a cancel they are not told about leaves it stale.
-function hasAttendees(ev: Record<string, unknown>): boolean {
-  return Array.isArray(ev.attendees) && ev.attendees.length > 0;
-}
-
 // A muted turn (an observer's) never speaks to the customer, and Google's emails go out by a door
 // the Chatwoot mute never sees. So on one, the create invites nobody and a move or a cancel notifies
 // nobody: the calendar still changes, the platform just does not announce it (docs/chatwoot.md,
 // "Observation").
 function mutedTurn(ctx: ToolpackCtx): boolean {
   return mutedToolpackCtx(ctx);
-}
-
-// The query a move or a cancel carries: guests are told, unless this turn may not speak.
-function notifyQuery(ev: Record<string, unknown>, ctx: ToolpackCtx): string {
-  return hasAttendees(ev) && !mutedTurn(ctx) ? "?sendUpdates=all" : "";
 }
 
 // Friendly labels (calendar id → human name, e.g. "Dr. Ana"), captured when the operator picks
@@ -308,18 +298,16 @@ const MAX_GRANULARITY_MINUTES =
 // Availability is queried one day at a time: cap the range so the (now unsampled) slot list stays small
 // and the model pages through longer searches itself, a day per call.
 const MAX_AVAILABILITY_RANGE_MS = 24 * 60 * 60 * 1000;
-// Calendars per freeBusy request. Two limits meet here and batching satisfies both. Google's
-// calendarExpansionMax caps ONE freebusy.query at 50 (past it, per-calendar
-// `tooManyCalendarsRequested`), and ours is the response: gcalFetch truncates a body at
-// MAX_RESPONSE_CHARS BEFORE parsing it, so an oversized answer parses to null and every calendar in
-// it reads as unreadable, which would surface as "the whole clinic is unreachable". Ten keeps a
-// worst-case batch far under both. Google's ceiling is PER REQUEST, so batching is what satisfies
-// it; what bounds the query as a whole is MAX_AGGREGATE_CALENDARS below.
-const FREEBUSY_BATCH_SIZE = 10;
+// list_events requests in flight at once for one availability read: one per calendar, so a clinic
+// of fifty professionals does not open fifty connections to Google at the same instant.
+const READ_CONCURRENCY = 8;
+// Pages of list_events one calendar may take for one range before the read is refused: past it the
+// range holds more events than can be checked, and a partial read could offer a booked slot.
+const MAX_LIST_PAGES = 4;
 // How many calendars ONE aggregate query may cover. `calendarIds` is an arbitrary-length array that
 // nothing validates, and aggregation is where that array turns into outbound requests and into slot
 // entries at once, so the bound belongs here rather than on each consequence separately: at 50 the
-// fan-out is five batches, and the earliest start time (which is emitted whole, see
+// fan-out is fifty reads, and the earliest start time (which is emitted whole, see
 // computeAggregatedSlots) cannot approach MAX_SLOT_ENTRIES. Above it the query is REFUSED, the same
 // fail-closed answer MAX_BLOCKING_CALENDARS gives to the same shape of problem, because an aggregate
 // answer over more calendars than this is not one a customer could be read anyway. An explicit
@@ -414,38 +402,21 @@ async function resolveSchedule(
   );
 }
 
-// The owning-contact stamp for THIS turn, from the trusted context. null when there is no contact in
-// scope (playground / a path without a mirrored contact) → per-contact tools fail closed.
-function contactStamp(ctx: ToolpackCtx): string | null {
-  return ctx.contactDbId != null ? `${ctx.tenantId}:${ctx.contactDbId}` : null;
-}
-
-// Reads an event's owning-contact stamp from extendedProperties.private (null when absent — e.g. an
-// event created manually by the clinic staff or before this isolation existed).
-function eventStamp(ev: Record<string, unknown>): string | null {
-  const ext = ev.extendedProperties;
-  if (!ext || typeof ext !== "object") return null;
-  const priv = (ext as Record<string, unknown>).private;
-  if (!priv || typeof priv !== "object") return null;
-  const v = (priv as Record<string, unknown>)[SECV4_CONTACT_KEY];
-  return typeof v === "string" ? v : null;
-}
-
-// A Calendar start/end, always a timed RFC3339 `dateTime` carrying the config/default timeZone.
-// All-day has no shape here: a whole day is never a bookable slot, and the write tools refuse a
-// bare date before reaching this.
-function toEventTime(value: string, timeZone: string): Record<string, string> {
-  return { dateTime: value.trim(), timeZone };
-}
-
-// PATCH merges what we send, so a patch carrying only `dateTime` leaves the event's existing `date`
-// in place, and Google rejects an event holding both (HTTP 400). An older all-day event can still
-// be MOVED onto a bookable slot, so the patch has to clear the `date` it replaces.
-function toEventTimePatch(
-  value: string,
-  timeZone: string,
-): Record<string, string | null> {
-  return { ...toEventTime(value, timeZone), date: null };
+// An instant as the wall clock of `timeZone` (`2026-06-20T14:00:00`), the shape Google's MCP
+// tools take, sent together with that `timeZone`. Null for a value that names no instant.
+function toWallClock(ms: number, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
 // The span an event OCCUPIES. Timed events parse as-is; an all-day `date` widens to local midnight
@@ -489,44 +460,56 @@ function flattenTime(t: unknown): string | null {
   if (typeof o.date === "string") return o.date;
   return null;
 }
+// Which bookkeeping a call gets in the per-credential count. "write" is a Calendar change whose
+// refusal says something about the credential (config health reads it); "invite" is the same
+// change carrying a guest, whose refusal says only that inviting needs approval.
+type CallKind = "read" | "write" | "invite";
 
-interface GcalResponse {
-  status: number;
-  json: unknown;
-}
-
-async function gcalFetch(
-  path: string,
-  init: { method: string; token: string; body?: unknown },
+// One tools/call to Google's Calendar MCP server, counted against the integration's credential.
+async function gcal(
+  sel: IntegrationSelection,
   ctx: ToolpackCtx,
-): Promise<GcalResponse> {
-  const url = `${GCAL_ORIGIN}${path}`;
-  const assertSafe = ctx.assertSafe ?? assertSafeOutboundUrl;
-  await assertSafe(url);
-  const doFetch = ctx.fetchImpl ?? fetch;
-  // The cap is on what is READ, not a slice of what was already read: `.text()` buffers the
-  // whole body before any limit applies.
-  const { res, body } = await fetchBounded(
-    url,
-    {
-      method: init.method,
-      headers: {
-        Authorization: `Bearer ${init.token}`,
-        "Content-Type": "application/json",
-        "User-Agent": "agents",
-      },
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-      redirect: "error",
+  token: string,
+  tool: string,
+  args: Record<string, unknown>,
+  kind: CallKind = "read",
+): Promise<GoogleMcpResult> {
+  let record: GoogleMcpCallRecord | undefined;
+  const assertSafe = ctx.assertSafe;
+  const res = await callGoogleMcpTool({
+    product: "calendar",
+    tool,
+    args,
+    token,
+    timeoutMs: TIMEOUT_MS,
+    cap: MAX_RESPONSE_CHARS,
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+    ...(assertSafe
+      ? {
+          assertSafe: async (url: string) => {
+            await assertSafe(url);
+          },
+        }
+      : {}),
+    onCall: (r) => {
+      record = r;
     },
-    { timeoutMs: TIMEOUT_MS, cap: MAX_RESPONSE_CHARS, fetchImpl: doFetch },
-  );
-  let json: unknown = null;
-  try {
-    json = JSON.parse(body.text);
-  } catch {
-    // non-JSON body → leave json null; the caller surfaces a generic error
+  });
+  if (record) {
+    const write =
+      kind !== "write"
+        ? undefined
+        : res.ok
+          ? ({ ok: true } as const)
+          : res.kind === "approval_required"
+            ? ({ ok: false, cause: "agent_policy" } as const)
+            : undefined;
+    ctx.onGoogleMcpUsage?.(sel.credentialRef, {
+      record,
+      ...(write ? { write } : {}),
+    });
   }
-  return { status: res.status, json };
+  return res;
 }
 
 // Resolves the bearer (fresh access token for a google_oauth credential) once per tool call. Null when
@@ -548,6 +531,107 @@ const NO_CONTACT =
 
 const FOREIGN_EVENT =
   "That appointment is not associated with this customer, so it cannot be read or changed here.";
+
+const GONE_EVENT =
+  "That appointment no longer exists in the calendar (it was removed there), so there is nothing to change.";
+
+// The Workspace agent policy asked for a person's approval before a Calendar change, and an
+// unattended agent has nobody to ask. Said to the model in full: nothing changed, and the customer
+// must not be told otherwise.
+const WRITE_NEEDS_APPROVAL =
+  "Google refused to change the calendar: the Google Workspace policy for AI agents requires a person's approval for this change, and this assistant cannot give it. Nothing was changed. Tell the customer it could not be done here and that the team will follow up. The operator fixes it in the Google Workspace admin console (agent policy) or by using a calendar the connected account owns; the credential's connection test shows which.";
+
+const INVITE_NEEDS_APPROVAL =
+  "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
+
+const UNINVITE_NEEDS_APPROVAL =
+  "the guest could not be removed from the event (Google requires a person's approval for it), so their calendar may still show the appointment, marked as cancelled";
+
+// What the model reads when Google answered with a failure. Each kind says whether retrying can help.
+function failureFor(f: GoogleMcpFailure, action: string): ToolFailure {
+  switch (f.kind) {
+    case "unauthorized":
+      return toolFailure(
+        `Google rejected the connected account's credentials, so the calendar could not ${action}. The operator has to check the Google connection in the integration's credential; its connection test says which setup step is missing.`,
+      );
+    case "forbidden":
+    case "admin_blocked":
+      return toolFailure(
+        `Google denied access to this calendar, so it could not ${action}. The connected account may have no access to it, or a Google Workspace policy blocks it.`,
+      );
+    case "approval_required":
+      return toolFailure(WRITE_NEEDS_APPROVAL);
+    case "user_denied":
+      return toolFailure(
+        `The change was declined in Google, so the calendar could not ${action}.`,
+      );
+    case "rate_limited":
+      return toolFailure(
+        "Google Calendar is limiting requests right now. Try again shortly.",
+      );
+    case "unavailable":
+      return toolFailure("Failed to reach Google Calendar. Try again shortly.");
+    default:
+      return toolFailure(
+        `Google Calendar could not ${action}: ${clipText(f.message, 300)}`,
+      );
+  }
+}
+
+// get_event of a deleted event answers `isError` with this text, not `status: "cancelled"`.
+const NOT_FOUND_RE = /could not be found|has been deleted|not found/i;
+function isNotFound(f: GoogleMcpFailure): boolean {
+  return f.kind === "tool_error" && NOT_FOUND_RE.test(f.message);
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+// An event object from a get/create/update answer, or null when the answer is not one.
+function eventOf(data: unknown): Record<string, unknown> | null {
+  const ev = asRecord(data);
+  return ev && typeof ev.id === "string" ? ev : null;
+}
+
+// The guests Google would email: every attendee that is not the calendar itself or a room.
+function guestEmails(ev: Record<string, unknown>): string[] {
+  const list = Array.isArray(ev.attendees) ? ev.attendees : [];
+  const out: string[] = [];
+  for (const a of list) {
+    const r = asRecord(a);
+    if (!r || typeof r.email !== "string") continue;
+    if (r.self === true || r.organizer === true || r.resource === true)
+      continue;
+    out.push(r.email);
+  }
+  return out;
+}
+
+// The notification a change carries: guests are told, unless this turn may not speak.
+function notificationLevel(
+  ev: Record<string, unknown>,
+  ctx: ToolpackCtx,
+): Record<string, string> {
+  if (guestEmails(ev).length === 0) return {};
+  return { notificationLevel: mutedTurn(ctx) ? "NONE" : "ALL" };
+}
+
+// The Meet room of an event: `hangoutLink` when Google sends it, else the video entry point.
+function meetLinkOf(ev: Record<string, unknown>): string | undefined {
+  if (typeof ev.hangoutLink === "string") return ev.hangoutLink;
+  const conf = asRecord(ev.conferenceData);
+  const points =
+    conf && Array.isArray(conf.entryPoints) ? conf.entryPoints : [];
+  for (const p of points) {
+    const r = asRecord(p);
+    if (r?.entryPointType === "video" && typeof r.uri === "string")
+      return r.uri;
+  }
+  return undefined;
+}
 
 // Zod-optional but never optional in practice for the tools that ACT on one calendar: the arg is
 // only EXPOSED when the integration allows several (calendarArgSchema), and then pickCalendarId
@@ -583,14 +667,34 @@ function projectEvent(ev: Record<string, unknown>, timeZone: string) {
     start: eventTime(ev.start, timeZone),
     end: eventTime(ev.end, timeZone),
     htmlLink: typeof ev.htmlLink === "string" ? ev.htmlLink : undefined,
-    // NOTE: the Meet room (hangoutLink) — THE link to hand the customer; htmlLink is only the event's
-    // calendar page, useless to a lead without access to the calendar.
-    meetLink: typeof ev.hangoutLink === "string" ? ev.hangoutLink : undefined,
+    // NOTE: the Meet room, THE link to hand the customer; htmlLink is only the event's calendar
+    // page, useless to a lead without access to the calendar.
+    meetLink: meetLinkOf(ev),
   };
 }
 
+// Runs `fn` over `items` with at most `n` in flight, keeping the input order in the result.
+async function mapPool<T, R>(
+  items: T[],
+  n: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i] as T);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(n, items.length) }, () => worker()),
+  );
+  return out;
+}
+
 // Tool input schemas (single source for both the runtime tool and the UI arg specs). Risk is
-// declared in GCAL_TOOL_SPECS: reads (list/freeBusy) are low, writing events is medium.
+// declared in GCAL_TOOL_SPECS: reads are low, writing events is medium.
 const LIST_EVENTS_SCHEMA = z.object({
   timeMin: z
     .string()
@@ -688,6 +792,89 @@ const GCAL_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
+// The appointment an id names, when it is THIS customer's, and the calendar it lives on. The record
+// decides both: an event with no standing record of this contact is foreign whatever the calendar
+// says, and a record that names its calendar is acted on there, whatever calendar the model passed.
+async function resolveOwned(
+  ctx: ToolpackCtx,
+  eventId: string,
+  allowed: string[],
+  labels: Record<string, string>,
+  requested: string | undefined,
+): Promise<
+  { owned: OwnedAppointment; calendarId: string } | { refusal: string }
+> {
+  if (ctx.contactDbId == null) return { refusal: NO_CONTACT };
+  const owned = await ownedAppointment(
+    ctx.tenantId,
+    ctx.contactDbId,
+    eventId,
+    ctx.base,
+  );
+  if (!owned) return { refusal: FOREIGN_EVENT };
+  if (owned.calendarId) {
+    if (!allowed.includes(owned.calendarId)) {
+      return {
+        refusal:
+          "That appointment is on a calendar this integration no longer allows, so it cannot be changed here.",
+      };
+    }
+    return { owned, calendarId: owned.calendarId };
+  }
+  const pick = pickCalendarId(allowed, labels, requested);
+  if ("error" in pick) return { refusal: pick.error };
+  return { owned, calendarId: pick.id };
+}
+
+// The event as Google holds it now. A deleted event retires the local record (it is this
+// customer's, the caller checked) and answers `gone`.
+async function readOwnedEvent(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  eventId: string,
+  action: string,
+): Promise<
+  | { ok: true; ev: Record<string, unknown> }
+  | { ok: false; gone: true }
+  | { ok: false; gone: false; failure: ToolFailure }
+> {
+  let res: GoogleMcpResult;
+  try {
+    res = await gcal(sel, ctx, token, "get_event", { calendarId, eventId });
+  } catch (err) {
+    logger.warn({ err }, "gcal: get_event failed");
+    return {
+      ok: false,
+      gone: false,
+      failure: toolFailure(
+        "Failed to reach Google Calendar. Try again shortly.",
+      ),
+    };
+  }
+  if (!res.ok) {
+    if (isNotFound(res)) {
+      await ctx.cancelAppointment?.(eventId);
+      return { ok: false, gone: true };
+    }
+    return { ok: false, gone: false, failure: failureFor(res, action) };
+  }
+  const ev = eventOf(res.data);
+  if (!ev || ev.status === "cancelled") {
+    if (ev) {
+      await ctx.cancelAppointment?.(eventId);
+      return { ok: false, gone: true };
+    }
+    return {
+      ok: false,
+      gone: false,
+      failure: toolFailure("Google Calendar returned an unexpected response."),
+    };
+  }
+  return { ok: true, ev };
+}
+
 function buildListEventsTool(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -701,56 +888,77 @@ function buildListEventsTool(
       maxResults?: number;
       calendarId?: string;
     }) => {
-      const stamp = contactStamp(ctx);
-      if (!stamp) return didNothing(NO_CONTACT);
+      if (ctx.contactDbId == null) return didNothing(NO_CONTACT);
       const token = await resolveToken(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
       const pick = pickCalendarId(allowed, labels, input.calendarId);
       if ("error" in pick) return didNothing(pick.error);
       const calendarId = pick.id;
-      const params = new URLSearchParams({
-        singleEvents: "true",
-        orderBy: "startTime",
-        maxResults: String(
-          Math.min(Math.max(input.maxResults ?? 10, 1), MAX_LIST_RESULTS),
-        ),
-        // Server-side fence: only events stamped for THIS customer. The model has no field to widen it.
-        privateExtendedProperty: `${SECV4_CONTACT_KEY}=${stamp}`,
+      const minMs = input.timeMin ? Date.parse(input.timeMin) : null;
+      const maxMs = input.timeMax ? Date.parse(input.timeMax) : null;
+      if (
+        (minMs !== null && Number.isNaN(minMs)) ||
+        (maxMs !== null && Number.isNaN(maxMs))
+      ) {
+        return didNothing("timeMin and timeMax must be ISO 8601 timestamps.");
+      }
+      const limit = Math.min(
+        Math.max(input.maxResults ?? 10, 1),
+        MAX_LIST_RESULTS,
+      );
+      // The candidates come from THIS contact's records, never from the calendar: a
+      // listing of the calendar would be the other customers' appointments to filter out. The
+      // range is applied coarsely to the recorded start here and exactly to the live event below.
+      const rows = (
+        await ownedAppointments(
+          ctx.tenantId,
+          ctx.contactDbId,
+          calendarId,
+          pinnedCalendarId(allowed) === calendarId,
+          ctx.base,
+        )
+      ).filter((r) => {
+        const ms = Date.parse(r.startIso);
+        if (Number.isNaN(ms)) return true;
+        if (minMs !== null && ms < minMs - 86_400_000) return false;
+        if (maxMs !== null && ms >= maxMs) return false;
+        return true;
       });
-      if (input.timeMin) params.set("timeMin", input.timeMin);
-      if (input.timeMax) params.set("timeMax", input.timeMax);
-      let res: GcalResponse;
+      let live: Array<Record<string, unknown> | null>;
       try {
-        res = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
-          { method: "GET", token },
-          ctx,
+        live = await mapPool(
+          rows.slice(0, MAX_LIST_RESULTS),
+          READ_CONCURRENCY,
+          async (r) => {
+            const res = await gcal(sel, ctx, token, "get_event", {
+              calendarId,
+              eventId: r.externalId,
+            });
+            if (res.ok) return eventOf(res.data);
+            if (isNotFound(res)) return null;
+            throw res;
+          },
         );
       } catch (err) {
+        if (err && typeof err === "object" && "kind" in err) {
+          return failureFor(err as GoogleMcpFailure, "list the appointments");
+        }
         logger.warn({ err }, "gcal: list events request failed");
         return toolFailure(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      if (res.status < 200 || res.status >= 300) {
-        return toolFailure(`Google Calendar returned HTTP ${res.status}.`);
-      }
-      const data = (res.json ?? {}) as Record<string, unknown>;
-      const items = Array.isArray(data.items) ? data.items : [];
-      // Defense in depth: re-verify each event's stamp client-side, so a filter miss can never leak
-      // another customer's appointment.
-      const owned = items
-        .map((e) => (e ?? {}) as Record<string, unknown>)
-        .filter((e) => eventStamp(e) === stamp);
-      const dropped = items.length - owned.length;
-      if (dropped > 0) {
-        // The server-side privateExtendedProperty fence should have excluded these already; a non-zero
-        // count means the fence is leaking and only this client-side re-verify is keeping it isolated.
-        logger.warn(
-          { dropped, returned: items.length, calendarId },
-          "gcal: list re-verify dropped events the server-side contact fence returned",
-        );
-      }
+      const owned = live
+        .filter((e): e is Record<string, unknown> => e !== null)
+        .filter((e) => e.status !== "cancelled")
+        .filter((e) => {
+          const w = eventBusyWindow(e, resolveTimeZone(sel.config));
+          if (!w) return true;
+          if (minMs !== null && Date.parse(w.end) <= minMs) return false;
+          if (maxMs !== null && Date.parse(w.start) >= maxMs) return false;
+          return true;
+        })
+        .slice(0, limit);
       const { timezone } = await resolveSchedule(sel.config, ctx);
       return acted(
         JSON.stringify(owned.map((ev) => projectEvent(ev, timezone))),
@@ -767,8 +975,58 @@ function buildListEventsTool(
   );
 }
 
-// A busy interval, as both the freeBusy answer and the blocking-calendar reader express it.
+// A busy interval, as both the booking-calendar reader and the blocking-calendar reader express it.
 type BusyWindow = { start: string; end: string };
+
+// Every event of one calendar overlapping a range, page by page. `tooMany` when the range holds
+// more than MAX_LIST_PAGES pages: reading only part of it could offer a slot that is taken.
+async function listRange(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  timeMin: string,
+  timeMax: string,
+  timeZone: string,
+): Promise<
+  | { ok: true; events: Record<string, unknown>[] }
+  | { ok: false; failure: GoogleMcpFailure }
+  | { ok: false; tooMany: true }
+> {
+  const events: Record<string, unknown>[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const res = await gcal(sel, ctx, token, "list_events", {
+      calendarId,
+      startTime: toWallClock(Date.parse(timeMin), timeZone),
+      endTime: toWallClock(Date.parse(timeMax), timeZone),
+      timeZone,
+      pageSize: 250,
+      orderBy: "startTime",
+      ...(pageToken ? { pageToken } : {}),
+    });
+    if (!res.ok) return { ok: false, failure: res };
+    const data = asRecord(res.data) ?? {};
+    for (const e of Array.isArray(data.events) ? data.events : []) {
+      const r = asRecord(e);
+      if (r) events.push(r);
+    }
+    if (typeof data.nextPageToken !== "string" || !data.nextPageToken) {
+      return { ok: true, events };
+    }
+    pageToken = data.nextPageToken;
+  }
+  return { ok: false, tooMany: true };
+}
+
+// Whether an event on a BOOKING calendar takes its time: Google's own "Busy". An event marked free
+// (a freed cancellation, an all-day note) leaves the slot open, as the calendar shows it.
+function takesTime(ev: Record<string, unknown>): boolean {
+  if (ev.status === "cancelled") return false;
+  if (ev.transparency === "transparent") return false;
+  if (ev.availability === "AVAILABILITY_FREE") return false;
+  return true;
+}
 
 // The availability read, shared by the tool that answers "when can I come?" and the tools that
 // WRITE the answer down, so both judge a requested time against the same busy windows.
@@ -777,114 +1035,66 @@ type BusySources =
   | { ok: false; refusal: string | ToolFailure };
 
 async function readBusySources(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
   calendarIds: string[],
   labels: Record<string, string>,
   timeMin: string,
   timeMax: string,
   timeZone: string,
   token: string,
-  ctx: ToolpackCtx,
 ): Promise<BusySources> {
-  // freeBusy takes N calendars per request and keys the answer by id, so the whole clinic
-  // costs at most five requests (see FREEBUSY_BATCH_SIZE and MAX_AGGREGATE_CALENDARS), not one
-  // per professional the way the model had to do it before.
-  const batches: string[][] = [];
-  for (let i = 0; i < calendarIds.length; i += FREEBUSY_BATCH_SIZE) {
-    batches.push(calendarIds.slice(i, i + FREEBUSY_BATCH_SIZE));
-  }
-  // allSettled, not all: gcalFetch THROWS on a timeout or a network error, and a single
-  // rejection would discard every batch that answered fine. Non-2xx already degraded per batch;
-  // a thrown one has to degrade the same way or the contract is a coin flip on failure mode.
-  // Concurrency needs no separate bound: MAX_AGGREGATE_CALENDARS caps this at five requests.
-  const batchRes = await Promise.allSettled(
-    batches.map((ids) =>
-      gcalFetch(
-        "/freeBusy",
-        {
-          method: "POST",
-          token,
-          body: {
-            timeMin,
-            timeMax,
-            timeZone,
-            items: ids.map((id) => ({ id })),
-          },
+  // A calendar that could not be read is dropped, never carried with an empty busy list: empty busy
+  // means "free all day", and offering a professional whose bookings we cannot see is a double
+  // booking. Dropping it only under-offers, and the caller is told which ones went missing so the
+  // reply can say so instead of pretending the clinic is smaller than it is.
+  const reads = await mapPool(calendarIds, READ_CONCURRENCY, async (id) => {
+    try {
+      return await listRange(sel, ctx, token, id, timeMin, timeMax, timeZone);
+    } catch (err) {
+      logger.warn({ err }, "gcal: availability read failed");
+      return {
+        ok: false as const,
+        failure: {
+          ok: false as const,
+          kind: "unavailable" as const,
+          message: "request failed",
+          httpStatus: null,
         },
-        ctx,
-      ),
-    ),
-  );
-  // A batch that failed contributes no entries, so its calendars fall through the same
-  // "unreadable" path as a calendar Google refused individually. Only a total failure surfaces
-  // the HTTP status, which keeps the single-batch case answering exactly as it always did.
-  const calendars: Record<string, unknown> = {};
-  let lastStatus: number | null = null;
-  let threw = false;
-  for (const r of batchRes) {
-    if (r.status === "rejected") {
-      logger.warn({ err: r.reason }, "gcal: freeBusy batch failed");
-      threw = true;
+      };
+    }
+  });
+  const sources: CalendarSource[] = [];
+  const unreadable: string[] = [];
+  let firstFailure: GoogleMcpFailure | null = null;
+  for (const [i, r] of reads.entries()) {
+    const id = calendarIds[i] as string;
+    if (!r.ok) {
+      unreadable.push(labels[id] ?? id);
+      if ("failure" in r && !firstFailure) firstFailure = r.failure;
       continue;
     }
-    if (r.value.status < 200 || r.value.status >= 300) {
-      lastStatus = r.value.status;
-      continue;
+    const busy: BusyWindow[] = [];
+    for (const ev of r.events) {
+      if (!takesTime(ev)) continue;
+      const w = eventBusyWindow(ev, timeZone);
+      if (w) busy.push(w);
     }
-    const d = (r.value.json ?? {}) as Record<string, unknown>;
-    Object.assign(calendars, (d.calendars ?? {}) as Record<string, unknown>);
+    sources.push({ calendarId: id, calendarLabel: labels[id] ?? null, busy });
   }
-  // NOTE: Nothing came back at all, and the three ways that happens stay distinguishable, exactly
-  // as the single-batch path always reported them. The last one is a 2xx whose body was empty,
-  // malformed, or truncated by MAX_RESPONSE_CHARS before parsing: there is no status to quote
-  // (saying "HTTP null" is worse than saying nothing), and it is retriable, so it reads as such.
-  if (Object.keys(calendars).length === 0) {
-    if (lastStatus !== null) {
+  // NOTE: Nothing readable at all: an empty slot list would read as "fully booked", which sends the
+  // customer away from a clinic that is open. Say we could not check instead, with Google's reason.
+  if (sources.length === 0) {
+    if (firstFailure && calendarIds.length === 1) {
       return {
         ok: false,
-        refusal: toolFailure(`Google Calendar returned HTTP ${lastStatus}.`),
+        refusal: failureFor(firstFailure, "read the availability"),
       };
     }
     return {
       ok: false,
       refusal: toolFailure(
-        threw
-          ? "Failed to reach Google Calendar. Try again shortly."
-          : "Google Calendar's availability response could not be read. Try again shortly.",
-      ),
-    };
-  }
-  // Per-calendar outcome. freeBusy answers 200 and reports a calendar it could not read as a
-  // per-calendar `errors` array (a revoked share, a deleted calendar), so the failure is INSIDE a
-  // successful response. Such a calendar is dropped, never carried with an empty busy list: empty
-  // busy means "free all day", and offering a professional whose bookings we cannot see is a
-  // double booking. Dropping it only under-offers, and the caller is told which ones went missing
-  // so the reply can say so instead of pretending the clinic is smaller than it is.
-  const sources: CalendarSource[] = [];
-  const unreadable: string[] = [];
-  for (const id of calendarIds) {
-    const entry = (calendars[id] ?? null) as Record<string, unknown> | null;
-    const errors = entry && Array.isArray(entry.errors) ? entry.errors : [];
-    if (!entry || errors.length > 0) {
-      unreadable.push(labels[id] ?? id);
-      continue;
-    }
-    const busy = (Array.isArray(entry.busy) ? entry.busy : [])
-      .map((b) => (b ?? {}) as Record<string, unknown>)
-      .filter((b) => typeof b.start === "string" && typeof b.end === "string")
-      .map((b) => ({ start: b.start as string, end: b.end as string }));
-    sources.push({
-      calendarId: id,
-      calendarLabel: labels[id] ?? null,
-      busy,
-    });
-  }
-  // NOTE: Nothing readable at all: an empty slot list would read as "fully booked", which sends the
-  // customer away from a clinic that is open. Say we could not check instead.
-  if (sources.length === 0) {
-    return {
-      ok: false,
-      refusal: toolFailure(
-        `Availability cannot be verified right now: no configured calendar could be read (${unreadable.join(", ")}).`,
+        `Availability cannot be verified right now: no configured calendar could be read (${unreadable.join(", ")}).${firstFailure ? ` ${failureFor(firstFailure, "read the availability").message}` : ""}`,
       ),
     };
   }
@@ -895,27 +1105,26 @@ type BlockingRead =
   | { ok: true; windows: Array<{ id: string; windows: BusyWindow[] }> }
   | { ok: false; refusal: string | ToolFailure };
 
-// Blocking calendars (holidays, closures) count as busy too, read via events.list, NOT
-// freeBusy: all-day events (the typical holiday shape) default to transparency "transparent"
-// ("Free") and freeBusy silently ignores them, which is exactly the calendar the operator
-// expects to block. Only start/end are requested (no titles or attendees reach the model).
-// Fail-closed: a blocking calendar we cannot read could be hiding a closure, so refusing
-// beats offering a slot the operator explicitly blocked.
+// Blocking calendars (holidays, closures) count as busy whatever Google calls them: all-day events
+// (the typical holiday shape) default to "Free", which is exactly the calendar the operator expects
+// to block. Only start/end are kept (no titles or attendees reach the model). Fail-closed: a
+// blocking calendar we cannot read could be hiding a closure, so refusing beats offering a slot the
+// operator explicitly blocked.
 async function readBlockingWindows(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
   blockingIds: string[],
   sources: CalendarSource[],
   timeMin: string,
   timeMax: string,
   timeZone: string,
   token: string,
-  ctx: ToolpackCtx,
 ): Promise<BlockingRead> {
   // Which blocking calendars have to be READ. A blocker is skipped only when the query covers
-  // nothing but that same calendar: its own bookings already arrive via freeBusy, and reading it
-  // as a blocker would turn its transparent events into blocks of itself. With siblings in the
-  // query it MUST be read, because a calendar can be operable and still carry closures its
-  // siblings have to respect. Dropping it whenever it appears in the query would make an all-day
-  // closure on a doubly-listed calendar invisible to everyone.
+  // nothing but that same calendar: its own bookings already arrive as a booking source, and reading
+  // it as a blocker would turn its transparent events into blocks of itself. With siblings in the
+  // query it MUST be read, because a calendar can be operable and still carry closures its siblings
+  // have to respect.
   const out: Array<{ id: string; windows: BusyWindow[] }> = [];
   const blocking = blockingIds.filter((id) =>
     sources.some((s) => s.calendarId !== id),
@@ -927,23 +1136,10 @@ async function readBlockingWindows(
     };
   }
   if (blocking.length === 0) return { ok: true, windows: out };
-  const evParams = new URLSearchParams({
-    singleEvents: "true",
-    timeMin,
-    timeMax,
-    maxResults: "50",
-    fields: "items(start,end),nextPageToken",
-  });
-  let blockingRes: GcalResponse[];
+  let reads: Awaited<ReturnType<typeof listRange>>[];
   try {
-    blockingRes = await Promise.all(
-      blocking.map((id) =>
-        gcalFetch(
-          `/calendars/${encodeURIComponent(id)}/events?${evParams.toString()}`,
-          { method: "GET", token },
-          ctx,
-        ),
-      ),
+    reads = await mapPool(blocking, READ_CONCURRENCY, (id) =>
+      listRange(sel, ctx, token, id, timeMin, timeMax, timeZone),
     );
   } catch (err) {
     logger.warn({ err }, "gcal: blocking calendars request failed");
@@ -954,32 +1150,26 @@ async function readBlockingWindows(
       ),
     };
   }
-  for (const [i, r] of blockingRes.entries()) {
-    if (r.status < 200 || r.status >= 300) {
+  for (const [i, r] of reads.entries()) {
+    if (!r.ok) {
+      if ("tooMany" in r) {
+        return {
+          ok: false,
+          refusal:
+            "A blocking calendar has more events in this range than can be checked at once, so availability cannot be verified right now. Try a narrower range.",
+        };
+      }
       return {
         ok: false,
         refusal: toolFailure(
-          `Google Calendar returned HTTP ${r.status} for a blocking calendar, so availability cannot be verified right now.`,
+          `A blocking calendar (holidays/closures) could not be read, so availability cannot be verified right now. ${failureFor(r.failure, "read it").message}`,
         ),
       };
     }
-    const evData = (r.json ?? {}) as Record<string, unknown>;
-    // A nextPageToken means the window holds more events than the cap covers; treating the
-    // partial page as complete could offer a slot the operator explicitly blocked.
-    if (typeof evData.nextPageToken === "string") {
-      return {
-        ok: false,
-        refusal:
-          "A blocking calendar has more events in this range than can be checked at once, so availability cannot be verified right now. Try a narrower range.",
-      };
-    }
-    const items = Array.isArray(evData.items) ? evData.items : [];
     const windows: BusyWindow[] = [];
-    for (const ev of items) {
-      const w = eventBusyWindow(
-        (ev ?? {}) as Record<string, unknown>,
-        timeZone,
-      );
+    for (const ev of r.events) {
+      if (ev.status === "cancelled") continue;
+      const w = eventBusyWindow(ev, timeZone);
       if (w) windows.push(w);
     }
     out.push({ id: blocking[i] as string, windows });
@@ -1040,24 +1230,26 @@ function buildCheckAvailabilityTool(
         );
       }
       const read = await readBusySources(
+        sel,
+        ctx,
         calendarIds,
         labels,
         input.timeMin,
         input.timeMax,
         timeZone,
         token,
-        ctx,
       );
       if (!read.ok) return refusedAs(read.refusal);
       const { sources, unreadable } = read;
       const blocked = await readBlockingWindows(
+        sel,
+        ctx,
         blockingIds,
         sources,
         input.timeMin,
         input.timeMax,
         timeZone,
         token,
-        ctx,
       );
       if (!blocked.ok) return refusedAs(blocked.refusal);
       const blockingWindows = blocked.windows;
@@ -1114,7 +1306,7 @@ const HAS_OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 // The instant a Calendar start/end names, or null when it names a whole DAY or nothing readable.
 //
 // A value WITHOUT an offset is a local wall clock, and the zone that resolves it has to be the zone
-// GOOGLE resolves it with: the event's own `timeZone`, which toEventTime always sets to the
+// the model reads times in, the
 // schedule's. `Date.parse` would read it in the SERVER's zone instead, so a UTC deployment
 // serving a São Paulo calendar judges "18:00" as 15:00 and stores it as 18:00 — three hours of
 // service hours and bookings the rule never looked at.
@@ -1169,7 +1361,7 @@ function unverifiableMessage(
 
 // Judges a requested appointment against the same availability the read tool answers with, for ONE
 // calendar over the local day that holds it. `excludeBusy` is the appointment being moved: its own
-// booking comes back in freeBusy, and a reschedule that did not remove it would collide with itself.
+// booking comes back as busy, and a reschedule that did not remove it would collide with itself.
 async function judgeWrite(opts: {
   sel: IntegrationSelection;
   ctx: ToolpackCtx;
@@ -1214,24 +1406,26 @@ async function judgeWrite(opts: {
     opts.schedule.timezone,
   );
   const read = await readBusySources(
+    opts.sel,
+    opts.ctx,
     [opts.calendarId],
     opts.labels,
     window.timeMin,
     window.timeMax,
     opts.timeZone,
     opts.token,
-    opts.ctx,
   );
   if (!read.ok)
     return { ok: false, refusal: unverifiableMessage(read.refusal) };
   const blocked = await readBlockingWindows(
+    opts.sel,
+    opts.ctx,
     opts.blockingIds,
     read.sources,
     window.timeMin,
     window.timeMax,
     opts.timeZone,
     opts.token,
-    opts.ctx,
   );
   if (!blocked.ok) {
     return { ok: false, refusal: unverifiableMessage(blocked.refusal) };
@@ -1303,6 +1497,16 @@ function inviteDescription(mode: InviteMode): string {
     return " Pass attendeeEmail with the email the customer gave in this conversation and Google emails them the invite (invitedEmail in the reply). Without it, nobody is invited.";
   return "";
 }
+// The timed instants of a start/end pair that judgeWrite already accepted.
+function instantsOf(
+  start: string,
+  end: string,
+  timeZone: string,
+): { startMs: number; endMs: number } | null {
+  const startMs = timedInstantMs(start, timeZone);
+  const endMs = timedInstantMs(end, timeZone);
+  return startMs === null || endMs === null ? null : { startMs, endMs };
+}
 
 function buildCreateEventTool(
   sel: IntegrationSelection,
@@ -1323,8 +1527,7 @@ function buildCreateEventTool(
       calendarId?: string;
       attendeeEmail?: string;
     }) => {
-      const stamp = contactStamp(ctx);
-      if (!stamp) return didNothing(NO_CONTACT);
+      if (ctx.contactDbId == null) return didNothing(NO_CONTACT);
       // Checked before anything leaves, so a refused address books nothing. The arg only exists in
       // "agent" mode (createArgSchema), so in the others it never reaches here.
       const agentEmail = input.attendeeEmail?.trim() || null;
@@ -1354,84 +1557,86 @@ function buildCreateEventTool(
         excludeBusy: null,
       });
       if (!judged.ok) return refusedAs(judged.refusal);
+      const at = instantsOf(input.start, input.end, schedule.timezone);
+      if (!at) return didNothing(UNREADABLE_TIME);
       const invite = await resolveInvitee(inviteMode, agentEmail, ctx);
-      const body: Record<string, unknown> = {
+      const args: Record<string, unknown> = {
+        calendarId,
         summary: input.summary,
-        start: toEventTime(input.start, schedule.timezone),
-        end: toEventTime(input.end, schedule.timezone),
+        startTime: toWallClock(at.startMs, schedule.timezone),
+        endTime: toWallClock(at.endMs, schedule.timezone),
+        timeZone: schedule.timezone,
         ...(input.description ? { description: input.description } : {}),
-        // Owner stamp injected from context, never from the model: locks this appointment to the contact.
-        extendedProperties: { private: { [SECV4_CONTACT_KEY]: stamp } },
-        ...(invite.email ? { attendees: [{ email: invite.email }] } : {}),
-        // NOTE: a Meet room for the appointment. requestId MUST be unique per event: Google returns the
-        // SAME room for a reused id, which would put different leads in one meeting.
-        ...(meetEnabled
-          ? {
-              conferenceData: {
-                createRequest: {
-                  requestId: crypto.randomUUID(),
-                  conferenceSolutionKey: { type: "hangoutsMeet" },
-                },
-              },
-            }
-          : {}),
+        ...(meetEnabled ? { addGoogleMeetUrl: true } : {}),
       };
-      // Without conferenceDataVersion=1 the API IGNORES conferenceData in silence — no error,
-      // no room. Easy to lose in a refactor; pinned by tests. Without sendUpdates=all Google adds the
-      // attendee and emails nobody, so the customer never learns of the invite.
-      const query = new URLSearchParams();
-      if (meetEnabled) query.set("conferenceDataVersion", "1");
-      if (invite.email) query.set("sendUpdates", "all");
-      const qs = query.size > 0 ? `?${query}` : "";
-      let res: GcalResponse;
+      let invitedEmail = invite.email;
+      let inviteNotSent = invite.notSent;
+      let res: GoogleMcpResult;
       try {
-        res = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events${qs}`,
-          { method: "POST", token, body },
-          ctx,
-        );
+        res = invite.email
+          ? await gcal(
+              sel,
+              ctx,
+              token,
+              "create_event",
+              {
+                ...args,
+                attendees: [{ email: invite.email }],
+                notificationLevel: "ALL",
+              },
+              "invite",
+            )
+          : await gcal(sel, ctx, token, "create_event", args, "write");
+        // NOTE: Google asks for a person's approval to invite (an external guest, under the
+        // Workspace agent policy) and refuses the whole create. The slot is what the customer asked
+        // for, so it is booked once more without the guest, and the reply says no invite went out.
+        // One retry, never a loop: a refusal without a guest is the policy blocking writes at all.
+        if (!res.ok && res.kind === "approval_required" && invite.email) {
+          res = await gcal(sel, ctx, token, "create_event", args, "write");
+          if (res.ok) {
+            invitedEmail = null;
+            inviteNotSent = INVITE_NEEDS_APPROVAL;
+            ctx.onSideEffectError?.({
+              tool: "calendar_create_event",
+              phase: "invite_needs_approval",
+              detail: { calendarId },
+              err: new Error(
+                "Google requires approval to invite this guest; booked without the invite",
+              ),
+              level: "info",
+            });
+          }
+        }
       } catch (err) {
         logger.warn({ err }, "gcal: create event request failed");
         return toolFailure(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      if (res.status < 200 || res.status >= 300) {
-        return toolFailure(
-          `Google Calendar rejected the event (HTTP ${res.status}).`,
-        );
-      }
-      let data = (res.json ?? {}) as Record<string, unknown>;
-      if (typeof data.id !== "string") {
+      if (!res.ok) return failureFor(res, "create the appointment");
+      let data = eventOf(res.data);
+      if (!data) {
         return toolFailure("Google Calendar returned an unexpected response.");
       }
-      const eventId = data.id;
-      // NOTE: room creation is usually synchronous, but the API may answer with the createRequest still
-      // pending and no hangoutLink; one cheap re-read closes that gap (no polling — if it is STILL
-      // pending, the reply simply carries no meetLink and the event stands).
-      if (meetEnabled && typeof data.hangoutLink !== "string") {
+      const eventId = data.id as string;
+      // NOTE: room creation is usually synchronous, but Google may answer with it still pending;
+      // one cheap re-read closes that gap (no polling: if it is STILL pending, the reply simply
+      // carries no meetLink and the event stands).
+      if (meetEnabled && !meetLinkOf(data)) {
         try {
-          const re = await gcalFetch(
-            `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
-            { method: "GET", token },
-            ctx,
-          );
-          const rec = (re.json ?? {}) as Record<string, unknown>;
-          if (
-            re.status >= 200 &&
-            re.status < 300 &&
-            typeof rec.hangoutLink === "string"
-          ) {
-            data = rec;
-          }
+          const re = await gcal(sel, ctx, token, "get_event", {
+            calendarId,
+            eventId,
+          });
+          const rec = re.ok ? eventOf(re.data) : null;
+          if (rec && meetLinkOf(rec)) data = rec;
         } catch (err) {
           logger.warn({ err }, "gcal: meet-link re-read failed");
         }
       }
-      // Tell the platform an appointment now stands here (best-effort; unwired on the
-      // playground). The reminder POLICY comes from THIS integration's config; the RECORD is
-      // written either way, because the follow-up pause, the console indicator and the agent's
-      // prompt read it. startISO from the canonical response, then the input.
+      // Tell the platform an appointment now stands here. The reminder POLICY comes from THIS
+      // integration's config; the RECORD is written either way, because ownership, the follow-up
+      // pause, the console indicator and the agent's prompt read it.
       const startISO = eventTime(data.start, schedule.timezone) ?? input.start;
       const apptCfg = readAppointmentReminderConfig(sel.config);
       if (ctx.appointmentBooked && startISO) {
@@ -1454,15 +1659,15 @@ function buildCreateEventTool(
       return acted(
         JSON.stringify({
           ...projectEvent(data, schedule.timezone),
-          ...(invite.email ? { invitedEmail: invite.email } : {}),
-          ...(invite.notSent ? { inviteNotSent: invite.notSent } : {}),
+          ...(invitedEmail ? { invitedEmail } : {}),
+          ...(inviteNotSent ? { inviteNotSent } : {}),
         }),
       );
     },
     {
       name: "calendar_create_event",
       description: withCalendarContext(
-        `Create an appointment for THIS customer on the calendar (it is automatically tagged to this customer, so only they can later see or change it). Provide a summary plus start and end, as ISO 8601 with an offset (e.g. 2026-06-20T14:00:00-03:00). The requested time is CHECKED against the same availability calendar_check_availability answers with — the service hours, the appointment length, the start times the business offers, the minimum notice and the existing bookings — and a time that tool would not have offered is refused, with the bookable times of that day in the refusal so you can offer one instead. So book a slot exactly as availability returned it: never round it, shift it or invent a time in between. Returns the created appointment's id and links${meetEnabled ? "; share meetLink (the Google Meet room) with the customer — htmlLink is only the calendar page" : ""}.${inviteDescription(inviteMode)}`,
+        `Create an appointment for THIS customer on the calendar (it is recorded as theirs, so only they can later see or change it). Provide a summary plus start and end, as ISO 8601 with an offset (e.g. 2026-06-20T14:00:00-03:00). The requested time is CHECKED against the same availability calendar_check_availability answers with — the service hours, the appointment length, the start times the business offers, the minimum notice and the existing bookings — and a time that tool would not have offered is refused, with the bookable times of that day in the refusal so you can offer one instead. So book a slot exactly as availability returned it: never round it, shift it or invent a time in between. Returns the created appointment's id and links${meetEnabled ? "; share meetLink (the Google Meet room) with the customer — htmlLink is only the calendar page" : ""}.${inviteDescription(inviteMode)}`,
         calendarContextXml(allowed, labels),
       ),
       schema: createArgSchema(allowed, inviteMode),
@@ -1487,16 +1692,6 @@ function buildUpdateEventTool(
       description?: string;
       calendarId?: string;
     }) => {
-      const stamp = contactStamp(ctx);
-      if (!stamp) return didNothing(NO_CONTACT);
-      const token = await resolveToken(sel, ctx);
-      if (!token) return toolFailure(NOT_CONNECTED);
-      const pick = pickCalendarId(allowed, labels, input.calendarId);
-      if ("error" in pick) return didNothing(pick.error);
-      const calendarId = pick.id;
-      const body: Record<string, unknown> = {};
-      if (input.summary !== undefined) body.summary = input.summary;
-      if (input.description !== undefined) body.description = input.description;
       if (
         input.summary === undefined &&
         input.description === undefined &&
@@ -1507,32 +1702,40 @@ function buildUpdateEventTool(
           "No fields provided. Set at least one of summary, start, end or description.",
         );
       }
-      // Ownership gate: re-fetch the event and refuse unless it carries THIS customer's stamp, so the
-      // agent can never edit another customer's (or a staff-created) appointment by guessing an id.
-      let owner: GcalResponse;
-      try {
-        owner = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.eventId)}?fields=extendedProperties,start,end,attendees`,
-          { method: "GET", token },
-          ctx,
-        );
-      } catch (err) {
-        logger.warn({ err }, "gcal: update ownership check failed");
-        return toolFailure(
-          "Failed to reach Google Calendar. Try again shortly.",
-        );
-      }
-      if (owner.status === 404) return didNothing(FOREIGN_EVENT);
-      if (owner.status < 200 || owner.status >= 300) {
-        return toolFailure(`Google Calendar returned HTTP ${owner.status}.`);
-      }
-      const ownerEv = (owner.json ?? {}) as Record<string, unknown>;
-      if (eventStamp(ownerEv) !== stamp) return didNothing(FOREIGN_EVENT);
+      // Ownership gate: the local record must name this event as THIS customer's, so the agent can
+      // never edit another customer's (or a staff-created) appointment by guessing an id.
+      const own = await resolveOwned(
+        ctx,
+        input.eventId,
+        allowed,
+        labels,
+        input.calendarId,
+      );
+      if ("refusal" in own) return didNothing(own.refusal);
+      const { calendarId } = own;
+      const token = await resolveToken(sel, ctx);
+      if (!token) return toolFailure(NOT_CONNECTED);
+      const cur = await readOwnedEvent(
+        sel,
+        ctx,
+        token,
+        calendarId,
+        input.eventId,
+        "read the appointment",
+      );
+      if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
+      const ownerEv = cur.ev;
       const schedule = await resolveSchedule(sel.config, ctx);
-      // A move is judged by the same rule a create is, and only a move. "A move" is the
-      // INSTANTS differing, not the fields being present: a caller resending the current times
-      // while renaming would otherwise be refused for a past time, the minimum notice, or
-      // since-changed service hours.
+      const args: Record<string, unknown> = {
+        calendarId,
+        eventId: input.eventId,
+      };
+      if (input.summary !== undefined) args.summary = input.summary;
+      if (input.description !== undefined) args.description = input.description;
+      // A move is judged by the same rule a create is, and only a move. "A move" is the INSTANTS
+      // differing, not the fields being present: a caller resending the current times while
+      // renaming would otherwise be refused for a past time, the minimum notice, or since-changed
+      // service hours.
       const currentStart = flattenTime(ownerEv.start);
       const currentEnd = flattenTime(ownerEv.end);
       const nextStart = input.start ?? currentStart;
@@ -1540,9 +1743,7 @@ function buildUpdateEventTool(
       const at = (v: string | null) =>
         v === null ? null : timedInstantMs(v, schedule.timezone);
       // Two values are the same time when they resolve to the same INSTANT, or, for a shape that
-      // has no instant (a legacy all-day date), when they are the same string. Comparing instants
-      // alone makes every all-day value equal to every other, so moving an appointment from
-      // 2099-06-22 to 2099-06-23 read as "nothing changed" and was dropped without a word.
+      // has no instant (a legacy all-day date), when they are the same string.
       const sameTime = (a: string | null, b: string | null) => {
         if (a === b) return true;
         const ai = at(a);
@@ -1551,16 +1752,7 @@ function buildUpdateEventTool(
       const moved =
         (input.start !== undefined || input.end !== undefined) &&
         (!sameTime(nextStart, currentStart) || !sameTime(nextEnd, currentEnd));
-      // The times go in the patch only when they MOVED, which is the same condition that decides
-      // whether to judge them. Echoing an unchanged value back would rewrite its representation for
-      // no reason, and for a legacy all-day appointment that rewrite is invalid: `toEventTimePatch`
-      // emits the timed shape, so a bare `YYYY-MM-DD` resent alongside a rename would reach Google
-      // as a `dateTime` of "2099-06-22" with the `date` cleared, and be rejected.
       if (moved) {
-        if (input.start !== undefined)
-          body.start = toEventTimePatch(input.start, schedule.timezone);
-        if (input.end !== undefined)
-          body.end = toEventTimePatch(input.end, schedule.timezone);
         if (nextStart === null || nextEnd === null) {
           return toolFailure(
             "Google Calendar did not return the appointment's current times, so the new time cannot be checked. Try again shortly.",
@@ -1583,18 +1775,28 @@ function buildUpdateEventTool(
           excludeBusy: eventBusyWindow(ownerEv, timeZone),
         });
         if (!judged.ok) return refusedAs(judged.refusal);
+        const next = instantsOf(nextStart, nextEnd, schedule.timezone);
+        if (!next) return didNothing(UNREADABLE_TIME);
+        // NOTE: Both ends, always: update_event keeps the duration when given only a start, which
+        // would silently move the end the caller did not mention.
+        args.startTime = toWallClock(next.startMs, schedule.timezone);
+        args.endTime = toWallClock(next.endMs, schedule.timezone);
+        args.timeZone = schedule.timezone;
       }
-      if (Object.keys(body).length === 0) {
+      if (Object.keys(args).length === 2) {
         return acted(
           "The appointment already has those times, and nothing else was given to change.",
         );
       }
-      let res: GcalResponse;
+      let res: GoogleMcpResult;
       try {
-        res = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.eventId)}${notifyQuery(ownerEv, ctx)}`,
-          { method: "PATCH", token, body },
+        res = await gcal(
+          sel,
           ctx,
+          token,
+          "update_event",
+          { ...args, ...notificationLevel(ownerEv, ctx) },
+          "write",
         );
       } catch (err) {
         logger.warn({ err }, "gcal: update event request failed");
@@ -1602,20 +1804,15 @@ function buildUpdateEventTool(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      if (res.status < 200 || res.status >= 300) {
-        return toolFailure(
-          `Google Calendar rejected the update (HTTP ${res.status}).`,
-        );
-      }
-      const data = (res.json ?? {}) as Record<string, unknown>;
-      // A reschedule (start changed) re-states the appointment against the new time: retire the old
-      // record and reminders, then book again (best-effort). The cancel always runs so a stale
-      // reminder clears even if reminders are now off; the re-book restores the record, which the
-      // cancel just retired, and it must therefore run whether or not reminders are enabled.
-      if (input.start !== undefined) {
+      if (!res.ok) return failureFor(res, "update the appointment");
+      const data = eventOf(res.data) ?? ownerEv;
+      // A reschedule re-states the appointment against the new time: retire the old record and
+      // reminders, then book again (best-effort). The cancel always runs so a stale reminder clears
+      // even if reminders are now off; the re-book restores the record the cancel just retired.
+      if (moved) {
         await ctx.cancelAppointment?.(input.eventId);
         const newStartISO =
-          eventTime(data.start, schedule.timezone) ?? input.start;
+          eventTime(data.start, schedule.timezone) ?? nextStart;
         const apptCfg = readAppointmentReminderConfig(sel.config);
         if (newStartISO && ctx.appointmentBooked) {
           await ctx.appointmentBooked({
@@ -1658,75 +1855,87 @@ function buildCancelEventTool(
   const labels = resolveCalendarLabels(sel.config);
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
-      const stamp = contactStamp(ctx);
-      if (!stamp) return didNothing(NO_CONTACT);
+      const own = await resolveOwned(
+        ctx,
+        input.eventId,
+        allowed,
+        labels,
+        input.calendarId,
+      );
+      if ("refusal" in own) return didNothing(own.refusal);
+      const { calendarId } = own;
       const token = await resolveToken(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
-      const pick = pickCalendarId(allowed, labels, input.calendarId);
-      if ("error" in pick) return didNothing(pick.error);
-      const calendarId = pick.id;
-      // Ownership gate (same as update): re-fetch and refuse unless the event carries THIS customer's
-      // stamp, so the agent can never cancel another customer's (or a staff-created) appointment.
-      let owner: GcalResponse;
-      try {
-        owner = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.eventId)}?fields=extendedProperties,attendees`,
-          { method: "GET", token },
-          ctx,
-        );
-      } catch (err) {
-        logger.warn({ err }, "gcal: cancel ownership check failed");
-        return toolFailure(
-          "Failed to reach Google Calendar. Try again shortly.",
-        );
+      const cur = await readOwnedEvent(
+        sel,
+        ctx,
+        token,
+        calendarId,
+        input.eventId,
+        "read the appointment",
+      );
+      // NOTE: Removed in Google already: the appointment is gone either way, and readOwnedEvent
+      // has retired the record.
+      if (!cur.ok) {
+        return cur.gone
+          ? acted("The appointment was already cancelled.")
+          : cur.failure;
       }
-      if (owner.status === 404) return didNothing(FOREIGN_EVENT);
-      if (owner.status < 200 || owner.status >= 300) {
-        return toolFailure(`Google Calendar returned HTTP ${owner.status}.`);
-      }
-      const ownerEv = (owner.json ?? {}) as Record<string, unknown>;
-      if (eventStamp(ownerEv) !== stamp) return didNothing(FOREIGN_EVENT);
-      let res: GcalResponse;
+      // The event is kept, marked and freed: the slot opens for availability, the history stays
+      // in the calendar, and Google's v1self server has no delete_event to call anyway.
+      const summary = typeof cur.ev.summary === "string" ? cur.ev.summary : "";
+      const marked = summary.startsWith(CANCELLED_PREFIX)
+        ? summary
+        : `${CANCELLED_PREFIX}${summary}`;
+      const base: Record<string, unknown> = {
+        calendarId,
+        eventId: input.eventId,
+        summary: marked,
+        availability: "AVAILABILITY_FREE",
+      };
+      const guests = guestEmails(cur.ev);
+      let guestNote: string | null = null;
+      let res: GoogleMcpResult;
       try {
-        res = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.eventId)}${notifyQuery(ownerEv, ctx)}`,
-          { method: "DELETE", token },
-          ctx,
-        );
+        res =
+          guests.length > 0
+            ? await gcal(
+                sel,
+                ctx,
+                token,
+                "update_event",
+                {
+                  ...base,
+                  removedAttendeeEmails: guests,
+                  ...notificationLevel(cur.ev, ctx),
+                },
+                "invite",
+              )
+            : await gcal(sel, ctx, token, "update_event", base, "write");
+        // NOTE: The same one retry as the create: removing a guest can need the approval that
+        // inviting one did. The slot is freed regardless, and the reply says the guest stayed.
+        if (!res.ok && res.kind === "approval_required" && guests.length > 0) {
+          res = await gcal(sel, ctx, token, "update_event", base, "write");
+          if (res.ok) guestNote = UNINVITE_NEEDS_APPROVAL;
+        }
       } catch (err) {
         logger.warn({ err }, "gcal: cancel event request failed");
         return toolFailure(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      // 204 No Content is the success shape; 410 Gone means it was already cancelled (idempotent).
-      // BOTH retire the local record, 410 included, which is easy to miss: the appointment is
-      // gone in Google either way, and leaving the record behind keeps the follow-up paused and the
-      // appointment in the agent's prompt until its start passes. The ownership gate has already run
-      // by here — the owner fetch succeeded and its stamp matched — so this is known to be THIS
-      // customer's appointment. The 404 and stamp-mismatch exits above deliberately retire nothing:
-      // there the event id is model-supplied and unverified, and retiring on it would let one
-      // conversation cancel another's appointment.
-      if (
-        res.status !== 204 &&
-        res.status !== 410 &&
-        (res.status < 200 || res.status >= 300)
-      ) {
-        return toolFailure(
-          `Google Calendar rejected the cancellation (HTTP ${res.status}).`,
-        );
-      }
+      if (!res.ok) return failureFor(res, "cancel the appointment");
       await ctx.cancelAppointment?.(input.eventId);
       return acted(
-        res.status === 410
-          ? "The appointment was already cancelled."
+        guestNote
+          ? `The appointment was cancelled and its time freed, but ${guestNote}.`
           : "The appointment was cancelled.",
       );
     },
     {
       name: "calendar_cancel_event",
       description: withCalendarContext(
-        `Cancel (delete) THIS customer's appointment by its id (e.g. from calendar_list_events). Only an appointment belonging to this customer can be cancelled.`,
+        `Cancel THIS customer's appointment by its id (e.g. from calendar_list_events): the event stays in the calendar marked as cancelled and its time is freed. Only an appointment belonging to this customer can be cancelled.`,
         calendarContextXml(allowed, labels),
       ),
       schema: calendarArgSchema(CANCEL_EVENT_SCHEMA, allowed),
@@ -1742,74 +1951,62 @@ function buildConfirmAppointmentTool(
   const labels = resolveCalendarLabels(sel.config);
   return failableTool(
     async (input: { eventId: string; calendarId?: string }) => {
-      const stamp = contactStamp(ctx);
-      if (!stamp) return didNothing(NO_CONTACT);
+      const own = await resolveOwned(
+        ctx,
+        input.eventId,
+        allowed,
+        labels,
+        input.calendarId,
+      );
+      if ("refusal" in own) return didNothing(own.refusal);
+      const { calendarId } = own;
       const token = await resolveToken(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
-      const pick = pickCalendarId(allowed, labels, input.calendarId);
-      if ("error" in pick) return didNothing(pick.error);
-      const calendarId = pick.id;
-      // Ownership gate + read the current title so [CONFIRMADO] is prefixed idempotently.
-      let owner: GcalResponse;
-      try {
-        owner = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.eventId)}?fields=extendedProperties,summary`,
-          { method: "GET", token },
-          ctx,
-        );
-      } catch (err) {
-        logger.warn({ err }, "gcal: confirm ownership check failed");
-        return toolFailure(
-          "Failed to reach Google Calendar. Try again shortly.",
-        );
-      }
-      if (owner.status === 404) return didNothing(FOREIGN_EVENT);
-      if (owner.status < 200 || owner.status >= 300) {
-        return toolFailure(`Google Calendar returned HTTP ${owner.status}.`);
-      }
-      const ownerEv = (owner.json ?? {}) as Record<string, unknown>;
-      if (eventStamp(ownerEv) !== stamp) return didNothing(FOREIGN_EVENT);
+      const cur = await readOwnedEvent(
+        sel,
+        ctx,
+        token,
+        calendarId,
+        input.eventId,
+        "read the appointment",
+      );
+      if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
       const currentSummary =
-        typeof ownerEv.summary === "string" ? ownerEv.summary : "";
-      const newSummary = currentSummary.startsWith(CONFIRMED_PREFIX)
-        ? currentSummary
-        : `${CONFIRMED_PREFIX}${currentSummary}`;
-      const body: Record<string, unknown> = {
-        summary: newSummary,
-        // Re-assert the contact stamp alongside the confirmation marker: a PATCH on the private map must
-        // never drop the isolation stamp. Both keys injected from code, never the model; neither is
-        // surfaced in projectEvent.
-        extendedProperties: {
-          private: {
-            [SECV4_CONTACT_KEY]: stamp,
-            [SECV4_CONFIRMED_KEY]: new Date().toISOString(),
-          },
-        },
-      };
-      let res: GcalResponse;
-      try {
-        res = await gcalFetch(
-          `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.eventId)}`,
-          { method: "PATCH", token, body },
-          ctx,
-        );
-      } catch (err) {
-        logger.warn({ err }, "gcal: confirm event request failed");
-        return toolFailure(
-          "Failed to reach Google Calendar. Try again shortly.",
-        );
+        typeof cur.ev.summary === "string" ? cur.ev.summary : "";
+      if (!currentSummary.startsWith(CONFIRMED_PREFIX)) {
+        let res: GoogleMcpResult;
+        try {
+          res = await gcal(
+            sel,
+            ctx,
+            token,
+            "update_event",
+            {
+              calendarId,
+              eventId: input.eventId,
+              summary: `${CONFIRMED_PREFIX}${currentSummary}`,
+              // NOTE: A title change on the clinic's side; the guest is not emailed about it.
+              ...(guestEmails(cur.ev).length > 0
+                ? { notificationLevel: "NONE" }
+                : {}),
+            },
+            "write",
+          );
+        } catch (err) {
+          logger.warn({ err }, "gcal: confirm event request failed");
+          return toolFailure(
+            "Failed to reach Google Calendar. Try again shortly.",
+          );
+        }
+        if (!res.ok) return failureFor(res, "confirm the appointment");
       }
-      if (res.status < 200 || res.status >= 300) {
-        return toolFailure(
-          `Google Calendar rejected the confirmation (HTTP ${res.status}).`,
-        );
-      }
+      await markAppointmentConfirmed(ctx.tenantId, input.eventId, ctx.base);
       return acted("The appointment was marked as confirmed.");
     },
     {
       name: "calendar_confirm_appointment",
       description: withCalendarContext(
-        `Mark THIS customer's appointment as CONFIRMED after they confirm they will attend (by its id, e.g. from calendar_list_events). Prefixes the event title with [CONFIRMADO] and records the confirmation on the event. Only an appointment belonging to this customer can be confirmed.`,
+        `Mark THIS customer's appointment as CONFIRMED after they confirm they will attend (by its id, e.g. from calendar_list_events). Prefixes the event title with [CONFIRMADO] and records the confirmation. Only an appointment belonging to this customer can be confirmed.`,
         calendarContextXml(allowed, labels),
       ),
       schema: calendarArgSchema(CONFIRM_APPOINTMENT_SCHEMA, allowed),

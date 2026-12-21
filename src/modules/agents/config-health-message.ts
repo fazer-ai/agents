@@ -152,6 +152,46 @@ export function configIssueMessage(
           { inboxes },
         );
   }
+  // Google refused the calls this integration made. Each cause has its own fix, outside this
+  // console, so the sentence names the step; the credential's connection test confirms it.
+  if (issue.key === "googleCredential") {
+    const params = {
+      integration: issue.integrationName ?? "",
+      credential: issue.credentialName ?? "",
+    };
+    switch (issue.googleProblem) {
+      case "service_disabled":
+        return t(
+          "editor.configIssueGoogle.serviceDisabled",
+          "Google refuses the calendar calls of “{{integration}}”: the Calendar MCP API is off in the Google Cloud project of credential “{{credential}}”. Enable calendarmcp.googleapis.com in that project.",
+          params,
+        );
+      case "admin_blocked":
+        return t(
+          "editor.configIssueGoogle.adminBlocked",
+          "A Google Workspace admin policy blocks AI agents, so “{{integration}}” cannot use the calendar. Ask the Workspace admin to allow agents for this account.",
+          params,
+        );
+      case "access_denied":
+        return t(
+          "editor.configIssueGoogle.accessDenied",
+          "Google denies the calendar calls of “{{integration}}”. Reconnect credential “{{credential}}” granting calendar access, and check that the Google Calendar API is enabled in its Cloud project.",
+          params,
+        );
+      case "agent_policy":
+        return t(
+          "editor.configIssueGoogle.agentPolicy",
+          "Google holds every calendar write of “{{integration}}” for a person's approval, so the agent cannot book, move or cancel. Use a calendar not shared with anyone, or have the Workspace admin allow AI agents to write without user review.",
+          params,
+        );
+      default:
+        return t(
+          "editor.configIssueGoogle.tokenRefused",
+          "Google refuses credential “{{credential}}” on the calendar calls of “{{integration}}”. Mark its OAuth client as an AI-powered agent in Google Cloud and wait a few minutes, or reconnect the account. The credential's connection test says which.",
+          params,
+        );
+    }
+  }
   if (issue.key === "decisionsRuleNotGranted") {
     return t(
       "editor.configIssueDecisionsRuleNotGranted",

@@ -174,6 +174,19 @@
         "field": {
           "type": "string"
         },
+        "googleProblem": {
+          "enum": [
+            "access_denied",
+            "admin_blocked",
+            "agent_policy",
+            "service_disabled",
+            "token_refused"
+          ],
+          "type": "string"
+        },
+        "integrationName": {
+          "type": "string"
+        },
         "key": {
           "enum": [
             "choiceCheckModel",
@@ -185,6 +198,7 @@
             "decisionsRuleNotGranted",
             "embedding",
             "followUpModel",
+            "googleCredential",
             "groundingKey",
             "guardrails",
             "guardrailsBadEndpoint",
@@ -351,6 +365,44 @@
         "systemPrompt",
         "transferWithSummary",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "AgentGoogleCredentialIssue": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "catalogType": {
+          "type": "string"
+        },
+        "credentialName": {
+          "type": "string"
+        },
+        "integrationName": {
+          "type": "string"
+        },
+        "problem": {
+          "enum": [
+            "access_denied",
+            "admin_blocked",
+            "agent_policy",
+            "service_disabled",
+            "token_refused"
+          ],
+          "type": "string"
+        },
+        "vaultId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "catalogType",
+        "credentialName",
+        "integrationName",
+        "problem",
+        "vaultId"
       ],
       "type": "object"
     },
@@ -6075,6 +6127,67 @@
         "tokensDark",
         "tokensLight",
         "version"
+      ],
+      "type": "object"
+    },
+    "GoogleConnectionCheck": {
+      "properties": {
+        "check": {
+          "enum": [
+            "calendar",
+            "invite",
+            "token",
+            "write"
+          ],
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "ok",
+            "skipped"
+          ],
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "admin_policy",
+            "agent_flag",
+            "enable_service",
+            "grant_calendar",
+            "invite_policy",
+            "reconnect",
+            "retry",
+            "write_policy"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GoogleMcpUsageDay": {
+      "properties": {
+        "calls": {
+          "type": "number"
+        },
+        "day": {
+          "type": "string"
+        },
+        "failures": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "calls",
+        "day",
+        "failures"
       ],
       "type": "object"
     },
@@ -16175,6 +16288,42 @@
         "type": "object"
       }
     },
+    "GET /v1/agents/{id}/google-health": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/AgentGoogleCredentialIssue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance",
+          "issues"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/agents/{id}/guardrails/health": {
       "200": {
         "properties": {
@@ -22186,6 +22335,42 @@
         },
         "required": [
           "connected",
+          "instance"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/vault/{id}/oauth/google/usage": {
+      "200": {
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/GoogleMcpUsageDay"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "days",
           "instance"
         ],
         "type": "object"
@@ -28242,6 +28427,65 @@
         "required": [
           "connected",
           "instance"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/test": {
+      "200": {
+        "properties": {
+          "calendars": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "summary"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/GoogleConnectionCheck"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "calendars",
+          "checks",
+          "instance",
+          "ok"
         ],
         "type": "object"
       }

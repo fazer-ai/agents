@@ -17,6 +17,8 @@ import {
   type TenantContext,
 } from "@/lib/tenancy";
 import { roleInTenant } from "@/lib/tenancy/membership";
+import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
+import { readGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   buildAuthorizeUrl,
   buildCallbackHtml,
@@ -51,6 +53,8 @@ import { replaceVaultSecret, vaultRefWhere } from "@/modules/vault/service";
 // translate('errors.googleOAuthTokenEndpointError', 'Google refused the token request: {{reason}}')
 // translate('errors.googleOAuthRefreshFailed', 'Could not refresh the Google credential: the answer carried no access token. Reconnect it.')
 // translate('errors.googleOAuthWrongKind', 'This credential is not a Google OAuth credential')
+
+const USAGE_DAYS = 7;
 
 const idParams = t.Object({
   id: t.String({
@@ -155,6 +159,61 @@ export const oauthGoogleVaultController = new Elysia({
       detail: doc(
         "Google OAuth connection status",
         "Returns the connection state of a google_oauth vault entry; never returns tokens or the client secret.",
+      ),
+      params: idParams,
+      response: errors(400, 401, 403, 404),
+    },
+  )
+  // The connection test: asks Google for each thing it can refuse and names the step that fixes it.
+  // With a calendar, it also tries a write and an invite there, each cancelled right after.
+  .post(
+    "/:id/oauth/google/test",
+    async ({ tenantContext, params, body }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        ...(await testGoogleConnection(ctx, id, {
+          ...(body.calendarId ? { calendarId: body.calendarId } : {}),
+        })),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Test a Google connection",
+        "Checks a google_oauth credential against Google's Calendar MCP server: the token, the calendar read and, when calendarId is given, a write and a guest invite on that calendar, each one cancelled right after. Every failed check names the step that fixes it.",
+      ),
+      params: idParams,
+      body: t.Object({
+        calendarId: t.Optional(
+          t.String({
+            description:
+              "Calendar to try a write and an invite on. Without it only the token and the read are checked.",
+          }),
+        ),
+      }),
+      response: errors(400, 401, 403, 404, 422),
+    },
+  )
+  // What this deployment asked of Google's MCP servers with this credential, per UTC day.
+  .get(
+    "/:id/oauth/google/usage",
+    async ({ tenantContext, params }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        days: await readGoogleMcpUsage(ctx, id, USAGE_DAYS),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Google MCP call count",
+        "Counts the calls made to Google's MCP servers with a google_oauth credential over the last seven UTC days, failures included, since Google's daily quota counts them too.",
       ),
       params: idParams,
       response: errors(400, 401, 403, 404),

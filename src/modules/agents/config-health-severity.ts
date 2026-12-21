@@ -56,6 +56,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // The one override whose whole purpose is the day the primary fails.
   modelFallback: "degraded",
   vision: "degraded",
+  // The agent still answers; the calendar tools fail, or every booking, move and cancel does.
+  googleCredential: "degraded",
   // Documents are in the base and unsearchable until somebody indexes them.
   knowledge: "degraded",
   // The prerequisite for the line above: indexing cannot run at all.

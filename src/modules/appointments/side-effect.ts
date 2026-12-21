@@ -37,6 +37,9 @@ export interface AppointmentSideEffectDeps {
   // The per-conversation thread (`tenant:instance:convId`, the one runAgentNudge parses), never the
   // per-contact-inbox memory thread.
   threadId: string;
+  // The conversation's contact (Contact.id), the owner the Calendar tools check against. Null when
+  // the conversation has none mirrored: the record is written without an owner.
+  contactId?: bigint | null;
   base?: PrismaClient;
   // Absent (playground, tests): the failure stays a stdout log.
   report?: SideEffectErrorReporter;
@@ -100,6 +103,7 @@ export function appointmentSideEffects(
           calendarId: a.calendarId,
           calendarLabel: a.calendarLabel,
           credentialRef: a.credentialRef,
+          contactId: deps.contactId ?? null,
           reminders: a.reminders,
           ...(a.sensitive ? { sensitive: true } : {}),
           // NOTE: NOT `reminders: null`, which means "the policy was switched off, retire what is

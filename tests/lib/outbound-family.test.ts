@@ -234,6 +234,7 @@ describe("a stalled body ends the call at its budget", () => {
             resolveToken: async () => "tok",
             assertSafe: async () => undefined,
             fetchImpl: stalledBody,
+            onCall: () => undefined,
           },
         ),
       ),

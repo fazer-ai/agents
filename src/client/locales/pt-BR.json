@@ -2002,6 +2002,13 @@
       "vision": "A leitura de imagens/documentos está ligada, mas sem chave de API definida."
     },
     "configIssueDecisionsRuleNotGranted": "Este agente não tem permissão para usar {{tools}}, então as regras que usam essa ferramenta não rodam. Libere na aba Ferramentas ou aponte essas regras para outra ferramenta.",
+    "configIssueGoogle": {
+      "accessDenied": "O Google nega as chamadas de agenda de “{{integration}}”. Reconecte a credencial “{{credential}}” concedendo acesso à agenda e confira se a Google Calendar API está ativa no projeto do Cloud dela.",
+      "adminBlocked": "Uma política do administrador do Google Workspace bloqueia agentes de IA, então “{{integration}}” não consegue usar a agenda. Peça ao administrador do Workspace para liberar agentes nesta conta.",
+      "agentPolicy": "O Google segura toda escrita de agenda de “{{integration}}” para aprovação de uma pessoa, então o agente não consegue agendar, remarcar nem cancelar. Use uma agenda que não seja compartilhada com ninguém, ou peça ao administrador do Workspace para permitir que agentes de IA escrevam sem revisão do usuário.",
+      "serviceDisabled": "O Google recusa as chamadas de agenda de “{{integration}}”: a Calendar MCP API está desligada no projeto do Google Cloud da credencial “{{credential}}”. Ative calendarmcp.googleapis.com nesse projeto.",
+      "tokenRefused": "O Google recusa a credencial “{{credential}}” nas chamadas de agenda de “{{integration}}”. Marque o cliente OAuth dela como agente com tecnologia de IA no Google Cloud e espere alguns minutos, ou reconecte a conta. O teste de conexão da credencial diz qual dos dois."
+    },
     "configIssueGuardrailsFailing": "Os guardrails estão ligados, mas {{failures}} das Checagens não conseguiram rodar nas últimas {{hours}} horas (a mais recente {{when}}). Uma checagem que não rodou não julgou nada: a mensagem seguiu sem checagem, ou foi segurada se “Quando uma checagem não consegue rodar” estiver em segurar. Confira “Modelo do guardrails”, “Base URL” e “Chave de API”.",
     "configIssueGuardrailsFailingCause": "Os guardrails estão ligados, mas {{failures}} das Checagens não conseguiram rodar nas últimas {{hours}} horas (a mais recente {{when}}). Uma checagem que não rodou não julgou nada: a mensagem seguiu sem checagem, ou foi segurada se “Quando uma checagem não consegue rodar” estiver em segurar. A última respondeu: {{error}}",
     "configIssueKnowledge": "A base de conhecimento \"{{name}}\" tem documentos que precisam ser indexados.",
@@ -6012,6 +6019,7 @@
     "getKeyLink": "Pegue a sua em {{service}}",
     "getKeyPrompt": "Precisa de uma chave de API?",
     "googleOAuth": {
+      "agentFlagHint": "As ferramentas de agenda exigem o cliente OAuth marcado como \"Usar este cliente para um agente com tecnologia de IA\" (Google Auth Platform, Clientes) e a Calendar MCP API ativa. O teste de conexão confere os dois.",
       "authFailed": "Falha na autorização: {{message}}",
       "connect": "Entrar com Google",
       "connected": "Conectado como {{email}}",
@@ -6043,6 +6051,31 @@
       "scopesLabel": "Escopos",
       "scopeTasks": "Google Tasks",
       "sectionTitle": "Conexão Google"
+    },
+    "googleTest": {
+      "calendar": "Testar escrita em",
+      "calendarHint": "Cria um evento no passado nesta agenda e cancela do jeito que o agente cancela. Depois tenta de novo com um convidado em example.com, sem enviar e-mail.",
+      "check": {
+        "calendar": "Leitura das agendas pelo servidor MCP do Google",
+        "invite": "Convidar alguém de fora da organização",
+        "token": "Token da conta Google",
+        "write": "Criar e cancelar um evento"
+      },
+      "failed": "O teste não conseguiu rodar.",
+      "run": "Testar conexão",
+      "runWrite": "Testar escrita",
+      "step": {
+        "admin_policy": "Uma política do administrador do Google Workspace bloqueia agentes de IA nesta conta. O administrador do Workspace precisa liberar.",
+        "agent_flag": "O token é válido, mas o servidor MCP do Google recusa: o cliente OAuth não está marcado para agente de IA. No Google Cloud, abra Google Auth Platform, Clientes, este cliente, marque \"Usar este cliente para um agente com tecnologia de IA\" e salve. Leva alguns minutos para valer: teste de novo depois.",
+        "enable_service": "A Calendar MCP API está desligada no projeto do Google Cloud deste cliente OAuth. Ative calendarmcp.googleapis.com (e a Google Calendar API) nesse projeto e teste de novo.",
+        "grant_calendar": "O Google nega acesso à agenda para este token. Entre de novo marcando Google Agenda e confira se a Google Calendar API está ativa no projeto.",
+        "invite_policy": "O Google segura convites a pessoas de fora da organização para aprovação. O agente agenda sem convidar o cliente e avisa isso a ele. Para mandar o convite, o administrador do Workspace precisa liberar a colaboração externa para agentes de IA.",
+        "reconnect": "O Google não aceita mais o token desta conta. Entre com o Google de novo nesta credencial.",
+        "retry": "O Google não respondeu. Tente de novo daqui a pouco.",
+        "write_policy": "O Google segura as escritas nesta agenda para aprovação de uma pessoa, então o agente não consegue agendar, remarcar nem cancelar. Use uma agenda que não seja compartilhada com ninguém, ou peça ao administrador do Workspace para permitir que agentes de IA escrevam sem revisão do usuário."
+      },
+      "title": "Teste de conexão",
+      "usage": "Chamadas aos servidores MCP do Google nos últimos 7 dias: {{calls}} ({{failures}} com falha). A cota diária do Google conta as que falharam também."
     },
     "invalidName": "Apenas letras, dígitos, . _ - (máx. 128).",
     "langfuseEnvError": "Não foi possível reconhecer o formato. Esperado LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY e LANGFUSE_BASE_URL.",

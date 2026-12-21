@@ -47,6 +47,7 @@ import {
 } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { fakeGoogleCalendar } from "../utils/fake-google-calendar-mcp";
 
 describe("normalizeOffsets", () => {
   test("de-dups and rounds", () => {
@@ -1508,16 +1509,14 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     const privateBefore = config.ssrf.allowPrivateTargets;
     // NOTE: the lookup goes to Google's fixed origin; skipping the resolver keeps the test offline.
     config.ssrf.allowPrivateTargets = true;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      if (!String(input).startsWith("https://www.googleapis.com/")) {
-        throw new Error(`unexpected fetch ${String(input)}`);
-      }
-      return Response.json({
-        status: "confirmed",
-        summary: "Consulta",
-        start: { dateTime: liveStart },
-      });
-    }) as typeof fetch;
+    const calendar = fakeGoogleCalendar();
+    calendar.addEvent({
+      id: "evt-1",
+      summary: "Consulta",
+      start: liveStart,
+      end: new Date(Date.parse(liveStart) + 3_600_000).toISOString(),
+    });
+    globalThis.fetch = calendar.fetchImpl;
     try {
       await appointmentReminderHandler(job, appDb, {
         makeModel: () => new CapturingModel(),
@@ -1539,7 +1538,69 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     expect(prompt).not.toContain(liveStart);
     expect(prompt).not.toContain(snapshot);
     expect(prompt).not.toContain(local(snapshot));
+    expect(calendar.callsTo("get_event").map((c) => c.args)).toEqual([
+      { calendarId: "primary", eventId: "evt-1" },
+    ]);
+    expect(calendar.foreign).toEqual([]);
   });
+
+  // get_event of a deleted event answers an error ("could not be found or has been deleted"), not
+  // `status: "cancelled"`, and calendar_cancel_event keeps the event titled "[CANCELADO] …". Both
+  // are gone for the reminder.
+  for (const [label, seed] of [
+    ["deleted by the staff in Google", null],
+    ["cancelled by the tool, kept and marked", "[CANCELADO] Consulta"],
+  ] as const) {
+    test(`an appointment ${label} gets no reminder`, async () => {
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-gone-${label.length}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+          }),
+        },
+        select: { id: true },
+      });
+      const job = await armed(`reminder:evt-gone-${label.length}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        startISO: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+      });
+      const fake = fakeGoogleCalendar();
+      if (seed) {
+        fake.addEvent({
+          id: "evt-1",
+          summary: seed,
+          start: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+          end: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        });
+      }
+      const s = stubClient();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+          makeClient: s.makeClient,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+      }
+      expect(fake.callsTo("get_event")).toHaveLength(1);
+      expect(s.sent).toEqual([]);
+    });
+  }
 });
 
 describe("appointmentBooked, when a record-only reschedule cannot clean up", () => {

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
 import { ConfirmDialog } from "@/client/components/ConfirmDialog";
 import { FormField } from "@/client/components/FormField";
+import { GoogleConnectionTest } from "@/client/components/GoogleConnectionTest";
 import { Input } from "@/client/components/Input";
 import { useModalController } from "@/client/components/Modal";
 import { useToast } from "@/client/components/Toast";
@@ -34,7 +35,8 @@ const PREDEFINED_SCOPES: {
   {
     key: "calendar",
     scope: "https://www.googleapis.com/auth/calendar",
-    api: "calendar-json.googleapis.com",
+    // The agent's calendar tools go through Google's Calendar MCP server, a service of its own.
+    api: "calendar-json.googleapis.com,calendarmcp.googleapis.com",
   },
   {
     key: "drive_file",
@@ -78,8 +80,9 @@ const PREDEFINED_SCOPES: {
   },
 ];
 
-const MARKETPLACE_URL =
-  "https://console.cloud.google.com/marketplace/product/google/";
+// Google's "enable these APIs" flow, which takes a comma-separated list and asks for the project.
+const ENABLE_API_URL =
+  "https://console.cloud.google.com/flows/enableapi?apiid=";
 
 // Per-scope label keys. Magic comments register the dynamic keys for the i18n extractor.
 // t('vault.googleOAuth.scopeCalendar', 'Google Calendar')
@@ -515,6 +518,8 @@ export function GoogleOAuthSection({
             </div>
           )}
 
+          {entryId && <GoogleConnectionTest entryId={entryId} />}
+
           <div className="flex justify-end">
             <Button variant="danger" size="sm" onClick={askDisconnect}>
               <LogOut className="h-4 w-4" aria-hidden="true" />
@@ -558,7 +563,7 @@ export function GoogleOAuthSection({
                           )}
                         >
                           <a
-                            href={`${MARKETPLACE_URL}${item.api}`}
+                            href={`${ENABLE_API_URL}${item.api}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={t(
@@ -633,6 +638,13 @@ export function GoogleOAuthSection({
               )}
             />
           </FormField>
+
+          <p className="text-text-muted text-xs">
+            {t(
+              "vault.googleOAuth.agentFlagHint",
+              'The calendar tools need the OAuth client marked "Use this client for an AI-powered agent" (Google Auth Platform, Clients) and the Calendar MCP API enabled. The connection test checks both.',
+            )}
+          </p>
 
           {!canConnect && (
             <p className="text-text-muted text-xs">

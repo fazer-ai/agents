@@ -1,0 +1,341 @@
+import { zonedWallClock } from "@/modules/integrations/toolpacks/calendar-slots";
+
+// An in-memory Google Calendar behind the MCP wire (`calendarmcp.googleapis.com/mcp/v1self`), for
+// tests of everything that reads or writes a calendar: the six tools, the reminder and the picker.
+// It answers the five tools the server lists (list_events, get_event, create_event, update_event,
+// list_calendars) in the shapes recorded in tests/fixtures/google-mcp, keeps every request, and
+// records any request to another host in `foreign`, which is how a test proves no REST call left.
+
+export interface FakeEvent {
+  id: string;
+  calendarId: string;
+  summary: string;
+  description?: string;
+  start: { dateTime?: string; date?: string; timeZone?: string };
+  end: { dateTime?: string; date?: string; timeZone?: string };
+  status?: string;
+  transparency?: "transparent" | "opaque";
+  availability?: string;
+  attendees?: Array<{ email: string; self?: boolean; organizer?: boolean }>;
+  conferenceData?: Record<string, unknown>;
+  recurringEventId?: string;
+}
+
+export interface FakeCall {
+  url: string;
+  tool: string;
+  args: Record<string, unknown>;
+  authorization: string | null;
+  headers: Headers;
+}
+
+// What a test can make Google answer instead of doing the call. `approval` is the measured
+// `-32021` MissingRequiredClientCapability; `isError` is a tool error with that text.
+export type FakeRefusal =
+  | "approval"
+  | { isError: string }
+  | { http: number; body?: unknown };
+
+export interface FakeGoogleCalendar {
+  fetchImpl: typeof fetch;
+  calls: FakeCall[];
+  foreign: string[];
+  events: FakeEvent[];
+  calendars: Array<{ id: string; summary: string; timeZone?: string }>;
+  addEvent(e: Partial<FakeEvent> & { start: string; end: string }): FakeEvent;
+  refuse: (tool: string, args: Record<string, unknown>) => FakeRefusal | null;
+  callsTo(tool: string): FakeCall[];
+  // How a 200 is framed: one JSON body, or the same JSON-RPC message as a text/event-stream event.
+  transport: "json" | "sse";
+}
+
+const DEFAULT_TZ = "America/Sao_Paulo";
+
+function instant(wall: unknown, tz: unknown): string | null {
+  if (typeof wall !== "string") return null;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(wall)) {
+    const ms = Date.parse(wall);
+    return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+  }
+  const { ms, exists } = zonedWallClock(
+    wall,
+    typeof tz === "string" ? tz : DEFAULT_TZ,
+  );
+  return exists ? new Date(ms).toISOString() : null;
+}
+
+function rangeMs(t: FakeEvent["start"]): number {
+  if (t.dateTime) return Date.parse(t.dateTime);
+  if (t.date) return Date.parse(`${t.date}T03:00:00Z`);
+  return Number.NaN;
+}
+
+function rpcResult(body: unknown, id: unknown): Response {
+  return Response.json({ jsonrpc: "2.0", id, result: body });
+}
+
+function ok(obj: unknown, id: unknown): Response {
+  return rpcResult(
+    {
+      content: [{ type: "text", text: JSON.stringify(obj) }],
+      structuredContent: obj,
+      resultType: "complete",
+    },
+    id,
+  );
+}
+
+function toolError(text: string, id: unknown): Response {
+  return rpcResult(
+    {
+      content: [{ type: "text", text }],
+      isError: true,
+      resultType: "complete",
+    },
+    id,
+  );
+}
+
+const NOT_FOUND = "The requested event could not be found or has been deleted.";
+
+export function fakeGoogleCalendar(
+  init: {
+    calendars?: Array<{ id: string; summary: string; timeZone?: string }>;
+  } = {},
+): FakeGoogleCalendar {
+  let seq = 0;
+  const fake: FakeGoogleCalendar = {
+    calls: [],
+    foreign: [],
+    events: [],
+    calendars: init.calendars ?? [{ id: "primary", summary: "Agenda" }],
+    refuse: () => null,
+    transport: "json",
+    callsTo: (tool) => fake.calls.filter((c) => c.tool === tool),
+    addEvent(e) {
+      seq += 1;
+      const ev: FakeEvent = {
+        id: e.id ?? `ev_seed_${seq}`,
+        calendarId: e.calendarId ?? "primary",
+        summary: e.summary ?? "Evento",
+        start: { dateTime: e.start },
+        end: { dateTime: e.end },
+        ...(e.transparency ? { transparency: e.transparency } : {}),
+        ...(e.availability ? { availability: e.availability } : {}),
+        ...(e.attendees ? { attendees: e.attendees } : {}),
+        ...(e.status ? { status: e.status } : {}),
+      };
+      if (/^\d{4}-\d{2}-\d{2}$/.test(e.start)) {
+        ev.start = { date: e.start };
+        ev.end = { date: e.end };
+      }
+      fake.events.push(ev);
+      return ev;
+    },
+    fetchImpl: (async (input: string | URL | Request, rinit?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://calendarmcp.googleapis.com/")) {
+        fake.foreign.push(url);
+        return new Response("unexpected host", { status: 599 });
+      }
+      const headers = new Headers(rinit?.headers);
+      const body = JSON.parse(String(rinit?.body ?? "{}")) as {
+        id?: unknown;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      const tool = body.params?.name ?? "";
+      const args = body.params?.arguments ?? {};
+      fake.calls.push({
+        url,
+        tool,
+        args,
+        authorization: headers.get("authorization"),
+        headers,
+      });
+      const refusal = fake.refuse(tool, args);
+      if (refusal === "approval") {
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            id: body.id,
+            error: {
+              code: -32021,
+              message:
+                "Não foi possível concluir a ação. Ela exige confirmação do usuário.",
+              data: { requiredCapabilities: { elicitation: { form: {} } } },
+            },
+          },
+          { status: 400 },
+        );
+      }
+      if (refusal && "isError" in refusal)
+        return frame(toolError(refusal.isError, body.id));
+      if (refusal && "http" in refusal)
+        return Response.json(refusal.body ?? {}, { status: refusal.http });
+      return frame(answer(tool, args, body.id));
+    }) as unknown as typeof fetch,
+  };
+
+  async function frame(res: Response): Promise<Response> {
+    if (fake.transport === "json" || res.status !== 200) return res;
+    const text = await res.text();
+    return new Response(`event: message\ndata: ${text}\n\n`, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+
+  function find(args: Record<string, unknown>): FakeEvent | undefined {
+    const cal =
+      typeof args.calendarId === "string" ? args.calendarId : "primary";
+    return fake.events.find(
+      (e) => e.id === args.eventId && e.calendarId === cal,
+    );
+  }
+
+  function project(e: FakeEvent): Record<string, unknown> {
+    const { calendarId: _c, ...rest } = e;
+    return {
+      ...rest,
+      status: e.status ?? "confirmed",
+      htmlLink: `https://calendar.example/${e.id}`,
+      eventType: "DEFAULT",
+    };
+  }
+
+  function answer(
+    tool: string,
+    args: Record<string, unknown>,
+    id: unknown,
+  ): Response {
+    switch (tool) {
+      case "list_calendars": {
+        const size = typeof args.pageSize === "number" ? args.pageSize : 100;
+        const from = Number(args.pageToken ?? 0);
+        const next = from + size < fake.calendars.length ? from + size : null;
+        return ok(
+          {
+            calendars: fake.calendars.slice(from, from + size),
+            ...(next ? { nextPageToken: String(next) } : {}),
+          },
+          id,
+        );
+      }
+      case "get_event": {
+        const e = find(args);
+        return e ? ok(project(e), id) : toolError(NOT_FOUND, id);
+      }
+      case "list_events": {
+        const cal =
+          typeof args.calendarId === "string" ? args.calendarId : "primary";
+        const from = instant(args.startTime, args.timeZone);
+        const to = instant(args.endTime, args.timeZone);
+        const fromMs = from ? Date.parse(from) : Number.NEGATIVE_INFINITY;
+        const toMs = to ? Date.parse(to) : Number.POSITIVE_INFINITY;
+        const all = fake.events
+          .filter((e) => e.calendarId === cal)
+          .filter((e) => rangeMs(e.end) > fromMs && rangeMs(e.start) < toMs)
+          .sort((a, b) => rangeMs(a.start) - rangeMs(b.start));
+        const size = typeof args.pageSize === "number" ? args.pageSize : 100;
+        const offset =
+          typeof args.pageToken === "string" ? Number(args.pageToken) : 0;
+        const page = all.slice(offset, offset + size);
+        const next = offset + size < all.length ? String(offset + size) : null;
+        return ok(
+          {
+            events: page.map(project),
+            timeZone: DEFAULT_TZ,
+            ...(next ? { nextPageToken: next } : {}),
+          },
+          id,
+        );
+      }
+      case "create_event": {
+        seq += 1;
+        const tz = args.timeZone;
+        const ev: FakeEvent = {
+          id: `ev_${seq}`,
+          calendarId:
+            typeof args.calendarId === "string" ? args.calendarId : "primary",
+          summary: String(args.summary ?? ""),
+          start: {
+            dateTime: instant(args.startTime, tz) ?? String(args.startTime),
+            timeZone: typeof tz === "string" ? tz : DEFAULT_TZ,
+          },
+          end: {
+            dateTime: instant(args.endTime, tz) ?? String(args.endTime),
+            timeZone: typeof tz === "string" ? tz : DEFAULT_TZ,
+          },
+          availability:
+            typeof args.availability === "string"
+              ? args.availability
+              : "AVAILABILITY_BUSY",
+          ...(typeof args.description === "string"
+            ? { description: args.description }
+            : {}),
+          ...(Array.isArray(args.attendees)
+            ? {
+                attendees: (args.attendees as Array<{ email: string }>).map(
+                  (a) => ({ email: a.email }),
+                ),
+              }
+            : {}),
+          conferenceData:
+            args.addGoogleMeetUrl === true
+              ? {
+                  entryPoints: [
+                    {
+                      entryPointType: "video",
+                      uri: `https://meet.google.com/fak-${seq}`,
+                    },
+                  ],
+                }
+              : {},
+        };
+        fake.events.push(ev);
+        return ok(project(ev), id);
+      }
+      case "update_event": {
+        const e = find(args);
+        if (!e) return toolError(NOT_FOUND, id);
+        const tz = args.timeZone;
+        if (typeof args.summary === "string") e.summary = args.summary;
+        if (typeof args.description === "string")
+          e.description = args.description;
+        if (typeof args.startTime === "string")
+          e.start = {
+            dateTime: instant(args.startTime, tz) ?? args.startTime,
+            timeZone: typeof tz === "string" ? tz : DEFAULT_TZ,
+          };
+        if (typeof args.endTime === "string")
+          e.end = {
+            dateTime: instant(args.endTime, tz) ?? args.endTime,
+            timeZone: typeof tz === "string" ? tz : DEFAULT_TZ,
+          };
+        if (typeof args.availability === "string") {
+          e.availability = args.availability;
+          e.transparency =
+            args.availability === "AVAILABILITY_FREE"
+              ? "transparent"
+              : "opaque";
+        }
+        if (Array.isArray(args.removedAttendeeEmails)) {
+          const gone = new Set(args.removedAttendeeEmails as string[]);
+          e.attendees = (e.attendees ?? []).filter((a) => !gone.has(a.email));
+        }
+        return ok(project(e), id);
+      }
+      default:
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32601, message: `Unknown tool ${tool}` },
+          },
+          { status: 400 },
+        );
+    }
+  }
+
+  return fake;
+}

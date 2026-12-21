@@ -274,7 +274,7 @@ export interface BookingVerdict {
 // midnight of the day holding an instant is never after it.
 //
 // One slot, not the requested span: the span is a model argument and nothing bounds it, so widening
-// by it would let a `end` years after `start` turn a one-day freeBusy query into a decades-long one
+// by it would let a `end` years after `start` turn a one-day availability read into a decades-long one
 // before anything had a chance to refuse it. A request longer than a slot is not a slot either way.
 export function bookingWindow(
   startMs: number,
@@ -322,11 +322,10 @@ export function judgeBooking(input: BookingInput): BookingVerdict {
 }
 
 // Removes one interval from a busy list, splitting any interval that strictly contains it. For the
-// reschedule: the appointment being moved is itself busy, and freeBusy MERGES adjacent blocks, so
-// an equality test would leave a fused block standing. Apply it to the calendar's OWN bookings
-// only, or it punches a hole through an operator closure. freeBusy carries no event identity, so an
-// event that genuinely overlaps the moved one loses coverage over the overlap; reading events
-// instead would put other customers' appointments in reach.
+// reschedule: the appointment being moved is itself busy, and the busy list MERGES adjacent blocks,
+// so an equality test would leave a fused block standing. Apply it to the calendar's OWN bookings
+// only, or it punches a hole through an operator closure. An event that genuinely overlaps the
+// moved one loses coverage over the overlap.
 export function subtractWindow(
   busy: { start: string; end: string }[],
   cut: { start: string; end: string } | null,

@@ -18,6 +18,7 @@ import {
   AGENT_EXPORT_KIND,
   AGENT_EXPORT_VERSION,
 } from "@/modules/agents/transfer";
+import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { agentConfigHealth } from "@/modules/mcp/read";
 import { buildMcpServer } from "@/modules/mcp/server";
@@ -1294,3 +1295,147 @@ describe.skipIf(!dbUp)(
     });
   },
 );
+
+// A Google Calendar credential Google refuses is invisible in the configuration: the token is
+// stored and valid, and only the answers to the calls say the OAuth client lacks the AI agent flag
+// or that every write waits for a person's approval. The reading takes it from the recorded calls.
+describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
+  let tid = 0n;
+  let agentId = 0n;
+  let calendarRef = "";
+  let instanceId = 0n;
+  const usage = (
+    outcome: "ok" | "unauthorized" | "approval_required",
+    write?: boolean,
+  ) =>
+    recordGoogleMcpUsage(
+      tid,
+      calendarRef,
+      {
+        record: {
+          product: "calendar",
+          endpoint: "v1self",
+          tool: write ? "create_event" : "list_events",
+          outcome,
+        },
+        ...(write
+          ? {
+              write:
+                outcome === "ok"
+                  ? { ok: true as const }
+                  : { ok: false as const, cause: "agent_policy" as const },
+            }
+          : {}),
+      },
+      appDb,
+    );
+  const googleIssues = async () =>
+    (
+      await readAgentConfigHealth(ctx(tid), agentId, {
+        base: appDb,
+        live: false,
+      })
+    ).issues.filter((i) => i.key === "googleCredential");
+
+  beforeAll(async () => {
+    tid = (
+      await suDb.tenant.create({
+        data: { name: "CH-G", slug: `ch-g-${process.pid}` },
+      })
+    ).id;
+    const entry = await suDb.vaultEntry.create({
+      data: {
+        tenantId: tid,
+        name: "agenda-clinica",
+        kind: "google_oauth",
+        secret: encryptJson({ refreshToken: "r" }),
+      },
+    });
+    calendarRef = formatVaultRef(String(entry.id));
+    agentId = (
+      await suDb.agent.create({
+        data: {
+          tenantId: tid,
+          name: "Agenda",
+          systemPrompt: "p",
+          modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        },
+      })
+    ).id;
+    instanceId = (
+      await suDb.integrationInstance.create({
+        data: {
+          tenantId: tid,
+          catalogType: "GOOGLE_CALENDAR",
+          name: "Agenda da clínica",
+          credentialRef: calendarRef,
+          config: { calendarIds: ["primary"] },
+        },
+      })
+    ).id;
+    await suDb.agentToolSelection.create({
+      data: {
+        tenantId: tid,
+        agentId,
+        source: "INTEGRATION",
+        integrationInstanceId: instanceId,
+        knowledgeBaseIds: [],
+        enabledTools: ["calendar_list_events"],
+      },
+    });
+  });
+
+  afterAll(async () => {
+    if (tid) await suDb.tenant.delete({ where: { id: tid } });
+  });
+
+  test("nothing recorded, nothing reported", async () => {
+    expect(await googleIssues()).toEqual([]);
+  });
+
+  test("a refused token names the integration and the flag, until a call is answered", async () => {
+    await usage("unauthorized");
+    const [issue] = await googleIssues();
+    expect(issue).toMatchObject({
+      severity: "degraded",
+      googleProblem: "token_refused",
+      integrationName: "Agenda da clínica",
+    });
+    expect(issue?.message).toContain("AI-powered agent");
+    expect(issue?.message).toContain("agenda-clinica");
+    const r = await agentConfigHealth(
+      principal(tid),
+      { agent_id: String(agentId) },
+      { base: appDb },
+    );
+    expect(r.ok && JSON.stringify(r.data)).toContain("token_refused");
+    await usage("ok");
+    expect(await googleIssues()).toEqual([]);
+  });
+
+  test("writes held for approval are reported until a write goes through", async () => {
+    await usage("approval_required", true);
+    expect((await googleIssues()).map((i) => i.googleProblem)).toEqual([
+      "agent_policy",
+    ]);
+    await usage("ok", true);
+    expect(await googleIssues()).toEqual([]);
+  });
+
+  test("an integration the agent is not granted is not its problem", async () => {
+    await usage("unauthorized");
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: [] },
+    });
+    try {
+      expect(await googleIssues()).toEqual([]);
+    } finally {
+      await suDb.agentToolSelection.updateMany({
+        where: { agentId },
+        data: { enabledTools: ["calendar_list_events"] },
+      });
+      await usage("ok");
+    }
+  });
+});

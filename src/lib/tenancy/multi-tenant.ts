@@ -28,6 +28,7 @@ type TransactionCapable = Pick<PrismaClient, "$extends" | "$transaction">;
 // callers need not pass it) and overrides any caller-supplied tenant_id (anti-spoof).
 const TENANT_SCOPED_MODELS = new Set<string>([
   "Appointment",
+  "GoogleMcpCallCount",
   "ChatwootInstance",
   "ChatwootWebhookDelivery",
   "Inbox",

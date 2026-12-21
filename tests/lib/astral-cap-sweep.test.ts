@@ -563,6 +563,8 @@ const BARE_SLICES: Record<
   // The refusal a calendar write answers with lists the nearest bookable slots; the cut bounds that
   // LIST, and each entry is a slot object this code built, never received text.
   "src/modules/integrations/toolpacks/calendar-slots.ts": [1, "array"],
+  // The events listed for the model, capped at a count.
+  "src/modules/integrations/toolpacks/google-calendar.ts": [2, "array"],
   // The tabs whose header row is read in one batch: a list of tabs, never text.
   // The drift signal's left-out statements: an array of rows, capped at a count.
   "src/modules/instance-health/database/drift.ts": [1, "array"],
@@ -570,6 +572,10 @@ const BARE_SLICES: Record<
   "src/modules/instance-health/database/read.ts": [4, "array"],
   // A statement's fingerprint: a sha256 hex digest, so the cut cannot land inside a surrogate pair.
   "src/modules/instance-health/database/timeouts.ts": [1, "ascii"],
+  // The connection test's probe start, an ISO timestamp cut to wall-clock seconds.
+  "src/modules/integrations/google-mcp/connection-test.ts": [1, "fixed-format"],
+  // The usage day, an ISO timestamp cut to its date.
+  "src/modules/integrations/google-mcp/usage.ts": [1, "fixed-format"],
   "src/modules/integrations/google-sheets.service.ts": [1, "array"],
   // The rows a find scans: a list of rows. Cell text is cut through `clipText`.
   "src/modules/integrations/toolpacks/google-sheets.ts": [1, "array"],

@@ -8,7 +8,6 @@ import {
   nudgeReachedConversation,
 } from "@/graph/nudge-retry";
 import type { RuntimeDeps } from "@/graph/runtime";
-import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   loadAppointmentContext,
@@ -27,6 +26,11 @@ import {
   storedAppointmentStart,
 } from "@/modules/appointments/record";
 import { REMINDER_KEY_ROOT } from "@/modules/appointments/reminder-keys";
+import {
+  callGoogleMcpTool,
+  type GoogleMcpResult,
+} from "@/modules/integrations/google-mcp/client";
+import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   type ClaimedJob,
   cancelPendingJobsByPrefix,
@@ -48,8 +52,11 @@ import { readVaultRefId } from "@/modules/vault/service";
 // the LAST one may ask the customer to confirm attendance. Cancelling drops the pending jobs.
 // These rows are jobs and nothing more: whether an appointment EXISTS is `appointments` (record.ts).
 
-const GCAL_ORIGIN = "https://www.googleapis.com/calendar/v3";
 const FETCH_TIMEOUT_MS = 10_000;
+// What get_event answers for an event that no longer exists.
+const EVENT_GONE_RE = /could not be found|has been deleted|not found/i;
+// The title calendar_cancel_event gives the event it cancels and keeps.
+const CANCELLED_TITLE_PREFIX = "[CANCELADO]";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -174,6 +181,8 @@ export interface AppointmentBookedArgs {
   calendarId?: string | null;
   calendarLabel?: string | null;
   credentialRef?: string | null;
+  // The customer who booked it, from the turn's trusted context (record.ts).
+  contactId?: bigint | null;
   // The tool that declared the booking is sensitive (docs/logs.md): its reminders carry the mark.
   sensitive?: boolean;
   // The reminder POLICY, or null for "arm nothing". Null is an ordinary answer, not an error: an
@@ -303,6 +312,7 @@ export async function appointmentBooked(
     summary: args.summary,
     calendarId: args.calendarId,
     calendarLabel: args.calendarLabel,
+    contactId: args.contactId,
     base: args.base,
   });
   // NOTE: Rethrown AFTER the record lands, so the caller still reports the failed arming (prepare.ts binds
@@ -587,9 +597,11 @@ interface EventStatus {
   summary: string;
 }
 
-// Best-effort GET of the event (status/summary/start) to decide whether a reminder is still warranted.
-// Returns undefined when the token/event cannot be resolved (a transient error); the caller then
-// nudges anyway (a redundant reminder beats a missed one). Anti-SSRF on the fixed Google origin.
+// Best-effort get_event (through Google's Calendar MCP server) to decide whether a reminder is still
+// warranted. Returns undefined when the token/event cannot be resolved (a transient error); the
+// caller then nudges anyway (a redundant reminder beats a missed one). A deleted event answers
+// `isError` "could not be found or has been deleted", never `status: "cancelled"`, and an event the
+// Calendar tool cancelled is kept, titled "[CANCELADO] …": both read as gone.
 async function fetchEventStatus(
   tenantId: bigint,
   credentialRef: string,
@@ -605,42 +617,42 @@ async function fetchEventStatus(
   } catch {
     return undefined;
   }
-  const url = `${GCAL_ORIGIN}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}?fields=status,summary,start`;
-  await assertSafeOutboundUrl(url);
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  let res: GoogleMcpResult;
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "User-Agent": "agents",
+    res = await callGoogleMcpTool({
+      product: "calendar",
+      tool: "get_event",
+      args: { calendarId, eventId },
+      token,
+      timeoutMs: FETCH_TIMEOUT_MS,
+      onCall: (record) => {
+        void recordGoogleMcpUsage(tenantId, credentialRef, { record }, base);
       },
-      redirect: "error",
-      signal: ctrl.signal,
     });
-    if (res.status === 404 || res.status === 410)
-      return { notFound: true, startISO: null, summary: "" };
-    if (res.status < 200 || res.status >= 300) return undefined;
-    const data = (await res.json()) as Record<string, unknown>;
-    const start = (data.start ?? {}) as { dateTime?: unknown; date?: unknown };
-    const startStr =
-      typeof start.dateTime === "string"
-        ? start.dateTime
-        : typeof start.date === "string"
-          ? start.date
-          : null;
-    return {
-      cancelled: data.status === "cancelled",
-      startISO:
-        startStr && !Number.isNaN(parseStartMs(startStr)) ? startStr : null,
-      summary: typeof data.summary === "string" ? data.summary : "",
-    };
   } catch {
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
+  if (!res.ok) {
+    return res.kind === "tool_error" && EVENT_GONE_RE.test(res.message)
+      ? { notFound: true, startISO: null, summary: "" }
+      : undefined;
+  }
+  const data = (res.data ?? {}) as Record<string, unknown>;
+  const start = (data.start ?? {}) as { dateTime?: unknown; date?: unknown };
+  const startStr =
+    typeof start.dateTime === "string"
+      ? start.dateTime
+      : typeof start.date === "string"
+        ? start.date
+        : null;
+  const summary = typeof data.summary === "string" ? data.summary : "";
+  return {
+    cancelled:
+      data.status === "cancelled" || summary.startsWith(CANCELLED_TITLE_PREFIX),
+    startISO:
+      startStr && !Number.isNaN(parseStartMs(startStr)) ? startStr : null,
+    summary,
+  };
 }
 
 // The start this reminder is judged AND worded by, and it has to be one value: the check that lets a

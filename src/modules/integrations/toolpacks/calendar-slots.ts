@@ -27,6 +27,7 @@ export interface SlotInput {
   minLeadMinutes: number;
 }
 
+// `start` and `end` carry the schedule's offset, so the hour they spell is the label's.
 export interface Slot {
   start: string;
   end: string;
@@ -70,8 +71,8 @@ export function computeAvailableSlots(input: SlotInput): Slot[] {
     const overlapsBusy = busy.some((b) => t < b.e && slotEndMs > b.s);
     if (overlapsBusy) continue;
     out.push({
-      start: slotStart.toISOString(),
-      end: slotEnd.toISOString(),
+      start: zonedIso(t, input.schedule.timezone),
+      end: zonedIso(slotEndMs, input.schedule.timezone),
       label: formatLabel(slotStart, input.schedule.timezone),
     });
   }
@@ -172,20 +173,33 @@ export function computeAggregatedSlots(input: AggregateInput): AggregateResult {
   return { slots };
 }
 
+// Building an Intl formatter costs far more than using one, and an aggregated search asks for an
+// offset tens of thousands of times.
+const offsetFormats = new Map<string, Intl.DateTimeFormat>();
+
+function offsetFormat(tz: string): Intl.DateTimeFormat {
+  let format = offsetFormats.get(tz);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    offsetFormats.set(tz, format);
+  }
+  return format;
+}
+
 // The UTC offset of an instant in an IANA timezone, in ms (positive east of UTC). Lives here rather
 // than at the call site because both the blocking-calendar reader and the booking rule below need
 // "local midnight of a date", and two copies of zone math is one copy too many.
 function tzOffsetMs(at: number, tz: string): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date(at));
+  const parts = offsetFormat(tz).formatToParts(new Date(at));
   const get = (type: string) =>
     Number(parts.find((p) => p.type === type)?.value ?? "0");
   const asUtc = Date.UTC(
@@ -197,6 +211,20 @@ function tzOffsetMs(at: number, tz: string): number {
     get("second"),
   );
   return asUtc - at;
+}
+
+// An instant as ISO 8601 in an IANA timezone, with the offset in force at that instant
+// (`2027-01-14T10:00:00-03:00`). It is the shape every time handed to the model takes: given `Z`
+// beside a local label, a model books the UTC hour as if it were local. The offset also keeps the
+// two passes of a DST fallback hour apart, which the wall clock alone does not.
+export function zonedIso(at: number, tz: string): string {
+  const offsetMin = Math.round(tzOffsetMs(at, tz) / 60_000);
+  const wall = new Date(at + offsetMin * 60_000)
+    .toISOString()
+    .replace(/\.\d{3}Z$/, "");
+  const abs = Math.abs(offsetMin);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${wall}${offsetMin < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 
 // The UTC instant a LOCAL wall clock names in an IANA timezone, and whether that wall clock EXISTS.

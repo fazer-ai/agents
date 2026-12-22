@@ -16,6 +16,7 @@ import {
   judgeBooking,
   type Slot,
   subtractWindow,
+  zonedIso,
   zonedMidnightMs,
   zonedWallClock,
 } from "./calendar-slots";
@@ -460,7 +461,8 @@ function eventBusyWindow(
   };
 }
 
-// Flattens a Calendar start/end object to a single string for the model (dateTime or all-day date).
+// Flattens a Calendar start/end object to a single string, as Google wrote it (dateTime or all-day
+// date).
 function flattenTime(t: unknown): string | null {
   if (!t || typeof t !== "object") return null;
   const o = t as Record<string, unknown>;
@@ -541,12 +543,26 @@ const CALENDAR_ID_DESC =
 const AVAILABILITY_CALENDAR_ID_DESC =
   'OPTIONAL, and usually omitted. Leave it out to search EVERY calendar in `<allowed_calendars>` at once, which is what answers "who is free first?" or "any <specialty> tomorrow?" in one call; each returned slot names the calendar that can take it. Pass it (name or id) ONLY when the customer has already chosen a professional, or when they asked about that one specifically.';
 
-function projectEvent(ev: Record<string, unknown>) {
+// A Calendar start/end as the model reads it: a timed one in the integration's timezone, because
+// Google answers in the calendar's own zone, which may be UTC. An all-day date stays a date.
+function eventTime(t: unknown, timeZone: string): string | null {
+  const raw = flattenTime(t);
+  if (raw === null || !HAS_OFFSET_RE.test(raw)) return raw;
+  try {
+    return zonedIso(Date.parse(raw), timeZone);
+  } catch {
+    // NOTE: `timeZone` is free text in the config, and Intl throws on one it does not know. The
+    // answer to a write already made cannot be lost to that.
+    return raw;
+  }
+}
+
+function projectEvent(ev: Record<string, unknown>, timeZone: string) {
   return {
     id: typeof ev.id === "string" ? ev.id : null,
     summary: typeof ev.summary === "string" ? ev.summary : null,
-    start: flattenTime(ev.start),
-    end: flattenTime(ev.end),
+    start: eventTime(ev.start, timeZone),
+    end: eventTime(ev.end, timeZone),
     htmlLink: typeof ev.htmlLink === "string" ? ev.htmlLink : undefined,
     // NOTE: the Meet room (hangoutLink) — THE link to hand the customer; htmlLink is only the event's
     // calendar page, useless to a lead without access to the calendar.
@@ -659,6 +675,7 @@ function buildListEventsTool(
 ): StructuredToolInterface {
   const allowed = resolveAllowedCalendarIds(sel.config);
   const labels = resolveCalendarLabels(sel.config);
+  const timeZone = resolveTimeZone(sel.config);
   return failableTool(
     async (input: {
       timeMin?: string;
@@ -716,7 +733,9 @@ function buildListEventsTool(
           "gcal: list re-verify dropped events the server-side contact fence returned",
         );
       }
-      return acted(JSON.stringify(owned.map(projectEvent)));
+      return acted(
+        JSON.stringify(owned.map((ev) => projectEvent(ev, timeZone))),
+      );
     },
     {
       name: "calendar_list_events",
@@ -1070,7 +1089,7 @@ function buildCheckAvailabilityTool(
     {
       name: "calendar_check_availability",
       description: withCalendarContext(
-        `Return ALL bookable appointment start times within a range, already honoring the service hours, existing bookings and any operator-designated blocking calendars such as holidays or closures (no appointment details are exposed). Each slot has start, end, a human-readable label, and the calendarId (plus calendarLabel) that can actually take it. With several calendars configured, OMIT calendarId to search all of them at once and answer "who is available first?" in a single call; pass calendarId only to restrict the search to one. Offer these to the customer and confirm one before creating the appointment, then pass that slot's calendarId when booking. If \`unavailableCalendars\` comes back, those calendars could not be read and their slots are missing from the list. If \`coveredUntil\` comes back, the search stopped early and that timestamp is the FIRST start time it did not cover: the list is NOT the whole range, so never conclude that later times are unavailable, and call again with timeMin set to that value to continue. Pass ISO 8601 timestamps for the range, and search AT MOST 24 hours per call (one day at a time — call again for other days). The configured appointment length is shown in \`<slot_duration>\` below — when preset="false", choose it yourself per request and pass slotDurationMinutes (e.g. 30 for a standard appointment, 60 for a longer one); when preset="true" the length is fixed by the business and there is no arg to change it. Offer the returned start times EXACTLY as they come back: never round them, shift them or invent times in between.`,
+        `Return ALL bookable appointment start times within a range, already honoring the service hours, existing bookings and any operator-designated blocking calendars such as holidays or closures (no appointment details are exposed). Each slot has start and end (local time in the returned timeZone, with its UTC offset), a human-readable label with that same local time, and the calendarId (plus calendarLabel) that can actually take it. With several calendars configured, OMIT calendarId to search all of them at once and answer "who is available first?" in a single call; pass calendarId only to restrict the search to one. Offer these to the customer and confirm one before creating the appointment, then pass that slot's start, end and calendarId unchanged when booking. If \`unavailableCalendars\` comes back, those calendars could not be read and their slots are missing from the list. If \`coveredUntil\` comes back, the search stopped early and that timestamp is the FIRST start time it did not cover: the list is NOT the whole range, so never conclude that later times are unavailable, and call again with timeMin set to that value to continue. Pass ISO 8601 timestamps for the range, and search AT MOST 24 hours per call (one day at a time — call again for other days). The configured appointment length is shown in \`<slot_duration>\` below — when preset="false", choose it yourself per request and pass slotDurationMinutes (e.g. 30 for a standard appointment, 60 for a longer one); when preset="true" the length is fixed by the business and there is no arg to change it. Offer the returned start times EXACTLY as they come back: never round them, shift them or invent times in between.`,
         slotDurationXml(sel.config),
         calendarContextXml(allowed, labels),
       ),
@@ -1438,7 +1457,7 @@ function buildCreateEventTool(
       }
       return acted(
         JSON.stringify({
-          ...projectEvent(data),
+          ...projectEvent(data, timeZone),
           ...(invite.email ? { invitedEmail: invite.email } : {}),
           ...(invite.notSent ? { inviteNotSent: invite.notSent } : {}),
         }),
@@ -1621,7 +1640,7 @@ function buildUpdateEventTool(
           });
         }
       }
-      return acted(JSON.stringify(projectEvent(data)));
+      return acted(JSON.stringify(projectEvent(data, timeZone)));
     },
     {
       name: "calendar_update_event",

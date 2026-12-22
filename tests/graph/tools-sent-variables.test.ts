@@ -307,6 +307,29 @@ describe("a value the request drops", () => {
     ]);
   });
 
+  test("a message that cannot be read tells the model nothing of why, and sends nothing", async () => {
+    const counted: string[] = [];
+    const { tool, sent } = build(confirm, {
+      proactiveData: async () => {
+        throw new Error("role app at db.internal");
+      },
+      onNoEffect: (name) => counted.push(name),
+    });
+    const out = (await tool.invoke({
+      type: "tool_call",
+      id: "c1",
+      name: "orders",
+      args: {},
+    })) as { content: unknown; status?: string };
+    expect(String(out.content)).toContain("Nothing was sent");
+    expect(String(out.content)).not.toContain("db.internal");
+    expect([out.status, sent.length, counted]).toEqual([
+      "error",
+      0,
+      ["orders"],
+    ]);
+  });
+
   // An older row may declare a field with the reference's name. The value sent is still the minted one.
   test("a field named like the reference decides nothing", async () => {
     const old: Partial<HttpToolDef> = {

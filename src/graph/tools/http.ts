@@ -3,6 +3,7 @@ import type {
   ToolRunnableConfig,
 } from "@langchain/core/tools";
 import { z } from "zod";
+import logger from "@/api/lib/logger";
 import config, { type InternalTarget } from "@/config";
 import { DEFAULT_TIMEZONE, partsInTimezone } from "@/graph/time";
 import { acted } from "@/graph/tools/call-scope";
@@ -1090,9 +1091,20 @@ export function buildHttpTool(
     // 0b. `{{proactive.<field>}}`, read before anything is sent, for the same reasons.
     let proactiveData: Record<string, unknown> = {};
     if (proactiveNames.size > 0) {
-      const read = deps.proactiveData
-        ? await deps.proactiveData(proactiveFields)
-        : null;
+      let read: Record<string, unknown> | null;
+      try {
+        read = deps.proactiveData
+          ? await deps.proactiveData(proactiveFields)
+          : null;
+      } catch (err) {
+        // The reason stays in the server log, as in a code tool: a database driver's message can carry
+        // the query, a host or a role, and a throw here would hand it to the model.
+        logger.warn({ err, tool: def.name }, "HTTP tool proactive read failed");
+        sentNothing(true);
+        return toolFailure(
+          "Could not call the tool (the proactive message could not be read). Nothing was sent.",
+        );
+      }
       if (!read) return refused(noProactiveMessage(proactiveFields));
       proactiveData = read;
       context = { ...context };

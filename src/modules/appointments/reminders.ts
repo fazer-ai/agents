@@ -646,12 +646,17 @@ async function fetchEventStatus(
 // retry through and the sentence the customer reads must not come from different clocks, or a
 // reminder allowed because the calendar now says 3pm goes out announcing the 10am it replaced.
 // The live answer wins whenever the lookup gave one (an event edited directly in Google moves
-// without a re-arm); otherwise the armed snapshot decides.
+// without a re-arm); otherwise the armed snapshot decides. So does it when both name the same instant:
+// the snapshot is spelled in local time, and Google spells the same start in the calendar's own zone.
 export function authoritativeReminderStart(
   live: { startISO: string | null } | undefined,
   snapshotStartISO: string,
 ): string {
-  return live?.startISO ?? snapshotStartISO;
+  const liveStart = live?.startISO;
+  if (!liveStart) return snapshotStartISO;
+  return parseStartMs(liveStart) === parseStartMs(snapshotStartISO)
+    ? snapshotStartISO
+    : liveStart;
 }
 
 // Has the appointment this reminder announces already begun? A reminder that arrives after the

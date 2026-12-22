@@ -14,8 +14,9 @@ const NINE_UTC = {
 };
 const ALL_DAY = { start: { date: "2099-06-22" }, end: { date: "2099-06-23" } };
 
-function calendar(config: Record<string, unknown> = {}) {
+function calendar(config: Record<string, unknown> = {}, scheduleZone?: string) {
   const written: Written[] = [];
+  const recorded: string[] = [];
   const fetchImpl = (async (
     url: string | URL | Request,
     init?: RequestInit,
@@ -58,6 +59,13 @@ function calendar(config: Record<string, unknown> = {}) {
         base: undefined as unknown as PrismaClient,
         threadId: "1:1:1",
         contactDbId: 7n,
+        resolveBusinessHours: async () =>
+          scheduleZone
+            ? { windows: [], exceptions: [], timezone: scheduleZone }
+            : null,
+        appointmentBooked: async (a) => {
+          recorded.push(a.startISO);
+        },
         resolveCredential: async () => "tok_live",
         assertSafe: async () => undefined,
         fetchImpl,
@@ -65,7 +73,7 @@ function calendar(config: Record<string, unknown> = {}) {
     );
     return JSON.parse((await tool?.invoke(input)) as string);
   };
-  return { call, written };
+  return { call, written, recorded };
 }
 
 const NINE_LOCAL = {
@@ -109,6 +117,50 @@ describe("calendar tools answer in the timezone in use", () => {
     expect(
       await call("calendar_update_event", { eventId: "ev_1", summary: "Novo" }),
     ).toMatchObject(NINE_LOCAL);
+  });
+
+  test("the start recorded for the prompt and the reminders is local", async () => {
+    const { call, recorded } = calendar();
+    await call("calendar_create_event", { summary: "Consulta", ...NINE_LOCAL });
+    await call("calendar_update_event", {
+      eventId: "ev_1",
+      start: "2099-06-22T10:00:00-03:00",
+      end: "2099-06-22T11:00:00-03:00",
+    });
+    expect(recorded).toEqual([NINE_LOCAL.start, NINE_LOCAL.start]);
+  });
+
+  test("a schedule in another timezone than the integration's decides every time read and written", async () => {
+    const { call, written } = calendar(
+      { businessHoursId: "1" },
+      "America/Manaus",
+    );
+    const EIGHT = {
+      start: "2099-06-22T08:00:00-04:00",
+      end: "2099-06-22T09:00:00-04:00",
+    };
+    const wall = { start: "2099-06-22T08:00:00", end: "2099-06-22T09:00:00" };
+    expect(
+      await call("calendar_create_event", { summary: "Consulta", ...wall }),
+    ).toMatchObject(EIGHT);
+    expect(
+      await call("calendar_update_event", {
+        eventId: "ev_1",
+        start: "2099-06-22T10:00:00",
+        end: "2099-06-22T11:00:00",
+      }),
+    ).toMatchObject(EIGHT);
+    expect((await call("calendar_list_events", {}))[0]).toMatchObject(EIGHT);
+    // The current times resent beside a rename are not a move, so they write no start.
+    await call("calendar_update_event", {
+      eventId: "ev_1",
+      summary: "Novo",
+      ...wall,
+    });
+    expect(written.map((w) => w.start)).toMatchObject([
+      { dateTime: "2099-06-22T08:00:00", timeZone: "America/Manaus" },
+      { dateTime: "2099-06-22T10:00:00", timeZone: "America/Manaus" },
+    ]);
   });
 
   test("a configured timezone Intl does not know leaves Google's own time in the reply", async () => {

@@ -406,6 +406,13 @@ describe("the start a reminder is judged and worded by", () => {
       displayed: "2026-08-25T11:00:00",
     },
     {
+      name: "the same instant spelled by Google in UTC keeps the snapshot's local spelling",
+      live: { startISO: "2026-08-25T18:00:00Z" },
+      snapshot: "2026-08-25T15:00:00-03:00",
+      started: false,
+      displayed: "2026-08-25T15:00:00-03:00",
+    },
+    {
       name: "an unreadable snapshot never counts as started",
       live: undefined,
       snapshot: "not a date",

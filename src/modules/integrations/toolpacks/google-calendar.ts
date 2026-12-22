@@ -395,6 +395,25 @@ function resolveBusinessHoursId(
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+// The service hours that bound the bookable slots. None configured, or none found, is always on, in
+// the integration's timezone. Its timezone is the one the model reads and writes times in: the
+// integration's own may differ, and an appointment answered in that one names another hour than the
+// slot it was booked from.
+async function resolveSchedule(
+  config: Record<string, unknown>,
+  ctx: ToolpackCtx,
+): Promise<Schedule> {
+  const id = resolveBusinessHoursId(config);
+  const schedule = id ? await ctx.resolveBusinessHours?.(id) : null;
+  return (
+    schedule ?? {
+      windows: [],
+      exceptions: [],
+      timezone: resolveTimeZone(config),
+    }
+  );
+}
+
 // The owning-contact stamp for THIS turn, from the trusted context. null when there is no contact in
 // scope (playground / a path without a mirrored contact) → per-contact tools fail closed.
 function contactStamp(ctx: ToolpackCtx): string | null {
@@ -543,8 +562,8 @@ const CALENDAR_ID_DESC =
 const AVAILABILITY_CALENDAR_ID_DESC =
   'OPTIONAL, and usually omitted. Leave it out to search EVERY calendar in `<allowed_calendars>` at once, which is what answers "who is free first?" or "any <specialty> tomorrow?" in one call; each returned slot names the calendar that can take it. Pass it (name or id) ONLY when the customer has already chosen a professional, or when they asked about that one specifically.';
 
-// A Calendar start/end as the model reads it: a timed one in the integration's timezone, because
-// Google answers in the calendar's own zone, which may be UTC. An all-day date stays a date.
+// A Calendar start/end as the model reads it: a timed one in the schedule's timezone, because Google
+// answers in the calendar's own zone, which may be UTC. An all-day date stays a date.
 function eventTime(t: unknown, timeZone: string): string | null {
   const raw = flattenTime(t);
   if (raw === null || !HAS_OFFSET_RE.test(raw)) return raw;
@@ -675,7 +694,6 @@ function buildListEventsTool(
 ): StructuredToolInterface {
   const allowed = resolveAllowedCalendarIds(sel.config);
   const labels = resolveCalendarLabels(sel.config);
-  const timeZone = resolveTimeZone(sel.config);
   return failableTool(
     async (input: {
       timeMin?: string;
@@ -733,8 +751,9 @@ function buildListEventsTool(
           "gcal: list re-verify dropped events the server-side contact fence returned",
         );
       }
+      const { timezone } = await resolveSchedule(sel.config, ctx);
       return acted(
-        JSON.stringify(owned.map((ev) => projectEvent(ev, timeZone))),
+        JSON.stringify(owned.map((ev) => projectEvent(ev, timezone))),
       );
     },
     {
@@ -989,7 +1008,6 @@ function buildCheckAvailabilityTool(
   const allowed = resolveAllowedCalendarIds(sel.config);
   const labels = resolveCalendarLabels(sel.config);
   const timeZone = resolveTimeZone(sel.config);
-  const businessHoursId = resolveBusinessHoursId(sel.config);
   const minLeadMinutes = resolveMinLead(sel.config);
   const blockingIds = resolveBlockingCalendarIds(sel.config);
   return failableTool(
@@ -1043,23 +1061,12 @@ function buildCheckAvailabilityTool(
       );
       if (!blocked.ok) return refusedAs(blocked.refusal);
       const blockingWindows = blocked.windows;
-      // The service hours bounding bookable slots: the integration's chosen BusinessHours (windows +
-      // its own timezone). Unset/missing ⇒ no time-of-day filter ("always on"); we then fall back to
-      // the integration's display timezone for the slot labels.
-      const schedule =
-        businessHoursId && ctx.resolveBusinessHours
-          ? await ctx.resolveBusinessHours(businessHoursId)
-          : null;
+      const schedule = await resolveSchedule(sel.config, ctx);
       const slots = computeAggregatedSlots({
         timeMin: input.timeMin,
         timeMax: input.timeMax,
         now: new Date(),
-        // No schedule ⇒ always on, and the integration's display timezone renders the labels.
-        schedule: schedule ?? {
-          windows: [],
-          exceptions: [],
-          timezone: timeZone,
-        },
+        schedule,
         sources: sources.map((src) => ({
           ...src,
           busy: busyForSource(src, blockingWindows),
@@ -1078,7 +1085,7 @@ function buildCheckAvailabilityTool(
       return acted(
         JSON.stringify({
           slots: slots.slots,
-          timeZone: schedule?.timezone ?? timeZone,
+          timeZone: schedule.timezone,
           ...(slots.coveredUntil ? { coveredUntil: slots.coveredUntil } : {}),
           ...(unreadable.length > 0
             ? { unavailableCalendars: unreadable }
@@ -1108,7 +1115,7 @@ const HAS_OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 //
 // A value WITHOUT an offset is a local wall clock, and the zone that resolves it has to be the zone
 // GOOGLE resolves it with: the event's own `timeZone`, which toEventTime always sets to the
-// integration's. `Date.parse` would read it in the SERVER's zone instead, so a UTC deployment
+// schedule's. `Date.parse` would read it in the SERVER's zone instead, so a UTC deployment
 // serving a São Paulo calendar judges "18:00" as 15:00 and stores it as 18:00 — three hours of
 // service hours and bookings the rule never looked at.
 function timedInstantMs(value: string, timeZone: string): number | null {
@@ -1171,13 +1178,13 @@ async function judgeWrite(opts: {
   labels: Record<string, string>;
   timeZone: string;
   blockingIds: string[];
-  businessHoursId: string | null;
+  schedule: Schedule;
   start: string;
   end: string;
   excludeBusy: BusyWindow | null;
 }): Promise<{ ok: true } | { ok: false; refusal: string | ToolFailure }> {
-  const startMs = timedInstantMs(opts.start, opts.timeZone);
-  const endMs = timedInstantMs(opts.end, opts.timeZone);
+  const startMs = timedInstantMs(opts.start, opts.schedule.timezone);
+  const endMs = timedInstantMs(opts.end, opts.schedule.timezone);
   if (startMs === null || endMs === null) {
     const wholeDay =
       ALL_DAY_RE.test(opts.start.trim()) || ALL_DAY_RE.test(opts.end.trim());
@@ -1192,17 +1199,6 @@ async function judgeWrite(opts: {
       refusal: "The appointment must end after it starts.",
     };
   }
-  const schedule =
-    opts.businessHoursId && opts.ctx.resolveBusinessHours
-      ? await opts.ctx.resolveBusinessHours(opts.businessHoursId)
-      : null;
-  // No schedule ⇒ always on, judged in the integration's display timezone, exactly as the
-  // availability tool treats an unset businessHoursId.
-  const effective: Schedule = schedule ?? {
-    windows: [],
-    exceptions: [],
-    timezone: opts.timeZone,
-  };
   // The appointment length the operator sells: pinned by config when there is one, otherwise the
   // length the model asked for. Both go through resolveSlotDuration so the write is judged against
   // the very same clamping the availability answer was built with. Resolved BEFORE the read,
@@ -1215,7 +1211,7 @@ async function judgeWrite(opts: {
   const window = bookingWindow(
     startMs,
     slotMinutes * 60_000,
-    effective.timezone,
+    opts.schedule.timezone,
   );
   const read = await readBusySources(
     [opts.calendarId],
@@ -1249,7 +1245,7 @@ async function judgeWrite(opts: {
     startMs,
     endMs,
     now: new Date(),
-    schedule: effective,
+    schedule: opts.schedule,
     busy,
     slotMinutes,
     granularityMinutes: resolveSlotGranularity(opts.sel.config),
@@ -1317,7 +1313,6 @@ function buildCreateEventTool(
   const timeZone = resolveTimeZone(sel.config);
   const meetEnabled = resolveCreateMeetLink(sel.config);
   const blockingIds = resolveBlockingCalendarIds(sel.config);
-  const businessHoursId = resolveBusinessHoursId(sel.config);
   const inviteMode = mutedTurn(ctx) ? null : resolveInviteMode(sel.config);
   return failableTool(
     async (input: {
@@ -1344,6 +1339,7 @@ function buildCreateEventTool(
       const pick = pickCalendarId(allowed, labels, input.calendarId);
       if ("error" in pick) return didNothing(pick.error);
       const calendarId = pick.id;
+      const schedule = await resolveSchedule(sel.config, ctx);
       const judged = await judgeWrite({
         sel,
         ctx,
@@ -1352,7 +1348,7 @@ function buildCreateEventTool(
         labels,
         timeZone,
         blockingIds,
-        businessHoursId,
+        schedule,
         start: input.start,
         end: input.end,
         excludeBusy: null,
@@ -1361,8 +1357,8 @@ function buildCreateEventTool(
       const invite = await resolveInvitee(inviteMode, agentEmail, ctx);
       const body: Record<string, unknown> = {
         summary: input.summary,
-        start: toEventTime(input.start, timeZone),
-        end: toEventTime(input.end, timeZone),
+        start: toEventTime(input.start, schedule.timezone),
+        end: toEventTime(input.end, schedule.timezone),
         ...(input.description ? { description: input.description } : {}),
         // Owner stamp injected from context, never from the model: locks this appointment to the contact.
         extendedProperties: { private: { [SECV4_CONTACT_KEY]: stamp } },
@@ -1436,7 +1432,7 @@ function buildCreateEventTool(
       // playground). The reminder POLICY comes from THIS integration's config; the RECORD is
       // written either way, because the follow-up pause, the console indicator and the agent's
       // prompt read it. startISO from the canonical response, then the input.
-      const startISO = flattenTime(data.start) ?? input.start;
+      const startISO = eventTime(data.start, schedule.timezone) ?? input.start;
       const apptCfg = readAppointmentReminderConfig(sel.config);
       if (ctx.appointmentBooked && startISO) {
         await ctx.appointmentBooked({
@@ -1457,7 +1453,7 @@ function buildCreateEventTool(
       }
       return acted(
         JSON.stringify({
-          ...projectEvent(data, timeZone),
+          ...projectEvent(data, schedule.timezone),
           ...(invite.email ? { invitedEmail: invite.email } : {}),
           ...(invite.notSent ? { inviteNotSent: invite.notSent } : {}),
         }),
@@ -1482,7 +1478,6 @@ function buildUpdateEventTool(
   const labels = resolveCalendarLabels(sel.config);
   const timeZone = resolveTimeZone(sel.config);
   const blockingIds = resolveBlockingCalendarIds(sel.config);
-  const businessHoursId = resolveBusinessHoursId(sel.config);
   return failableTool(
     async (input: {
       eventId: string;
@@ -1533,6 +1528,7 @@ function buildUpdateEventTool(
       }
       const ownerEv = (owner.json ?? {}) as Record<string, unknown>;
       if (eventStamp(ownerEv) !== stamp) return didNothing(FOREIGN_EVENT);
+      const schedule = await resolveSchedule(sel.config, ctx);
       // A move is judged by the same rule a create is, and only a move. "A move" is the
       // INSTANTS differing, not the fields being present: a caller resending the current times
       // while renaming would otherwise be refused for a past time, the minimum notice, or
@@ -1542,7 +1538,7 @@ function buildUpdateEventTool(
       const nextStart = input.start ?? currentStart;
       const nextEnd = input.end ?? currentEnd;
       const at = (v: string | null) =>
-        v === null ? null : timedInstantMs(v, timeZone);
+        v === null ? null : timedInstantMs(v, schedule.timezone);
       // Two values are the same time when they resolve to the same INSTANT, or, for a shape that
       // has no instant (a legacy all-day date), when they are the same string. Comparing instants
       // alone makes every all-day value equal to every other, so moving an appointment from
@@ -1562,9 +1558,9 @@ function buildUpdateEventTool(
       // as a `dateTime` of "2099-06-22" with the `date` cleared, and be rejected.
       if (moved) {
         if (input.start !== undefined)
-          body.start = toEventTimePatch(input.start, timeZone);
+          body.start = toEventTimePatch(input.start, schedule.timezone);
         if (input.end !== undefined)
-          body.end = toEventTimePatch(input.end, timeZone);
+          body.end = toEventTimePatch(input.end, schedule.timezone);
         if (nextStart === null || nextEnd === null) {
           return toolFailure(
             "Google Calendar did not return the appointment's current times, so the new time cannot be checked. Try again shortly.",
@@ -1578,7 +1574,7 @@ function buildUpdateEventTool(
           labels,
           timeZone,
           blockingIds,
-          businessHoursId,
+          schedule,
           start: nextStart,
           end: nextEnd,
           // The appointment being moved: its own booking comes back as busy, and leaving it in
@@ -1618,7 +1614,8 @@ function buildUpdateEventTool(
       // cancel just retired, and it must therefore run whether or not reminders are enabled.
       if (input.start !== undefined) {
         await ctx.cancelAppointment?.(input.eventId);
-        const newStartISO = flattenTime(data.start) ?? input.start;
+        const newStartISO =
+          eventTime(data.start, schedule.timezone) ?? input.start;
         const apptCfg = readAppointmentReminderConfig(sel.config);
         if (newStartISO && ctx.appointmentBooked) {
           await ctx.appointmentBooked({
@@ -1640,7 +1637,7 @@ function buildUpdateEventTool(
           });
         }
       }
-      return acted(JSON.stringify(projectEvent(data, timeZone)));
+      return acted(JSON.stringify(projectEvent(data, schedule.timezone)));
     },
     {
       name: "calendar_update_event",

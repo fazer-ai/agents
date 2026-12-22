@@ -28,6 +28,8 @@ const META =
   "the instance identity, already on every answer as `instance`; whoami covers the principal";
 const SECRET =
   "sets or mints a secret value, which is entered or shown once in the console";
+const PERSON_ANSWERS =
+  "Google asks a person, and only a person signed in to the console answers: an agent or a key approving would defeat the question.";
 const OAUTH =
   "a browser OAuth or consent step, driven by a redirect a person follows";
 const PICKER = "options for a console picker, read live to fill a form field";
@@ -287,6 +289,18 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /v1/vault/:id/oauth/google/authorize": { none: OAUTH },
   "GET /v1/vault/:id/oauth/google/status": { none: OAUTH },
   "POST /v1/vault/:id/oauth/google/disconnect": { none: OAUTH },
+  "GET /v1/vault/:id/oauth/google/approval": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/request": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/answer": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/events/:eventId/removal": {
+    none: PERSON_ANSWERS,
+  },
+  "POST /v1/vault/:id/oauth/google/approval/events/:eventId/removal/answer": {
+    none: PERSON_ANSWERS,
+  },
+  "POST /v1/vault/:id/oauth/google/approval/events/:eventId/dismiss": {
+    none: PERSON_ANSWERS,
+  },
   "POST /v1/vault/:id/oauth/google/test": {
     gap: "the connection test of a Google credential",
   },

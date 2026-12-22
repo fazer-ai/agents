@@ -2259,6 +2259,44 @@ describe.skipIf(!dbUp)(
       expect(await rowOf(String(out.id))).toMatchObject({ cancelledAt: null });
     });
 
+    test("every change names the Google account it went out as, so its answer reaches that approval", async () => {
+      const h = harness();
+      const who = { subject: "sub-1" };
+      const created = JSON.parse(
+        (await h
+          .tool(
+            "calendar_create_event",
+            { createMeetLink: false, inviteCustomer: "contact" },
+            who,
+          )
+          .invoke({
+            summary: "Consulta",
+            start: at("10:00"),
+            end: at("11:00"),
+          })) as string,
+      ) as { id: string };
+      const id = String(created.id);
+      await h
+        .tool("calendar_confirm_appointment", {}, who)
+        .invoke({ eventId: id });
+      await h
+        .tool("calendar_update_event", {}, who)
+        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
+      await h.tool("calendar_cancel_event", {}, who).invoke({ eventId: id });
+      const changes = h.usage.filter((u) =>
+        ["create_event", "update_event"].includes(u.record.tool),
+      );
+      expect(changes.map((u) => u.record.tool)).toEqual([
+        "create_event",
+        "update_event",
+        "update_event",
+        "update_event",
+      ]);
+      expect(changes.map((u) => u.account)).toEqual(
+        changes.map(() => ({ sub: "sub-1", email: "clinica@example.com" })),
+      );
+    });
+
     // Measured live: a calendar owned outside the Workspace is held even for a get_event.
     test("a read Google holds for approval says it could not be read, never that a change was refused", async () => {
       const h = harness(755n);
@@ -2313,9 +2351,7 @@ describe.skipIf(!dbUp)(
         type: "tool_call",
       })) as ToolMessage;
       expect(msg.status).toBe("error");
-      expect(String(msg.content)).toContain(
-        "Google Workspace policy for AI agents",
-      );
+      expect(String(msg.content)).toContain("a person can approve bookings");
       expect(h.fake.callsTo("create_event")).toHaveLength(1);
       expect(h.fake.events).toHaveLength(0);
       expect(
@@ -2345,7 +2381,7 @@ describe.skipIf(!dbUp)(
           start: at("10:00"),
           end: at("11:00"),
         })) as string;
-      expect(out).toContain("Google Workspace policy for AI agents");
+      expect(out).toContain("a person can approve bookings");
       expect(h.fake.callsTo("create_event")).toHaveLength(2);
       expect(h.fake.events).toHaveLength(0);
     });

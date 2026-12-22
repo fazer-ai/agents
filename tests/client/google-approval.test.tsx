@@ -1,0 +1,200 @@
+/// <reference lib="dom" />
+
+import { afterAll, afterEach, expect, test } from "bun:test";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+
+// The approval block of a Google credential: it asks and shows, and only a click answers.
+// `globalThis.fetch` is swapped rather than `mock.module`, whose restore is global to the process.
+// Assertions reduce to strings BEFORE expect: a failing expectation holding a DOM node stalls.
+
+const { GoogleApproval } = await import("@/client/components/GoogleApproval");
+const { ToastProvider } = await import("@/client/components/Toast");
+
+const realFetch = globalThis.fetch;
+afterEach(cleanup);
+afterAll(() => {
+  globalThis.fetch = realFetch;
+});
+
+const QUESTION = {
+  status: "question",
+  title: "Allow fazer.ai agents to use create_event?",
+  message: "**test event**",
+  envelope: "env-approve",
+  expiresAt: "2027-01-01T00:00:00Z",
+};
+const REMOVAL = {
+  ...QUESTION,
+  title: "Allow fazer.ai agents to use delete_event?",
+  envelope: "env-remove",
+};
+
+function serve(
+  over: {
+    tool?: object;
+    events?: object[];
+    request?: object;
+    answer?: object;
+  } = {},
+) {
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const json = (b: unknown) =>
+      new Response(JSON.stringify(b), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    if (url.includes("/google/calendars"))
+      return json({
+        calendars: [
+          { id: "a", summary: "A", primary: false, accessRole: "owner" },
+          { id: "b", summary: "B", primary: true, accessRole: "owner" },
+        ],
+      });
+    const path = url.split("/approval")[1] ?? "";
+    if ((init?.method ?? "GET").toUpperCase() === "GET")
+      return json({
+        tools: [
+          {
+            tool: "create_event",
+            state: "none",
+            approvedAt: null,
+            expiresAt: null,
+            refusedAt: null,
+            ...over.tool,
+          },
+        ],
+        events: over.events ?? [],
+      });
+    posts.push({ path, body: JSON.parse(String(init?.body ?? "{}")) });
+    if (path === "/request") return json({ result: over.request ?? QUESTION });
+    if (path === "/answer")
+      return json({
+        result: over.answer ?? { status: "approved", eventId: "9" },
+      });
+    if (path.endsWith("/removal")) return json({ result: REMOVAL });
+    if (path.endsWith("/removal/answer"))
+      return json({ result: { status: "removed" } });
+    return json({ ok: true });
+  }) as unknown as typeof fetch;
+  return posts;
+}
+
+const text = () => document.body.textContent ?? "";
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
+const mount = () =>
+  render(
+    <ToastProvider>
+      <GoogleApproval entryId="5" />
+    </ToastProvider>,
+  );
+const openQuestion = async () => {
+  mount();
+  fireEvent.click(await button("Approve bookings"));
+  fireEvent.click(await button("Open Google's request"));
+};
+
+test("the question waits for a click, offers two answers and tells the real reach", async () => {
+  const posts = serve();
+  await openQuestion();
+  await button("Always allow");
+  expect(posts.map((p) => p.path)).toEqual(["/request"]);
+  // The primary calendar is the one suggested.
+  expect(posts[0]?.body.calendarId).toBe("b");
+  expect(text()).toContain("Allow fazer.ai agents to use create_event?");
+  expect(text()).toContain("any calendar of this account");
+  expect(text()).toContain("90 days");
+  const names = screen
+    .getAllByRole("button")
+    .map((b) => b.textContent ?? "")
+    .filter((n) => /allow/i.test(n));
+  expect(names).toEqual(["Don't allow", "Always allow"]);
+});
+
+test("allowing sends that choice, then asks about deleting and waits again", async () => {
+  const posts = serve();
+  await openQuestion();
+  fireEvent.click(await button("Always allow"));
+  await button("Delete");
+  expect(posts.slice(1)).toEqual([
+    { path: "/answer", body: { envelope: "env-approve", choice: "always" } },
+    { path: "/events/9/removal", body: { language: "en" } },
+  ]);
+  fireEvent.click(await button("Delete"));
+  await waitFor(() =>
+    expect(posts.at(-1)).toEqual({
+      path: "/events/9/removal/answer",
+      body: { envelope: "env-remove" },
+    }),
+  );
+});
+
+test("not allowing sends only that", async () => {
+  const posts = serve({ answer: { status: "denied" } });
+  await openQuestion();
+  fireEvent.click(await button("Don't allow"));
+  await button("Approve bookings");
+  expect(posts.at(-1)?.body).toEqual({
+    envelope: "env-approve",
+    choice: "deny",
+  });
+});
+
+test("without a permanent choice from Google there is no button to allow", async () => {
+  serve({ request: { status: "failed", reason: "no_always" } });
+  await openQuestion();
+  await waitFor(() =>
+    expect(text()).toContain("did not offer a permanent permission"),
+  );
+  expect(screen.queryByRole("button", { name: "Always allow" }) === null).toBe(
+    true,
+  );
+});
+
+test("a left event of another account can only be dismissed", async () => {
+  const posts = serve({
+    events: [
+      {
+        id: "3",
+        title: "[CANCELLED] test (ABCDE)",
+        account: "old@example.com",
+        reachable: false,
+        created: true,
+        startsAt: "2027-01-01T00:00:00Z",
+      },
+    ],
+  });
+  mount();
+  const del = (await button("Delete test event")) as HTMLButtonElement;
+  expect(del.disabled).toBe(true);
+  expect(text()).toContain("old@example.com");
+  fireEvent.click(await button("I already deleted it in Google"));
+  await waitFor(() =>
+    expect(posts.map((p) => p.path)).toEqual(["/events/3/dismiss"]),
+  );
+});
+
+test("near the end it explains how to renew and links Google's permissions", async () => {
+  serve({
+    tool: {
+      state: "expiring",
+      approvedAt: "2027-01-01T12:00:00Z",
+      expiresAt: "2027-04-01T12:00:00Z",
+    },
+  });
+  mount();
+  const link = await screen.findByRole("link", {
+    name: /Open Google's permissions/,
+  });
+  expect(link.getAttribute("href")).toBe(
+    "https://studio.workspace.google.com/settings",
+  );
+  expect(text()).toContain("4/1/2027");
+});

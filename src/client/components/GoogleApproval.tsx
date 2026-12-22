@@ -1,0 +1,555 @@
+import { Check, CircleAlert, ExternalLink, Info } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/client/components/Button";
+import { FormField } from "@/client/components/FormField";
+import { Markdown } from "@/client/components/Markdown";
+import { Select } from "@/client/components/Select";
+import { useToast } from "@/client/components/Toast";
+import { api } from "@/client/lib/api";
+import { apiErrorMessage } from "@/client/lib/apiError";
+
+// Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
+const approvalApi = (id: string) =>
+  api.api.v1.vault({ id }).oauth.google.approval;
+type Status = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof approvalApi>["get"]>>["data"]
+>;
+type ToolStatus = Status["tools"][number];
+type LeftEvent = Status["events"][number];
+type RequestResult = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof approvalApi>["request"]["post"]>>["data"]
+>["result"];
+type Question = Extract<RequestResult, { status: "question" }>;
+type Failed = Extract<RequestResult, { status: "failed" }>;
+type Calendars = NonNullable<
+  Awaited<
+    ReturnType<typeof api.api.v1.integrations.google.calendars.get>
+  >["data"]
+>["calendars"];
+
+// Where a person sees and removes the permissions Google saved for them.
+const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
+
+// t('vault.googleApproval.failed.admin_blocked', 'The administrator of this Google account blocks AI agents from this action, so nothing can be approved here. Only the administrator can change it.')
+// t('vault.googleApproval.failed.no_always', 'Google did not offer a permanent permission for this account. The administrator may require a person to approve every booking, and the agent cannot wait for that.')
+// t('vault.googleApproval.failed.expired', 'This request is no longer valid. Nothing was approved with it. Open a new one.')
+// t('vault.googleApproval.failed.checking', 'An earlier answer to Google got lost, and we are still checking whether it went through. Try again in two minutes.')
+// t('vault.googleApproval.failed.unknown', 'Google did not answer, so we do not know whether it went through. Try again in a moment.')
+// t('vault.googleApproval.failed.unproven', 'Google does not show this calendar to the connected account, so we cannot tell whether the event is still there. Check it in Google Calendar.')
+// t('vault.googleApproval.failed.changed', 'The title of this event was changed in Google Calendar, so it is not deleted from here. If it is still a test, delete it there.')
+// t('vault.googleApproval.failed.refused', 'Google refused the request. The connection test above shows whether something is wrong with the credential.')
+const FAILED_KEYS: Record<Failed["reason"], string> = {
+  admin_blocked: "vault.googleApproval.failed.admin_blocked",
+  no_always: "vault.googleApproval.failed.no_always",
+  expired: "vault.googleApproval.failed.expired",
+  checking: "vault.googleApproval.failed.checking",
+  unknown: "vault.googleApproval.failed.unknown",
+  unproven: "vault.googleApproval.failed.unproven",
+  changed: "vault.googleApproval.failed.changed",
+  refused: "vault.googleApproval.failed.refused",
+};
+
+type Step =
+  | { kind: "idle" }
+  | { kind: "pick" }
+  | { kind: "approve"; q: Question }
+  | { kind: "remove"; q: Question; eventId: string };
+
+function Notice({
+  tone,
+  children,
+}: {
+  tone: "ok" | "warn" | "info";
+  children: ReactNode;
+}) {
+  const Icon = tone === "ok" ? Check : tone === "warn" ? CircleAlert : Info;
+  return (
+    <div className="flex items-start gap-2 text-sm">
+      <Icon
+        className={
+          tone === "ok"
+            ? "text-success mt-0.5 h-4 w-4 shrink-0"
+            : tone === "warn"
+              ? "text-warning mt-0.5 h-4 w-4 shrink-0"
+              : "text-text-muted mt-0.5 h-4 w-4 shrink-0"
+        }
+        aria-hidden="true"
+      />
+      <div className="text-text-secondary flex min-w-0 flex-col gap-1">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function GooglePermissionsLink() {
+  const { t } = useTranslation();
+  return (
+    <a
+      href={GOOGLE_PERMISSIONS_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-accent inline-flex items-center gap-1 self-start text-xs hover:underline"
+    >
+      {t("vault.googleApproval.openPermissions", "Open Google's permissions")}
+      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+    </a>
+  );
+}
+
+function ToolState({ tool }: { tool: ToolStatus }) {
+  const { t, i18n } = useTranslation();
+  const day = (iso: string | null) =>
+    iso ? new Date(iso).toLocaleDateString(i18n.language) : "";
+  const approved = day(tool.approvedAt);
+  const expires = day(tool.expiresAt);
+  switch (tool.state) {
+    case "none":
+      return (
+        <Notice tone="info">
+          {t(
+            "vault.googleApproval.state.none",
+            "No approval on record for this account. It is only needed if Google is refusing the agent's bookings.",
+          )}
+        </Notice>
+      );
+    case "approved":
+      return (
+        <Notice tone="ok">
+          {t(
+            "vault.googleApproval.state.approved",
+            "Approved on {{approved}}. Expires around {{expires}}.",
+            { approved, expires },
+          )}
+        </Notice>
+      );
+    case "unconfirmed":
+      return (
+        <Notice tone="info">
+          {t(
+            "vault.googleApproval.state.unconfirmed",
+            "Approved just now, not confirmed yet. Google may take a few seconds to apply it.",
+          )}
+        </Notice>
+      );
+    case "expiring":
+      return (
+        <Notice tone="warn">
+          <span>
+            {t(
+              "vault.googleApproval.state.expiring",
+              "The permission expires around {{expires}}. While it is valid, Google does not ask again, so to renew it now remove the permission in Google and approve again here. Or wait until it expires and approve again.",
+              { expires },
+            )}
+          </span>
+          <GooglePermissionsLink />
+        </Notice>
+      );
+    case "expired":
+      return (
+        <Notice tone="warn">
+          {t(
+            "vault.googleApproval.state.expired",
+            "The permission has probably expired (estimated date: {{expires}}). Approve again.",
+            { expires },
+          )}
+        </Notice>
+      );
+    case "refused":
+      return (
+        <Notice tone="warn">
+          {t(
+            "vault.googleApproval.state.refused",
+            "Google refused a booking on {{refused}}, after the approval of {{approved}}. The permission may have been removed in Google. Approve again.",
+            { refused: day(tool.refusedAt), approved },
+          )}
+        </Notice>
+      );
+  }
+}
+
+// Google's question, in Google's words, with only the answers that matter here.
+function QuestionCard({ q, children }: { q: Question; children: ReactNode }) {
+  return (
+    <fieldset
+      className="border-border-hover bg-bg-secondary flex flex-col gap-3 rounded-md border p-3"
+      aria-label={q.title}
+    >
+      <Markdown className="text-text-secondary">{q.message}</Markdown>
+      <p className="text-text-primary text-sm font-medium">{q.title}</p>
+      {children}
+    </fieldset>
+  );
+}
+
+// A person's approval of the agent's bookings, on a connected google_oauth credential. Google asks,
+// the person answers: this block opens the question, sends back the button they clicked and never
+// answers by itself. Its test event stays listed until it is gone.
+export function GoogleApproval({ entryId }: { entryId: string }) {
+  const { t, i18n } = useTranslation();
+  const { showToast } = useToast();
+  const [status, setStatus] = useState<Status | null>(null);
+  const [step, setStep] = useState<Step>({ kind: "idle" });
+  const [calendars, setCalendars] = useState<Calendars>([]);
+  const [calendarId, setCalendarId] = useState("");
+  const [failure, setFailure] = useState<Failed | null>(null);
+  const [notAsked, setNotAsked] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const language = i18n.language.toLowerCase().startsWith("pt")
+    ? ("pt-BR" as const)
+    : ("en" as const);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await approvalApi(entryId).get();
+      setStatus(data ?? null);
+    } catch {
+      setStatus(null);
+    }
+  }, [entryId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function run(what: string, act: () => Promise<void>) {
+    setBusy(what);
+    try {
+      await act();
+    } catch (err) {
+      showToast(
+        apiErrorMessage(err) ||
+          t("vault.googleApproval.error", "It could not be done. Try again."),
+        "error",
+      );
+    } finally {
+      setBusy(null);
+      void load();
+    }
+  }
+
+  const start = () =>
+    run("start", async () => {
+      setFailure(null);
+      setNotAsked(false);
+      const { data, error } =
+        await api.api.v1.integrations.google.calendars.get({
+          query: { credentialRef: `vault:${entryId}` },
+        });
+      if (error) throw error;
+      const list = data?.calendars ?? [];
+      setCalendars(list);
+      setCalendarId(
+        list.find((c) => c.id === calendarId)?.id ??
+          list.find((c) => c.primary)?.id ??
+          list[0]?.id ??
+          "",
+      );
+      setStep({ kind: "pick" });
+    });
+
+  // Asks Google to delete the event. Only asks: the person still answers the question that comes back.
+  async function askRemoval(eventId: string) {
+    const { data, error } = await approvalApi(entryId)
+      .events({ eventId })
+      .removal.post({ language });
+    if (error) throw error;
+    const r = data?.result;
+    if (r?.status === "question") {
+      setStep({ kind: "remove", q: r, eventId });
+      return;
+    }
+    setStep({ kind: "idle" });
+    if (r?.status === "failed") setFailure(r);
+    if (r?.status === "removed") toastRemoved();
+  }
+
+  const toastRemoved = () =>
+    showToast(
+      t("vault.googleApproval.removed", "The test event is gone."),
+      "success",
+    );
+
+  const openQuestion = () =>
+    run("open", async () => {
+      setFailure(null);
+      const { data, error } = await approvalApi(entryId).request.post({
+        calendarId,
+        language,
+      });
+      if (error) throw error;
+      const r = data?.result;
+      if (r?.status === "question") setStep({ kind: "approve", q: r });
+      else if (r?.status === "failed") {
+        setFailure(r);
+        setStep({ kind: "idle" });
+      } else if (r?.status === "not_asked") {
+        setNotAsked(true);
+        setStep({ kind: "idle" });
+        if (r.eventId) await askRemoval(r.eventId);
+      }
+    });
+
+  const answer = (q: Question, choice: "always" | "deny") =>
+    run(choice, async () => {
+      const { data, error } = await approvalApi(entryId).answer.post({
+        envelope: q.envelope,
+        choice,
+      });
+      setStep({ kind: "idle" });
+      if (error) throw error;
+      const r = data?.result;
+      if (r?.status === "failed") setFailure(r);
+      if (r?.status === "denied")
+        showToast(
+          t("vault.googleApproval.denied", "Nothing was approved."),
+          "info",
+        );
+      if (r?.status === "approved") {
+        showToast(
+          t(
+            "vault.googleApproval.approved",
+            "Approved. Google may take a few seconds to apply it.",
+          ),
+          "success",
+        );
+        if (r.eventId) await askRemoval(r.eventId);
+      }
+    });
+
+  const remove = (ev: { q: Question; eventId: string }) =>
+    run("remove", async () => {
+      const { data, error } = await approvalApi(entryId)
+        .events({ eventId: ev.eventId })
+        .removal.answer.post({ envelope: ev.q.envelope });
+      setStep({ kind: "idle" });
+      if (error) throw error;
+      if (data?.result.status === "failed") setFailure(data.result);
+      if (data?.result.status === "removed") toastRemoved();
+    });
+
+  const dismiss = (ev: LeftEvent) =>
+    run(`dismiss-${ev.id}`, async () => {
+      const { error } = await approvalApi(entryId)
+        .events({ eventId: ev.id })
+        .dismiss.post();
+      if (error) throw error;
+      if (step.kind === "remove" && step.eventId === ev.id)
+        setStep({ kind: "idle" });
+    });
+
+  if (!status) return null;
+  const listed = status.events.filter(
+    (e) => !(step.kind === "remove" && step.eventId === e.id),
+  );
+
+  return (
+    <div className="border-border flex flex-col gap-3 border-t pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-text-primary text-sm font-medium">
+          {t("vault.googleApproval.title", "Permission to book")}
+        </p>
+        {step.kind === "idle" && (
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={busy === "start"}
+            disabled={busy !== null}
+            onClick={() => void start()}
+          >
+            {t("vault.googleApproval.start", "Approve bookings")}
+          </Button>
+        )}
+      </div>
+      <p className="text-text-muted text-xs">
+        {t(
+          "vault.googleApproval.intro",
+          "On a calendar shared with someone, Google may refuse the agent's bookings until a person approves them. On a Google Workspace account, the administrator's policy for AI agents also decides.",
+        )}
+      </p>
+
+      <div className="flex flex-col gap-2" aria-live="polite">
+        {status.tools.map((tool) => (
+          <ToolState key={tool.tool} tool={tool} />
+        ))}
+        {notAsked && (
+          <Notice tone="info">
+            {t(
+              "vault.googleApproval.notAsked",
+              "Google did not ask for approval: either this calendar does not need one, or a permission already saved there is still valid. No new date was recorded.",
+            )}
+          </Notice>
+        )}
+        {failure && (
+          <Notice tone="warn">
+            <span>
+              {/* biome-ignore lint/plugin/no-dynamic-i18n-key: failure keys registered via magic comments above */}
+              {t(FAILED_KEYS[failure.reason], failure.reason)}
+            </span>
+            {failure.detail && failure.reason !== "no_always" && (
+              <span className="text-text-muted font-mono text-xs break-words">
+                {failure.detail}
+              </span>
+            )}
+          </Notice>
+        )}
+      </div>
+
+      {step.kind === "pick" && (
+        <div className="flex flex-col gap-2">
+          <FormField
+            label={t("vault.googleApproval.calendar", "Calendar")}
+            description={t(
+              "vault.googleApproval.calendarHint",
+              "Pick the calendar the agent books on. If you approve, Google creates a test event there, yesterday, already marked as cancelled, with no guests and taking up no time. The last step deletes it.",
+            )}
+          >
+            <Select
+              value={calendarId}
+              onChange={(e) => setCalendarId(e.target.value)}
+            >
+              {calendars.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.summary}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+          <div className="flex justify-end gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy !== null}
+              onClick={() => setStep({ kind: "idle" })}
+            >
+              {t("common.cancel", "Cancel")}
+            </Button>
+            <Button
+              size="sm"
+              loading={busy === "open"}
+              disabled={!calendarId || busy !== null}
+              onClick={() => void openQuestion()}
+            >
+              {t("vault.googleApproval.open", "Open Google's request")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {step.kind === "approve" && (
+        <QuestionCard q={step.q}>
+          <p className="text-text-secondary text-xs">
+            {t(
+              "vault.googleApproval.reach",
+              "“Always allow” covers the whole booking tool: the agent can book on any calendar of this account and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={busy === "deny"}
+              disabled={busy !== null}
+              onClick={() => void answer(step.q, "deny")}
+            >
+              {t("vault.googleApproval.deny", "Don't allow")}
+            </Button>
+            <Button
+              size="sm"
+              loading={busy === "always"}
+              disabled={busy !== null}
+              onClick={() => void answer(step.q, "always")}
+            >
+              {t("vault.googleApproval.always", "Always allow")}
+            </Button>
+          </div>
+        </QuestionCard>
+      )}
+
+      {step.kind === "remove" && (
+        <QuestionCard q={step.q}>
+          <p className="text-text-secondary text-xs">
+            {t(
+              "vault.googleApproval.lastStep",
+              "Last step: delete the test event. This answer covers only this event.",
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy !== null}
+              onClick={() => setStep({ kind: "idle" })}
+            >
+              {t("common.cancel", "Cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              loading={busy === "remove"}
+              disabled={busy !== null}
+              onClick={() => void remove(step)}
+            >
+              {t("vault.googleApproval.delete", "Delete")}
+            </Button>
+          </div>
+        </QuestionCard>
+      )}
+
+      {listed.map((ev) => (
+        <Notice key={ev.id} tone="warn">
+          <span>
+            {ev.created
+              ? t(
+                  "vault.googleApproval.left",
+                  "The test event “{{title}}” is still in Google Calendar.",
+                  { title: ev.title },
+                )
+              : t(
+                  "vault.googleApproval.leftUnknown",
+                  "Google did not confirm whether it created the test event “{{title}}”.",
+                  { title: ev.title },
+                )}{" "}
+            {!ev.reachable &&
+              t(
+                "vault.googleApproval.leftElsewhere",
+                "It is in the account {{account}}. Connect that account to delete it from here.",
+                { account: ev.account ?? "?" },
+              )}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={busy === `ask-${ev.id}`}
+              disabled={!ev.reachable || busy !== null}
+              onClick={() =>
+                void run(`ask-${ev.id}`, async () => {
+                  setFailure(null);
+                  await askRemoval(ev.id);
+                })
+              }
+            >
+              {ev.created
+                ? t("vault.googleApproval.deleteEvent", "Delete test event")
+                : t("vault.googleApproval.checkEvent", "Check")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={busy === `dismiss-${ev.id}`}
+              disabled={busy !== null}
+              onClick={() => void dismiss(ev)}
+            >
+              {t(
+                "vault.googleApproval.dismiss",
+                "I already deleted it in Google",
+              )}
+            </Button>
+          </div>
+        </Notice>
+      ))}
+    </div>
+  );
+}

@@ -125,7 +125,8 @@ export type ConfigIssueKey =
   // A Google Calendar integration this agent is granted whose credential Google refused on its
   // latest calls: the OAuth client without the AI agent flag, the MCP service off, a Workspace admin
   // block, or every write held for a person's approval. Observed from the calls, not deduced.
-  | "googleCredential";
+  | "googleCredential"
+  | "googleApproval";
 
 // Why Google refuses a credential, as the recorded calls tell it (google-mcp/usage.ts).
 export type GoogleCredentialProblemKey =
@@ -133,7 +134,10 @@ export type GoogleCredentialProblemKey =
   | "service_disabled"
   | "admin_blocked"
   | "access_denied"
-  | "agent_policy";
+  | "agent_policy"
+  | "approval_refused"
+  | "approval_expiring"
+  | "approval_expired";
 
 export interface ConfigIssue {
   key: ConfigIssueKey;
@@ -193,6 +197,8 @@ export interface ConfigIssue {
   tools?: string[];
   // For "googleCredential": what Google refuses, the integration and the credential it uses.
   googleProblem?: GoogleCredentialProblemKey;
+  // For "googleApproval": the estimated date the permission saved in Google lapses.
+  approvalExpiresAt?: string;
   integrationName?: string;
   credentialName?: string;
 }
@@ -378,6 +384,7 @@ export interface ConfigHealthInput {
     credentialName: string;
     vaultId: string;
     problem: GoogleCredentialProblemKey;
+    expiresAt?: string;
   }[];
   // WhatsApp→web-chat redirect: enabled but missing one of the two required inboxes → it cannot run.
   redirectEnabled?: boolean;
@@ -504,6 +511,7 @@ export const VOICE_AGENT_ISSUES: ReadonlySet<string> = new Set([
   "textCap",
   "mcpCredential",
   "googleCredential",
+  "googleApproval",
 ]);
 
 export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
@@ -1227,10 +1235,14 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
     }
   }
   for (const g of input.googleCredentialIssues ?? []) {
+    // A permission near or past its estimated end stops nothing: Google is still asked every time.
+    const lapsing =
+      g.problem === "approval_expiring" || g.problem === "approval_expired";
     issues.push({
-      key: "googleCredential",
+      key: lapsing ? "googleApproval" : "googleCredential",
       tab: "tools",
       googleProblem: g.problem,
+      ...(g.expiresAt ? { approvalExpiresAt: g.expiresAt } : {}),
       integrationName: g.integrationName,
       credentialName: g.credentialName,
     });

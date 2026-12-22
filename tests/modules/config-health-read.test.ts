@@ -1422,6 +1422,90 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
     expect(await googleIssues()).toEqual([]);
   });
 
+  // The approval a person gave on the credential, for the account connected to it.
+  const approval = async (over: {
+    daysAgo: number;
+    refusedDaysAgo?: number;
+    account?: string;
+    tools?: string[];
+  }) => {
+    const ago = (d: number) => new Date(Date.now() - d * 86_400_000);
+    const vaultEntryId = BigInt(calendarRef.replace("vault:", ""));
+    await suDb.vaultEntry.update({
+      where: { id: vaultEntryId },
+      data: {
+        secret: encryptJson({ refreshToken: "r", email: "a@example.com" }),
+      },
+    });
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: over.tools ?? ["calendar_create_event"] },
+    });
+    const email = over.account ?? "a@example.com";
+    await suDb.googleToolApproval.deleteMany({ where: { vaultEntryId } });
+    await suDb.googleToolApproval.create({
+      data: {
+        tenantId: tid,
+        vaultEntryId,
+        tool: "create_event",
+        accountKey: `email:${email}`,
+        googleAccount: email,
+        approvedAt: ago(over.daysAgo),
+        ...(over.refusedDaysAgo !== undefined
+          ? { lastRefusedAt: ago(over.refusedDaysAgo) }
+          : {}),
+      },
+    });
+  };
+  const approvalIssues = async () =>
+    (
+      await readAgentConfigHealth(ctx(tid), agentId, {
+        base: appDb,
+        live: false,
+      })
+    ).issues.filter((i) => i.googleProblem?.startsWith("approval_"));
+
+  test("an approval near its estimated end is an advisory with the date", async () => {
+    await approval({ daysAgo: 70 });
+    expect(await approvalIssues()).toEqual([]);
+    await approval({ daysAgo: 80 });
+    const [soon] = await approvalIssues();
+    expect(soon).toMatchObject({
+      key: "googleApproval",
+      severity: "advisory",
+      googleProblem: "approval_expiring",
+    });
+    const date = new Date(Date.now() + 10 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    expect(soon?.approvalExpiresAt).toStartWith(date);
+    expect(soon?.message).toContain(date);
+    await approval({ daysAgo: 95 });
+    expect((await approvalIssues())[0]).toMatchObject({
+      severity: "advisory",
+      googleProblem: "approval_expired",
+    });
+  });
+
+  test("a refusal after the approval is a fault, whatever the date says", async () => {
+    await approval({ daysAgo: 5, refusedDaysAgo: 1 });
+    expect(await approvalIssues()).toMatchObject([
+      {
+        key: "googleCredential",
+        severity: "degraded",
+        googleProblem: "approval_refused",
+      },
+    ]);
+  });
+
+  test("another account's approval, or an agent that does not book, raises nothing", async () => {
+    await approval({ daysAgo: 95, account: "b@example.com" });
+    expect(await approvalIssues()).toEqual([]);
+    await approval({ daysAgo: 95, tools: ["calendar_list_events"] });
+    expect(await approvalIssues()).toEqual([]);
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+  });
+
   test("a voice agent, which books by the same Calendar tools, is warned too", async () => {
     await usage("approval_required", true);
     await suDb.agent.update({

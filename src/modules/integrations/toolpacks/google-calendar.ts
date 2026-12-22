@@ -473,6 +473,8 @@ async function gcal(
   tool: string,
   args: Record<string, unknown>,
   kind: CallKind = "read",
+  // Who the change goes out as, so its answer reaches that account's approval on record.
+  caller?: CalendarCaller,
 ): Promise<GoogleMcpResult> {
   let record: GoogleMcpCallRecord | undefined;
   const assertSafe = ctx.assertSafe;
@@ -509,6 +511,14 @@ async function gcal(
     ctx.onGoogleMcpUsage?.(sel.credentialRef, {
       record,
       ...(write ? { write } : {}),
+      ...(caller && kind !== "read"
+        ? {
+            account: {
+              sub: caller.googleSubject ?? null,
+              email: caller.googleAccount,
+            },
+          }
+        : {}),
     });
   }
   return res;
@@ -566,13 +576,15 @@ const GONE_EVENT =
 // The Workspace agent policy asked for a person's approval before a Calendar change, and an
 // unattended agent has nobody to ask. Said to the model in full: nothing changed, and the customer
 // must not be told otherwise.
+// The refusal does not say why: a personal account has no admin, and a company account may have a
+// policy, so the operator's sentence covers both.
 const WRITE_NEEDS_APPROVAL =
-  "Google refused to change the calendar: the Google Workspace policy for AI agents requires a person's approval for this change, and this assistant cannot give it. Nothing was changed. Tell the customer it could not be done here and that the team will follow up. The operator fixes it in the Google Workspace admin console (agent policy) or by using a calendar the connected account owns; the credential's connection test shows which.";
+  "Google refused to change the calendar: it requires a person's approval for this change, and this assistant cannot give it. Nothing was changed. Tell the customer it could not be done here and that the team will follow up. The operator opens the Google credential in the console, where a person can approve bookings under 'Permission to book', or uses a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.";
 
 // The same refusal on a read: Google holds even a get_event on some calendars, one owned outside the
 // Workspace among them. No change was asked for, so the model is not told that one was refused.
 const READ_NEEDS_APPROVAL =
-  "Google refused to let this calendar be read: it requires a person's approval for that, and this assistant cannot give it. Nothing was read or changed, and trying again gives the same answer. Tell the customer it could not be checked here and that the team will follow up. The operator fixes it by using a calendar the connected account owns, or in the Google Workspace admin console (agent policy).";
+  "Google refused to let this calendar be read: it requires a person's approval for that, and this assistant cannot give it. Nothing was read or changed, and trying again gives the same answer. Tell the customer it could not be checked here and that the team will follow up. The operator fixes it by using a calendar the connected account owns. On a Google Workspace account, the admin's policy for AI agents also decides.";
 
 // Not found, on a calendar this account cannot tell about: the event may still stand there.
 const CANCEL_UNSURE =
@@ -626,7 +638,7 @@ function failureFor(
 
 // get_event of a deleted event answers `isError` with this text, not `status: "cancelled"`.
 const NOT_FOUND_RE = /could not be found|has been deleted|not found/i;
-function isNotFound(f: GoogleMcpFailure): boolean {
+export function isNotFound(f: GoogleMcpFailure): boolean {
   return f.kind === "tool_error" && NOT_FOUND_RE.test(f.message);
 }
 
@@ -2101,14 +2113,23 @@ function buildCreateEventTool(
                 notificationLevel: "ALL",
               },
               "invite",
+              caller,
             )
-          : await gcal(sel, ctx, token, "create_event", args, "write");
+          : await gcal(sel, ctx, token, "create_event", args, "write", caller);
         // NOTE: Google asks for a person's approval to invite (an external guest, under the
         // Workspace agent policy) and refuses the whole create. The slot is what the customer asked
         // for, so it is booked once more without the guest, and the reply says no invite went out.
         // One retry, never a loop: a refusal without a guest is the policy blocking writes at all.
         if (!res.ok && res.kind === "approval_required" && invite.email) {
-          res = await gcal(sel, ctx, token, "create_event", args, "write");
+          res = await gcal(
+            sel,
+            ctx,
+            token,
+            "create_event",
+            args,
+            "write",
+            caller,
+          );
           if (res.ok) {
             invitedEmail = null;
             inviteNotSent = INVITE_NEEDS_APPROVAL;
@@ -2325,6 +2346,7 @@ function buildUpdateEventTool(
           "update_event",
           { ...args, ...notificationLevel(ownerEv, ctx) },
           "write",
+          caller,
         );
       } catch (err) {
         logger.warn({ err }, "gcal: update event request failed");
@@ -2471,8 +2493,17 @@ function buildCancelEventTool(
                   ...notificationLevel(cur.ev, ctx),
                 },
                 "invite",
+                caller,
               )
-            : await gcal(sel, ctx, token, "update_event", base, "write");
+            : await gcal(
+                sel,
+                ctx,
+                token,
+                "update_event",
+                base,
+                "write",
+                caller,
+              );
         // NOTE: The same one retry as the create: removing a guest can need the approval that
         // inviting one did. The slot is freed regardless, and the reply says the guest stayed.
         if (!res.ok && res.kind === "approval_required" && guests.length > 0) {
@@ -2483,6 +2514,7 @@ function buildCancelEventTool(
             "update_event",
             { ...base, ...notificationLevel(cur.ev, ctx) },
             "write",
+            caller,
           );
           if (res.ok) guestNote = UNINVITE_NEEDS_APPROVAL;
         }
@@ -2567,6 +2599,7 @@ function buildConfirmAppointmentTool(
                 : {}),
             },
             "write",
+            caller,
           );
         } catch (err) {
           logger.warn({ err }, "gcal: confirm event request failed");

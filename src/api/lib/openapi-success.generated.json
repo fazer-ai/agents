@@ -171,6 +171,9 @@
     },
     "AgentConfigHealthIssue": {
       "properties": {
+        "approvalExpiresAt": {
+          "type": "string"
+        },
         "field": {
           "type": "string"
         },
@@ -179,6 +182,9 @@
             "access_denied",
             "admin_blocked",
             "agent_policy",
+            "approval_expired",
+            "approval_expiring",
+            "approval_refused",
             "service_disabled",
             "token_refused"
           ],
@@ -198,6 +204,7 @@
             "decisionsRuleNotGranted",
             "embedding",
             "followUpModel",
+            "googleApproval",
             "googleCredential",
             "groundingKey",
             "guardrails",
@@ -379,6 +386,9 @@
         "credentialName": {
           "type": "string"
         },
+        "expiresAt": {
+          "type": "string"
+        },
         "integrationName": {
           "type": "string"
         },
@@ -387,6 +397,9 @@
             "access_denied",
             "admin_blocked",
             "agent_policy",
+            "approval_expired",
+            "approval_expiring",
+            "approval_refused",
             "service_disabled",
             "token_refused"
           ],
@@ -6130,6 +6143,148 @@
       ],
       "type": "object"
     },
+    "GoogleApprovalAnswerResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "properties": {
+            "eventId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "approved"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "eventId",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "denied"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GoogleApprovalFailed": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "admin_blocked",
+            "changed",
+            "checking",
+            "expired",
+            "no_always",
+            "refused",
+            "unknown",
+            "unproven"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "failed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GoogleApprovalQuestion": {
+      "properties": {
+        "envelope": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "question"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "envelope",
+        "expiresAt",
+        "message",
+        "status",
+        "title"
+      ],
+      "type": "object"
+    },
+    "GoogleApprovalRequestResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "$ref": "#/components/schemas/GoogleApprovalQuestion"
+        },
+        {
+          "properties": {
+            "eventId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "not_asked"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "eventId",
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "GoogleConnectionCheck": {
       "properties": {
         "check": {
@@ -6190,6 +6345,51 @@
         "failures"
       ],
       "type": "object"
+    },
+    "GoogleRemovalAnswerResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "removed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GoogleRemovalRequestResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "$ref": "#/components/schemas/GoogleApprovalQuestion"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "removed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "GroundingClaim": {
       "properties": {
@@ -22295,6 +22495,140 @@
         "type": "object"
       }
     },
+    "GET /v1/vault/{id}/oauth/google/approval": {
+      "200": {
+        "properties": {
+          "events": {
+            "items": {
+              "properties": {
+                "account": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "created": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "reachable": {
+                  "type": "boolean"
+                },
+                "startsAt": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account",
+                "created",
+                "id",
+                "reachable",
+                "startsAt",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "tools": {
+            "items": {
+              "properties": {
+                "approvedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "expiresAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "refusedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "approved",
+                    "expired",
+                    "expiring",
+                    "none",
+                    "refused",
+                    "unconfirmed"
+                  ],
+                  "type": "string"
+                },
+                "tool": {
+                  "enum": [
+                    "create_event"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "approvedAt",
+                "expiresAt",
+                "refusedAt",
+                "state",
+                "tool"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events",
+          "instance",
+          "tools"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/vault/{id}/oauth/google/status": {
       "200": {
         "properties": {
@@ -28347,6 +28681,174 @@
             "type": "object"
           }
         ]
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/answer": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleApprovalAnswerResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/events/{eventId}/dismiss": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "instance",
+          "ok"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/events/{eventId}/removal": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleRemovalRequestResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/events/{eventId}/removal/answer": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleRemovalAnswerResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/request": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleApprovalRequestResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
       }
     },
     "POST /v1/vault/{id}/oauth/google/authorize": {

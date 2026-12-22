@@ -20,6 +20,8 @@ export interface ConfigIssueMessageDeps {
   // How a timestamp is rendered for this reader. The console says "3 hours ago" in the operator's
   // language; a caller reading JSON wants the instant. Absent → the raw value.
   formatWhen?: (iso: string) => string;
+  // The same for a calendar date. Absent → the ISO date.
+  formatDate?: (iso: string) => string;
   // A monitoring agent answers no one, so what a broken chat model stops is its reading of the
   // conversations it observes, and the sentence says that instead of "cannot reply".
   watcher?: boolean;
@@ -181,7 +183,13 @@ export function configIssueMessage(
       case "agent_policy":
         return t(
           "editor.configIssueGoogle.agentPolicy",
-          "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. A calendar not shared with anyone, or a Workspace admin allowing AI agents to write without user review, lifts it.",
+          "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. Open the credential and use “Permission to book” to approve bookings, or use a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.",
+          params,
+        );
+      case "approval_refused":
+        return t(
+          "editor.configIssueGoogle.approvalRefused",
+          "Google held a booking on “{{integration}}” even though booking had been approved on credential “{{credential}}”. The permission may have been removed in Google. Open the credential and approve it again.",
           params,
         );
       default:
@@ -191,6 +199,25 @@ export function configIssueMessage(
           params,
         );
     }
+  }
+  if (issue.key === "googleApproval") {
+    const iso = issue.approvalExpiresAt ?? "";
+    const params = {
+      integration: issue.integrationName ?? "",
+      credential: issue.credentialName ?? "",
+      date: iso ? (deps.formatDate?.(iso) ?? iso.split("T")[0] ?? iso) : "",
+    };
+    return issue.googleProblem === "approval_expired"
+      ? t(
+          "editor.configIssueGoogleApproval.expired",
+          "The permission to book through credential “{{credential}}” has probably expired (estimated date: {{date}}), so Google may start refusing bookings on “{{integration}}”. Open the credential and approve it again.",
+          params,
+        )
+      : t(
+          "editor.configIssueGoogleApproval.expiring",
+          "The permission to book through credential “{{credential}}” expires around {{date}}. After that, Google may refuse bookings on “{{integration}}”. The credential shows how to renew it.",
+          params,
+        );
   }
   if (issue.key === "decisionsRuleNotGranted") {
     return t(

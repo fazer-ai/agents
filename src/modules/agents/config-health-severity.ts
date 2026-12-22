@@ -77,6 +77,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // Two products answering out of hours, or one announcing a closure the other serves through.
   // Nothing here is broken: half the fix lives on Chatwoot's screen, and the operator decides.
   outOfHoursBoth: "advisory",
+  // The permission lapses by an estimate, and the agent keeps calling Google meanwhile.
+  googleApproval: "advisory",
   outOfHoursChatwoot: "advisory",
   // Text already in the row, past what its reader keeps.
   textCap: "advisory",

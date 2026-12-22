@@ -3362,6 +3362,7 @@ function AgentEditor() {
       guardrailWindowHours: guardrailHealth?.windowHours ?? 24,
       guardrailLastError: guardrailHealth?.lastError ?? "",
       formatWhen: (iso) => formatRelativeTime(iso, i18n.language),
+      formatDate: (iso) => new Date(iso).toLocaleDateString(i18n.language),
       watcher,
     });
   }

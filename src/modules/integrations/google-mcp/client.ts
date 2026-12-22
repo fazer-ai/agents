@@ -51,6 +51,17 @@ export type GoogleMcpFailureKind =
   // An answer this client cannot read: not JSON-RPC, a protocol error, a body over the cap.
   | "protocol";
 
+// Google's own question to a person, returned only to a caller that said it can put one to a person
+// (`person`). `requestState` is opaque, binds the question to the exact arguments, and must reach
+// neither the database nor a log.
+export interface GoogleApprovalPrompt {
+  title: string;
+  // Google's text, in Markdown.
+  message: string;
+  choices: string[];
+  requestState: string;
+}
+
 export interface GoogleMcpFailure {
   ok: false;
   kind: GoogleMcpFailureKind;
@@ -59,6 +70,8 @@ export interface GoogleMcpFailure {
   httpStatus: number | null;
   // The `reason` from `_meta["google.com/error"]`, when Google sends the structured form.
   reason?: string;
+  // Set on `approval_required` when the caller can show the question to a person.
+  prompt?: GoogleApprovalPrompt;
 }
 
 export interface GoogleMcpSuccess {
@@ -75,7 +88,8 @@ export interface GoogleMcpCallRecord {
   product: GoogleMcpProduct;
   endpoint: GoogleMcpEndpoint;
   tool: string;
-  outcome: "ok" | GoogleMcpFailureKind;
+  // "approval_requested": Google answered with a question for a person, to a caller that shows it.
+  outcome: "ok" | "approval_requested" | GoogleMcpFailureKind;
   // Google's structured reason for a failure, when it sent one (`SERVICE_DISABLED`, ...).
   reason?: string;
 }
@@ -88,6 +102,10 @@ export interface GoogleMcpCallOptions {
   endpoint?: GoogleMcpEndpoint;
   // BCP 47 tag for the language of Google's error and approval text. Google defaults to en-US.
   language?: string;
+  // The call is made for a person at the console, who can read Google's question. Only on `v1`.
+  // With `answer`, it carries the choice that person clicked, never one this code picked. An agent's
+  // call sets neither.
+  person?: { answer?: { requestState: string; choice: string } };
   timeoutMs?: number;
   cap?: number;
   fetchImpl?: typeof fetch;
@@ -107,8 +125,9 @@ export function googleMcpUrl(
 // The 2026-07-28 wire: the protocol version and the client capabilities ride in `_meta` on every
 // request, because a stateless server keeps nothing from a previous one, and the method and tool
 // name are repeated in `Mcp-Method` / `Mcp-Name`, which Google checks against the body (a missing
-// header is a 400 with JSON-RPC -32020). The capabilities are declared empty on purpose: declaring
-// form elicitation would let Google answer with an approval form that nobody here can fill.
+// header is a 400 with JSON-RPC -32020). The capabilities are declared empty on purpose, except for
+// `person`: form elicitation makes Google answer with an approval question, which only a person at
+// the console can answer (approval.ts).
 export function buildToolsCallRequest(opts: {
   product: GoogleMcpProduct;
   endpoint: GoogleMcpEndpoint;
@@ -116,6 +135,7 @@ export function buildToolsCallRequest(opts: {
   args: Record<string, unknown>;
   token: string;
   language?: string;
+  person?: GoogleMcpCallOptions["person"];
   id?: number;
 }): { url: string; init: RequestInit } {
   const headers: Record<string, string> = {
@@ -127,6 +147,10 @@ export function buildToolsCallRequest(opts: {
     "Mcp-Name": opts.tool,
     "User-Agent": "agents",
   };
+  if (opts.person && opts.endpoint !== "v1") {
+    throw new Error("a person's approval is only asked for on the v1 endpoint");
+  }
+  const answer = opts.person?.answer;
   if (opts.language) headers["Accept-Language"] = opts.language;
   const body = {
     jsonrpc: "2.0",
@@ -135,10 +159,23 @@ export function buildToolsCallRequest(opts: {
     params: {
       name: opts.tool,
       arguments: opts.args,
+      ...(answer
+        ? {
+            requestState: answer.requestState,
+            inputResponses: {
+              approval_choice: {
+                action: "accept",
+                content: { approval_choice: answer.choice },
+              },
+            },
+          }
+        : {}),
       _meta: {
         "io.modelcontextprotocol/protocolVersion": GOOGLE_MCP_PROTOCOL_VERSION,
         "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
-        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientCapabilities": opts.person
+          ? { elicitation: { form: {} } }
+          : {},
       },
     },
   };
@@ -271,6 +308,35 @@ function googleApiErrorReason(text: string): string | undefined {
 const SERVICE_DISABLED_TEXT =
   /has not been used in project \S+ before or it is disabled/;
 
+// The question of an `input_required` answer, or null when it is not one this client can show.
+export function approvalPromptOf(
+  result: Record<string, unknown>,
+): GoogleApprovalPrompt | null {
+  const requests = result.inputRequests as Record<string, unknown> | undefined;
+  const params = (requests?.approval_choice as { params?: unknown } | undefined)
+    ?.params as
+    | {
+        message?: unknown;
+        requestedSchema?: { properties?: Record<string, unknown> };
+      }
+    | undefined;
+  const field = params?.requestedSchema?.properties?.approval_choice as
+    | { title?: unknown; enum?: unknown }
+    | undefined;
+  if (
+    typeof result.requestState !== "string" ||
+    !result.requestState ||
+    !Array.isArray(field?.enum)
+  )
+    return null;
+  return {
+    title: typeof field.title === "string" ? field.title : "",
+    message: typeof params?.message === "string" ? params.message : "",
+    choices: field.enum.filter((c): c is string => typeof c === "string"),
+    requestState: result.requestState,
+  };
+}
+
 // Classifies one HTTP answer. Exported so the contract tests can feed it recorded Google bodies.
 export function classifyResponse(
   httpStatus: number,
@@ -316,12 +382,17 @@ export function classifyResponse(
       "Google's response has neither result nor error",
       httpStatus,
     );
-  if (result.resultType === "input_required")
-    return fail(
-      "approval_required",
-      "Google asked for a user approval that this client cannot relay",
-      httpStatus,
-    );
+  if (result.resultType === "input_required") {
+    const prompt = approvalPromptOf(result);
+    return {
+      ...fail(
+        "approval_required",
+        "Google asked for a user approval that this client cannot relay",
+        httpStatus,
+      ),
+      ...(prompt ? { prompt } : {}),
+    };
+  }
   if (result.isError === true) {
     const reason = googleErrorReason(result);
     const message = firstText(result) ?? "Google reported an error";
@@ -369,6 +440,7 @@ export async function callGoogleMcpTool(
     args: opts.args,
     token: opts.token,
     language: opts.language,
+    person: opts.person,
     id,
   });
   const record = (outcome: GoogleMcpCallRecord["outcome"], reason?: string) =>
@@ -431,7 +503,16 @@ export async function callGoogleMcpTool(
     body.text,
     id,
   );
-  if (out.ok) record("ok");
-  else record(out.kind, out.reason);
+  if (out.ok) {
+    record("ok");
+    return out;
+  }
+  if (out.prompt && opts.person) {
+    record("approval_requested");
+    return out;
+  }
+  // An unattended caller has no use for the question, and what it does not hold it cannot log.
+  delete out.prompt;
+  record(out.kind, out.reason);
   return out;
 }

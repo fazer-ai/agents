@@ -54,6 +54,7 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   langfuse: true,
   mcpCredential: true,
   googleCredential: true,
+  googleApproval: true,
 };
 
 // Keys raised ONLY for a credential that is pending or gone, never for a missing one: the gate runs
@@ -97,8 +98,19 @@ function everyIssue(): ConfigIssue[] {
     "admin_blocked",
     "access_denied",
     "agent_policy",
+    "approval_refused",
   ] as const) {
     out.push({ key: "googleCredential", googleProblem });
+  }
+  for (const googleProblem of [
+    "approval_expiring",
+    "approval_expired",
+  ] as const) {
+    out.push({
+      key: "googleApproval",
+      googleProblem,
+      approvalExpiresAt: "2027-03-22T12:00:00.000Z",
+    });
   }
   return out;
 }

@@ -1,0 +1,628 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { encryptJson } from "@/api/lib/crypto";
+import type { TenantContext } from "@/lib/tenancy";
+import {
+  answerGoogleApproval,
+  answerGoogleEventRemoval,
+  dismissGoogleApprovalEvent,
+  type GoogleApprovalDeps,
+  type GoogleApprovalQuestion,
+  readGoogleApprovalStatus,
+  requestGoogleApproval,
+  requestGoogleEventRemoval,
+} from "@/modules/integrations/google-mcp/approval";
+import {
+  type ApprovalTimes,
+  approvalState,
+} from "@/modules/integrations/google-mcp/approval-store";
+import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { fakeGoogleApproval } from "../utils/fake-google-approval";
+
+// A person's "always allow" on Google's booking tool: what is asked, what is sent back, what stays
+// on record, and that the test event never gets lost. On the test database under the runtime role.
+
+const DAY = 86_400_000;
+
+describe("the state of an approval on record", () => {
+  const T0 = new Date("2027-01-01T12:00:00Z");
+  const at = (ms: number) => new Date(T0.getTime() + ms);
+  const row = (over: Partial<ApprovalTimes> = {}): ApprovalTimes => ({
+    approvedAt: T0,
+    lastRefusedAt: null,
+    lastOkAt: null,
+    ...over,
+  });
+  const cases: [string, ApprovalTimes | null, number, string][] = [
+    ["nothing on record", null, 0, "none"],
+    ["just approved", row(), 1000, "approved"],
+    ["15 days left", row(), 75 * DAY, "approved"],
+    ["14 days left", row(), 76 * DAY, "expiring"],
+    ["the last second", row(), 90 * DAY - 1000, "expiring"],
+    ["the estimated date", row(), 90 * DAY, "expired"],
+    [
+      "refused 1 s after the click, read at once",
+      row({ lastRefusedAt: at(1000) }),
+      2000,
+      "unconfirmed",
+    ],
+    [
+      "that refusal still the last answer after a minute",
+      row({ lastRefusedAt: at(1000) }),
+      60_000,
+      "refused",
+    ],
+    [
+      "accepted after that refusal",
+      row({ lastRefusedAt: at(1000), lastOkAt: at(12_000) }),
+      60_000,
+      "approved",
+    ],
+    [
+      "refused after it had worked, dates still ahead",
+      row({ lastOkAt: at(DAY), lastRefusedAt: at(2 * DAY) }),
+      3 * DAY,
+      "refused",
+    ],
+    [
+      "a refusal beats the estimated end too",
+      row({ lastRefusedAt: at(89 * DAY) }),
+      91 * DAY,
+      "refused",
+    ],
+    [
+      "a refusal from before the click says nothing about it",
+      row({ lastRefusedAt: at(-1000) }),
+      DAY,
+      "approved",
+    ],
+  ];
+  test.each(cases)("%s", (_name, r, after, want) => {
+    expect(approvalState(r, at(after))).toBe(want as never);
+  });
+});
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const CLINIC = { sub: "sub-clinic", email: "clinic@example.com" };
+const OTHER = { sub: "sub-other", email: "other@example.com" };
+
+describe.skipIf(!dbUp)("approving Google's booking tool", () => {
+  let tenantId = 0n;
+  let entryId = 0n;
+  let google = fakeGoogleApproval();
+  let account: { sub: string | null; email: string } = CLINIC;
+  let now = new Date("2027-01-10T15:40:00Z");
+  let brand: string | null = null;
+
+  const ctx = (userId = 7n): TenantContext => ({
+    tenantId,
+    userId,
+    role: "TENANT_ADMIN",
+  });
+  const deps = (): GoogleApprovalDeps => ({
+    fetchImpl: google.fetchImpl,
+    assertSafe: async () => {},
+    resolveAccess: async () => ({ accessToken: "tok", ...account }),
+    now: () => now,
+    brandName: async () => brand,
+  });
+  const ask = (language: "pt-BR" | "en" = "pt-BR") =>
+    requestGoogleApproval(
+      ctx(),
+      entryId,
+      { calendarId: "agenda", language },
+      appDb,
+      deps(),
+    );
+  const question = async (): Promise<GoogleApprovalQuestion> => {
+    const r = await ask();
+    if (r.status !== "question") throw new Error(`no question: ${r.status}`);
+    return r;
+  };
+  const answer = (envelope: string, choice: "always" | "deny" = "always") =>
+    answerGoogleApproval(ctx(), entryId, { envelope, choice }, appDb, deps());
+  const askRemoval = (id: string) =>
+    requestGoogleEventRemoval(
+      ctx(),
+      entryId,
+      BigInt(id),
+      { language: "pt-BR" },
+      appDb,
+      deps(),
+    );
+  const status = () =>
+    readGoogleApprovalStatus(
+      ctx(),
+      entryId,
+      {
+        clientId: "c",
+        clientSecret: "s",
+        accessToken: "a",
+        refreshToken: "r",
+        email: account.email,
+        ...(account.sub ? { sub: account.sub } : {}),
+      },
+      appDb,
+      now,
+    );
+  const state = async () => (await status()).tools[0]?.state;
+  const audit = async () =>
+    (
+      await suDb.auditLog.findMany({
+        where: { tenantId, action: { startsWith: "google_approval" } },
+        orderBy: { id: "asc" },
+      })
+    ).map((a) => a.action);
+  const later = (ms: number) => {
+    now = new Date(now.getTime() + ms);
+  };
+  // An approval clicked through, with its event left in the calendar.
+  const approve = async () => {
+    const r = await answer((await question()).envelope);
+    if (r.status !== "approved" || !r.eventId) throw new Error(r.status);
+    return r.eventId;
+  };
+
+  beforeAll(async () => {
+    tenantId = (
+      await suDb.tenant.create({
+        data: { name: "GA", slug: `ga-${process.pid}` },
+      })
+    ).id;
+    entryId = (
+      await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: "agenda",
+          kind: "google_oauth",
+          secret: encryptJson({}),
+        },
+      })
+    ).id;
+  });
+  beforeEach(async () => {
+    google = fakeGoogleApproval();
+    account = CLINIC;
+    brand = null;
+    now = new Date("2027-01-10T15:40:00Z");
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId } });
+    await suDb.googleApprovalEvent.deleteMany({ where: { tenantId } });
+    await suDb.$executeRawUnsafe(
+      `DELETE FROM audit_logs WHERE tenant_id = ${tenantId}`,
+    );
+  });
+  afterAll(async () => {
+    if (tenantId) {
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM audit_logs WHERE tenant_id = ${tenantId}`,
+      );
+      await suDb.tenant.delete({ where: { id: tenantId } });
+    }
+    await su?.$disconnect();
+    await app?.$disconnect();
+  });
+
+  test("opening the question creates nothing and records nothing", async () => {
+    const q = await question();
+    expect(q.title).toBe("Allow fazer.ai agents to use create_event?");
+    expect(q.message).toContain("[CANCELADO]");
+    expect(google.state.events.size).toBe(0);
+    expect(google.state.calls.map((c) => c.choice)).toEqual([null]);
+    expect(await status()).toEqual({
+      tools: [
+        {
+          tool: "create_event",
+          state: "none",
+          approvedAt: null,
+          expiresAt: null,
+          refusedAt: null,
+        },
+      ],
+      events: [],
+    });
+    expect(await audit()).toEqual([]);
+  });
+
+  test("always allow books the test event, starts the 90 days and is audited", async () => {
+    const eventId = await approve();
+    expect(google.state.calls.at(-1)?.choice).toBe("ALLOW_TOOL_ALWAYS");
+    expect(google.state.calls.every((c) => c.endpoint === "v1")).toBe(true);
+    const s = await status();
+    expect(s.tools[0]).toMatchObject({
+      state: "approved",
+      approvedAt: "2027-01-10T15:40:00.000Z",
+      expiresAt: "2027-04-10T15:40:00.000Z",
+    });
+    expect(s.events).toMatchObject([
+      { id: eventId, created: true, reachable: true, account: CLINIC.email },
+    ]);
+    const [log] = await suDb.auditLog.findMany({
+      where: { tenantId, action: "google_approval.grant" },
+    });
+    expect(log).toMatchObject({ actorId: 7n, target: `vault:${entryId}` });
+  });
+
+  test("the test event is harmless: past, free, cancelled, no guest, no email", async () => {
+    await approve();
+    const [ev] = [...google.state.events.values()];
+    expect(ev?.args).toEqual({
+      calendarId: "agenda",
+      summary: ev?.summary,
+      startTime: "2027-01-09T15:00:00+00:00",
+      endTime: "2027-01-09T15:15:00+00:00",
+      availability: "AVAILABILITY_FREE",
+      notificationLevel: "NONE",
+    });
+    expect(ev?.summary).toMatch(
+      /^\[CANCELADO\] Teste de permissão: fazer\.ai agents, pode apagar \([2-9A-Z]{5}\)$/,
+    );
+  });
+
+  test("the title follows the console's language and the installation's brand", async () => {
+    google.state.policy = "open";
+    brand = "Clínica Sol";
+    await ask("en");
+    expect([...google.state.events.values()][0]?.summary).toMatch(
+      /^\[CANCELLED\] Permission test: Clínica Sol, safe to delete \(/,
+    );
+  });
+
+  test("Google's requestState is written nowhere", async () => {
+    const id = await approve();
+    const r = await askRemoval(id);
+    expect(r.status).toBe("question");
+    const stored = JSON.stringify(
+      [
+        await suDb.googleToolApproval.findMany({ where: { tenantId } }),
+        await suDb.googleApprovalEvent.findMany({ where: { tenantId } }),
+        await suDb.auditLog.findMany({ where: { tenantId } }),
+      ],
+      (_k, v) => (typeof v === "bigint" ? String(v) : v),
+    );
+    expect(google.state.states).toHaveLength(2);
+    for (const s of google.state.states) {
+      expect(stored).not.toContain(s);
+      // Encrypted for the browser too.
+      expect(JSON.stringify(r)).not.toContain(s);
+    }
+  });
+
+  test("not allowing sends Google the refusal, approves nothing and is audited", async () => {
+    const r = await answer((await question()).envelope, "deny");
+    expect(r).toEqual({ status: "denied" });
+    expect(google.state.calls.at(-1)?.choice).toBe("DENY_ONCE");
+    expect(google.state.events.size).toBe(0);
+    expect(await state()).toBe("none");
+    expect((await status()).events).toEqual([]);
+    expect(await audit()).toEqual(["google_approval.deny"]);
+  });
+
+  test("a question answered too late sends nothing", async () => {
+    const q = await question();
+    later(10 * 60_000);
+    const before = google.state.calls.length;
+    expect(await answer(q.envelope)).toEqual({
+      status: "failed",
+      reason: "expired",
+    });
+    expect(google.state.calls.length).toBe(before);
+  });
+
+  test("a question Google forgot is expired, never answered again by itself", async () => {
+    const q = await question();
+    google.state.forgetStates = true;
+    expect(await answer(q.envelope)).toEqual({
+      status: "failed",
+      reason: "expired",
+    });
+    expect(google.state.events.size).toBe(0);
+    expect(await state()).toBe("none");
+    expect((await status()).events).toEqual([]);
+  });
+
+  test("a second click on the same answer books no second event", async () => {
+    const q = await question();
+    await answer(q.envelope);
+    await expect(answer(q.envelope)).rejects.toMatchObject({
+      statusCode: 409,
+      translationKey: "errors.googleApprovalAlreadyAnswered",
+    });
+    expect(google.state.events.size).toBe(1);
+  });
+
+  test("the answer belongs to who asked, on that credential", async () => {
+    const q = await question();
+    const bad = { statusCode: 400 };
+    const opts = { envelope: q.envelope, choice: "always" as const };
+    await expect(
+      answerGoogleApproval(ctx(8n), entryId, opts, appDb, deps()),
+    ).rejects.toMatchObject(bad);
+    await expect(
+      answerGoogleApproval(ctx(), entryId + 1n, opts, appDb, deps()),
+    ).rejects.toMatchObject(bad);
+    await expect(answer("garbage")).rejects.toMatchObject(bad);
+    // A question to book is not an answer to delete.
+    await expect(
+      answerGoogleEventRemoval(
+        ctx(),
+        entryId,
+        1n,
+        { envelope: q.envelope },
+        appDb,
+        deps(),
+      ),
+    ).rejects.toMatchObject(bad);
+    expect(google.state.events.size).toBe(0);
+  });
+
+  test("a blocking administrator and one that wants every call reviewed are told apart", async () => {
+    google.state.policy = "block";
+    expect(await ask()).toMatchObject({
+      status: "failed",
+      reason: "admin_blocked",
+    });
+    google.state.policy = "once_only";
+    expect(await ask()).toMatchObject({
+      status: "failed",
+      reason: "no_always",
+    });
+    expect(google.state.events.size).toBe(0);
+    expect((await status()).events).toEqual([]);
+  });
+
+  test("when Google asks nothing, no date is recorded and the event is still tracked", async () => {
+    google.state.policy = "open";
+    const r = await ask();
+    if (r.status !== "not_asked") throw new Error(r.status);
+    expect(await state()).toBe("none");
+    expect(await audit()).toEqual([]);
+    expect((await status()).events.map((e) => e.id)).toEqual([
+      String(r.eventId),
+    ]);
+  });
+
+  describe("an answer that got lost", () => {
+    test("is found by its event, with the approval dated from the click", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      expect(await answer(q.envelope)).toMatchObject({
+        status: "failed",
+        reason: "unknown",
+      });
+      expect(await state()).toBe("none");
+      const [left] = (await status()).events;
+      expect(left?.created).toBe(false);
+      later(5 * 60_000);
+      // Looking for it opens the delete question, on the event that was found.
+      expect((await askRemoval(String(left?.id))).status).toBe("question");
+      expect((await status()).tools[0]).toMatchObject({
+        state: "approved",
+        approvedAt: "2027-01-10T15:40:00.000Z",
+      });
+      expect((await status()).events[0]?.created).toBe(true);
+      expect(await audit()).toEqual(["google_approval.grant"]);
+    });
+
+    test("holds a new request while the event may still appear, then lets go", async () => {
+      const q = await question();
+      google.state.dropCallTo = "create_event";
+      expect(await answer(q.envelope)).toMatchObject({ reason: "unknown" });
+      expect(await ask()).toEqual({ status: "failed", reason: "checking" });
+      later(2 * 60_000);
+      expect((await ask()).status).toBe("question");
+      expect((await status()).events).toEqual([]);
+      expect(await state()).toBe("none");
+    });
+  });
+
+  describe("the test event", () => {
+    test("is deleted by a person's answer to Google's own question", async () => {
+      const id = await approve();
+      const r = await askRemoval(id);
+      if (r.status !== "question") throw new Error(r.status);
+      expect(google.state.events.size).toBe(1);
+      expect(
+        await answerGoogleEventRemoval(
+          ctx(),
+          entryId,
+          BigInt(id),
+          { envelope: r.envelope },
+          appDb,
+          deps(),
+        ),
+      ).toEqual({ status: "removed" });
+      expect(google.state.calls.at(-1)).toMatchObject({
+        tool: "delete_event",
+        choice: "ALLOW_ONCE",
+      });
+      expect(google.state.events.size).toBe(0);
+      expect((await status()).events).toEqual([]);
+      expect(await audit()).toEqual([
+        "google_approval.grant",
+        "google_approval_event.remove",
+      ]);
+      expect(await state()).toBe("approved");
+    });
+
+    test("stays listed when the person walks away before deleting it", async () => {
+      const id = await approve();
+      await askRemoval(id);
+      later(30 * DAY);
+      expect((await status()).events.map((e) => e.id)).toEqual([id]);
+      expect((await askRemoval(id)).status).toBe("question");
+    });
+
+    test("already deleted in Google is recognized, with no question", async () => {
+      const id = await approve();
+      google.state.events.clear();
+      expect(await askRemoval(id)).toEqual({ status: "removed" });
+      expect((await status()).events).toEqual([]);
+      expect(google.state.calls.some((c) => c.tool === "delete_event")).toBe(
+        false,
+      );
+    });
+
+    test("on a calendar Google stopped showing is not taken as gone", async () => {
+      const id = await approve();
+      google.state.calendarHidden = true;
+      expect(await askRemoval(id)).toMatchObject({
+        status: "failed",
+        reason: "unproven",
+      });
+      expect((await status()).events).toHaveLength(1);
+    });
+
+    test("somebody turned into a real one is never offered for deletion", async () => {
+      const id = await approve();
+      for (const e of google.state.events.values()) e.summary = "Consulta";
+      expect(await askRemoval(id)).toEqual({
+        status: "failed",
+        reason: "changed",
+      });
+      expect(google.state.calls.some((c) => c.tool === "delete_event")).toBe(
+        false,
+      );
+    });
+
+    test("is dismissed by hand without asking Google", async () => {
+      const id = await approve();
+      const calls = google.state.calls.length;
+      await dismissGoogleApprovalEvent(ctx(), entryId, BigInt(id), appDb);
+      expect((await status()).events).toEqual([]);
+      expect(google.state.calls.length).toBe(calls);
+      expect(await audit()).toContain("google_approval_event.remove");
+    });
+  });
+
+  describe("another Google account on the credential", () => {
+    test("has no approval, keeps the event listed with its account, and coming back restores the date", async () => {
+      const id = await approve();
+      const q = await question().catch(() => null);
+      expect(q).toBeNull();
+      account = OTHER;
+      const s = await status();
+      expect(s.tools[0]?.state).toBe("none");
+      expect(s.events[0]).toMatchObject({
+        id,
+        reachable: false,
+        account: CLINIC.email,
+      });
+      await expect(askRemoval(id)).rejects.toMatchObject({ statusCode: 409 });
+      account = CLINIC;
+      later(DAY);
+      expect((await status()).tools[0]).toMatchObject({
+        state: "approved",
+        approvedAt: "2027-01-10T15:40:00.000Z",
+      });
+    });
+
+    test("between the question and the answer refuses the answer", async () => {
+      const q = await question();
+      account = OTHER;
+      await expect(answer(q.envelope)).rejects.toMatchObject({
+        statusCode: 409,
+        translationKey: "errors.googleApprovalAccountChanged",
+      });
+      expect(google.state.events.size).toBe(0);
+    });
+
+    test("the same email under another account id is another account", async () => {
+      await approve();
+      account = { sub: "sub-reassigned", email: CLINIC.email };
+      expect(await state()).toBe("none");
+      // Only a side with no id goes by the email.
+      account = { sub: null, email: CLINIC.email };
+      expect(await state()).toBe("approved");
+    });
+  });
+
+  describe("what the agent's own calls say afterwards", () => {
+    const agentCall = (
+      outcome: "ok" | "approval_required",
+      who = CLINIC,
+      endpoint: "v1self" | "v1" = "v1self",
+      tool = "create_event",
+    ) =>
+      recordGoogleMcpUsage(
+        tenantId,
+        `vault:${entryId}`,
+        {
+          record: { product: "calendar", endpoint, tool, outcome },
+          account: who,
+        },
+        appDb,
+        now,
+      );
+
+    test("a refusal after the click takes the approval down, and a new one starts over", async () => {
+      await approve();
+      later(DAY);
+      await agentCall("ok");
+      expect(await state()).toBe("approved");
+      later(DAY);
+      await agentCall("approval_required");
+      expect((await status()).tools[0]).toMatchObject({
+        state: "refused",
+        refusedAt: now.toISOString(),
+      });
+      google.state.allowed.clear();
+      later(DAY);
+      await approve();
+      expect((await status()).tools[0]).toMatchObject({
+        state: "approved",
+        approvedAt: now.toISOString(),
+      });
+    });
+
+    test("a refusal in the first minute only waits", async () => {
+      await approve();
+      later(1000);
+      await agentCall("approval_required");
+      expect(await state()).toBe("unconfirmed");
+      later(60_000);
+      expect(await state()).toBe("refused");
+      await agentCall("ok");
+      expect(await state()).toBe("approved");
+    });
+
+    test("another account, another tool and the person's endpoint say nothing about it", async () => {
+      await approve();
+      later(DAY);
+      await agentCall("approval_required", OTHER);
+      await agentCall("approval_required", CLINIC, "v1");
+      await agentCall("approval_required", CLINIC, "v1self", "update_event");
+      expect(await state()).toBe("approved");
+    });
+  });
+});

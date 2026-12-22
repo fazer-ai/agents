@@ -29,6 +29,8 @@ type TransactionCapable = Pick<PrismaClient, "$extends" | "$transaction">;
 const TENANT_SCOPED_MODELS = new Set<string>([
   "Appointment",
   "GoogleMcpCallCount",
+  "GoogleToolApproval",
+  "GoogleApprovalEvent",
   "ChatwootInstance",
   "ChatwootWebhookDelivery",
   "Inbox",

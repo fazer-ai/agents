@@ -50,6 +50,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   contactAuthUnlockHandoff: "advisory",
   contactAuthSilentRefusal: "advisory",
   outOfHoursBoth: "advisory",
+  googleApproval: "advisory",
   outOfHoursChatwoot: "advisory",
   textCap: "advisory",
 };

@@ -3,6 +3,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
+import { type GoogleAccountRef, noteToolAnswer } from "./approval-store";
 import type { GoogleMcpCallRecord } from "./client";
 
 // What this deployment asked of Google's MCP servers with each google_oauth credential, per UTC
@@ -28,6 +29,8 @@ export interface GoogleMcpUsageEvent {
   record: GoogleMcpCallRecord;
   // Set on a Calendar write: whether Google accepted it, or why it did not.
   write?: { ok: true } | { ok: false; cause: GoogleWriteBlockCause };
+  // The Google account a Calendar change went out as, which is whose approval its answer speaks for.
+  account?: GoogleAccountRef;
 }
 
 // What a call says about the credential's access: Google ran the tool (an answer, a tool error, or
@@ -44,6 +47,7 @@ function accessOf(
     case "ok":
     case "tool_error":
     case "approval_required":
+    case "approval_requested":
     case "user_denied":
       return { accessOkAt: now };
     case "unauthorized":
@@ -75,7 +79,8 @@ export async function recordGoogleMcpUsage(
 ): Promise<void> {
   const vaultEntryId = credentialRef ? readVaultRefId(credentialRef) : null;
   if (vaultEntryId === null) return;
-  const failed = event.record.outcome !== "ok" ? 1 : 0;
+  const { outcome, tool, endpoint } = event.record;
+  const failed = outcome !== "ok" && outcome !== "approval_requested" ? 1 : 0;
   const access = accessOf(event.record, now);
   const write =
     event.write === undefined
@@ -116,6 +121,20 @@ export async function recordGoogleMcpUsage(
           ...access,
         },
       });
+      // Only the agent's endpoint says whether a saved approval holds: on `v1` the person answers.
+      if (
+        event.account &&
+        endpoint === "v1self" &&
+        (outcome === "ok" || outcome === "approval_required")
+      )
+        await noteToolAnswer(
+          db,
+          vaultEntryId,
+          tool,
+          event.account,
+          outcome === "ok" ? "ok" : "refused",
+          now,
+        );
     });
   } catch (err) {
     logger.warn({ err }, "google mcp: call count not written");

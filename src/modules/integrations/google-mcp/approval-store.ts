@@ -1,0 +1,199 @@
+import type { ScopedDb } from "@/lib/tenancy";
+
+// What this deployment knows about a person's "always allow" on Google's MCP tools
+// (`google_tool_approvals`). Google keeps the permission and answers no question about it, so the
+// state is read from the click and from what Google answered since, and it only informs: no call is
+// held back because of it. The flow that asks for the approval is approval.ts.
+
+// Google's stated life of a saved permission. Counted from the click, so it is an estimate: whether
+// using it extends it is not documented.
+export const APPROVAL_DAYS = 90;
+// How early the credential and config health start warning.
+export const APPROVAL_WARN_DAYS = 14;
+// A saved permission took between 1 and 12 seconds to reach the endpoint the agent uses, so a
+// refusal this soon after the click does not say it was lost.
+export const APPROVAL_SETTLE_MS = 60_000;
+
+const DAY_MS = 86_400_000;
+
+// The tools a person can approve from the credential's screen.
+export const APPROVABLE_TOOLS = ["create_event"] as const;
+export type ApprovableTool = (typeof APPROVABLE_TOOLS)[number];
+
+export interface GoogleAccountRef {
+  sub: string | null;
+  // Lowercased.
+  email: string | null;
+}
+
+// Same Google account: the stable id decides whenever both sides have one, and only then the email.
+export function sameGoogleAccount(
+  a: GoogleAccountRef,
+  b: GoogleAccountRef,
+): boolean {
+  if (a.sub && b.sub) return a.sub === b.sub;
+  return a.email !== null && a.email === b.email;
+}
+
+export function accountKey(a: GoogleAccountRef): string {
+  return a.sub ? `sub:${a.sub}` : `email:${a.email ?? ""}`;
+}
+
+export function accountOf(row: {
+  googleSubject: string | null;
+  googleAccount: string | null;
+}): GoogleAccountRef {
+  return { sub: row.googleSubject, email: row.googleAccount };
+}
+
+export type ApprovalState =
+  // Never approved here for this account.
+  | "none"
+  // Approved, and Google has not contradicted it.
+  | "approved"
+  // Refused within the first minute: the permission may still be on its way.
+  | "unconfirmed"
+  | "expiring"
+  // Past the estimated date with no refusal since.
+  | "expired"
+  // Google held a call after the approval: removed there, or no longer valid.
+  | "refused";
+
+export interface ApprovalTimes {
+  approvedAt: Date;
+  lastRefusedAt: Date | null;
+  lastOkAt: Date | null;
+}
+
+export function approvalExpiry(approvedAt: Date): Date {
+  return new Date(approvedAt.getTime() + APPROVAL_DAYS * DAY_MS);
+}
+
+// A real answer from Google beats the stored date: a refusal newer than both the click and the last
+// accepted call wins over any date.
+export function approvalState(
+  row: ApprovalTimes | null | undefined,
+  now: Date,
+): ApprovalState {
+  if (!row) return "none";
+  const { approvedAt, lastRefusedAt: refused, lastOkAt: ok } = row;
+  if (refused && refused >= approvedAt && (!ok || refused > ok)) {
+    return now.getTime() - approvedAt.getTime() < APPROVAL_SETTLE_MS
+      ? "unconfirmed"
+      : "refused";
+  }
+  const left = approvalExpiry(approvedAt).getTime() - now.getTime();
+  if (left <= 0) return "expired";
+  return left <= APPROVAL_WARN_DAYS * DAY_MS ? "expiring" : "approved";
+}
+
+export interface ToolApproval extends ApprovalTimes {
+  id: bigint;
+  vaultEntryId: bigint;
+  tool: string;
+  googleSubject: string | null;
+  googleAccount: string | null;
+}
+
+const SELECT = {
+  id: true,
+  vaultEntryId: true,
+  tool: true,
+  googleSubject: true,
+  googleAccount: true,
+  approvedAt: true,
+  lastRefusedAt: true,
+  lastOkAt: true,
+} as const;
+
+type Db = Pick<ScopedDb, "googleToolApproval">;
+
+// The row that stands for `account`, preferring the one that names the same id over one matched by
+// email alone.
+function pick(
+  rows: ToolApproval[],
+  account: GoogleAccountRef,
+): ToolApproval | null {
+  const mine = rows.filter((r) => sameGoogleAccount(accountOf(r), account));
+  return (
+    mine.find((r) => account.sub !== null && r.googleSubject === account.sub) ??
+    mine[0] ??
+    null
+  );
+}
+
+export async function readApprovals(
+  db: Db,
+  vaultEntryId: bigint,
+  account: GoogleAccountRef,
+): Promise<Map<string, ToolApproval>> {
+  const rows = await db.googleToolApproval.findMany({
+    where: { vaultEntryId },
+    select: SELECT,
+    orderBy: { id: "asc" },
+  });
+  const out = new Map<string, ToolApproval>();
+  for (const tool of new Set(rows.map((r) => r.tool))) {
+    const row = pick(
+      rows.filter((r) => r.tool === tool),
+      account,
+    );
+    if (row) out.set(tool, row);
+  }
+  return out;
+}
+
+// Records the click. The earlier refusals and answers belong to the permission it replaces.
+export async function saveApproval(
+  db: Db,
+  tenantId: bigint,
+  vaultEntryId: bigint,
+  tool: string,
+  account: GoogleAccountRef,
+  approvedAt: Date,
+  approvedBy: bigint | null,
+): Promise<void> {
+  const current = (await readApprovals(db, vaultEntryId, account)).get(tool);
+  const data = {
+    accountKey: accountKey(account),
+    googleSubject: account.sub,
+    googleAccount: account.email,
+    approvedAt,
+    approvedBy,
+    lastRefusedAt: null,
+    lastOkAt: null,
+  };
+  if (current) {
+    await db.googleToolApproval.update({ where: { id: current.id }, data });
+    return;
+  }
+  await db.googleToolApproval.upsert({
+    where: {
+      tenantId_vaultEntryId_tool_accountKey: {
+        tenantId,
+        vaultEntryId,
+        tool,
+        accountKey: data.accountKey,
+      },
+    },
+    create: { tenantId, vaultEntryId, tool, ...data },
+    update: data,
+  });
+}
+
+// What Google answered an unattended call of `tool`: only an approval already on record is told.
+export async function noteToolAnswer(
+  db: Db,
+  vaultEntryId: bigint,
+  tool: string,
+  account: GoogleAccountRef,
+  answer: "ok" | "refused",
+  now: Date,
+): Promise<void> {
+  const row = (await readApprovals(db, vaultEntryId, account)).get(tool);
+  if (!row) return;
+  await db.googleToolApproval.update({
+    where: { id: row.id },
+    data: answer === "ok" ? { lastOkAt: now } : { lastRefusedAt: now },
+  });
+}

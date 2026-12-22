@@ -207,6 +207,9 @@
       },
       "AgentConfigHealthIssue": {
         "properties": {
+          "approvalExpiresAt": {
+            "type": "string"
+          },
           "field": {
             "type": "string"
           },
@@ -215,6 +218,9 @@
               "access_denied",
               "admin_blocked",
               "agent_policy",
+              "approval_expired",
+              "approval_expiring",
+              "approval_refused",
               "service_disabled",
               "token_refused"
             ],
@@ -234,6 +240,7 @@
               "decisionsRuleNotGranted",
               "embedding",
               "followUpModel",
+              "googleApproval",
               "googleCredential",
               "groundingKey",
               "guardrails",
@@ -415,6 +422,9 @@
           "credentialName": {
             "type": "string"
           },
+          "expiresAt": {
+            "type": "string"
+          },
           "integrationName": {
             "type": "string"
           },
@@ -423,6 +433,9 @@
               "access_denied",
               "admin_blocked",
               "agent_policy",
+              "approval_expired",
+              "approval_expiring",
+              "approval_refused",
               "service_disabled",
               "token_refused"
             ],
@@ -6166,6 +6179,148 @@
         ],
         "type": "object"
       },
+      "GoogleApprovalAnswerResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GoogleApprovalFailed"
+          },
+          {
+            "properties": {
+              "eventId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "approved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "eventId",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "denied"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GoogleApprovalFailed": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "admin_blocked",
+              "changed",
+              "checking",
+              "expired",
+              "no_always",
+              "refused",
+              "unknown",
+              "unproven"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "status"
+        ],
+        "type": "object"
+      },
+      "GoogleApprovalQuestion": {
+        "properties": {
+          "envelope": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "question"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "envelope",
+          "expiresAt",
+          "message",
+          "status",
+          "title"
+        ],
+        "type": "object"
+      },
+      "GoogleApprovalRequestResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GoogleApprovalFailed"
+          },
+          {
+            "$ref": "#/components/schemas/GoogleApprovalQuestion"
+          },
+          {
+            "properties": {
+              "eventId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "not_asked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "eventId",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "GoogleConnectionCheck": {
         "properties": {
           "check": {
@@ -6226,6 +6381,51 @@
           "failures"
         ],
         "type": "object"
+      },
+      "GoogleRemovalAnswerResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GoogleApprovalFailed"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "removed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GoogleRemovalRequestResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GoogleApprovalFailed"
+          },
+          {
+            "$ref": "#/components/schemas/GoogleApprovalQuestion"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "removed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "GroundingClaim": {
         "properties": {
@@ -23199,7 +23399,7 @@
           "Agents"
         ],
         "summary": "Get Google credential health",
-        "description": "Lists the Google Calendar integrations of this agent whose credential Google refused on its latest calls in the last seven days, with the cause: token_refused, service_disabled, admin_blocked, access_denied or agent_policy (writes held for a person's approval). A later answered call clears the entry.",
+        "description": "Lists this agent's Google Calendar integrations whose credential Google refused on its latest calls in seven days, with the cause: token_refused, service_disabled, admin_blocked, access_denied, agent_policy (held for a person's approval) or approval_refused (held after it was approved). approval_expiring and approval_expired go by the approval's estimated end, in expiresAt.",
         "parameters": [
           {
             "name": "id",
@@ -42656,6 +42856,862 @@
           }
         },
         "operationId": "getV1VaultByIdOauthGoogleUsage"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Google approval status",
+        "description": "Whether a person approved the booking tool for good for the connected Google account, with the estimated expiry, and the test events that approval left in Google Calendar.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "events": {
+                      "items": {
+                        "properties": {
+                          "account": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "created": {
+                            "type": "boolean"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "reachable": {
+                            "type": "boolean"
+                          },
+                          "startsAt": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "account",
+                          "created",
+                          "id",
+                          "reachable",
+                          "startsAt",
+                          "title"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "tools": {
+                      "items": {
+                        "properties": {
+                          "approvedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "expiresAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "refusedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "state": {
+                            "enum": [
+                              "approved",
+                              "expired",
+                              "expiring",
+                              "none",
+                              "refused",
+                              "unconfirmed"
+                            ],
+                            "type": "string"
+                          },
+                          "tool": {
+                            "enum": [
+                              "create_event"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "approvedAt",
+                          "expiresAt",
+                          "refusedAt",
+                          "state",
+                          "tool"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "events",
+                    "instance",
+                    "tools"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1VaultByIdOauthGoogleApproval"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval/request": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Open Google's approval question",
+        "description": "Asks Google for its approval question for booking on a calendar and returns it for a person to answer. Signed-in session only. When Google has nothing to ask, the test event it booked is returned instead.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "calendarId",
+                  "language"
+                ],
+                "properties": {
+                  "calendarId": {
+                    "minLength": 1,
+                    "description": "Calendar to ask about.",
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "calendarId",
+                  "language"
+                ],
+                "properties": {
+                  "calendarId": {
+                    "minLength": 1,
+                    "description": "Calendar to ask about.",
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "calendarId",
+                  "language"
+                ],
+                "properties": {
+                  "calendarId": {
+                    "minLength": 1,
+                    "description": "Calendar to ask about.",
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/GoogleApprovalRequestResult"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "result"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleApprovalRequest"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval/answer": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Answer Google's approval question",
+        "description": "Sends Google the choice a person made on its question. Signed-in session only.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "envelope",
+                  "choice"
+                ],
+                "properties": {
+                  "envelope": {
+                    "description": "The question's envelope, exactly as it was returned.",
+                    "type": "string"
+                  },
+                  "choice": {
+                    "type": "string",
+                    "enum": [
+                      "always",
+                      "deny"
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "envelope",
+                  "choice"
+                ],
+                "properties": {
+                  "envelope": {
+                    "description": "The question's envelope, exactly as it was returned.",
+                    "type": "string"
+                  },
+                  "choice": {
+                    "type": "string",
+                    "enum": [
+                      "always",
+                      "deny"
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "envelope",
+                  "choice"
+                ],
+                "properties": {
+                  "envelope": {
+                    "description": "The question's envelope, exactly as it was returned.",
+                    "type": "string"
+                  },
+                  "choice": {
+                    "type": "string",
+                    "enum": [
+                      "always",
+                      "deny"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/GoogleApprovalAnswerResult"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "result"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleApprovalAnswer"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/removal": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Open Google's delete question",
+        "description": "Asks Google to delete a test event an approval left behind and returns its question for a person to answer, or tells that the event is already gone. Signed-in session only.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Test event record id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "language"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "language"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "language"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/GoogleRemovalRequestResult"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "result"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdRemoval"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/removal/answer": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Delete an approval test event",
+        "description": "Sends Google the delete a person confirmed, for that test event alone. Signed-in session only.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Test event record id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "envelope"
+                ],
+                "properties": {
+                  "envelope": {
+                    "description": "The question's envelope, exactly as it was returned.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "envelope"
+                ],
+                "properties": {
+                  "envelope": {
+                    "description": "The question's envelope, exactly as it was returned.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "envelope"
+                ],
+                "properties": {
+                  "envelope": {
+                    "description": "The question's envelope, exactly as it was returned.",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/GoogleRemovalAnswerResult"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "result"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdRemovalAnswer"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/dismiss": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Forget an approval test event",
+        "description": "Drops the record of a test event a person already deleted in Google. Google is not asked. Signed-in session only.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Test event record id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "ok"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdDismiss"
       }
     },
     "/v1/vault/{id}/oauth/google/disconnect": {

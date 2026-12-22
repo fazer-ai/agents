@@ -548,7 +548,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get Google credential health",
-        "Lists the Google Calendar integrations of this agent whose credential Google refused on its latest calls in the last seven days, with the cause: token_refused, service_disabled, admin_blocked, access_denied or agent_policy (writes held for a person's approval). A later answered call clears the entry.",
+        "Lists this agent's Google Calendar integrations whose credential Google refused on its latest calls in seven days, with the cause: token_refused, service_disabled, admin_blocked, access_denied, agent_policy (held for a person's approval) or approval_refused (held after it was approved). approval_expiring and approval_expired go by the approval's estimated end, in expiresAt.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

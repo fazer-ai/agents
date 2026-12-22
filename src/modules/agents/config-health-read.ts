@@ -86,6 +86,8 @@ export interface AgentConfigHealthIssue {
   max?: number;
   // For a `googleCredential` issue: what Google refuses, and the integration it refuses.
   googleProblem?: GoogleCredentialProblemKey;
+  // For a `googleApproval` issue: the estimated date the permission saved in Google lapses.
+  approvalExpiresAt?: string;
   integrationName?: string;
 }
 
@@ -414,6 +416,9 @@ export async function readAgentConfigHealth(
       ...(issue.length !== undefined ? { length: issue.length } : {}),
       ...(issue.max !== undefined ? { max: issue.max } : {}),
       ...(issue.googleProblem ? { googleProblem: issue.googleProblem } : {}),
+      ...(issue.approvalExpiresAt
+        ? { approvalExpiresAt: issue.approvalExpiresAt }
+        : {}),
       ...(issue.integrationName
         ? { integrationName: issue.integrationName }
         : {}),

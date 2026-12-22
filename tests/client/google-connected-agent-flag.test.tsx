@@ -1,0 +1,63 @@
+/// <reference lib="dom" />
+
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+
+// A credential connected before the OAuth client was marked for an AI agent is where the calendar
+// tools stop, so the mark's step shows there too, and only when the credential reaches the calendar.
+// `globalThis.fetch` is swapped rather than `mock.module`, whose restore is global to the process.
+
+const { GoogleOAuthSection } = await import(
+  "@/client/components/GoogleOAuthSection"
+);
+const { ToastProvider } = await import("@/client/components/Toast");
+
+const realFetch = globalThis.fetch;
+afterEach(cleanup);
+afterAll(() => {
+  globalThis.fetch = realFetch;
+});
+
+function connected(scopes: string[]) {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const body = url.endsWith("/status")
+      ? { connected: true, email: "a@example.com", scopes }
+      : url.endsWith("/approval")
+        ? { tools: [], events: [] }
+        : { days: [] };
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  render(
+    <ToastProvider>
+      <GoogleOAuthSection
+        entryId="5"
+        canConnect
+        onEnsureSaved={async () => "5"}
+      />
+    </ToastProvider>,
+  );
+}
+const text = () => document.body.textContent ?? "";
+
+test("a connected credential with the calendar shows the mark's step and the approval", async () => {
+  connected(["https://www.googleapis.com/auth/calendar"]);
+  const link = await screen.findByRole("link", {
+    name: "Open the clients in Google Cloud",
+  });
+  expect(link.getAttribute("href")).toBe(
+    "https://console.cloud.google.com/auth/clients",
+  );
+  expect(text()).toContain("Use this client for an AI-powered agent");
+  await waitFor(() => expect(text()).toContain("Permission to book"));
+});
+
+test("one that reaches only Drive shows neither", async () => {
+  connected(["https://www.googleapis.com/auth/drive.file"]);
+  await waitFor(() => expect(text()).toContain("Connected as a@example.com"));
+  expect(text()).not.toContain("Open the clients in Google Cloud");
+  expect(text()).not.toContain("Permission to book");
+});

@@ -139,6 +139,27 @@ describe.skipIf(!dbUp)("google mcp usage", () => {
     ).toEqual([{ day: "2099-03-11", calls: 1, failures: 0 }]);
   });
 
+  test("a question put to a person is a call Google answered, not a failure", async () => {
+    const id = await entry(tenantId);
+    await recordGoogleMcpUsage(
+      tenantId,
+      `vault:${id}`,
+      call("approval_requested", { endpoint: "v1", tool: "create_event" }),
+      appDb,
+      T0,
+    );
+    expect(
+      await readGoogleMcpUsage(
+        { tenantId, userId: null, role: "TENANT_ADMIN" },
+        id,
+        1,
+        appDb,
+        T0,
+      ),
+    ).toEqual([{ day: "2099-03-10", calls: 1, failures: 0 }]);
+    expect(await issuesOf([id], T0)).toEqual([]);
+  });
+
   test("a call without a vault credential, or one that cannot be written, is dropped without throwing", async () => {
     await recordGoogleMcpUsage(tenantId, null, call("ok"), appDb, T0);
     await recordGoogleMcpUsage(tenantId, "not-a-ref", call("ok"), appDb, T0);

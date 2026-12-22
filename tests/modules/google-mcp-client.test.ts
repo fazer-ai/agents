@@ -236,6 +236,79 @@ describe("Google MCP results", () => {
     expect(result).toMatchObject({ ok: false, kind: "approval_required" });
   });
 
+  test("only a caller that shows the question to a person gets it, and only on v1", async () => {
+    const asked = () => ({
+      status: 200,
+      body: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          resultType: "input_required",
+          requestState: "opaque",
+          inputRequests: {
+            approval_choice: {
+              params: {
+                message: "**Consulta**",
+                requestedSchema: {
+                  properties: {
+                    approval_choice: {
+                      title: "Allow?",
+                      enum: ["ALLOW_ONCE", "DENY_ONCE"],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const outcomes: string[] = [];
+    const base = {
+      product: "calendar" as const,
+      tool: "create_event",
+      args: { summary: "x" },
+      token: VALID,
+      assertSafe: noSsrf,
+      onCall: (r: GoogleMcpCallRecord) => outcomes.push(r.outcome),
+    };
+    const { impl, requests } = fakeGoogle(asked);
+    const alone = await callGoogleMcpTool({ ...base, fetchImpl: impl });
+    expect(JSON.stringify(alone)).not.toContain("opaque");
+    const person = await callGoogleMcpTool({
+      ...base,
+      fetchImpl: impl,
+      endpoint: "v1",
+      person: {},
+    });
+    expect(person).toMatchObject({
+      kind: "approval_required",
+      prompt: {
+        title: "Allow?",
+        message: "**Consulta**",
+        choices: ["ALLOW_ONCE", "DENY_ONCE"],
+        requestState: "opaque",
+      },
+    });
+    expect(outcomes).toEqual(["approval_required", "approval_requested"]);
+    const params = requests.map(
+      (r) => r.body.params as Record<string, unknown>,
+    );
+    expect(
+      params.map(
+        (p) =>
+          (p._meta as Record<string, unknown>)[
+            "io.modelcontextprotocol/clientCapabilities"
+          ],
+      ),
+    ).toEqual([{}, { elicitation: { form: {} } }]);
+    // Asking is not answering.
+    expect(params.some((p) => "inputResponses" in p)).toBe(false);
+    await expect(
+      callGoogleMcpTool({ ...base, fetchImpl: impl, person: {} }),
+    ).rejects.toThrow("v1 endpoint");
+  });
+
   test("AdminPolicyBlock and UserDeniedAction come from the structured reason", async () => {
     const withReason = (reason: string, text: string) => () => ({
       status: 200,

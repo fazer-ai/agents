@@ -5,6 +5,7 @@ import { Button } from "@/client/components/Button";
 import { ConfirmDialog } from "@/client/components/ConfirmDialog";
 import { DocsLink } from "@/client/components/DocsLink";
 import { FormField } from "@/client/components/FormField";
+import { GoogleApproval } from "@/client/components/GoogleApproval";
 import { GoogleConnectionTest } from "@/client/components/GoogleConnectionTest";
 import { Input } from "@/client/components/Input";
 import { useModalController } from "@/client/components/Modal";
@@ -83,6 +84,7 @@ const PREDEFINED_SCOPES: {
 ];
 
 // Google's "enable these APIs" flow, which takes a comma-separated list and asks for the project.
+const OAUTH_CLIENTS_URL = "https://console.cloud.google.com/auth/clients";
 const ENABLE_API_URL =
   "https://console.cloud.google.com/flows/enableapi?apiid=";
 
@@ -464,6 +466,9 @@ export function GoogleOAuthSection({
   }
 
   const isConnected = !!status?.connected;
+  const hasCalendar = !!status?.scopes?.includes(
+    "https://www.googleapis.com/auth/calendar",
+  );
 
   return (
     <div className="border-border bg-bg-tertiary flex flex-col gap-4 rounded-lg border p-4">
@@ -528,9 +533,30 @@ export function GoogleOAuthSection({
             </div>
           )}
 
+          {hasCalendar && (
+            <p className="text-text-muted text-xs">
+              {t(
+                "vault.googleOAuth.agentFlagConnected",
+                'If Google refuses the calendar tools, check that the OAuth client is marked "Use this client for an AI-powered agent". Saving the mark takes a few minutes to apply and needs no new sign-in.',
+              )}{" "}
+              <a
+                href={OAUTH_CLIENTS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent hover:underline"
+              >
+                {t(
+                  "vault.googleOAuth.openClients",
+                  "Open the clients in Google Cloud",
+                )}
+              </a>
+            </p>
+          )}
+
           {entryId && (
             <GoogleConnectionTest entryId={entryId} email={status?.email} />
           )}
+          {entryId && hasCalendar && <GoogleApproval entryId={entryId} />}
 
           <div className="flex justify-end">
             <Button variant="danger" size="sm" onClick={askDisconnect}>

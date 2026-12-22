@@ -1,8 +1,16 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
+import { decryptJson } from "@/api/lib/crypto";
 import basePrisma from "@/api/lib/prisma";
 import { NotFoundError } from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import type { GoogleOAuthCredential } from "@/modules/vault/google-oauth";
 import { readVaultRefId } from "@/modules/vault/service";
+import {
+  type ApprovableTool,
+  approvalExpiry,
+  approvalState,
+  readApprovals,
+} from "./approval-store";
 import {
   type GoogleCredentialProblem,
   readGoogleCredentialIssues,
@@ -16,13 +24,69 @@ import {
 
 const GOOGLE_CATALOG_TYPES = ["GOOGLE_CALENDAR"];
 
+// The agent's tools that stop when Google holds the tool a person approved.
+const TOOLS_NEEDING: Record<ApprovableTool, string[]> = {
+  create_event: ["calendar_create_event"],
+};
+
+// "approval_refused": Google held a call after a person approved it for good. "approval_expiring"
+// and "approval_expired" go by our estimate of when the permission lapses.
+export type AgentGoogleProblem =
+  | GoogleCredentialProblem
+  | "approval_refused"
+  | "approval_expiring"
+  | "approval_expired";
+
+interface ApprovalProblem {
+  tool: ApprovableTool;
+  // null: refused so soon after the click that nothing can be said yet.
+  problem: "approval_refused" | "approval_expiring" | "approval_expired" | null;
+  at: Date;
+  expiresAt: Date;
+}
+
+// What stands about the approvals of the account connected right now, one per tool.
+async function readApprovalProblems(
+  db: ScopedDb,
+  entry: { id: bigint; secret: string },
+  now: Date,
+): Promise<ApprovalProblem[]> {
+  let cred: GoogleOAuthCredential;
+  try {
+    cred = decryptJson<GoogleOAuthCredential>(entry.secret);
+  } catch {
+    // NOTE: An unreadable credential is its own issue in config health; here it has no account.
+    return [];
+  }
+  const approvals = await readApprovals(db, entry.id, {
+    sub: cred.sub?.trim() || null,
+    email: cred.email?.trim().toLowerCase() || null,
+  });
+  return (Object.keys(TOOLS_NEEDING) as ApprovableTool[]).flatMap((tool) => {
+    const row = approvals.get(tool);
+    const state = approvalState(row, now);
+    if (!row || state === "none" || state === "approved") return [];
+    return [
+      {
+        tool,
+        problem:
+          state === "unconfirmed" ? null : (`approval_${state}` as const),
+        at: state === "refused" ? (row.lastRefusedAt ?? now) : row.approvedAt,
+        expiresAt: approvalExpiry(row.approvedAt),
+      },
+    ];
+  });
+}
+
 export interface AgentGoogleCredentialIssue {
   integrationName: string;
   catalogType: string;
   vaultId: string;
   credentialName: string;
-  problem: GoogleCredentialProblem;
+  problem: AgentGoogleProblem;
   at: string;
+  // For "approval_expiring" and "approval_expired": the estimated date.
+  expiresAt?: string;
 }
 
 export async function readAgentGoogleIssuesOn(
@@ -55,7 +119,9 @@ export async function readAgentGoogleIssuesOn(
     )
       return [];
     const vaultEntryId = readVaultRefId(inst.credentialRef);
-    return vaultEntryId === null ? [] : [{ ...inst, vaultEntryId }];
+    return vaultEntryId === null
+      ? []
+      : [{ ...inst, vaultEntryId, enabledTools: r.enabledTools }];
   });
   if (granted.length === 0) return [];
   const ids = [...new Set(granted.map((g) => g.vaultEntryId))];
@@ -63,23 +129,55 @@ export async function readAgentGoogleIssuesOn(
     readGoogleCredentialIssues(db, tenantId, ids, now),
     db.vaultEntry.findMany({
       where: { id: { in: ids } },
-      select: { id: true, name: true },
+      select: { id: true, name: true, secret: true },
     }),
   ]);
   const names = new Map(entries.map((e) => [e.id, e.name]));
+  const approvals = new Map<bigint, ApprovalProblem[]>();
+  for (const e of entries)
+    approvals.set(e.id, await readApprovalProblems(db, e, now));
   return granted.flatMap((g) => {
+    const about = {
+      integrationName: g.name,
+      catalogType: g.catalogType,
+      vaultId: String(g.vaultEntryId),
+      credentialName: names.get(g.vaultEntryId) ?? "",
+    };
     const issue = issues.find((i) => i.vaultEntryId === g.vaultEntryId);
-    if (!issue) return [];
-    return [
-      {
-        integrationName: g.name,
-        catalogType: g.catalogType,
-        vaultId: String(g.vaultEntryId),
-        credentialName: names.get(g.vaultEntryId) ?? "",
+    // While every call is refused, nothing can be said about an approval.
+    if (issue && issue.problem !== "agent_policy")
+      return [{ ...about, problem: issue.problem, at: issue.at.toISOString() }];
+    const own = (approvals.get(g.vaultEntryId) ?? []).filter((a) =>
+      TOOLS_NEEDING[a.tool].some((t) => g.enabledTools.includes(t)),
+    );
+    const refused = own.find((a) => a.problem === "approval_refused");
+    if (refused)
+      return [
+        {
+          ...about,
+          problem: "approval_refused" as const,
+          at: refused.at.toISOString(),
+        },
+      ];
+    const out: AgentGoogleCredentialIssue[] = [];
+    if (issue && !own.some((a) => a.problem === null))
+      out.push({
+        ...about,
         problem: issue.problem,
         at: issue.at.toISOString(),
-      },
-    ];
+      });
+    // The one that lapses first speaks for the credential.
+    const lapsing = own
+      .filter((a) => a.problem !== null)
+      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime())[0];
+    if (lapsing?.problem)
+      out.push({
+        ...about,
+        problem: lapsing.problem,
+        at: lapsing.at.toISOString(),
+        expiresAt: lapsing.expiresAt.toISOString(),
+      });
+    return out;
   });
 }
 

@@ -1,4 +1,4 @@
-import { Pencil, Plus, Send, Trash2, Webhook } from "lucide-react";
+import { Pencil, Play, Plus, Send, Trash2, Webhook } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -23,7 +23,7 @@ import {
 } from "@/client/components/webhooks/WebhookSubscriptionModal";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
-import { formatDate } from "@/client/lib/utils";
+import { formatDate, formatDateTime } from "@/client/lib/utils";
 import {
   summarizeSubscription,
   type WebhookEventGroup,
@@ -127,13 +127,14 @@ function SubscriptionEvents({
 }
 
 export function WebhooksPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [subscriptions, setSubscriptions] = useState<WebhookSubscription[]>([]);
   const [groups, setGroups] = useState<readonly WebhookEventGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [resumingId, setResumingId] = useState<string | null>(null);
   const modal = useModalController<WebhookModalPayload>();
   const confirm = useModalController<ConfirmPayload>();
 
@@ -236,6 +237,34 @@ export function WebhooksPage() {
     }
   };
 
+  const resume = async (sub: WebhookSubscription) => {
+    setResumingId(sub.id);
+    try {
+      const { error: err } = await api.api.v1.webhooks
+        .subscriptions({ id: sub.id })
+        .resume.post();
+      if (err) {
+        showToast(
+          apiErrorMessage(err) ||
+            t("webhooks.resumeFailed", "Could not resume the deliveries"),
+          "error",
+        );
+        return;
+      }
+      setSubscriptions((prev) =>
+        prev.map((s) => (s.id === sub.id ? { ...s, pausedUntil: null } : s)),
+      );
+      showToast(t("webhooks.resumed", "Deliveries resumed"), "success");
+    } catch {
+      showToast(
+        t("webhooks.resumeFailed", "Could not resume the deliveries"),
+        "error",
+      );
+    } finally {
+      setResumingId(null);
+    }
+  };
+
   const requestDelete = (sub: WebhookSubscription) => {
     confirm.open({
       title: t("webhooks.deleteTitle", "Delete subscription"),
@@ -313,7 +342,7 @@ export function WebhooksPage() {
           {subscriptions.map((sub) => (
             <Card
               key={sub.id}
-              className="flex flex-wrap items-center justify-between gap-4"
+              className="flex flex-col justify-between gap-4 md:flex-row md:items-center"
             >
               <div className="flex min-w-0 flex-col gap-2">
                 <div className="flex items-center gap-2">
@@ -325,7 +354,21 @@ export function WebhooksPage() {
                       {t("webhooks.disabled", "Disabled")}
                     </Badge>
                   )}
+                  {sub.pausedUntil && (
+                    <Badge variant="warning">
+                      {t("webhooks.paused", "Paused")}
+                    </Badge>
+                  )}
                 </div>
+                {sub.pausedUntil && (
+                  <p className="text-text-secondary text-xs">
+                    {t(
+                      "webhooks.pausedHint",
+                      "The endpoint keeps refusing the credential (401 or 403). Events wait in the queue until {{time}}, or until you fix it or resume.",
+                      { time: formatDateTime(sub.pausedUntil, i18n.language) },
+                    )}
+                  </p>
+                )}
                 <SubscriptionEvents events={sub.events} groups={groups} />
                 <span className="text-text-muted text-xs">
                   {signingLabel(sub, t)}
@@ -335,12 +378,24 @@ export function WebhooksPage() {
                   })}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Switch
                   checked={sub.enabled}
                   onCheckedChange={() => void toggleEnabled(sub)}
                   aria-label={t("webhooks.enabled", "Enabled")}
                 />
+                {sub.pausedUntil && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={resumingId === sub.id}
+                    disabled={resumingId === sub.id}
+                    onClick={() => void resume(sub)}
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    {t("webhooks.resume", "Resume")}
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   size="sm"

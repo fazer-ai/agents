@@ -12974,6 +12974,16 @@
           "subscriptionId": {
             "type": "string"
           },
+          "subscriptionPausedUntil": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unsignedReason": {
             "anyOf": [
               {
@@ -12999,6 +13009,7 @@
           "status",
           "subscriptionEnabled",
           "subscriptionId",
+          "subscriptionPausedUntil",
           "unsignedReason",
           "updatedAt"
         ],
@@ -13064,6 +13075,23 @@
           "id": {
             "type": "string"
           },
+          "maxAttempts": {
+            "type": "number"
+          },
+          "pausedUntil": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retryWindowMinutes": {
+            "type": "number"
+          },
           "secretRef": {
             "anyOf": [
               {
@@ -13089,6 +13117,9 @@
           "hasSecret",
           "headers",
           "id",
+          "maxAttempts",
+          "pausedUntil",
+          "retryWindowMinutes",
           "secretRef",
           "updatedAt",
           "url"
@@ -13121,6 +13152,23 @@
           },
           "id": {
             "type": "string"
+          },
+          "maxAttempts": {
+            "type": "number"
+          },
+          "pausedUntil": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retryWindowMinutes": {
+            "type": "number"
           },
           "secretRef": {
             "anyOf": [
@@ -13157,6 +13205,9 @@
           "hasSecret",
           "headers",
           "id",
+          "maxAttempts",
+          "pausedUntil",
+          "retryWindowMinutes",
           "secretRef",
           "signingState",
           "updatedAt",
@@ -45318,6 +45369,42 @@
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
+                  },
+                  "maxAttempts": {
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "retryWindowMinutes": {
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -45387,6 +45474,42 @@
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
+                  },
+                  "maxAttempts": {
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "retryWindowMinutes": {
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -45456,6 +45579,42 @@
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
+                  },
+                  "maxAttempts": {
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "retryWindowMinutes": {
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -45610,6 +45769,42 @@
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
+                  },
+                  "maxAttempts": {
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "retryWindowMinutes": {
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -45675,6 +45870,42 @@
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
+                  },
+                  "maxAttempts": {
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "retryWindowMinutes": {
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -45740,6 +45971,42 @@
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
+                  },
+                  "maxAttempts": {
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many attempts a delivery gets, the first included (1 to 20, 8 when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "retryWindowMinutes": {
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 1440,
+                        "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -45952,6 +46219,82 @@
           }
         },
         "operationId": "postV1WebhooksSubscriptionsByIdTest"
+      }
+    },
+    "/v1/webhooks/subscriptions/{id}/resume": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Resume webhook subscription",
+        "description": "Ends the pause a subscription enters after its receiver refuses the credential (401 or 403) several times in a row; the deliveries waiting go out on the next worker tick. Does nothing to one that is not paused.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Webhook subscription id (BigInt serialized as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "subscription": {
+                      "$ref": "#/components/schemas/WebhookSubscriptionDto"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "subscription"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "postV1WebhooksSubscriptionsByIdResume"
       }
     },
     "/v1/webhooks/deliveries": {

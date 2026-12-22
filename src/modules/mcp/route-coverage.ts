@@ -419,6 +419,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "PATCH /v1/webhooks/subscriptions/:id": { tool: "webhook_update" },
   "DELETE /v1/webhooks/subscriptions/:id": { tool: "webhook_delete" },
   "POST /v1/webhooks/subscriptions/:id/test": { tool: "webhook_test" },
+  "POST /v1/webhooks/subscriptions/:id/resume": { tool: "webhook_resume" },
   "GET /v1/webhooks/deliveries": { tool: "webhook_delivery_list" },
   "GET /v1/webhooks/deliveries/:id": { tool: "webhook_delivery_get" },
   "POST /v1/webhooks/deliveries/:id/requeue": {

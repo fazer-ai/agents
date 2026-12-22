@@ -5,6 +5,7 @@ import {
   type OutboundEvent,
   subscriptionKeysFor,
 } from "./events";
+import { backoffCeilingMs } from "./limits";
 
 // Outbound webhook fan-out (enqueue side). Domain code calls emitOutbound within its
 // scoped transaction; this creates one OutboundWebhookDelivery row per enabled subscription
@@ -75,10 +76,10 @@ export async function emitOutboundMany(
 // Full-jitter exponential backoff (capped). attempt is 1-based.
 export function nextBackoffMs(
   attempt: number,
-  baseMs = 1_000,
-  capMs = 3_600_000,
+  baseMs?: number,
+  capMs?: number,
 ): number {
-  const exp = Math.min(capMs, baseMs * 2 ** Math.min(attempt, 20));
+  const exp = backoffCeilingMs(attempt, baseMs, capMs);
   // NOTE: jitter uses a deterministic-enough spread seeded by attempt; callers that need
   // true randomness can pass their own. Math.random is fine in app runtime (not workflows).
   return Math.floor(Math.random() * exp);

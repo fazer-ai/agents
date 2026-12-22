@@ -603,6 +603,12 @@ const TABLE: Record<string, Row> = {
     pastOwnership:
       "measured on a delivery that EXISTS: already coherent — the preview reads the status and refuses one that is not DEAD.",
   },
+  webhook_resume: {
+    args: { webhook_id: NOPE },
+    why: "subscription does not exist",
+    pastOwnership:
+      "nothing past ownership refuses: resuming one that is not paused applies and changes nothing.",
+  },
   webhook_update: {
     // NOTE: a literal IP, not a hostname. The preview vets this URL the way the write does, and for a
     // hostname that means a DNS lookup, which would make this row measure the resolver.

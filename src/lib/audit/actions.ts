@@ -134,6 +134,8 @@ export const AUDIT_ACTIONS = [
   "webhook_delivery.requeue",
   "webhook.create",
   "webhook.delete",
+  // An admin ending the pause a subscription entered after its credential was refused.
+  "webhook.resume",
   "webhook.update",
 ] as const;
 

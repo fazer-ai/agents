@@ -14,6 +14,7 @@ import {
 } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
 import { SECRET_FIELD_NAME_RE } from "@/modules/tool-definitions/secret-placeholder";
+import { resumeSubscriptionsUsing } from "@/modules/webhooks/outbound/pause";
 import {
   runSecretTest,
   type SecretTestDeps,
@@ -1605,6 +1606,9 @@ export async function updateVaultEntry(
         ? secretMoved(entry.secret, after.secret)
         : undisclosedMoved(entry, after, [c]),
     );
+    // A webhook paused because its receiver refused this credential tries again with the new one.
+    if (secretMoved(entry.secret, after.secret))
+      await resumeSubscriptionsUsing(db, formatVaultRef(entry.id));
     // NOTE: replacing the value behind a live reference changes what every consumer authenticates
     // with, so it is recorded (as the marker, not the value). Gated on `undisclosedMoved`, not only
     // on `projectionMoved`: identical markers would drop the save whose ONLY change was the secret.
@@ -1639,6 +1643,7 @@ export async function replaceVaultSecret(
     const blob = encryptJson(value);
     await db.vaultEntry.updateMany({ where: { id }, data: { secret: blob } });
     if (secretMoved(before.secret, blob)) {
+      await resumeSubscriptionsUsing(db, formatVaultRef(id));
       const proj = auditProjection(before);
       await auditMutation(db, ctx, {
         action: "credential.update",

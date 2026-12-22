@@ -346,7 +346,7 @@ describe.skipIf(!dbUp)("outbound webhook delivery ledger", () => {
         assertSafe: async (u: string) => new URL(u),
         fetchImpl: (async (url: string) => {
           posted.push(String(url));
-          return { status: 200 } as Response;
+          return new Response(null, { status: 200 });
         }) as unknown as typeof fetch,
       });
       // The effect, not the return value: the receiver was posted to and the row is DELIVERED.
@@ -376,7 +376,7 @@ describe.skipIf(!dbUp)("outbound webhook delivery ledger", () => {
         tenantId,
         assertSafe: async (u: string) => new URL(u),
         fetchImpl: (async () =>
-          ({ status: 500 }) as Response) as unknown as typeof fetch,
+          new Response(null, { status: 500 })) as unknown as typeof fetch,
       });
       const kept = await suDb.outboundWebhookDelivery.findUniqueOrThrow({
         where: { id: withCount },

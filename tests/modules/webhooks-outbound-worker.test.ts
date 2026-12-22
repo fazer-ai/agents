@@ -52,7 +52,7 @@ const stubFetch = (status: number) => {
   const calls: { url: string; init?: RequestInit }[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
-    return { status } as Response;
+    return new Response(null, { status });
   }) as unknown as typeof fetch;
   return { fetchImpl, calls };
 };

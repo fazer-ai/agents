@@ -33,11 +33,16 @@ import {
 import { isSubscribableEvent } from "@/modules/webhooks/outbound/events";
 import type { WebhookHeaderInput } from "@/modules/webhooks/outbound/headers";
 import {
+  WEBHOOK_ATTEMPTS_DEFAULT,
+  WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT,
+} from "@/modules/webhooks/outbound/limits";
+import {
   assertWebhookSubscriptionCreatable,
   assertWebhookSubscriptionUpdatable,
   createWebhookSubscription,
   deleteWebhookSubscription,
   listWebhookSubscriptions,
+  resumeWebhookSubscription,
   updateWebhookSubscription,
 } from "@/modules/webhooks/outbound/subscriptions";
 import { sendWebhookTest } from "@/modules/webhooks/outbound/test";
@@ -113,6 +118,8 @@ export interface WebhookCreateArgs {
   secret_ref?: string | null;
   headers?: WebhookHeaderArg[];
   enabled?: boolean;
+  max_attempts?: number;
+  retry_window_minutes?: number;
   dry_run?: boolean;
 }
 
@@ -148,6 +155,8 @@ export async function webhookCreate(
         secretRef,
         headers,
         enabled: args.enabled,
+        maxAttempts: args.max_attempts,
+        retryWindowMinutes: args.retry_window_minutes,
       });
       return ok({
         dryRun: true,
@@ -159,6 +168,9 @@ export async function webhookCreate(
           secretRef: args.secret_ref ?? null,
           headers: headerPreview(headers ?? []),
           enabled: args.enabled ?? true,
+          maxAttempts: args.max_attempts ?? WEBHOOK_ATTEMPTS_DEFAULT,
+          retryWindowMinutes:
+            args.retry_window_minutes ?? WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT,
         },
       });
     }
@@ -170,6 +182,8 @@ export async function webhookCreate(
         secretRef,
         headers,
         enabled: args.enabled,
+        maxAttempts: args.max_attempts,
+        retryWindowMinutes: args.retry_window_minutes,
       },
       base,
     );
@@ -186,6 +200,8 @@ export interface WebhookUpdateArgs {
   secret_ref?: string | null;
   headers?: WebhookHeaderArg[];
   enabled?: boolean;
+  max_attempts?: number;
+  retry_window_minutes?: number;
   dry_run?: boolean;
 }
 
@@ -209,8 +225,13 @@ export async function webhookUpdate(
     secretRef?: string | null;
     headers?: WebhookHeaderInput[];
     enabled?: boolean;
+    maxAttempts?: number;
+    retryWindowMinutes?: number;
   } = {};
   if (args.url !== undefined) patch.url = args.url;
+  if (args.max_attempts !== undefined) patch.maxAttempts = args.max_attempts;
+  if (args.retry_window_minutes !== undefined)
+    patch.retryWindowMinutes = args.retry_window_minutes;
   if (args.events !== undefined) patch.events = args.events;
   if (args.enabled !== undefined) patch.enabled = args.enabled;
   if (args.secret_ref !== undefined) {
@@ -229,7 +250,7 @@ export async function webhookUpdate(
   }
   if (Object.keys(patch).length === 0) {
     return err(
-      "no updatable fields provided (url, events, secret_ref, headers, enabled)",
+      "no updatable fields provided (url, events, secret_ref, headers, enabled, max_attempts, retry_window_minutes)",
     );
   }
   try {
@@ -256,6 +277,37 @@ export async function webhookUpdate(
     }
     const updated = await updateWebhookSubscription(ctx, id, patch, base);
     return ok({ dryRun: false, applied: true, target, webhook: updated });
+  } catch (e) {
+    return failOf(e);
+  }
+}
+
+export async function webhookResume(
+  principal: VerifiedToken,
+  args: { webhook_id: string; dry_run?: boolean },
+  deps: WriteDeps = {},
+): Promise<WriteResult> {
+  const base = deps.base ?? basePrisma;
+  const ctx = gate(principal);
+  if ("ok" in ctx) return ctx;
+  const id = parseMcpId(args.webhook_id, "webhook_id");
+  if (typeof id !== "bigint") return id;
+  const target = `webhook:${id}`;
+  try {
+    if (args.dry_run !== false) {
+      const all = await listWebhookSubscriptions(ctx, base);
+      const current = all.find((w) => w.id === String(id));
+      if (!current) return err("webhook not found");
+      return ok({
+        dryRun: true,
+        action: "resume",
+        target,
+        current: { url: current.url, pausedUntil: current.pausedUntil },
+        preview: { pausedUntil: null },
+      });
+    }
+    const webhook = await resumeWebhookSubscription(ctx, id, base);
+    return ok({ dryRun: false, applied: true, target, webhook });
   } catch (e) {
     return failOf(e);
   }
@@ -334,12 +386,15 @@ export async function webhookDeliveryRequeue(
           event: current.event,
           subscriptionId: current.subscriptionId,
           subscriptionEnabled: current.subscriptionEnabled,
+          subscriptionPausedUntil: current.subscriptionPausedUntil,
         },
         // Named rather than implied: `attempts` going back to 0 is what buys a full retry ladder
         // instead of a single post, and a disabled subscription means the queue holds the row.
         preview: {
           status: "PENDING",
           attempts: 0,
+          // The requeue ends the pause, for this delivery and for the others waiting.
+          subscriptionPausedUntil: null,
           willBeClaimed: current.subscriptionEnabled,
         },
       });

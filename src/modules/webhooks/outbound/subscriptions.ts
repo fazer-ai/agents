@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
@@ -29,6 +30,11 @@ import {
   webhookHeadersInput,
 } from "./headers";
 import { syncTenantHeartbeat } from "./heartbeat";
+import {
+  WEBHOOK_ATTEMPTS_RANGE,
+  WEBHOOK_RETRY_WINDOW_MINUTES_RANGE,
+} from "./limits";
+import { pausedUntilNow, resumeSubscription } from "./pause";
 
 // CRUD for WebhookSubscription (the OUTBOUND fan-out targets). Transport-agnostic, ctx-based
 // (mirrors the vault service): the controller is a thin projection. TENANT_ADMIN-gated at the
@@ -52,6 +58,13 @@ export interface WebhookSubscriptionDto {
   // Extra request headers; a secret one shows its name and vault reference, never a value.
   headers: WebhookHeaderDto[];
   enabled: boolean;
+  // A failed delivery is retried until it has had this many attempts or this long since the first one,
+  // whichever comes first.
+  maxAttempts: number;
+  retryWindowMinutes: number;
+  // Until when nothing is sent, because the receiver refused the credential several times in a row;
+  // null when it is not paused.
+  pausedUntil: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -63,6 +76,9 @@ const SELECT = {
   events: true,
   headers: true,
   enabled: true,
+  maxAttempts: true,
+  retryWindowMinutes: true,
+  pausedUntil: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -74,6 +90,9 @@ function toDto(row: {
   events: string[];
   headers: unknown;
   enabled: boolean;
+  maxAttempts: number;
+  retryWindowMinutes: number;
+  pausedUntil: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }): WebhookSubscriptionDto {
@@ -87,6 +106,9 @@ function toDto(row: {
     events: row.events,
     headers: webhookHeadersForRead(row.headers),
     enabled: row.enabled,
+    maxAttempts: row.maxAttempts,
+    retryWindowMinutes: row.retryWindowMinutes,
+    pausedUntil: pausedUntilNow(row.pausedUntil),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -104,6 +126,8 @@ function auditProjection(dto: WebhookSubscriptionDto) {
     urlMasked: redactEndpoint(dto.url),
     events: dto.events,
     enabled: dto.enabled,
+    maxAttempts: dto.maxAttempts,
+    retryWindowMinutes: dto.retryWindowMinutes,
     secretRef: dto.secretRef,
     secretRefOpaque: dto.hasSecret && dto.secretRef === null,
     headers: dto.headers.map((h) => ({ name: h.name, secretRef: h.secretRef })),
@@ -198,6 +222,21 @@ export async function listWebhookSubscriptions(
   });
 }
 
+const retryLimits = {
+  maxAttempts: z
+    .number()
+    .int()
+    .min(WEBHOOK_ATTEMPTS_RANGE.min)
+    .max(WEBHOOK_ATTEMPTS_RANGE.max)
+    .optional(),
+  retryWindowMinutes: z
+    .number()
+    .int()
+    .min(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min)
+    .max(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max)
+    .optional(),
+};
+
 export const webhookSubscriptionCreateSchema = z
   .object({
     url: z.string().min(1).max(2048),
@@ -205,6 +244,7 @@ export const webhookSubscriptionCreateSchema = z
     secretRef: z.string().min(1).max(128).nullish(),
     headers: webhookHeadersInput.optional(),
     enabled: z.boolean().optional(),
+    ...retryLimits,
   })
   .strict();
 
@@ -248,6 +288,8 @@ export async function createWebhookSubscription(
         secretRef,
         headers: headers as unknown as Prisma.InputJsonValue,
         enabled: parsed.enabled ?? true,
+        maxAttempts: parsed.maxAttempts,
+        retryWindowMinutes: parsed.retryWindowMinutes,
       },
       select: SELECT,
     });
@@ -271,6 +313,7 @@ export const webhookSubscriptionUpdateSchema = z
     // The whole list: what is sent replaces what is stored, and [] clears it.
     headers: webhookHeadersInput.optional(),
     enabled: z.boolean().optional(),
+    ...retryLimits,
   })
   .strict();
 
@@ -308,6 +351,9 @@ export async function updateWebhookSubscription(
   // secretRef: undefined = leave; null = clear; string = set.
   if (parsed.secretRef !== undefined) data.secretRef = parsed.secretRef;
   if (parsed.enabled !== undefined) data.enabled = parsed.enabled;
+  if (parsed.maxAttempts !== undefined) data.maxAttempts = parsed.maxAttempts;
+  if (parsed.retryWindowMinutes !== undefined)
+    data.retryWindowMinutes = parsed.retryWindowMinutes;
   const headersInput = parsed.headers;
   if (headersInput !== undefined) data.headers = headersInput;
   if (Object.keys(data).length === 0) {
@@ -343,6 +389,14 @@ export async function updateWebhookSubscription(
         "webhook subscription not found",
         "errors.webhookSubscriptionNotFound",
       );
+    // What the receiver refused is no longer what is sent, so a pause for it ends here.
+    if (
+      (data.url !== undefined && data.url !== current.url) ||
+      (data.secretRef !== undefined && data.secretRef !== current.secretRef) ||
+      (data.headers !== undefined &&
+        !isDeepStrictEqual(data.headers, current.headers))
+    )
+      await resumeSubscription(db, id);
     const updated = await db.webhookSubscription.findFirst({
       where: { id },
       select: SELECT,
@@ -378,6 +432,37 @@ export async function updateWebhookSubscription(
   // An update may add/remove `heartbeat` or flip `enabled` — reconcile the per-tenant emitter.
   if (ctx.tenantId !== null) await syncTenantHeartbeat(ctx.tenantId, base);
   return toDto(row);
+}
+
+// Ends a pause by hand: what is waiting goes out on the next tick. Harmless on a subscription that is
+// not paused, which starts its count of refusals over.
+export async function resumeWebhookSubscription(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<WebhookSubscriptionDto> {
+  return await runScopedOn(base, ctx, async (db) => {
+    await db.$queryRaw`SELECT 1 FROM "webhook_subscriptions" WHERE "id" = ${id} FOR UPDATE`;
+    const current = await db.webhookSubscription.findFirst({
+      where: { id },
+      select: SELECT,
+    });
+    if (!current)
+      throw new NotFoundError(
+        "webhook subscription not found",
+        "errors.webhookSubscriptionNotFound",
+      );
+    await resumeSubscription(db, id);
+    const before = pausedUntilNow(current.pausedUntil);
+    if (before)
+      await auditMutation(db, ctx, {
+        action: "webhook.resume",
+        target: `webhook:${id}`,
+        before: { pausedUntil: before.toISOString() },
+        after: { pausedUntil: null },
+      });
+    return toDto({ ...current, pausedUntil: null });
+  });
 }
 
 export async function deleteWebhookSubscription(

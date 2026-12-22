@@ -22,9 +22,16 @@ import {
   outboundEventGroups,
 } from "@/modules/webhooks/outbound/events";
 import {
+  WEBHOOK_ATTEMPTS_DEFAULT,
+  WEBHOOK_ATTEMPTS_RANGE,
+  WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT,
+  WEBHOOK_RETRY_WINDOW_MINUTES_RANGE,
+} from "@/modules/webhooks/outbound/limits";
+import {
   createWebhookSubscription,
   deleteWebhookSubscription,
   listWebhookSubscriptions,
+  resumeWebhookSubscription,
   updateWebhookSubscription,
   type WebhookSubscriptionCreate,
   type WebhookSubscriptionUpdate,
@@ -81,6 +88,24 @@ const headersBody = t.Array(
       "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
   },
 );
+
+// The retry limits, in both writes.
+const retryLimitsBody = {
+  maxAttempts: t.Optional(
+    t.Integer({
+      minimum: WEBHOOK_ATTEMPTS_RANGE.min,
+      maximum: WEBHOOK_ATTEMPTS_RANGE.max,
+      description: `How many attempts a delivery gets, the first included (${WEBHOOK_ATTEMPTS_RANGE.min} to ${WEBHOOK_ATTEMPTS_RANGE.max}, ${WEBHOOK_ATTEMPTS_DEFAULT} when never set). Only a timeout, a broken connection, 408, 429 and 5xx are retried.`,
+    }),
+  ),
+  retryWindowMinutes: t.Optional(
+    t.Integer({
+      minimum: WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min,
+      maximum: WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max,
+      description: `For how many minutes since its first attempt a delivery may be retried (${WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min} to ${WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max}, ${WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT} when never set). A \`Retry-After\` past it ends the delivery.`,
+    }),
+  ),
+};
 
 function ctxOrThrow(ctx: TenantContext | null): TenantContext {
   if (!ctx) throw new ForbiddenError();
@@ -189,6 +214,7 @@ export const webhooksController = new Elysia({
             description: "Whether the subscription receives deliveries.",
           }),
         ),
+        ...retryLimitsBody,
       }),
       response: errors(400, 401, 403, 404, 422),
     },
@@ -246,6 +272,7 @@ export const webhooksController = new Elysia({
             description: "Whether the subscription receives deliveries.",
           }),
         ),
+        ...retryLimitsBody,
       }),
       response: errors(400, 401, 403, 404, 422),
     },
@@ -290,6 +317,30 @@ export const webhooksController = new Elysia({
       detail: doc(
         "Test webhook subscription",
         "Synchronously posts a sample webhook.test payload to the subscription url, signed if it has a secretRef, and returns the delivery outcome.",
+      ),
+      params: t.Object({
+        id: t.String({
+          description:
+            "Webhook subscription id (BigInt serialized as a string).",
+        }),
+      }),
+      response: errors(400, 401, 403, 404),
+    },
+  )
+  .post(
+    "/subscriptions/:id/resume",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      subscription: await resumeWebhookSubscription(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Resume webhook subscription",
+        "Ends the pause a subscription enters after its receiver refuses the credential (401 or 403) several times in a row; the deliveries waiting go out on the next worker tick. Does nothing to one that is not paused.",
       ),
       params: t.Object({
         id: t.String({

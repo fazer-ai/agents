@@ -44,7 +44,7 @@ const never = (async () => {
   throw new Error("fetch must not be reached");
 }) as unknown as typeof fetch;
 const responds = (status: number) =>
-  (async () => ({ status }) as Response) as unknown as typeof fetch;
+  (async () => new Response(null, { status })) as unknown as typeof fetch;
 
 // A secret-looking string in the payload, so a leak of the body into the log line is detectable
 // rather than argued about.

@@ -5,7 +5,7 @@ import { emitFlowEvent } from "./service";
 // `error`, never `warn`: it is a permanent loss, and `error` is the level a channel gets by
 // default. A burst coalesces one layer down (`dispatchAlertsForEvent` bumps `count` on a PENDING
 // delivery). `detail` carries what finds the delivery (id, subscription, event) and how it died
-// (`attempts`: 8 on an exhausted budget, 1 on a refused URL), never the payload; the error string
+// (`attempts`: the subscription's limit on an exhausted budget, 1 on an answer that will not change), never the payload; the error string
 // is sanitized again.
 export function emitDeliveryDead(args: {
   tenantId: bigint;
@@ -38,6 +38,38 @@ export function emitDeliveryDead(args: {
         attempts: args.attempts,
       },
       errorMessage: args.error,
+    },
+  );
+}
+
+// A subscription paused because its receiver keeps refusing its credential. `error`: nothing reaches the
+// receiver until somebody fixes the credential, and the deliveries waiting are not failures yet, so no
+// other line says so.
+export function emitSubscriptionPaused(args: {
+  tenantId: bigint;
+  subscriptionId: bigint;
+  refusals: number;
+  until: Date;
+  base?: PrismaClient;
+}): void {
+  emitFlowEvent(
+    {
+      tenantId: args.tenantId,
+      turnId: crypto.randomUUID(),
+      source: "inbox",
+      base: args.base,
+    },
+    {
+      stage: "webhook",
+      level: "error",
+      status: "error",
+      detail: {
+        subscriptionId: String(args.subscriptionId),
+        action: "paused",
+        refusals: args.refusals,
+        pausedUntil: args.until.toISOString(),
+      },
+      errorMessage: `webhook subscription paused: the receiver refused its credential ${args.refusals} times in a row (401/403)`,
     },
   );
 }

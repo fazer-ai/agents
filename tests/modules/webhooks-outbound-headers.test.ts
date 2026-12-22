@@ -153,7 +153,7 @@ function captureFetch(status = 204) {
         ),
       ),
     );
-    return { status } as Response;
+    return new Response(null, { status });
   }) as unknown as typeof fetch;
   return { fetchImpl, calls };
 }

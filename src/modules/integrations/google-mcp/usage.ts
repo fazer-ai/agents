@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
 import { type GoogleGrantee, noteToolAnswer } from "./approval-store";
 import type { GoogleMcpCallRecord } from "./client";
@@ -140,6 +140,27 @@ export async function recordGoogleMcpUsage(
   } catch (err) {
     logger.warn({ err }, "google mcp: call count not written");
   }
+}
+
+// A Calendar write proven later to have worked at `at`, when its own answer got lost. No call is
+// counted: the one that made it already was.
+export async function noteWriteWorked(
+  db: Pick<ScopedDb, "googleMcpCallCount">,
+  tenantId: bigint,
+  vaultEntryId: bigint,
+  at: Date,
+): Promise<void> {
+  const key = { tenantId, vaultEntryId, day: utcDay(at) };
+  const row = await db.googleMcpCallCount.findUnique({
+    where: { tenantId_vaultEntryId_day: key },
+    select: { writeOkAt: true },
+  });
+  if (row?.writeOkAt && row.writeOkAt >= at) return;
+  await db.googleMcpCallCount.upsert({
+    where: { tenantId_vaultEntryId_day: key },
+    create: { ...key, calls: 0, failures: 0, writeOkAt: at },
+    update: { writeOkAt: at },
+  });
 }
 
 export interface GoogleMcpUsageDay {

@@ -52,12 +52,12 @@ test("a connected credential with the calendar shows the mark's step and the app
     "https://console.cloud.google.com/auth/clients",
   );
   expect(text()).toContain("Use this client for an AI-powered agent");
-  await waitFor(() => expect(text()).toContain("Permission to book"));
+  await waitFor(() => expect(text()).toContain("Calendar permissions"));
 });
 
 test("one that reaches only Drive shows neither", async () => {
   connected(["https://www.googleapis.com/auth/drive.file"]);
   await waitFor(() => expect(text()).toContain("Connected as a@example.com"));
   expect(text()).not.toContain("Open the clients in Google Cloud");
-  expect(text()).not.toContain("Permission to book");
+  expect(text()).not.toContain("Calendar permissions");
 });

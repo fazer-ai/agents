@@ -32,7 +32,7 @@ type Calendars = NonNullable<
 const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
 
 // t('vault.googleApproval.failed.admin_blocked', 'The administrator of this Google account blocks AI agents from this action, so nothing can be approved here. Only the administrator can change it.')
-// t('vault.googleApproval.failed.no_always', 'Google did not offer a permanent permission for this account. The administrator may require a person to approve every booking, and the agent cannot wait for that.')
+// t('vault.googleApproval.failed.no_always', 'Google did not offer a permanent permission for this account. The administrator may require a person to approve every action, and the agent cannot wait for that.')
 // t('vault.googleApproval.failed.expired', 'This request is no longer valid. Nothing was approved with it. Open a new one.')
 // t('vault.googleApproval.failed.checking', 'An earlier answer to Google got lost, and we are still checking whether it went through. Try again in two minutes.')
 // t('vault.googleApproval.failed.unknown', 'Google did not answer, so we do not know whether it went through. Try again in a moment.')
@@ -50,10 +50,19 @@ const FAILED_KEYS: Record<Failed["reason"], string> = {
   refused: "vault.googleApproval.failed.refused",
 };
 
+// t('vault.googleApproval.tool.create_event', 'Booking')
+// t('vault.googleApproval.tool.update_event', 'Moving and cancelling')
+const TOOL_KEYS: Record<ToolStatus["tool"], string> = {
+  create_event: "vault.googleApproval.tool.create_event",
+  update_event: "vault.googleApproval.tool.update_event",
+};
+
 type Step =
   | { kind: "idle" }
   | { kind: "pick" }
   | { kind: "approve"; q: Question }
+  // The second request, about the event the first one left.
+  | { kind: "approveChange"; q: Question; eventId: string }
   | { kind: "remove"; q: Question; eventId: string };
 
 function Notice({
@@ -98,6 +107,24 @@ function GooglePermissionsLink() {
   );
 }
 
+function isStanding(tool: ToolStatus): boolean {
+  return tool.state === "approved" || tool.state === "unconfirmed";
+}
+
+// The tools with the same thing to say, together: approved in one go, they share state and dates.
+function sameStates(tools: ToolStatus[]): [ToolStatus, ...ToolStatus[]][] {
+  const day = (iso: string | null) =>
+    iso ? new Date(iso).toLocaleDateString() : "";
+  const out = new Map<string, [ToolStatus, ...ToolStatus[]]>();
+  for (const s of tools) {
+    const key = [s.state, day(s.approvedAt), day(s.refusedAt)].join("|");
+    const group = out.get(key);
+    if (group) group.push(s);
+    else out.set(key, [s]);
+  }
+  return [...out.values()];
+}
+
 function ToolState({ tool }: { tool: ToolStatus }) {
   const { t, i18n } = useTranslation();
   const day = (iso: string | null) =>
@@ -110,7 +137,7 @@ function ToolState({ tool }: { tool: ToolStatus }) {
         <Notice tone="info">
           {t(
             "vault.googleApproval.state.none",
-            "No approval on record for this account. It is only needed if Google is refusing the agent's bookings.",
+            "No approval on record. It is only needed if Google is refusing the agent.",
           )}
         </Notice>
       );
@@ -161,7 +188,7 @@ function ToolState({ tool }: { tool: ToolStatus }) {
         <Notice tone="warn">
           {t(
             "vault.googleApproval.state.refused",
-            "Google refused a booking on {{refused}}, after the approval of {{approved}}. The permission may have been removed in Google. Approve again.",
+            "Google refused the agent on {{refused}}, after the approval of {{approved}}. The permission may have been removed in Google. Approve again.",
             { refused: day(tool.refusedAt), approved },
           )}
         </Notice>
@@ -170,12 +197,21 @@ function ToolState({ tool }: { tool: ToolStatus }) {
 }
 
 // Google's question, in Google's words, with only the answers that matter here.
-function QuestionCard({ q, children }: { q: Question; children: ReactNode }) {
+function QuestionCard({
+  q,
+  lead,
+  children,
+}: {
+  q: Question;
+  lead?: string;
+  children: ReactNode;
+}) {
   return (
     <fieldset
       className="border-border-hover bg-bg-secondary flex flex-col gap-3 rounded-md border p-3"
       aria-label={q.title}
     >
+      {lead && <p className="text-text-secondary text-xs">{lead}</p>}
       <Markdown className="text-text-secondary">{q.message}</Markdown>
       <p className="text-text-primary text-sm font-medium">{q.title}</p>
       {children}
@@ -250,6 +286,29 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
       setStep({ kind: "pick" });
     });
 
+  // The second question, about moving and cancelling, asked on the test event. Whatever comes of it,
+  // the event still has to go.
+  async function askChange(eventId: string, askedToBook: boolean) {
+    const { data, error } = await approvalApi(entryId)
+      .events({ eventId })
+      .changes.post({ language });
+    if (error) throw error;
+    const r = data?.result;
+    if (r?.status === "question") {
+      setStep({ kind: "approveChange", q: r, eventId });
+      return;
+    }
+    if (r?.status === "removed") {
+      setStep({ kind: "idle" });
+      toastRemoved();
+      return;
+    }
+    if (r?.status === "failed") setFailure(r);
+    if (r?.status === "recovered") toastRecovered();
+    if (r?.status === "not_asked" && !askedToBook) setNotAsked(true);
+    await askRemoval(eventId);
+  }
+
   // Asks Google to delete the event. Only asks: the person still answers the question that comes back.
   async function askRemoval(eventId: string) {
     const { data, error } = await approvalApi(entryId)
@@ -272,6 +331,15 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
       "success",
     );
 
+  const toastRecovered = () =>
+    showToast(
+      t(
+        "vault.googleApproval.recovered",
+        "An earlier “Always allow” had reached Google. It is on record now.",
+      ),
+      "success",
+    );
+
   const openQuestion = () =>
     run("open", async () => {
       setFailure(null);
@@ -287,23 +355,22 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         setFailure(r);
         setStep({ kind: "idle" });
       } else if (r?.status === "not_asked") {
-        setNotAsked(true);
         setStep({ kind: "idle" });
-        if (r.eventId) await askRemoval(r.eventId);
+        if (r.eventId) await askChange(r.eventId, false);
+        else setNotAsked(true);
       } else if (r?.status === "recovered") {
         setStep({ kind: "idle" });
-        showToast(
-          t(
-            "vault.googleApproval.recovered",
-            "An earlier “Always allow” had reached Google. It is on record now.",
-          ),
-          "success",
-        );
-        await askRemoval(r.eventId);
+        toastRecovered();
+        await askChange(r.eventId, true);
       }
     });
 
-  const answer = (q: Question, choice: "always" | "deny") =>
+  // `changing`: the test event of the second question.
+  const answer = (
+    q: Question,
+    choice: "always" | "deny",
+    changing: string | null,
+  ) =>
     run(choice, async () => {
       const { data, error } = await approvalApi(entryId).answer.post({
         envelope: q.envelope,
@@ -315,7 +382,12 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
       if (r?.status === "failed") setFailure(r);
       if (r?.status === "denied") {
         showToast(
-          t("vault.googleApproval.denied", "Nothing was approved."),
+          changing
+            ? t(
+                "vault.googleApproval.changeDenied",
+                "Moving and cancelling was not approved.",
+              )
+            : t("vault.googleApproval.denied", "Nothing was approved."),
           "info",
         );
         if (r.eventId) await askRemoval(r.eventId);
@@ -328,7 +400,8 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
           ),
           "success",
         );
-        if (r.eventId) await askRemoval(r.eventId);
+        if (changing) await askRemoval(changing);
+        else if (r.eventId) await askChange(r.eventId, true);
       }
     });
 
@@ -359,7 +432,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         <p className="text-text-secondary text-sm">
           {t(
             "vault.googleApproval.loadFailed",
-            "Could not load the permission to book.",
+            "Could not load the calendar permissions.",
           )}
         </p>
         <Button size="sm" variant="secondary" onClick={() => void load()}>
@@ -369,18 +442,17 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
     ) : null;
   // While a permission stands, Google does not ask again and a request only books the test event. It
   // stays within reach for who removed the permission in Google, which no answer tells us.
-  const standing = status.tools.every(
-    (tool) => tool.state === "approved" || tool.state === "unconfirmed",
-  );
+  const standing = status.tools.every(isStanding);
+  const changing = step.kind === "approveChange" ? step.eventId : null;
   const listed = status.events.filter(
-    (e) => !(step.kind === "remove" && step.eventId === e.id),
+    (e) => !("eventId" in step && step.eventId === e.id),
   );
 
   return (
     <div className="border-border flex flex-col gap-3 border-t pt-3">
       <div className="flex items-center justify-between gap-3">
         <p className="text-text-primary text-sm font-medium">
-          {t("vault.googleApproval.title", "Permission to book")}
+          {t("vault.googleApproval.title", "Calendar permissions")}
         </p>
         {step.kind === "idle" && !standing && (
           <Button
@@ -390,16 +462,23 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
             disabled={busy !== null}
             onClick={() => void start()}
           >
-            {status.tools.some((tool) => tool.approvedAt)
-              ? t("vault.googleApproval.startAgain", "Approve again")
-              : t("vault.googleApproval.start", "Approve bookings")}
+            {status.tools.every((tool) => tool.state === "none")
+              ? t("vault.googleApproval.start", "Approve bookings")
+              : status.tools.some(
+                    (tool) => tool.state !== "none" && !isStanding(tool),
+                  )
+                ? t("vault.googleApproval.startAgain", "Approve again")
+                : t(
+                    "vault.googleApproval.startMissing",
+                    "Approve what is missing",
+                  )}
           </Button>
         )}
       </div>
       <p className="text-text-muted text-xs">
         {t(
           "vault.googleApproval.intro",
-          "On a calendar shared with someone, Google may refuse the agent's bookings until a person approves them. On a Google Workspace account, the administrator's policy for AI agents also decides.",
+          "On a calendar shared with someone, Google may refuse what the agent does (book, move or cancel) until a person approves it. On a Google Workspace account, the administrator's policy for AI agents also decides.",
         )}
       </p>
 
@@ -422,8 +501,16 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
             </Button>
           </Notice>
         )}
-        {status.tools.map((tool) => (
-          <ToolState key={tool.tool} tool={tool} />
+        {sameStates(status.tools).map(([tool, ...same]) => (
+          <div key={tool.tool} className="flex flex-col gap-1">
+            <p className="text-text-primary text-xs font-medium">
+              {[tool, ...same]
+                // biome-ignore lint/plugin/no-dynamic-i18n-key: tool keys registered via magic comments above
+                .map((s) => t(TOOL_KEYS[s.tool], s.tool))
+                .join(" · ")}
+            </p>
+            <ToolState tool={tool} />
+          </div>
         ))}
         {step.kind === "idle" && standing && (
           <button
@@ -513,14 +600,30 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         </div>
       )}
 
-      {step.kind === "approve" && (
-        <QuestionCard q={step.q}>
+      {(step.kind === "approve" || step.kind === "approveChange") && (
+        <QuestionCard
+          q={step.q}
+          lead={
+            step.kind === "approve"
+              ? t("vault.googleApproval.requestBook", "First request: booking")
+              : t(
+                  "vault.googleApproval.requestChange",
+                  "Second request: moving and cancelling. To ask for it, the test event is moved by 15 minutes.",
+                )
+          }
+        >
           <p className="text-text-secondary text-xs">
-            {t(
-              "vault.googleApproval.reach",
-              "“Always allow” covers the whole booking tool: the agent can book on any calendar of {{account}} and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
-              { account: step.q.account ?? "?" },
-            )}
+            {step.kind === "approve"
+              ? t(
+                  "vault.googleApproval.reach",
+                  "“Always allow” covers the whole booking tool: the agent can book on any calendar of {{account}} and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
+                  { account: step.q.account ?? "?" },
+                )
+              : t(
+                  "vault.googleApproval.reachChange",
+                  "“Always allow” covers every event, not only this one: the agent can move, cancel and change events on any calendar of {{account}} without Google asking again. It expires after 90 days. Google's narrower options are not shown because they would only cover this test event.",
+                  { account: step.q.account ?? "?" },
+                )}
           </p>
           <div className="flex justify-end gap-2">
             <Button
@@ -528,7 +631,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
               variant="secondary"
               loading={busy === "deny"}
               disabled={busy !== null}
-              onClick={() => void answer(step.q, "deny")}
+              onClick={() => void answer(step.q, "deny", changing)}
             >
               {t("vault.googleApproval.deny", "Don't allow")}
             </Button>
@@ -536,7 +639,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
               size="sm"
               loading={busy === "always"}
               disabled={busy !== null}
-              onClick={() => void answer(step.q, "always")}
+              onClick={() => void answer(step.q, "always", changing)}
             >
               {t("vault.googleApproval.always", "Always allow")}
             </Button>

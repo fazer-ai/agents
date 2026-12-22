@@ -183,13 +183,13 @@ export function configIssueMessage(
       case "agent_policy":
         return t(
           "editor.configIssueGoogle.agentPolicy",
-          "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. Open the credential and use “Permission to book” to approve bookings, or use a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.",
+          "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. Open the credential and approve it under “Calendar permissions”, or use a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.",
           params,
         );
       case "approval_refused":
         return t(
           "editor.configIssueGoogle.approvalRefused",
-          "Google held a booking on “{{integration}}” even though booking had been approved on credential “{{credential}}”. The permission may have been removed in Google. Open the credential and approve it again.",
+          "Google held a calendar write on “{{integration}}” even though it had been approved on credential “{{credential}}”. The permission may have been removed in Google. Open the credential and approve it again.",
           params,
         );
       default:
@@ -210,12 +210,12 @@ export function configIssueMessage(
     return issue.googleProblem === "approval_expired"
       ? t(
           "editor.configIssueGoogleApproval.expired",
-          "The permission to book through credential “{{credential}}” has probably expired (estimated date: {{date}}), so Google may start refusing bookings on “{{integration}}”. Open the credential and approve it again.",
+          "A calendar permission of credential “{{credential}}” has probably expired (estimated date: {{date}}), so Google may start refusing the agent on “{{integration}}”. Open the credential and approve it again.",
           params,
         )
       : t(
           "editor.configIssueGoogleApproval.expiring",
-          "The permission to book through credential “{{credential}}” expires around {{date}}. After that, Google may refuse bookings on “{{integration}}”. The credential shows how to renew it.",
+          "A calendar permission of credential “{{credential}}” expires around {{date}}. After that, Google may refuse the agent on “{{integration}}”. The credential shows how to renew it.",
           params,
         );
   }

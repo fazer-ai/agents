@@ -34,6 +34,11 @@ const QUESTION = {
   envelope: "env-approve",
   expiresAt: "2027-01-01T00:00:00Z",
 };
+const CHANGE = {
+  ...QUESTION,
+  title: "Allow fazer.ai agents to use update_event for this event?",
+  envelope: "env-change",
+};
 const REMOVAL = {
   ...QUESTION,
   title: "Allow fazer.ai agents to use delete_event?",
@@ -48,6 +53,8 @@ function serve(
     events?: object[];
     request?: object;
     answer?: object;
+    change?: object;
+    changeTool?: object;
   } = {},
 ) {
   const posts: { path: string; body: Record<string, unknown> }[] = [];
@@ -83,6 +90,14 @@ function serve(
             refusedAt: null,
             ...over.tool,
           },
+          {
+            tool: "update_event",
+            state: "none",
+            approvedAt: null,
+            expiresAt: null,
+            refusedAt: null,
+            ...(over.changeTool ?? over.tool),
+          },
         ],
         events: over.events ?? [],
       });
@@ -93,6 +108,8 @@ function serve(
       return json({
         result: over.answer ?? { status: "approved", eventId: "9" },
       });
+    if (path.endsWith("/changes"))
+      return json({ result: over.change ?? CHANGE });
     if (path.endsWith("/removal")) return json({ result: REMOVAL });
     if (path.endsWith("/removal/answer"))
       return json({ result: { status: "removed" } });
@@ -133,13 +150,20 @@ test("the question waits for a click, offers two answers and tells the real reac
   expect(names).toEqual(["Don't allow", "Always allow"]);
 });
 
-test("allowing sends that choice, then asks about deleting and waits again", async () => {
+test("allowing asks about moving and cancelling, then about deleting, and each one waits", async () => {
   const posts = serve();
   await openQuestion();
   fireEvent.click(await button("Always allow"));
-  await button("Delete");
+  await waitFor(() => expect(text()).toContain("Second request"));
   expect(posts.slice(1)).toEqual([
     { path: "/answer", body: { envelope: "env-approve", choice: "always" } },
+    { path: "/events/9/changes", body: { language: "en" } },
+  ]);
+  expect(text()).toContain("move, cancel and change events on any calendar");
+  fireEvent.click(await button("Always allow"));
+  await button("Delete");
+  expect(posts.slice(3)).toEqual([
+    { path: "/answer", body: { envelope: "env-change", choice: "always" } },
     { path: "/events/9/removal", body: { language: "en" } },
   ]);
   fireEvent.click(await button("Delete"));
@@ -269,3 +293,57 @@ test.each(["expiring", "expired", "refused"])(
     expect(names()).toEqual(["Approve again"]);
   },
 );
+
+test("denying the second request says so and still asks to delete the event", async () => {
+  const posts = serve({
+    request: { status: "not_asked", eventId: "9" },
+    answer: { status: "denied", eventId: "9" },
+  });
+  await openQuestion();
+  fireEvent.click(await button("Don't allow"));
+  await button("Delete");
+  expect(text()).toContain("Moving and cancelling was not approved");
+  expect(text().includes("Google did not ask for approval")).toBe(false);
+  expect(posts.map((p) => p.path)).toEqual([
+    "/request",
+    "/events/9/changes",
+    "/answer",
+    "/events/9/removal",
+  ]);
+});
+
+test("when Google asks neither, it says so and goes on to delete", async () => {
+  serve({
+    request: { status: "not_asked", eventId: "9" },
+    change: { status: "not_asked" },
+  });
+  await openQuestion();
+  await button("Delete");
+  expect(text()).toContain("Google did not ask for approval");
+});
+
+test("with booking approved alone the button is about what is missing", async () => {
+  serve({
+    tool: { state: "approved", ...ON_RECORD },
+    changeTool: { state: "none" },
+  });
+  mount();
+  await button("Approve what is missing");
+  expect(text()).toContain("Moving and cancelling");
+});
+
+test("two permissions in the same state are told once", async () => {
+  serve();
+  mount();
+  await button("Approve bookings");
+  expect(text()).toContain("Booking · Moving and cancelling");
+  expect(text().split("No approval on record").length).toBe(2);
+});
+
+test("a booking approved here is not followed by word that Google asked nothing", async () => {
+  serve({ change: { status: "not_asked" } });
+  await openQuestion();
+  fireEvent.click(await button("Always allow"));
+  await button("Delete");
+  expect(text().includes("Google did not ask for approval")).toBe(false);
+});

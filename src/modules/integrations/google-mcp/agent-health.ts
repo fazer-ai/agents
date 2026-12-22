@@ -28,6 +28,11 @@ const GOOGLE_CATALOG_TYPES = ["GOOGLE_CALENDAR"];
 // The agent's tools that stop when Google holds the tool a person approved.
 const TOOLS_NEEDING: Record<ApprovableTool, string[]> = {
   create_event: ["calendar_create_event"],
+  update_event: [
+    "calendar_update_event",
+    "calendar_cancel_event",
+    "calendar_confirm_appointment",
+  ],
 };
 
 // "approval_refused": Google held a call after a person approved it for good. "approval_expiring"

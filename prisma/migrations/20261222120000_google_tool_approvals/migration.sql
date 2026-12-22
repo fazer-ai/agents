@@ -53,6 +53,8 @@ CREATE TABLE "google_approval_events" (
     "google_account" TEXT,
     "oauth_client_id" TEXT NOT NULL,
     "approves_tool" TEXT,
+    "clicked_at" TIMESTAMP(3),
+    "refused_at" TIMESTAMP(3),
     "created_by" BIGINT,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 

@@ -1,7 +1,7 @@
 // A stand-in for Google's Calendar MCP server with its approval questions, in the shape measured on
 // the real one: `v1` with form elicitation answers `input_required` with an opaque `requestState`
 // bound to the exact arguments, `v1self` refuses with -32021, and a saved "always allow" lets both
-// through. Deleting always asks.
+// through. Deleting always asks, and an update asks only when it changes something.
 
 const V1 = (await Bun.file(
   "tests/fixtures/google-mcp/calendar-v1-tools-list.json",
@@ -108,6 +108,7 @@ export function fakeGoogleApproval() {
         args,
         start: { dateTime: String(args.startTime) },
         end: { dateTime: String(args.endTime) },
+        availability: args.availability,
       });
       return ok({ id, summary: args.summary });
     }
@@ -138,6 +139,11 @@ export function fakeGoogleApproval() {
     if (!ev || ev.calendarId !== args.calendarId)
       return isError("The event could not be found or has been deleted.");
     if (tool === "get_event") return ok(ev);
+    if (tool === "update_event") {
+      if (args.startTime) ev.start = { dateTime: String(args.startTime) };
+      if (args.endTime) ev.end = { dateTime: String(args.endTime) };
+      return ok(ev);
+    }
     if (tool === "delete_event") {
       state.events.delete(id);
       return ok({});
@@ -179,7 +185,12 @@ export function fakeGoogleApproval() {
     };
 
     const deleting = tool === "delete_event";
-    const writes = deleting || tool === "create_event";
+    // An update that changes nothing is let through without a question, as measured.
+    const at = state.events.get(String(args.eventId))?.start.dateTime ?? "";
+    const moves =
+      tool === "update_event" &&
+      Date.parse(String(args.startTime)) !== Date.parse(at);
+    const writes = deleting || tool === "create_event" || moves;
     if (writes && state.policy === "block")
       return isError(
         "Action could not be completed. Your administrator has blocked third-party agents from performing this action.",
@@ -235,11 +246,18 @@ export function fakeGoogleApproval() {
                 properties: {
                   approval_choice: {
                     type: "string",
-                    title: `Allow fazer.ai agents to use ${tool}?`,
+                    title: `Allow fazer.ai agents to use ${tool}${moves ? " for this event" : ""}?`,
                     enum:
                       deleting || state.policy === "once_only"
                         ? ["ALLOW_ONCE", "DENY_ONCE"]
-                        : ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                        : moves
+                          ? [
+                              "ALLOW_ONCE",
+                              "ALLOW_RESOURCE_ALWAYS",
+                              "ALLOW_TOOL_ALWAYS",
+                              "DENY_ONCE",
+                            ]
+                          : ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
                   },
                 },
               },

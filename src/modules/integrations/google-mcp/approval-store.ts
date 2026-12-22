@@ -17,7 +17,7 @@ export const APPROVAL_SETTLE_MS = 60_000;
 const DAY_MS = 86_400_000;
 
 // The tools a person can approve from the credential's screen.
-export const APPROVABLE_TOOLS = ["create_event"] as const;
+export const APPROVABLE_TOOLS = ["create_event", "update_event"] as const;
 export type ApprovableTool = (typeof APPROVABLE_TOOLS)[number];
 
 export interface GoogleAccountRef {
@@ -126,6 +126,7 @@ const SELECT = {
 } as const;
 
 type Db = Pick<ScopedDb, "googleToolApproval">;
+type AnswerDb = Pick<ScopedDb, "googleToolApproval" | "googleApprovalEvent">;
 
 // The row that stands for `who`, preferring the one that names the same id over one matched by
 // email alone.
@@ -172,6 +173,8 @@ export async function saveApproval(
   who: GoogleGrantee,
   approvedAt: Date,
   approvedBy: bigint | null,
+  // A refusal heard while nobody knew yet that the click had worked.
+  refusedAt: Date | null = null,
 ): Promise<void> {
   const current = (await readApprovals(db, vaultEntryId, who)).get(tool);
   const since = (d?: Date | null) => (d && d >= approvedAt ? d : null);
@@ -182,7 +185,7 @@ export async function saveApproval(
     oauthClientId: who.clientId,
     approvedAt,
     approvedBy,
-    lastRefusedAt: since(current?.lastRefusedAt),
+    lastRefusedAt: since(current?.lastRefusedAt) ?? since(refusedAt),
     lastOkAt: since(current?.lastOkAt),
   };
   if (current) {
@@ -204,9 +207,10 @@ export async function saveApproval(
   });
 }
 
-// What Google answered an unattended call of `tool`: only an approval already on record is told.
+// What Google answered an unattended call of `tool`: told to the approval on record and, with none,
+// to a click whose answer got lost, which may still turn out to be one.
 export async function noteToolAnswer(
-  db: Db,
+  db: AnswerDb,
   vaultEntryId: bigint,
   tool: string,
   who: GoogleGrantee,
@@ -214,7 +218,21 @@ export async function noteToolAnswer(
   now: Date,
 ): Promise<void> {
   const row = (await readApprovals(db, vaultEntryId, who)).get(tool);
-  if (!row) return;
+  if (!row) {
+    const pending = await db.googleApprovalEvent.findMany({
+      where: { vaultEntryId, approvesTool: tool, oauthClientId: who.clientId },
+      select: { id: true, googleSubject: true, googleAccount: true },
+    });
+    const ids = pending
+      .filter((p) => sameGoogleAccount(accountOf(p), who))
+      .map((p) => p.id);
+    if (ids.length > 0)
+      await db.googleApprovalEvent.updateMany({
+        where: { id: { in: ids } },
+        data: { refusedAt: answer === "refused" ? now : null },
+      });
+    return;
+  }
   await db.googleToolApproval.update({
     where: { id: row.id },
     data: answer === "ok" ? { lastOkAt: now } : { lastRefusedAt: now },

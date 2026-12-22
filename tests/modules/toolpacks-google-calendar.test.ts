@@ -2301,6 +2301,33 @@ describe.skipIf(!dbUp)(
       );
     });
 
+    test("a refused invite is the approval's answer, and the booking without the guest is not", async () => {
+      const h = harness();
+      h.fake.refuse = (tool, args) =>
+        tool === "create_event" && Array.isArray(args.attendees)
+          ? "approval"
+          : null;
+      await h
+        .tool(
+          "calendar_create_event",
+          { createMeetLink: false, inviteCustomer: "contact" },
+          { subject: "sub-1" },
+        )
+        .invoke({
+          summary: "Consulta",
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+      expect(
+        h.usage
+          .filter((u) => u.record.tool === "create_event")
+          .map((u) => [u.record.outcome, u.account?.sub]),
+      ).toEqual([
+        ["approval_required", "sub-1"],
+        ["ok", undefined],
+      ]);
+    });
+
     // Measured live: a calendar owned outside the Workspace is held even for a get_event.
     test("a read Google holds for approval says it could not be read, never that a change was refused", async () => {
       const h = harness(755n);
@@ -2355,7 +2382,7 @@ describe.skipIf(!dbUp)(
         type: "tool_call",
       })) as ToolMessage;
       expect(msg.status).toBe("error");
-      expect(String(msg.content)).toContain("a person can approve bookings");
+      expect(String(msg.content)).toContain("a person can approve it under");
       expect(h.fake.callsTo("create_event")).toHaveLength(1);
       expect(h.fake.events).toHaveLength(0);
       expect(
@@ -2385,7 +2412,7 @@ describe.skipIf(!dbUp)(
           start: at("10:00"),
           end: at("11:00"),
         })) as string;
-      expect(out).toContain("a person can approve bookings");
+      expect(out).toContain("a person can approve it under");
       expect(h.fake.callsTo("create_event")).toHaveLength(2);
       expect(h.fake.events).toHaveLength(0);
     });

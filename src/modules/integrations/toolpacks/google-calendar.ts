@@ -581,7 +581,7 @@ const GONE_EVENT =
 // The refusal does not say why: a personal account has no admin, and a company account may have a
 // policy, so the operator's sentence covers both.
 const WRITE_NEEDS_APPROVAL =
-  "Google refused to change the calendar: it requires a person's approval for this change, and this assistant cannot give it. Nothing was changed. Tell the customer it could not be done here and that the team will follow up. The operator opens the Google credential in the console, where a person can approve bookings under 'Permission to book', or uses a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.";
+  "Google refused to change the calendar: it requires a person's approval for this change, and this assistant cannot give it. Nothing was changed. Tell the customer it could not be done here and that the team will follow up. The operator opens the Google credential in the console, where a person can approve it under 'Calendar permissions', or uses a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.";
 
 // The same refusal on a read: Google holds even a get_event on some calendars, one owned outside the
 // Workspace among them. No change was asked for, so the model is not told that one was refused.
@@ -2123,15 +2123,9 @@ function buildCreateEventTool(
         // for, so it is booked once more without the guest, and the reply says no invite went out.
         // One retry, never a loop: a refusal without a guest is the policy blocking writes at all.
         if (!res.ok && res.kind === "approval_required" && invite.email) {
-          res = await gcal(
-            sel,
-            ctx,
-            token,
-            "create_event",
-            args,
-            "write",
-            caller,
-          );
+          // No caller: a private calendar takes this one without any permission, so its answer says
+          // nothing about the approval on record, whose refusal has just been told.
+          res = await gcal(sel, ctx, token, "create_event", args, "write");
           if (res.ok) {
             invitedEmail = null;
             inviteNotSent = INVITE_NEEDS_APPROVAL;

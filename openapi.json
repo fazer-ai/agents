@@ -6361,6 +6361,58 @@
           }
         ]
       },
+      "GoogleChangeRequestResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GoogleApprovalFailed"
+          },
+          {
+            "$ref": "#/components/schemas/GoogleApprovalQuestion"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "not_asked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "recovered"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "removed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "GoogleConnectionCheck": {
         "properties": {
           "check": {
@@ -42904,7 +42956,7 @@
           "Resources"
         ],
         "summary": "Google approval status",
-        "description": "Whether a person approved the booking tool for good for the connected Google account, with the estimated expiry, and the test events that approval left in Google Calendar.",
+        "description": "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the test events that approval left in Google Calendar.",
         "parameters": [
           {
             "name": "id",
@@ -43045,7 +43097,8 @@
                           },
                           "tool": {
                             "enum": [
-                              "create_event"
+                              "create_event",
+                              "update_event"
                             ],
                             "type": "string"
                           }
@@ -43428,6 +43481,158 @@
           }
         },
         "operationId": "postV1VaultByIdOauthGoogleApprovalAnswer"
+      }
+    },
+    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/changes": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Open Google's question for changes",
+        "description": "Moves the test event a booking approval left, so that Google asks a person about moving and cancelling, and returns that question. The answer goes through the approval answer route. Signed-in session only.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Vault entry id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Test event record id (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "language"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "language"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "language"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "pt-BR",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/GoogleChangeRequestResult"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "result"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdChanges"
       }
     },
     "/v1/vault/{id}/oauth/google/approval/events/{eventId}/removal": {

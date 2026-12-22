@@ -3,6 +3,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { getGlobalBranding } from "@/api/features/branding/branding.service";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import basePrisma from "@/api/lib/prisma";
+import { requireDbId } from "@/lib/db-id";
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
@@ -33,12 +34,16 @@ import {
   type GoogleMcpFailure,
   type GoogleMcpResult,
 } from "./client";
-import { type GoogleMcpUsageEvent, recordGoogleMcpUsage } from "./usage";
+import {
+  type GoogleMcpUsageEvent,
+  noteWriteWorked,
+  recordGoogleMcpUsage,
+} from "./usage";
 
 // A person's approval of Google's MCP tools, from the credential's screen. Google only asks when a
 // tool is really called, so asking to book means booking a test event, and answering "always allow"
-// runs that call: the event is then removed by Google's own delete question, which a person answers
-// too. Every answer sent here is the choice a person clicked; nothing in this file picks one, and
+// runs that call. Moving that same event asks for the second permission, the one moves and
+// cancellations need, and the event is then removed by Google's own delete question. Every answer sent here is the choice a person clicked; nothing in this file picks one, and
 // the routes refuse an API key. Google's `requestState` travels to the browser and back inside an
 // encrypted envelope and is written nowhere.
 
@@ -46,7 +51,7 @@ const TIMEOUT_MS = 20_000;
 const ENVELOPE_TTL_MS = 10 * 60_000;
 // How long a call whose answer was lost may still be creating its event.
 const IN_FLIGHT_MS = 2 * 60_000;
-// Pages of 250 events within twenty minutes of one calendar.
+// Pages of 250 events within an hour of one calendar.
 const SEARCH_PAGES = 10;
 const EVENT_MS = 15 * 60_000;
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -132,6 +137,16 @@ export type GoogleApprovalRequestResult =
   | { status: "not_asked"; eventId: string | null }
   | GoogleApprovalFailed;
 
+export type GoogleChangeRequestResult =
+  | GoogleApprovalQuestion
+  // An earlier "always allow" whose answer was lost had reached Google: it is on record now.
+  | { status: "recovered" }
+  // Google moved the event without asking.
+  | { status: "not_asked" }
+  // The test event is already gone, so there is nothing to ask with.
+  | { status: "removed" }
+  | GoogleApprovalFailed;
+
 export type GoogleApprovalAnswerResult =
   | { status: "approved"; eventId: string | null }
   // Google may have booked it anyway, when another permission took effect in between.
@@ -161,7 +176,8 @@ interface Envelope {
   requestState: string;
   choices: string[];
   language: ConsoleLanguage;
-  // approve: the test event's code, title and start. remove: the row it clears.
+  // approve: the test event's code and title, and its start once the call ran. remove, and an
+  // approval asked by moving the event: its row.
   code?: string;
   title?: string;
   startsAt?: string;
@@ -235,6 +251,15 @@ function eventTitle(
   return language === "pt-BR"
     ? `[CANCELADO] Teste de permissão: ${brand}, pode apagar (${code})`
     : `[CANCELLED] Permission test: ${brand}, safe to delete (${code})`;
+}
+
+// The event's fifteen minutes from `at`, as Google's tools take them.
+function slot(at: Date): { startTime: string; endTime: string } {
+  const text = (d: Date) => d.toISOString().replace(".000Z", "+00:00");
+  return {
+    startTime: text(at),
+    endTime: text(new Date(at.getTime() + EVENT_MS)),
+  };
 }
 
 interface Call {
@@ -390,6 +415,8 @@ type EventRow = {
   googleAccount: string | null;
   oauthClientId: string;
   approvesTool: string | null;
+  clickedAt: Date | null;
+  refusedAt: Date | null;
   createdBy: bigint | null;
   createdAt: Date;
 };
@@ -405,6 +432,8 @@ const EVENT_SELECT = {
   googleAccount: true,
   oauthClientId: true,
   approvesTool: true,
+  clickedAt: true,
+  refusedAt: true,
   createdBy: true,
   createdAt: true,
 } as const;
@@ -426,6 +455,7 @@ async function trackEvent(
           googleAccount: who.email,
           oauthClientId: who.clientId,
           approvesTool,
+          clickedAt: approvesTool ? clock(c) : null,
           createdBy: c.ctx.userId,
           createdAt: clock(c),
         },
@@ -444,15 +474,24 @@ async function trackEvent(
   }
 }
 
+async function updateEvent(
+  c: Call,
+  id: bigint,
+  data: Partial<
+    Pick<EventRow, "eventId" | "startsAt" | "approvesTool" | "clickedAt">
+  >,
+): Promise<void> {
+  await runScopedOn(c.base, c.ctx, (db) =>
+    db.googleApprovalEvent.updateMany({ where: { id }, data }),
+  );
+}
+
 async function nameEvent(
   c: Call,
   id: bigint,
   eventId: string | null,
 ): Promise<void> {
-  if (!eventId) return;
-  await runScopedOn(c.base, c.ctx, (db) =>
-    db.googleApprovalEvent.updateMany({ where: { id }, data: { eventId } }),
-  );
+  if (eventId) await updateEvent(c, id, { eventId });
 }
 
 function dropEvent(c: Call, id: bigint): Promise<unknown> {
@@ -468,9 +507,20 @@ async function grantOn(
   who: GoogleGrantee,
   at: Date,
   by: bigint | null,
-  recovered: boolean,
+  recovered?: { refusedAt: Date | null },
 ): Promise<void> {
-  await saveApproval(db, tenantOf(c.ctx), c.entryId, tool, who, at, by);
+  const tenantId = tenantOf(c.ctx);
+  await saveApproval(
+    db,
+    tenantId,
+    c.entryId,
+    tool,
+    who,
+    at,
+    by,
+    recovered?.refusedAt,
+  );
+  if (recovered) await noteWriteWorked(db, tenantId, c.entryId, at);
   await auditMutation(db, c.ctx, {
     action: "google_approval.grant",
     target: formatVaultRef(c.entryId),
@@ -481,8 +531,25 @@ async function grantOn(
       approvedAt: at.toISOString(),
       // Who clicked. On a recovered approval the actor of this row is only who found it.
       approvedBy: by === null ? null : String(by),
-      ...(recovered ? { recovered } : {}),
+      ...(recovered ? { recovered: true } : {}),
     },
+  });
+}
+
+// The approval a lost answer turned out to have given, dated from its click.
+async function recoverGrant(
+  db: ScopedDb,
+  c: Call,
+  row: EventRow & { approvesTool: string },
+): Promise<void> {
+  const who = { ...accountOf(row), clientId: row.oauthClientId };
+  const at = row.clickedAt ?? row.createdAt;
+  const current = (await readApprovals(db, c.entryId, who)).get(
+    row.approvesTool,
+  );
+  if (current && current.approvedAt >= at) return;
+  await grantOn(db, c, row.approvesTool, who, at, row.createdBy, {
+    refusedAt: row.refusedAt,
   });
 }
 
@@ -500,9 +567,9 @@ function instant(v: unknown): number {
   return typeof at === "string" ? Date.parse(at) : Number.NaN;
 }
 
-// Every other field of Google's event that a person can fill. This file fills none of them, and a
-// recurring event answers with its first occurrence's time, so only these tell a series.
-const PERSONS_FIELDS = [
+// The fields of Google's event that are empty on the one this file creates and that a person can
+// fill. A recurring event answers with its first occurrence's time, so only these tell a series.
+export const PERSONS_FIELDS = [
   "description",
   "location",
   "attendees",
@@ -515,26 +582,36 @@ const PERSONS_FIELDS = [
   "colorId",
   "label",
   "taskId",
+  "overrideReminders",
+  "guestPermissions",
+  "focusTimeProperties",
+  "outOfOfficeProperties",
+  "workingLocationProperties",
 ] as const;
 
 function isFilled(v: unknown): boolean {
   return v && typeof v === "object" ? Object.keys(v).length > 0 : !!v;
 }
 
-// The event exactly as this file created it. Anything a person changed makes it theirs, and it is
-// not deleted from here.
-function isTestEvent(data: unknown, row: EventRow): boolean {
-  if (!data || typeof data !== "object") return false;
+// When the test event starts, or null when it is not as this file left it: anything a person changed
+// makes it theirs, and it is not touched from here. One move this file makes is a slot of its own
+// length away, and its answer can get lost, so the slot beside the one on record counts too.
+function testEventStart(data: unknown, row: EventRow): number | null {
+  if (!data || typeof data !== "object") return null;
   const e = data as Record<string, unknown>;
-  const from = row.startsAt.getTime();
-  return (
-    e.summary === row.title &&
-    instant(e.start) === from &&
+  const from = instant(e.start);
+  const off = Math.abs(from - row.startsAt.getTime());
+  return e.summary === row.title &&
+    (off === 0 || off === EVENT_MS) &&
     instant(e.end) === from + EVENT_MS &&
-    (e.availability ?? "AVAILABILITY_FREE") === "AVAILABILITY_FREE" &&
+    e.availability === "AVAILABILITY_FREE" &&
     (e.eventType ?? "DEFAULT") === "DEFAULT" &&
+    (e.status ?? "confirmed") === "confirmed" &&
+    (e.visibility ?? "default") === "default" &&
+    e.useDefaultReminders !== false &&
     !PERSONS_FIELDS.some((k) => isFilled(e[k]))
-  );
+    ? from
+    : null;
 }
 
 // Reads every page of the event's own minutes. An answer that is not a list, or one that never
@@ -548,8 +625,8 @@ async function findByCode(
   for (let page = 0; page < SEARCH_PAGES; page++) {
     const res = await callGoogle(c, "list_events", {
       calendarId: calendarOf(row),
-      startTime: new Date(row.startsAt.getTime() - 60_000).toISOString(),
-      endTime: new Date(row.startsAt.getTime() + 20 * 60_000).toISOString(),
+      startTime: new Date(row.startsAt.getTime() - 20 * 60_000).toISOString(),
+      endTime: new Date(row.startsAt.getTime() + 40 * 60_000).toISOString(),
       pageSize: 250,
       ...(pageToken ? { pageToken } : {}),
     });
@@ -563,7 +640,7 @@ async function findByCode(
         typeof o.summary === "string" &&
         o.summary.includes(`(${row.code})`)
       )
-        hits.push({ id: o.id, ours: isTestEvent(o, row) });
+        hits.push({ id: o.id, ours: testEventStart(o, row) !== null });
     }
     pageToken = list.nextPageToken;
     if (pageToken) continue;
@@ -611,20 +688,7 @@ async function settle(
         data: { eventId: hit.id },
       });
       if (count === 0 || !row.approvesTool) return;
-      const who = { ...accountOf(row), clientId: row.oauthClientId };
-      const current = (await readApprovals(db, c.entryId, who)).get(
-        row.approvesTool,
-      );
-      if (current && current.approvedAt >= row.createdAt) return;
-      await grantOn(
-        db,
-        c,
-        row.approvesTool,
-        who,
-        row.createdAt,
-        row.createdBy,
-        true,
-      );
+      await recoverGrant(db, c, { ...row, approvesTool: row.approvesTool });
     });
     return { found: hit.id };
   }
@@ -740,10 +804,7 @@ export async function requestGoogleApproval(
   const args = {
     calendarId: opts.calendarId,
     summary: title,
-    startTime: startsAt.toISOString().replace(".000Z", "+00:00"),
-    endTime: new Date(startsAt.getTime() + EVENT_MS)
-      .toISOString()
-      .replace(".000Z", "+00:00"),
+    ...slot(startsAt),
     availability: "AVAILABILITY_FREE",
     notificationLevel: "NONE",
   };
@@ -772,6 +833,58 @@ export async function requestGoogleApproval(
   });
 }
 
+// Opens Google's question for moving and cancelling, by moving the test event one slot: Google asks
+// only about a call that would change something, and the new time also tells later whether a lost
+// answer went through.
+export async function requestGoogleChangeApproval(
+  ctx: TenantContext,
+  entryId: bigint,
+  eventRowId: bigint,
+  opts: { language: ConsoleLanguage },
+  base: PrismaClient = basePrisma,
+  deps: GoogleApprovalDeps = {},
+): Promise<GoogleChangeRequestResult> {
+  const found = await findTestEvent(ctx, entryId, eventRowId, opts, base, deps);
+  if ("status" in found) return found;
+  const { c, row, eventId, start, recovered } = found;
+  // The person was asked about booking for this account and client, so the second question is too.
+  if (row.oauthClientId !== c.access.who.clientId) throw accountChanged();
+  if (recovered) return { status: "recovered" };
+  // Still where it was before the last click: that answer never ran, and the next move must not be
+  // taken for it.
+  if (start !== row.startsAt.getTime())
+    await updateEvent(c, row.id, {
+      startsAt: new Date(start),
+      approvesTool: null,
+    });
+  const target = new Date(start + EVENT_MS);
+  const args = {
+    calendarId: calendarOf(row),
+    eventId,
+    ...slot(target),
+    notificationLevel: "NONE",
+  };
+  const res = await callGoogle(c, "update_event", args, {}, { ok: true });
+  if (res.ok) {
+    await updateEvent(c, row.id, { startsAt: target });
+    return { status: "not_asked" };
+  }
+  if (!res.prompt) return failed(res);
+  if (!res.prompt.choices.includes("ALLOW_TOOL_ALWAYS"))
+    return {
+      status: "failed",
+      reason: "no_always",
+      detail: res.prompt.message,
+    };
+  return question(c, res.prompt, {
+    kind: "approve",
+    tool: "update_event",
+    args,
+    startsAt: target.toISOString(),
+    eventRowId: String(row.id),
+  });
+}
+
 async function openAnswer(
   ctx: TenantContext,
   entryId: bigint,
@@ -795,7 +908,79 @@ async function openAnswer(
 
 const EXPIRED: GoogleApprovalFailed = { status: "failed", reason: "expired" };
 
-// Sends Google the choice a person clicked. "always" books the test event.
+// The grant of an answered question. Google runs a call without looking at its answer when somebody
+// else's took effect since the question opened, and then that one stands, with its date and author.
+async function grantAnswered(
+  db: ScopedDb,
+  c: Call,
+  e: Envelope,
+  clickedAt: Date,
+): Promise<void> {
+  const { who } = c.access;
+  const current = (await readApprovals(db, c.entryId, who)).get(e.tool);
+  if (current && current.approvedAt.getTime() > e.exp - ENVELOPE_TTL_MS) return;
+  await grantOn(db, c, e.tool, who, clickedAt, c.ctx.userId ?? null);
+}
+
+function auditDenial(c: Call, tool: string): Promise<unknown> {
+  return runScopedOn(c.base, c.ctx, (db) =>
+    auditMutation(db, c.ctx, {
+      action: "google_approval.deny",
+      target: formatVaultRef(c.entryId),
+      after: { tool, choice: "deny", account: c.access.who.email },
+    }),
+  );
+}
+
+// The answer to the question that moving the test event opened. The event stays either way.
+async function answerChange(
+  c: Call,
+  e: Envelope,
+  choice: "always" | "deny",
+): Promise<GoogleApprovalAnswerResult> {
+  if (!e.eventRowId || !e.startsAt) throw invalidEnvelope();
+  const row = await loadEvent(c, requireDbId(e.eventRowId));
+  const target = new Date(e.startsAt);
+  const eventId = String(row.id);
+  const send = (picked: string, write?: { ok: true }) =>
+    callGoogle(
+      c,
+      e.tool,
+      e.args,
+      { answer: { requestState: e.requestState, choice: picked } },
+      write,
+    );
+  if (choice === "deny") {
+    if (e.choices.includes("DENY_ONCE")) {
+      const res = await send("DENY_ONCE");
+      if (res.ok) await updateEvent(c, row.id, { startsAt: target });
+    }
+    await auditDenial(c, e.tool);
+    return { status: "denied", eventId };
+  }
+  if (!e.choices.includes("ALLOW_TOOL_ALWAYS")) throw invalidEnvelope();
+  const clickedAt = clock(c);
+  await updateEvent(c, row.id, {
+    startsAt: target,
+    approvesTool: e.tool,
+    clickedAt,
+  });
+  const res = await send("ALLOW_TOOL_ALWAYS", { ok: true });
+  if (res.ok) {
+    await runScopedOn(c.base, c.ctx, async (db) => {
+      await db.googleApprovalEvent.updateMany({
+        where: { id: row.id },
+        data: { approvesTool: null },
+      });
+      await grantAnswered(db, c, e, clickedAt);
+    });
+    return { status: "approved", eventId };
+  }
+  if (didNotRun(res)) await updateEvent(c, row.id, { approvesTool: null });
+  return res.kind === "approval_required" ? EXPIRED : failed(res);
+}
+
+// Sends Google the choice a person clicked. "always" runs the call that was asked about.
 export async function answerGoogleApproval(
   ctx: TenantContext,
   entryId: bigint,
@@ -812,6 +997,7 @@ export async function answerGoogleApproval(
     deps,
   );
   if (expired) return EXPIRED;
+  if (e.tool === "update_event") return answerChange(c, e, opts.choice);
   const answer = (choice: string) => ({
     answer: { requestState: e.requestState, choice },
   });
@@ -836,17 +1022,7 @@ export async function answerGoogleApproval(
         eventId = String(rowId);
       } else if (didNotRun(res)) await dropEvent(c, rowId);
     }
-    await runScopedOn(base, ctx, (db) =>
-      auditMutation(db, ctx, {
-        action: "google_approval.deny",
-        target: formatVaultRef(entryId),
-        after: {
-          tool: e.tool,
-          choice: "deny",
-          account: c.access.who.email,
-        },
-      }),
-    );
+    await auditDenial(c, e.tool);
     return { status: "denied", eventId };
   }
 
@@ -863,15 +1039,7 @@ export async function answerGoogleApproval(
         where: { id: rowId },
         data: { ...(eventId ? { eventId } : {}), approvesTool: null },
       });
-      await grantOn(
-        db,
-        c,
-        e.tool,
-        c.access.who,
-        clickedAt,
-        ctx.userId ?? null,
-        false,
-      );
+      await grantAnswered(db, c, e, clickedAt);
     });
     return { status: "approved", eventId: String(rowId) };
   }
@@ -917,19 +1085,38 @@ async function clearEvent(
   });
 }
 
-// Whether `eventId` is still the test event, asked of Google right before each step that leads to its
-// deletion: somebody may have turned it into a real one by hand. Nothing is deleted on a doubt.
+interface TestEvent {
+  start: number;
+  // Its time proves that a lost "always allow" for moving it went through, and that is on record now.
+  recovered: boolean;
+}
+
+// Whether `eventId` is still the test event, asked of Google right before each step that changes it
+// or leads to its deletion: somebody may have turned it into a real one by hand. Nothing is done on a
+// doubt.
 async function checkEvent(
   c: Call,
   row: EventRow,
   eventId: string,
-): Promise<"ours" | { status: "removed" } | GoogleApprovalFailed> {
+): Promise<TestEvent | { status: "removed" } | GoogleApprovalFailed> {
   const calendarId = calendarOf(row);
   const cur = await callGoogle(c, "get_event", { calendarId, eventId });
-  if (cur.ok)
-    return isTestEvent(cur.data, row)
-      ? "ours"
-      : { status: "failed", reason: "changed" };
+  if (cur.ok) {
+    const start = testEventStart(cur.data, row);
+    if (start === null) return { status: "failed", reason: "changed" };
+    const recovered =
+      row.approvesTool === "update_event" && start === row.startsAt.getTime();
+    if (recovered)
+      await runScopedOn(c.base, c.ctx, async (db) => {
+        const { count } = await db.googleApprovalEvent.updateMany({
+          where: { id: row.id, approvesTool: "update_event" },
+          data: { approvesTool: null },
+        });
+        if (count > 0)
+          await recoverGrant(db, c, { ...row, approvesTool: "update_event" });
+      });
+    return { start, recovered };
+  }
   // Google can hold even a read for approval, and then nobody has seen what the event is now.
   if (cur.kind === "approval_required")
     return { status: "failed", reason: "unproven", detail: cur.message };
@@ -951,15 +1138,19 @@ async function checkEvent(
   return { status: "removed" };
 }
 
-// Opens Google's question for deleting a test event, or finds out it is already gone.
-export async function requestGoogleEventRemoval(
+// The test event of a row, read in Google as the connected account.
+async function findTestEvent(
   ctx: TenantContext,
   entryId: bigint,
   eventRowId: bigint,
   opts: { language: ConsoleLanguage },
-  base: PrismaClient = basePrisma,
-  deps: GoogleApprovalDeps = {},
-): Promise<GoogleRemovalRequestResult> {
+  base: PrismaClient,
+  deps: GoogleApprovalDeps,
+): Promise<
+  | ({ c: Call; row: EventRow; eventId: string } & TestEvent)
+  | { status: "removed" }
+  | GoogleApprovalFailed
+> {
   const row = await loadEvent({ ctx, entryId, base }, eventRowId);
   const c = await openCall(ctx, entryId, opts.language, base, deps);
   if (!sameGoogleAccount(accountOf(row), c.access.who))
@@ -974,9 +1165,23 @@ export async function requestGoogleEventRemoval(
     if ("gone" in r) return { status: "removed" };
     eventId = r.found;
   }
-  const calendarId = calendarOf(row);
   const seen = await checkEvent(c, row, eventId);
-  if (seen !== "ours") return seen;
+  return "status" in seen ? seen : { c, row, eventId, ...seen };
+}
+
+// Opens Google's question for deleting a test event, or finds out it is already gone.
+export async function requestGoogleEventRemoval(
+  ctx: TenantContext,
+  entryId: bigint,
+  eventRowId: bigint,
+  opts: { language: ConsoleLanguage },
+  base: PrismaClient = basePrisma,
+  deps: GoogleApprovalDeps = {},
+): Promise<GoogleRemovalRequestResult> {
+  const found = await findTestEvent(ctx, entryId, eventRowId, opts, base, deps);
+  if ("status" in found) return found;
+  const { c, row, eventId } = found;
+  const calendarId = calendarOf(row);
   const args = { calendarId, eventId, notificationLevel: "NONE" };
   const res = await callGoogle(c, "delete_event", args, {});
   if (res.ok) {
@@ -1013,7 +1218,7 @@ export async function answerGoogleEventRemoval(
   if (e.eventRowId !== String(eventRowId)) throw invalidEnvelope();
   const row = await loadEvent(c, eventRowId);
   const seen = await checkEvent(c, row, String(e.args.eventId));
-  if (seen !== "ours") return seen;
+  if ("status" in seen) return seen;
   const res = await callGoogle(c, e.tool, e.args, {
     answer: { requestState: e.requestState, choice: "ALLOW_ONCE" },
   });

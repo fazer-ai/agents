@@ -292,6 +292,9 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "GET /v1/vault/:id/oauth/google/approval": { none: PERSON_ANSWERS },
   "POST /v1/vault/:id/oauth/google/approval/request": { none: PERSON_ANSWERS },
   "POST /v1/vault/:id/oauth/google/approval/answer": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/events/:eventId/changes": {
+    none: PERSON_ANSWERS,
+  },
   "POST /v1/vault/:id/oauth/google/approval/events/:eventId/removal": {
     none: PERSON_ANSWERS,
   },

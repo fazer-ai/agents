@@ -24,6 +24,7 @@ import {
   dismissGoogleApprovalEvent,
   readGoogleApprovalStatus,
   requestGoogleApproval,
+  requestGoogleChangeApproval,
   requestGoogleEventRemoval,
 } from "@/modules/integrations/google-mcp/approval";
 import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
@@ -272,7 +273,7 @@ export const oauthGoogleVaultController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Google approval status",
-        "Whether a person approved the booking tool for good for the connected Google account, with the estimated expiry, and the test events that approval left in Google Calendar.",
+        "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the test events that approval left in Google Calendar.",
       ),
       params: idParams,
       response: errors(400, 401, 403, 404),
@@ -342,8 +343,41 @@ export const oauthGoogleVaultController = new Elysia({
         envelope: envelopeField,
         choice: t.Union([t.Literal("always"), t.Literal("deny")], {
           description:
-            'What the person clicked: "always" lets the agent book from now on, "deny" does not.',
+            'What the person clicked: "always" lets the agent use the tool that was asked about from now on, "deny" does not.',
         }),
+      }),
+      response: errors(400, 401, 403, 404, 409, 422),
+    },
+  )
+  .post(
+    "/:id/oauth/google/approval/events/:eventId/changes",
+    async ({ tenantContext, params, body }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      requireSession(ctx);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        result: await requestGoogleChangeApproval(
+          ctx,
+          id,
+          requireDbId(params.eventId),
+          body,
+        ),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: {
+        ...doc(
+          "Open Google's question for changes",
+          "Moves the test event a booking approval left, so that Google asks a person about moving and cancelling, and returns that question. The answer goes through the approval answer route. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
+      params: eventParams,
+      body: t.Object({
+        language: consoleLanguage,
       }),
       response: errors(400, 401, 403, 404, 409, 422),
     },

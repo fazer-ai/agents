@@ -6325,6 +6325,58 @@
         }
       ]
     },
+    "GoogleChangeRequestResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "$ref": "#/components/schemas/GoogleApprovalQuestion"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "not_asked"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "recovered"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "removed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "GoogleConnectionCheck": {
       "properties": {
         "check": {
@@ -22657,7 +22709,8 @@
                 },
                 "tool": {
                   "enum": [
-                    "create_event"
+                    "create_event",
+                    "update_event"
                   ],
                   "type": "string"
                 }
@@ -28762,6 +28815,39 @@
           },
           "result": {
             "$ref": "#/components/schemas/GoogleApprovalAnswerResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/events/{eventId}/changes": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleChangeRequestResult"
           }
         },
         "required": [

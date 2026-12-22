@@ -56,6 +56,7 @@ mock.module("@/modules/integrations/google-mcp/approval", () => ({
   ...realApproval,
   requestGoogleApproval: spy("request"),
   answerGoogleApproval: spy("answer"),
+  requestGoogleChangeApproval: spy("changes"),
   requestGoogleEventRemoval: spy("removal"),
   answerGoogleEventRemoval: spy("removal-answer"),
   dismissGoogleApprovalEvent: spy("dismiss"),
@@ -88,6 +89,7 @@ let key = "";
 const ROUTES: [string, string, object][] = [
   ["request", "request", { connection: "x", calendarId: "c", language: "en" }],
   ["answer", "answer", { envelope: "e", choice: "always" }],
+  ["changes", "events/1/changes", { language: "en" }],
   ["removal", "events/1/removal", { language: "en" }],
   ["removal-answer", "events/1/removal/answer", { envelope: "e" }],
   ["dismiss", "events/1/dismiss", {}],

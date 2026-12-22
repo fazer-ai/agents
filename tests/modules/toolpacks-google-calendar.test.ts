@@ -1820,6 +1820,42 @@ describe.skipIf(!dbUp)(
       expect(await rowOf(String(out.id))).toMatchObject({ cancelledAt: null });
     });
 
+    // Measured live: a calendar owned outside the Workspace is held even for a get_event.
+    test("a read Google holds for approval says it could not be read, never that a change was refused", async () => {
+      const h = harness(755n);
+      const { id } = await book(h);
+      h.fake.refuse = (tool) =>
+        tool === "get_event" || tool === "list_events" ? "approval" : null;
+      const say = (name: string, args: Record<string, unknown>) =>
+        h
+          .tool(name)
+          .invoke(args)
+          .then(String, (e: unknown) => String(e));
+      const said = {
+        list: await say("calendar_list_events", {}),
+        cancel: await say("calendar_cancel_event", { eventId: id }),
+        availability: await say("calendar_check_availability", {
+          timeMin: at("00:00"),
+          timeMax: at("23:00"),
+        }),
+      };
+      const got = Object.fromEntries(
+        Object.entries(said).map(([k, v]) => [
+          k,
+          [
+            v.includes("refused to change the calendar"),
+            v.includes("refused to let this calendar be read"),
+          ],
+        ]),
+      );
+      expect(got).toEqual({
+        list: [false, true],
+        cancel: [false, true],
+        availability: [false, true],
+      });
+      expect((await rowOf(String(id)))?.cancelledAt).toBeNull();
+    });
+
     test("a write refused with no guest at all is a clear failure, recorded as the policy, not retried", async () => {
       const h = harness();
       const reported: string[] = [];

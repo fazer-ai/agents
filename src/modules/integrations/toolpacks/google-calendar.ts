@@ -567,6 +567,11 @@ const GONE_EVENT =
 const WRITE_NEEDS_APPROVAL =
   "Google refused to change the calendar: the Google Workspace policy for AI agents requires a person's approval for this change, and this assistant cannot give it. Nothing was changed. Tell the customer it could not be done here and that the team will follow up. The operator fixes it in the Google Workspace admin console (agent policy) or by using a calendar the connected account owns; the credential's connection test shows which.";
 
+// The same refusal on a read: Google holds even a get_event on some calendars, one owned outside the
+// Workspace among them. No change was asked for, so the model is not told that one was refused.
+const READ_NEEDS_APPROVAL =
+  "Google refused to let this calendar be read: it requires a person's approval for that, and this assistant cannot give it. Nothing was read or changed, and trying again gives the same answer. Tell the customer it could not be checked here and that the team will follow up. The operator fixes it by using a calendar the connected account owns, or in the Google Workspace admin console (agent policy).";
+
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
 
@@ -577,7 +582,11 @@ const UNINVITE_NEEDS_APPROVAL =
   "the guest could not be removed from the event (Google requires a person's approval for it), so their calendar may still show the appointment, marked as cancelled";
 
 // What the model reads when Google answered with a failure. Each kind says whether retrying can help.
-function failureFor(f: GoogleMcpFailure, action: string): ToolFailure {
+function failureFor(
+  f: GoogleMcpFailure,
+  action: string,
+  kind: "read" | "write",
+): ToolFailure {
   switch (f.kind) {
     case "unauthorized":
       return toolFailure(
@@ -589,10 +598,12 @@ function failureFor(f: GoogleMcpFailure, action: string): ToolFailure {
         `Google denied access to this calendar, so it could not ${action}. The connected account may have no access to it, or a Google Workspace policy blocks it.`,
       );
     case "approval_required":
-      return toolFailure(WRITE_NEEDS_APPROVAL);
+      return toolFailure(
+        kind === "read" ? READ_NEEDS_APPROVAL : WRITE_NEEDS_APPROVAL,
+      );
     case "user_denied":
       return toolFailure(
-        `The change was declined in Google, so the calendar could not ${action}.`,
+        `The request was declined in Google, so the calendar could not ${action}.`,
       );
     case "rate_limited":
       return toolFailure(
@@ -1103,7 +1114,7 @@ async function readOwnedEvent(
   }
   if (!res.ok) {
     if (isNotFound(res)) return { ok: false, gone: true };
-    return { ok: false, gone: false, failure: failureFor(res, action) };
+    return { ok: false, gone: false, failure: failureFor(res, action, "read") };
   }
   const ev = eventOf(res.data, eventId);
   if (ev) await adoptCredential(ctx, caller, owned);
@@ -1251,7 +1262,11 @@ function buildListEventsTool(
         });
       } catch (err) {
         if (err && typeof err === "object" && "kind" in err) {
-          return failureFor(err as GoogleMcpFailure, "list the appointments");
+          return failureFor(
+            err as GoogleMcpFailure,
+            "list the appointments",
+            "read",
+          );
         }
         logger.warn({ err }, "gcal: list events request failed");
         return toolFailure(
@@ -1492,13 +1507,13 @@ async function readBusySources(
     if (firstFailure && calendarIds.length === 1) {
       return {
         ok: false,
-        refusal: failureFor(firstFailure, "read the availability"),
+        refusal: failureFor(firstFailure, "read the availability", "read"),
       };
     }
     return {
       ok: false,
       refusal: toolFailure(
-        `Availability cannot be verified right now: no configured calendar could be read (${unreadable.join(", ")}).${firstFailure ? ` ${failureFor(firstFailure, "read the availability").message}` : ""}`,
+        `Availability cannot be verified right now: no configured calendar could be read (${unreadable.join(", ")}).${firstFailure ? ` ${failureFor(firstFailure, "read the availability", "read").message}` : ""}`,
       ),
     };
   }
@@ -1566,7 +1581,7 @@ async function readBlockingWindows(
       return {
         ok: false,
         refusal: toolFailure(
-          `A blocking calendar (holidays/closures) could not be read, so availability cannot be verified right now. ${failureFor(r.failure, "read it").message}`,
+          `A blocking calendar (holidays/closures) could not be read, so availability cannot be verified right now. ${failureFor(r.failure, "read it", "read").message}`,
         ),
       };
     }
@@ -2014,7 +2029,7 @@ function buildCreateEventTool(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      if (!res.ok) return failureFor(res, "create the appointment");
+      if (!res.ok) return failureFor(res, "create the appointment", "write");
       let data = eventOf(res.data);
       if (!data) {
         return toolFailure("Google Calendar returned an unexpected response.");
@@ -2217,7 +2232,7 @@ function buildUpdateEventTool(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      if (!res.ok) return failureFor(res, "update the appointment");
+      if (!res.ok) return failureFor(res, "update the appointment", "write");
       const data = eventOf(res.data) ?? ownerEv;
       // A reschedule re-states the appointment against the new time. The booking notice retires
       // the old reminders itself and rewrites the record in place, so the record that makes this
@@ -2364,7 +2379,7 @@ function buildCancelEventTool(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      if (!res.ok) return failureFor(res, "cancel the appointment");
+      if (!res.ok) return failureFor(res, "cancel the appointment", "write");
       await ctx.cancelAppointment?.(input.eventId);
       return acted(
         guestNote
@@ -2446,7 +2461,7 @@ function buildConfirmAppointmentTool(
             "Failed to reach Google Calendar. Try again shortly.",
           );
         }
-        if (!res.ok) return failureFor(res, "confirm the appointment");
+        if (!res.ok) return failureFor(res, "confirm the appointment", "write");
       }
       await markAppointmentConfirmed(ctx.tenantId, input.eventId, ctx.base);
       return acted("The appointment was marked as confirmed.");

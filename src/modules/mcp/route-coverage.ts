@@ -105,6 +105,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "PATCH /v1/business-hours/:id": { tool: "business_hours_update" },
   "DELETE /v1/business-hours/:id": { tool: "business_hours_delete" },
   "GET /v1/proactive-messages/": { tool: "proactive_message_list" },
+  "GET /v1/proactive-messages/in-use": { tool: "proactive_message_list" },
   "GET /v1/proactive-messages/inboxes": { tool: "proactive_message_inboxes" },
   "GET /v1/proactive-messages/:id": {
     gap: "one proactive message by id (proactive_message_list returns every field)",

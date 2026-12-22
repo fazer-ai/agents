@@ -89,10 +89,10 @@ The record puts the data in front of the model, which can copy it wrong. A tool 
 - **Which message** (`proactiveDataReader` in `src/modules/proactive-messages/tool-data.ts`): the latest one of the conversation that reached the channel, whose answer window is open and that carries every field the tool uses. A field that is absent, null or blank text is not carried. It is read on each call, so a window that closed, or data the retention cleared, no longer answers.
 - **Without one** the call is refused: no holding message, no request, no code run. The model reads that the tool needs a proactive message with those fields, and the call counts as one that did nothing, not as an integration failure.
 - **Type.** Alone in a body row the value keeps its JSON type. Inside a text an object or a list becomes JSON.
-- **Code tools** receive only the fields the body names, read off its syntax tree (`src/lib/code-tool-proactive.ts`), destructuring and aliases included. A read that names no field (`context.proactive[key]`) is a warning on save, and a body with only such reads fails when it is called.
+- **Code tools** receive only the fields the body names, read off its syntax tree (`src/lib/code-tool-proactive.ts`), destructuring, defaults and aliases included, each name in the scope the language gives it. A read that names no field (`context.proactive[key]`) is a warning on save, and a body with only such reads fails when it is called.
 - **A fixed action** reads the data of the message whose button was clicked, never the latest one's.
 - **A test run** has no message, so the console asks for each value, and REST takes them in `context` as `proactive.<field>`.
-- A tool that uses it cannot be the look-up of a webhook ([`docs/integrations.md`](integrations.md)), which runs outside a conversation. The headers of an MCP connection do not take it.
+- A tool that uses it cannot be the look-up of a webhook ([`docs/integrations.md`](integrations.md)), which runs outside a conversation. The headers of an MCP connection and the base URL of a credential do not take it.
 
 ## A tap on an option
 

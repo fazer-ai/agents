@@ -64,6 +64,18 @@ function harness(
 }
 
 describe("an HTTP tool that uses the data of a proactive message", () => {
+  test("the base URL of a credential does not make a tool need a message", async () => {
+    const h = harness(
+      {
+        body: {},
+        credentialBaseUrl: `https://${PUBLIC}/{{proactive.id}}`,
+      },
+      null,
+    );
+    await h.tool.invoke({});
+    expect(h.sent.map((r) => r.url)).toEqual([`https://${PUBLIC}/orders`]);
+  });
+
   test("renders it everywhere a variable goes, and alone in a row it keeps its type", async () => {
     const h = harness(
       {
@@ -211,6 +223,25 @@ describe("the console's test run", () => {
     );
     expect(r.status).toBe(200);
     expect(JSON.parse(body)).toEqual({ id: "9" });
+  });
+
+  test("a token the save refuses is refused before the request", async () => {
+    let calls = 0;
+    const definition = {
+      method: "POST",
+      urlTemplate: `https://${PUBLIC}/orders`,
+      allowedHosts: [PUBLIC],
+      body: { mode: "kv", rows: [{ key: "id", value: "{{proactive.}}" }] },
+    };
+    await expect(
+      runToolTest(ctx, { definition }, base, {
+        fetchImpl: (async () => {
+          calls++;
+          return new Response("{}");
+        }) as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400, field: "body" });
+    expect(calls).toBe(0);
   });
 
   test("the same for a code tool", async () => {

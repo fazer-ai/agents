@@ -972,10 +972,7 @@ export function buildHttpTool(
   // The data fields this tool sends. A declared field of the same name is no field at all: the value is
   // the message's, and the model neither sees nor supplies it.
   const proactiveNames = new Set(
-    [
-      ...renderedVariableNames({ ...shapes, method }),
-      ...placeholderNames(def.credentialBaseUrl ?? ""),
-    ].filter(isProactiveName),
+    [...renderedVariableNames({ ...shapes, method })].filter(isProactiveName),
   );
   const proactiveFields = [...proactiveNames].map(
     (n) => proactiveFieldOf(n) as string,

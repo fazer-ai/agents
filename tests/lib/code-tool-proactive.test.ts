@@ -27,6 +27,50 @@ describe("proactiveReadsOf", () => {
       "function f() { return p.a; } const p = context.proactive; return f();",
       ["a"],
     ],
+    // A default and a computed key inside a pattern, wherever the pattern is.
+    ["const { id = context.proactive.a } = input; return id;", ["a"]],
+    ["const [id = context.proactive.a] = input.ids; return id;", ["a"]],
+    ["const { [context.proactive.a]: v } = input; return v;", ["a"]],
+    ["return ((id = context.proactive.a) => id)();", ["a"]],
+    [
+      "const { a = context.proactive.b } = context.proactive; return a;",
+      ["a", "b"],
+    ],
+    // The name given later, by an assignment, a default or the rest of the context.
+    ["let p; p = context.proactive; return p.a;", ["a"]],
+    ["let a; ({ a } = context.proactive); return a;", ["a"]],
+    ["return ((p = context.proactive) => p.a)();", ["a"]],
+    ["const { contact, ...rest } = context; return rest.proactive.a;", ["a"]],
+    ["return (context.proactive ?? { a: context.proactive.b }).a;", ["a", "b"]],
+    // The same name for something else: an argument, an inner variable, a caught error, a method.
+    [
+      "const p = context.proactive; return input.items.map(p => p.price * p.qty) + p.id;",
+      ["id"],
+    ],
+    [
+      "const p = context.proactive; { const p = input; if (p.x) return p.y; } return p.id;",
+      ["id"],
+    ],
+    [
+      "const p = context.proactive; try { return p.id; } catch (p) { return p.message; }",
+      ["id"],
+    ],
+    [
+      "const p = context.proactive; for (const p of input.items) { if (p.x) return 1; } return p.id;",
+      ["id"],
+    ],
+    [
+      "const p = context.proactive; return { p: 1, m({ p }) { return p.x; } }.p + p.id;",
+      ["id"],
+    ],
+    ["return input.items.map(context => context.proactive.a);", []],
+    // One name leads to another declared further down.
+    [
+      "function f() { const q = p; return q.a; } const p = context.proactive; return f();",
+      ["a"],
+    ],
+    // A `var` belongs to the function, not to the block that holds it.
+    ["if (input.x) { var p = context.proactive; } return p.a;", ["a"]],
     // Somebody else's `proactive`, and the word in a text.
     ["return input.proactive.a;", []],
     ["return 'context.proactive.a';", []],
@@ -49,6 +93,8 @@ describe("proactiveReadsOf", () => {
       "return JSON.stringify(context.proactive);",
       "const { ...all } = context.proactive; return all;",
       "return Object.keys(context.proactive);",
+      "return { ...context.proactive };",
+      "const o = {}; o.p = context.proactive; return o.p.a;",
     ])
       expect((await proactiveReadsOf(whole)).unnamed).toEqual({ line: 1 });
   });

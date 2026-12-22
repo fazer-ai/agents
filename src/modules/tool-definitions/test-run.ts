@@ -50,6 +50,7 @@ import { readResponseTemplateResult } from "./response-template";
 import {
   assertMaxResponseChars,
   assertNoSecretFieldsUnattached,
+  assertProactiveNames,
   assertSecretPlaceholdersFit,
   DEFAULT_HTTP_METHOD,
   readHttpMethod,
@@ -164,16 +165,14 @@ export async function runToolTest(
 
   // A test run has no conversation for `{{conversation_ref}}`. Refused up front because the
   // runtime's own refusal would read as a problem with a definition that may be fine.
-  const rendered = renderedVariableNames({
-    ...normalizeToolShapes({
-      urlTemplate: d.urlTemplate,
-      headers: d.headers,
-      query: d.query,
-      body: d.body,
-      inputSchema: d.inputSchema,
-    }).shapes,
-    method,
+  const { shapes } = normalizeToolShapes({
+    urlTemplate: d.urlTemplate,
+    headers: d.headers,
+    query: d.query,
+    body: d.body,
+    inputSchema: d.inputSchema,
   });
+  const rendered = renderedVariableNames({ ...shapes, method });
   if (rendered.has(CONVERSATION_REF_VAR)) {
     throw new AppError(
       "this tool sends {{conversation_ref}}, which only exists inside a conversation: a test run has none to hand. Try it from a test conversation instead.",
@@ -181,6 +180,8 @@ export async function runToolTest(
     );
   }
 
+  // The save's rule for these names, or a token it refuses would go out as text.
+  assertProactiveNames(shapes);
   // The same for `{{proactive.<field>}}`: with no message behind the run, the operator types the values.
   const proactiveData = deps.proactiveData ?? testProactiveData(input.context);
   if (!deps.proactiveData) assertProactiveFilled(rendered, proactiveData);

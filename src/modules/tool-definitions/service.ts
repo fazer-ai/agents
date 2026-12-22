@@ -528,7 +528,7 @@ function assertRuntimeNames(
 
 // A declared `proactive.*` field would be dropped at run time, since the value is the message's, and a
 // token the grammar does not read would go out as literal text.
-function assertProactiveNames(
+export function assertProactiveNames(
   shapes: Parameters<typeof renderedVariableNames>[0],
 ): void {
   const schema = shapes.inputSchema;

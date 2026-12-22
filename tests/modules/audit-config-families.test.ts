@@ -506,6 +506,7 @@ const FENCED: {
               "inboundSecretRef",
               async () => ({ inboundSecretRef: await vaultRef() }),
             ],
+            ["contentRetentionDays", () => ({ contentRetentionDays: 7 })],
           ] as const
         ).map(([column, patch]) => [
           column,

@@ -120,6 +120,7 @@ export interface WebhookCreateArgs {
   enabled?: boolean;
   max_attempts?: number;
   retry_window_minutes?: number;
+  content_retention_days?: number | null;
   dry_run?: boolean;
 }
 
@@ -157,6 +158,7 @@ export async function webhookCreate(
         enabled: args.enabled,
         maxAttempts: args.max_attempts,
         retryWindowMinutes: args.retry_window_minutes,
+        contentRetentionDays: args.content_retention_days,
       });
       return ok({
         dryRun: true,
@@ -171,6 +173,7 @@ export async function webhookCreate(
           maxAttempts: args.max_attempts ?? WEBHOOK_ATTEMPTS_DEFAULT,
           retryWindowMinutes:
             args.retry_window_minutes ?? WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT,
+          contentRetentionDays: args.content_retention_days ?? null,
         },
       });
     }
@@ -184,6 +187,7 @@ export async function webhookCreate(
         enabled: args.enabled,
         maxAttempts: args.max_attempts,
         retryWindowMinutes: args.retry_window_minutes,
+        contentRetentionDays: args.content_retention_days,
       },
       base,
     );
@@ -202,6 +206,7 @@ export interface WebhookUpdateArgs {
   enabled?: boolean;
   max_attempts?: number;
   retry_window_minutes?: number;
+  content_retention_days?: number | null;
   dry_run?: boolean;
 }
 
@@ -227,11 +232,14 @@ export async function webhookUpdate(
     enabled?: boolean;
     maxAttempts?: number;
     retryWindowMinutes?: number;
+    contentRetentionDays?: number | null;
   } = {};
   if (args.url !== undefined) patch.url = args.url;
   if (args.max_attempts !== undefined) patch.maxAttempts = args.max_attempts;
   if (args.retry_window_minutes !== undefined)
     patch.retryWindowMinutes = args.retry_window_minutes;
+  if (args.content_retention_days !== undefined)
+    patch.contentRetentionDays = args.content_retention_days;
   if (args.events !== undefined) patch.events = args.events;
   if (args.enabled !== undefined) patch.enabled = args.enabled;
   if (args.secret_ref !== undefined) {
@@ -374,6 +382,10 @@ export async function webhookDeliveryRequeue(
       if (current.status !== "DEAD")
         return err(
           `only a dead delivery can be requeued (this one is ${current.status})`,
+        );
+      if (current.contentClearedAt)
+        return err(
+          "this delivery's content was cleared by the retention period of its subscription, so there is nothing left to send",
         );
       return ok({
         dryRun: true,
@@ -746,6 +758,7 @@ export interface IntegrationCreateArgs {
   inbound_auth_strategy?: "NONE" | "STATIC_HEADER" | "HMAC_SHA256";
   inbound_secret_ref?: string | null;
   enabled?: boolean;
+  content_retention_days?: number | null;
   dry_run?: boolean;
 }
 
@@ -780,6 +793,7 @@ export async function integrationCreate(
       inboundAuthStrategy: args.inbound_auth_strategy as
         | InboundAuthStrategy
         | undefined,
+      contentRetentionDays: args.content_retention_days,
     });
     if (args.config) {
       const config = args.config;
@@ -798,6 +812,7 @@ export async function integrationCreate(
           inboundAuthStrategy: args.inbound_auth_strategy ?? null,
           inboundSecretRef: args.inbound_secret_ref ?? null,
           enabled: args.enabled ?? true,
+          contentRetentionDays: args.content_retention_days ?? null,
         },
       });
     }
@@ -812,6 +827,7 @@ export async function integrationCreate(
           | InboundAuthStrategy
           | undefined,
         inboundSecretRef,
+        contentRetentionDays: args.content_retention_days,
         enabled: args.enabled,
       },
       base,
@@ -838,6 +854,7 @@ export interface IntegrationUpdateArgs {
   inbound_auth_strategy?: "NONE" | "STATIC_HEADER" | "HMAC_SHA256";
   inbound_secret_ref?: string | null;
   enabled?: boolean;
+  content_retention_days?: number | null;
   dry_run?: boolean;
 }
 
@@ -858,10 +875,13 @@ export async function integrationUpdate(
     credentialRef?: string | null;
     inboundAuthStrategy?: InboundAuthStrategy;
     inboundSecretRef?: string | null;
+    contentRetentionDays?: number | null;
   } = {};
   if (args.name !== undefined) patch.name = args.name;
   if (args.enabled !== undefined) patch.enabled = args.enabled;
   if (args.config !== undefined) patch.config = args.config;
+  if (args.content_retention_days !== undefined)
+    patch.contentRetentionDays = args.content_retention_days;
   if (args.inbound_auth_strategy !== undefined)
     patch.inboundAuthStrategy =
       args.inbound_auth_strategy as InboundAuthStrategy;

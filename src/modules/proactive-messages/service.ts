@@ -4,6 +4,7 @@ import basePrisma from "@/api/lib/prisma";
 import { AppError, NotFoundError } from "@/lib/errors";
 import { parseInput } from "@/lib/parse-input";
 import { isUniqueViolation } from "@/lib/pg-error";
+import { maskPhones } from "@/lib/phone-mask";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
@@ -638,7 +639,7 @@ export function dispatchDto(r: {
     eventId: r.eventId,
     key: r.definitionKey,
     status: r.status,
-    reason: r.reason,
+    reason: r.reason === null ? null : maskPhones(r.reason),
     conversationId: r.conversationId === null ? null : String(r.conversationId),
     chatwootConversationId: r.chatwootConversationId,
     answerUntil: r.answerUntil,

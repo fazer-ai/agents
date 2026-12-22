@@ -1,6 +1,12 @@
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
+import {
+  ContentRetentionField,
+  type ContentRetentionValue,
+  contentRetentionDays,
+  contentRetentionField,
+} from "@/client/components/ContentRetentionField";
 import { CredentialPicker } from "@/client/components/CredentialPicker";
 import { FormField } from "@/client/components/FormField";
 import { Input } from "@/client/components/Input";
@@ -59,6 +65,7 @@ const WEBHOOK_FIELDS = [
   "headers",
   "maxAttempts",
   "retryWindowMinutes",
+  "contentRetentionDays",
 ] as const;
 
 type WindowUnit = "minutes" | "hours";
@@ -101,6 +108,7 @@ export function WebhookSubscriptionModal({
   const [retryWindow, setRetryWindow] = useState(
     windowFields(WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT),
   );
+  const [retention, setRetention] = useState<ContentRetentionValue>(null);
   const [outOfRange, setOutOfRange] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -123,6 +131,7 @@ export function WebhookSubscriptionModal({
         sub?.retryWindowMinutes ?? WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT,
       ),
     );
+    setRetention(contentRetentionField(sub?.contentRetentionDays));
     setError("");
     setOpenCount((n) => n + 1);
   });
@@ -149,6 +158,7 @@ export function WebhookSubscriptionModal({
     enabled,
     maxAttempts,
     retryWindowMinutes,
+    contentRetentionDays: contentRetentionDays(retention),
     ...(secretRefChanged ? { secretRef: sentSecretRef } : {}),
     ...(headersChanged ? { headers: sentHeaders } : {}),
   };
@@ -185,6 +195,7 @@ export function WebhookSubscriptionModal({
               enabled,
               maxAttempts,
               retryWindowMinutes,
+              contentRetentionDays: current.contentRetentionDays,
             })
           ).error;
       if (apiError) {
@@ -234,6 +245,7 @@ export function WebhookSubscriptionModal({
     maxAttempts !== (editing?.maxAttempts ?? WEBHOOK_ATTEMPTS_DEFAULT) ||
     retryWindowMinutes !==
       (editing?.retryWindowMinutes ?? WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT) ||
+    retention !== contentRetentionField(editing?.contentRetentionDays) ||
     (editing ? headersChanged : sentHeaders.length > 0);
 
   return (
@@ -401,32 +413,50 @@ export function WebhookSubscriptionModal({
               </div>
             </FormField>
           </div>
+          <p className="text-text-muted text-xs">
+            {t(
+              "webhooks.retryHint",
+              "Only a timeout, a connection error or a 408, 429 or 5xx answer is retried, until the first of the two limits. The wait doubles after each attempt.",
+            )}
+            {!outOfRange && maxAttempts > 1 && (
+              <>
+                {" "}
+                {reachMinutes < 60
+                  ? t(
+                      "webhooks.retryReachMinutes",
+                      "Unless your endpoint asks for a longer wait, {{attempts}} attempts are used up within {{time}} min.",
+                      { attempts: maxAttempts, time: reachMinutes },
+                    )
+                  : t(
+                      "webhooks.retryReachHours",
+                      "Unless your endpoint asks for a longer wait, {{attempts}} attempts are used up within {{time}} h.",
+                      {
+                        attempts: maxAttempts,
+                        time: Math.ceil(reachMinutes / 60),
+                      },
+                    )}
+              </>
+            )}
+          </p>
+
+          <ContentRetentionField
+            value={retention}
+            onChange={setRetention}
+            hint={t(
+              "contentRetention.webhookHint",
+              "Once a day, clears the payload of older finished deliveries. It cannot be undone, and such a delivery can no longer be sent again.",
+            )}
+            help={t(
+              "contentRetention.webhookHelp",
+              "A delivery still waiting to go out is never cleared, and what your endpoint received is not affected.",
+            )}
+            error={refusal.at(
+              "contentRetentionDays",
+              current.contentRetentionDays,
+            )}
+            disabled={loading}
+          />
         </RangeHolds>
-        <p className="text-text-muted text-xs">
-          {t(
-            "webhooks.retryHint",
-            "Only a timeout, a connection error or a 408, 429 or 5xx answer is retried, until the first of the two limits. The wait doubles after each attempt.",
-          )}
-          {!outOfRange && maxAttempts > 1 && (
-            <>
-              {" "}
-              {reachMinutes < 60
-                ? t(
-                    "webhooks.retryReachMinutes",
-                    "Unless your endpoint asks for a longer wait, {{attempts}} attempts are used up within {{time}} min.",
-                    { attempts: maxAttempts, time: reachMinutes },
-                  )
-                : t(
-                    "webhooks.retryReachHours",
-                    "Unless your endpoint asks for a longer wait, {{attempts}} attempts are used up within {{time}} h.",
-                    {
-                      attempts: maxAttempts,
-                      time: Math.ceil(reachMinutes / 60),
-                    },
-                  )}
-            </>
-          )}
-        </p>
 
         <div className="border-border flex items-center justify-between rounded-lg border px-3 py-2">
           <label

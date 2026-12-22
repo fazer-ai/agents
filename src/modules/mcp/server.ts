@@ -6,6 +6,7 @@ import { getGlobalBranding } from "@/api/features/branding/branding.service";
 import config from "@/config";
 import { CLIENT_AUDIENCES, type ClientAudience } from "@/graph/usage-sources";
 import { AUDIT_SCOPES, isAuditScope } from "@/lib/audit/scope";
+import { CONTENT_RETENTION_DAYS_RANGE } from "@/lib/content-retention";
 import { AppError } from "@/lib/errors";
 import {
   CHATWOOT_ID_RANGE,
@@ -1103,7 +1104,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_list",
       {
         description:
-          "List the tenant's outbound webhook subscriptions (id, url, events, enabled, secretRef as a vault NAME, maxAttempts, retryWindowMinutes, pausedUntil). The signing secret itself is never returned.",
+          "List the tenant's outbound webhook subscriptions (id, url, events, enabled, secretRef as a vault NAME, maxAttempts, retryWindowMinutes, pausedUntil, contentRetentionDays). The signing secret itself is never returned.",
         inputSchema: {},
       },
       async (_args, eff) => writeContent(await webhookList(eff)),
@@ -2716,6 +2717,14 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       )
       .optional();
 
+    const contentRetentionArg = z
+      .number()
+      .int()
+      .min(CONTENT_RETENTION_DAYS_RANGE.min)
+      .max(CONTENT_RETENTION_DAYS_RANGE.max)
+      .nullable()
+      .optional();
+
     const webhookRetryArgs = {
       max_attempts: z
         .number()
@@ -2729,6 +2738,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         .min(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min)
         .max(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max)
         .optional(),
+      content_retention_days: contentRetentionArg,
     };
 
     registerTenantTool(
@@ -2757,6 +2767,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           enabled?: boolean;
           max_attempts?: number;
           retry_window_minutes?: number;
+          content_retention_days?: number | null;
           dry_run?: boolean;
         },
         eff,
@@ -2769,7 +2780,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_update",
       {
         description:
-          "Update an outbound webhook subscription. secret_ref is a vault entry NAME (null clears it). headers replaces the whole list ([] clears it). A new url, secret_ref or headers also ends a pause (webhook_resume). Previews a diff and applies NOTHING unless dry_run is false.",
+          "Update an outbound webhook subscription. secret_ref is a vault entry NAME (null clears it). headers replaces the whole list ([] clears it). A new url, secret_ref or headers also ends a pause (webhook_resume). content_retention_days clears finished payloads that old, for good. Previews a diff and applies NOTHING unless dry_run is false.",
         inputSchema: {
           webhook_id: z.string(),
           url: z.string().optional(),
@@ -2791,6 +2802,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           enabled?: boolean;
           max_attempts?: number;
           retry_window_minutes?: number;
+          content_retention_days?: number | null;
           dry_run?: boolean;
         },
         eff,
@@ -2835,7 +2847,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_delivery_requeue",
       {
         description:
-          "Put a DEAD outbound webhook delivery back in the worker queue: status returns to PENDING and attempts resets to 0, so the full retry ladder runs again. Also ends a pause of the subscription. Only DEAD is accepted — any other status is refused, naming it. Previews the row and changes NOTHING unless dry_run is false.",
+          "Put a DEAD outbound webhook delivery back in the worker queue: status returns to PENDING and attempts resets to 0, so the full retry ladder runs again. Also ends a pause of the subscription. Only DEAD is accepted — any other status is refused, naming it, or contentClearedAt. Previews the row and changes NOTHING unless dry_run is false.",
         inputSchema: {
           delivery_id: z.string(),
           dry_run: z.boolean().optional(),
@@ -2984,6 +2996,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .optional(),
           inbound_secret_ref: z.string().nullable().optional(),
           enabled: z.boolean().optional(),
+          content_retention_days: contentRetentionArg,
           dry_run: z.boolean().optional(),
         },
       },
@@ -2996,6 +3009,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           inbound_auth_strategy?: "NONE" | "STATIC_HEADER" | "HMAC_SHA256";
           inbound_secret_ref?: string | null;
           enabled?: boolean;
+          content_retention_days?: number | null;
           dry_run?: boolean;
         },
         eff,
@@ -3008,7 +3022,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "integration_update",
       {
         description:
-          'Update an integration instance (name, enabled, config, credentials, inbound auth). credential_ref/inbound_secret_ref are vault entry NAMES (null clears). Previews a diff and applies NOTHING unless dry_run is false. The `config` shape depends on catalogType. GOOGLE_CALENDAR: {calendarIds(allowlist of calendar ids the agent may operate on; empty ⇒ the tools refuse until one is picked), blockingCalendarIds(calendars only RESPECTED by availability, never operated on, e.g. holidays/closures; EVERY event on them blocks slots; max 10, availability refuses beyond that), calendarLabels(id→name), timeZone(IANA), businessHoursId(the BusinessHours profile bounding bookable slots; empty ⇒ no time-of-day limit), slotDurationMinutes, slotGranularityMinutes, createMeetLink(default true: calendar_create_event asks Google for a Meet room and returns its meetLink; set false when the calendar is a pure busy-block), inviteCustomer("contact"|"agent"; absent ⇒ off), appointmentReminders:{enabled,offsetsHours(array of hours-before-start, e.g. [24,1]),askConfirmationOnLast}}. GOOGLE_DRIVE: {folderId, folderName}. GOOGLE_SHEETS: {spreadsheetId, sheetId(numeric tab gid)}.',
+          'Update an integration instance (name, enabled, config, credentials, inbound auth). credential_ref/inbound_secret_ref are vault entry NAMES (null clears). content_retention_days clears received content that old, for good. Previews a diff and applies NOTHING unless dry_run is false. The `config` shape depends on catalogType. GOOGLE_CALENDAR: {calendarIds(allowlist of calendar ids the agent may operate on; empty ⇒ the tools refuse until one is picked), blockingCalendarIds(calendars only RESPECTED by availability, never operated on, e.g. holidays/closures; EVERY event on them blocks slots; max 10, availability refuses beyond that), calendarLabels(id→name), timeZone(IANA), businessHoursId(the BusinessHours profile bounding bookable slots; empty ⇒ no time-of-day limit), slotDurationMinutes, slotGranularityMinutes, createMeetLink(default true: calendar_create_event asks Google for a Meet room and returns its meetLink; set false when the calendar is a pure busy-block), inviteCustomer("contact"|"agent"; absent ⇒ off), appointmentReminders:{enabled,offsetsHours(array of hours-before-start, e.g. [24,1]),askConfirmationOnLast}}. GOOGLE_DRIVE: {folderId, folderName}. GOOGLE_SHEETS: {spreadsheetId, sheetId(numeric tab gid)}.',
         inputSchema: {
           integration_id: z.string(),
           name: z.string().optional(),
@@ -3019,6 +3033,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .optional(),
           inbound_secret_ref: z.string().nullable().optional(),
           enabled: z.boolean().optional(),
+          content_retention_days: contentRetentionArg,
           dry_run: z.boolean().optional(),
         },
       },
@@ -3031,6 +3046,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           inbound_auth_strategy?: "NONE" | "STATIC_HEADER" | "HMAC_SHA256";
           inbound_secret_ref?: string | null;
           enabled?: boolean;
+          content_retention_days?: number | null;
           dry_run?: boolean;
         },
         eff,

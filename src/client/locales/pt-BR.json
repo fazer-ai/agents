@@ -680,6 +680,14 @@
     "showHelp": "Mostrar ajuda",
     "showPassword": "Mostrar senha"
   },
+  "contentRetention": {
+    "days": "Manter por (dias)",
+    "integrationHelp": "O evento continua registrado, então uma repetição dele ainda é reconhecida. Numa mensagem proativa, limpa também o texto de erro do canal e o que cada botão executou e respondeu. Um evento em processamento, ou com a janela de resposta aberta, espera.",
+    "integrationHint": "Uma vez por dia, limpa o que os eventos mais antigos trouxeram. Não tem volta, e não alcança o contato, a memória do agente nem o Chatwoot.",
+    "label": "Limpar o conteúdo de eventos antigos",
+    "webhookHelp": "Uma entrega que ainda espera para sair nunca é limpa, e o que o seu endpoint recebeu não muda.",
+    "webhookHint": "Uma vez por dia, limpa o conteúdo das entregas antigas já terminadas. Não tem volta, e uma entrega assim não pode mais ser reenviada."
+  },
   "conversation": {
     "activity": {
       "attr": "Atualizando dados",

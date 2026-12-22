@@ -1141,7 +1141,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     });
     expect(status.proactive).toMatchObject({
       status: "failed",
-      reason: "131026: Message undeliverable",
+      reason: "channel_error:131026",
     });
     const events = (await failedEvents()).map(
       (e) => (e.payload as { data: Record<string, unknown> }).data,

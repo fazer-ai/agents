@@ -11,10 +11,15 @@ import {
 import { expiredDoneJobs } from "@/modules/scheduler/done-retention";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
+import {
+  clearDispatchContent,
+  clearInboundContent,
+  clearOutboundContent,
+} from "@/modules/webhooks/content-retention";
 
 // Retention sweep for the high-write execution_logs table (+ terminal alert_deliveries, the turn
 // limit's delivered turns, the settled Chatwoot delivery ledger, the agents' kept full turn detail,
-// and the scheduler's finished jobs). One FLOWLOG_SWEEP job per tenant, armed at boot and self-rearming every
+// the scheduler's finished jobs, and the content of events past the period set for it). One FLOWLOG_SWEEP job per tenant, armed at boot and self-rearming every
 // 24h (a reschedule does NOT consume an attempt). Deletes run RLS-scoped to the job's tenant, one
 // bounded batch per transaction, so each batch commits on its own and a pass that stops keeps what it
 // deleted. A pass runs for at most SWEEP_PASS_MS; a backlog it leaves is taken by the next run,
@@ -165,7 +170,7 @@ function ranOutOfTime(error: unknown): boolean {
   );
 }
 
-// One pass over the six tables. `done` is false when the deadline cut it short with rows left.
+// One pass over the tables. `done` is false when the deadline cut it short with rows left.
 export async function sweepFlowlog(
   base: PrismaClient,
   tenantId: bigint,
@@ -247,6 +252,16 @@ export async function sweepFlowlog(
           AND ${expiredDone}`,
       rowsLeft: Prisma.sql`SELECT EXISTS(SELECT 1 FROM scheduler_jobs WHERE ${expiredDone}) AS more`,
     },
+    // The content of events, cleared and not deleted, for the integrations and webhook subscriptions
+    // that set a period (src/modules/webhooks/content-retention.ts).
+    (rows) => clearInboundContent(rows, now),
+    {
+      step: async (db, rows) => {
+        const n = await clearDispatchContent(db, rows, now);
+        return { examined: n, deleted: n };
+      },
+    },
+    (rows) => clearOutboundContent(rows, now),
   ];
   // A sweep is done when each table has come back within the window once, over as many passes as it
   // takes: a pass works only the tables the sweep has left, from the one the last pass stopped on. So
@@ -343,6 +358,20 @@ export async function ensureFlowlogSweep(
     runAt: new Date(Date.now() + SWEEP_BOOT_DELAY_MS),
     base,
   });
+}
+
+// A content retention period was just set: the sweep has to exist, and a tenant created since the boot
+// has none yet. Best-effort, after the write commits, since the next boot arms it too.
+export async function armContentRetention(
+  tenantId: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await ensureFlowlogSweep(tenantId, base).catch((err) =>
+    logger.warn(
+      { tenantId: String(tenantId), err },
+      "flowlog sweep arm failed on a content retention change; next boot arms it",
+    ),
+  );
 }
 
 // Arms the sweep for every existing tenant (called once at boot). A tenant created later is swept

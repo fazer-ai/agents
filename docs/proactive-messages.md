@@ -46,7 +46,7 @@ An accepted message answers `queued`, writes an `InboundDelivery` (`dedupeKey` `
 { "event_id": "unique-id-of-this-send", "kind": "proactive_message.status" }
 ```
 
-Same receptor and same authentication. The answer carries `status` and `reason`, or `status: "unknown"` with `delivery_id: null` for an `event_id` never received on this integration.
+Same receptor and same authentication. The answer carries `status` and `reason` (the public one, the same the `proactive_message.failed` event sends, below), or `status: "unknown"` with `delivery_id: null` for an `event_id` never received on this integration.
 
 Statuses: `queued`, `sending`, `sent`, `delivered`, `read`, `failed`, `refused`, `not_sent`. `sent`, `delivered` and `read` only move forward.
 
@@ -130,7 +130,7 @@ Every tap the module answers for is recorded in the agent's thread, also in test
 
 Chatwoot's `message_updated` for the outgoing template is matched to its dispatch by instance and message id (`observeProactiveDelivery`, called from the Agent Bot webhook). The template carries the dispatch's `sendId` in `content_attributes.fazer_ai_send_id` (`ChatwootClient.sendTemplate`), which the fork keeps on the message and returns on every `message_updated`, so a report is matched by that id first: one that arrives before the send stored the message id finds its own dispatch, links the id there, and is never taken for an agent reply to resend. Two dispatches of the same text to the same conversation never trade reports. A delivery status moves `sent` to `delivered` to `read`, never back, by one compare-and-set over every lower status. An `external_error` or a `failed` status ends the dispatch `failed` with the channel's error as `reason` (a number without WhatsApp, for example), and the usual channel-failure resend does not run for it.
 
-Every dispatch that ends `failed` or `not_sent` emits the outbound webhook event `proactive_message.failed` with `{ event_id, key, status, reason }`, once (api-and-fleet.md). The event's `reason` is a code (`publicFailureReason`): this module's own codes as they are, `template_unusable` without its detail, and the channel's sentence reduced to `channel_error:<code>` (or `channel_error`), since it can quote the customer's number. The whole sentence stays on the dispatch, which the console and the status question read. A sync refusal does not emit it: the sender already has the answer.
+Every dispatch that ends `failed` or `not_sent` emits the outbound webhook event `proactive_message.failed` with `{ event_id, key, status, reason }`, once (api-and-fleet.md). The event's `reason` is a code (`publicFailureReason`): this module's own codes as they are, `template_unusable` without its detail, and the channel's sentence reduced to `channel_error:<code>` (or `channel_error`), since it can quote the customer's number. The answers to the external system (the ack of a replay and the status question) carry the same code. The whole sentence stays on the dispatch for the operator, in the console, REST and MCP, with every phone number in it cut to its last four digits (`maskPhones`), until the integration's content retention reduces it to the code too (logs.md, "Content retention"). A sync refusal does not emit it: the sender already has the answer.
 
 ### When the tool fails
 

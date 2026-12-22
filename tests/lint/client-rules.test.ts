@@ -51,7 +51,8 @@ function ruleOf(message: string): Rule {
   if (message.includes("process.env.BUN_PUBLIC_")) return "publicEnv";
   if (message.startsWith("Page components must render inside"))
     return "pageContainer";
-  if (message.startsWith("A date, a time or a number")) return "dateLanguage";
+  if (message.startsWith("A date or a time on the console"))
+    return "dateLanguage";
   return "other";
 }
 
@@ -484,6 +485,18 @@ const CLIENT_SAMPLES: Record<string, [string, Partial<Hits>]> = {
   "date-language.ts": [
     `export const f = (d: Date, locale: string) => [d.toLocaleString(locale), d.toLocaleDateString(locale, { month: "short" }), new Intl.DateTimeFormat(locale).format(d)];\n`,
     {},
+  ],
+  "date-language-array.ts": [
+    `export const f = (d: Date, l: string) => [d.toLocaleDateString(["en-US"]), d.toLocaleDateString([l]), new Intl.RelativeTimeFormat("en")];\n`,
+    { dateLanguage: 2 },
+  ],
+  "number-no-language.ts": [
+    `export const f = (xs: string[], x: string) => [(1234).toLocaleString(), xs.length.toLocaleString(), Number(x).toLocaleString(), Math.round(2.5).toLocaleString()];\n`,
+    {},
+  ],
+  "date-from-number.ts": [
+    `export const f = (x: string) => new Date(Number(x)).toLocaleString();\n`,
+    { dateLanguage: 1 },
   ],
   "date-zone-read.ts": [
     `export const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;\n`,

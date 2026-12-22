@@ -133,19 +133,29 @@ describe("a stalled body ends the call at its budget", () => {
     );
   });
 
+  // Availability, since the list reads this app's own database before it asks Google.
   test("a Google Calendar tool", async () => {
+    let asked = 0;
     const [tool] = googleCalendarToolpack.build(
       {
-        ...sel("GOOGLE_CALENDAR", "calendar_list_events"),
+        ...sel("GOOGLE_CALENDAR", "calendar_check_availability"),
         config: { calendarIds: ["primary"] },
       },
-      toolpackCtx(),
+      toolpackCtx({
+        fetchImpl: ((...args: Parameters<typeof fetch>) => {
+          asked += 1;
+          return stalledBody(...args);
+        }) as unknown as typeof fetch,
+      }),
     );
     const r = await settlesOnTheClock(() =>
-      (tool as NonNullable<typeof tool>).invoke({}),
+      (tool as NonNullable<typeof tool>).invoke({
+        timeMin: "2026-01-05T09:00:00-03:00",
+        timeMax: "2026-01-05T18:00:00-03:00",
+      }),
     );
-    expect(r.advances).toBeGreaterThan(0);
-    expect(r.outcome).not.toBe(PENDING);
+    expect(asked).toBe(1);
+    expectCut(r, /Failed to reach Google Calendar/);
   });
 
   test("a Google Drive search", async () => {

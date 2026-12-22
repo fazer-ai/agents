@@ -662,6 +662,14 @@
     "showHelp": "Show help",
     "showPassword": "Show password"
   },
+  "contentRetention": {
+    "days": "Keep for (days)",
+    "integrationHelp": "The event stays on record, so a repeat of it is still recognized. For a proactive message, it also clears the channel's error text and what each button ran and answered. An event still being processed, or whose answer window is open, waits.",
+    "integrationHint": "Once a day, clears what older events carried. It cannot be undone, and it does not reach the contact, the agent's memory or Chatwoot.",
+    "label": "Clear the content of old events",
+    "webhookHelp": "A delivery still waiting to go out is never cleared, and what your endpoint received is not affected.",
+    "webhookHint": "Once a day, clears the payload of older finished deliveries. It cannot be undone, and such a delivery can no longer be sent again."
+  },
   "conversation": {
     "activity": {
       "attr": "Updating details",

@@ -198,6 +198,30 @@ The background loops (scheduler, observe, traffic, debounce, compaction, the ale
 
 A per-tenant `FLOWLOG_SWEEP` scheduler job, armed at boot for every tenant to run ten minutes later (`SWEEP_BOOT_DELAY_MS`; a boot re-arm overwrites the row's `run_at`, so an instance restarted more often than daily still sweeps, and a restart during a drain resumes it within minutes) and self-rearming every 24h, deletes `execution_logs` (and terminal `alert_deliveries`, the turn limit's delivered turns and the scheduler's finished jobs past their own windows, [`scheduler.md`](scheduler.md)) older than `FLOWLOG_RETENTION_DAYS` (default 30), the settled rows of the Chatwoot delivery ledger past its own window (docs/chatwoot.md, "Ledger retention"), and the agents' kept full turn detail past its own `expires_at` (§ Full turn detail), RLS-scoped, one batch per transaction, so every batch commits on its own and a pass that stops keeps what it deleted. A batch is sized by its own time rather than by running out of it: a table starts at 1,000 rows, and each full batch sets the next one from how long it took, aiming at one second (at most twice the rows when it ran fast, at least half when it ran slow, between 100 and 5,000), and the size a tenant's table settles on carries to its next pass (in process, so a restart starts at 1,000 again). That matters because a statement cancelled by its budget is a timeout the database screen counts and alerts on (#1703). A batch that still runs out of time (statement or lock timeout, or the transaction outliving `DB_TX_TIMEOUT_MS`) is the exception: it is taken again at half the size, in this pass if time is left and in the next one otherwise, and logged as a warning. A pass runs for at most five seconds (`SWEEP_PASS_MS` in `src/modules/flowlog/retention.ts`), because the shared scheduler lane waits for every handler it claimed before its next tick; when it stops with expired rows left it runs again 30 seconds later, taking up only the tables that sweep has not finished yet, from the one it stopped on, so a slow table neither keeps the ones after it from being swept nor keeps the sweep from finishing, so a backlog (an instance that was off, or a busy day) drains in minutes rather than one day's worth every 24h, and the job goes back to its daily rhythm once a pass finishes.
 
+## Content retention (`src/modules/webhooks/content-retention.ts`)
+
+An event's payload can carry personal data, and the rows that hold it are kept for good: they are what answers `duplicate` to a replay and what the delivery ledger lists. So the content has a period of its own, `contentRetentionDays` (1 to 3650), **off by default**, since clearing cannot be undone. It is set on each integration, for what it received, and on each webhook subscription, for what it was sent, in the console, REST and MCP. The `FLOWLOG_SWEEP` job clears it, in its last three passes, once a day. Setting a period arms the job to run within ten minutes, a workspace created since the last boot included.
+
+The period counts from when the event arrived (`received_at`, or `created_at` of a dispatch and of an outbound delivery). Past it:
+
+| Table | Cleared | Waits for |
+|---|---|---|
+| `inbound_deliveries` | `payload` | the delivery to finish, and the answer window of the proactive message it fired to close, since a tap reads `data` from here |
+| `proactive_dispatches` | `reason`, reduced to its public code, and `record_secret` | the answer window |
+| `proactive_taps` | `detail`, `reply_text`, `answer_text` | the answer window of their dispatch |
+| `outbound_webhook_deliveries` | `payload` | the delivery to end, `DELIVERED` or `DEAD` |
+
+The window's end is written on the dispatch right before the send, so a send the channel has not confirmed is held for the window it was sent with, whatever its definition says now. A dispatch that has no end written and may still get one is held for the longest window a definition can have, 30 days, counted from its last write, since the send can go out long after the event arrived. The two payload tables carry `content_cleared_at`. A dead delivery with it set can no longer be requeued: the request is refused with the reason, over REST and MCP, and a check on the table refuses the status change itself, so an earlier release running beside this one cannot send the empty payload. The dispatches are found by the content itself instead, because a late report from the channel, or an action that finishes after a pass, can write some again, and the next pass takes it.
+
+What stays on the rows: the event's own id and dedupe key, the status, the dates, and the text of the option tapped. A sender that puts personal data in `event_id` keeps it there.
+
+**What it does not reach**, and where each is deleted:
+
+- **The contact mirror** (`contacts`, the name, phone and email copied from Chatwoot): goes with the Chatwoot deployment, when it is disconnected, or with the workspace. No route deletes one contact.
+- **The agent's memory of a conversation**, which holds the record of a proactive message with its data: deleted with the agent. `/reset`, which deletes the memory of one conversation, answers only while the agent is in test mode (chatwoot.md), so an agent in production has no way to drop one conversation's memory.
+- **Chatwoot itself**, with the contact, the conversation and the message sent: in Chatwoot, by deleting the contact or the conversation.
+- The flow log and the scheduler's finished jobs, which can quote an event, follow their own windows (§ Retention, scheduler.md), and a copy the receiver of a webhook kept is the receiver's.
+
 ## Read / UI
 
 - `GET /v1/logs` (`read.ts` + `logs.controller.ts`, TENANT_ADMIN): **keyset** pagination by `id desc` (high-write table), filters `since/until/level/stage/agentId/conversationId/source/audience/turnId/search`, `source` default `inbox`. `audience` (`identified` | `anonymous`) is client-channel traffic of that kind, ANDed with `source`: under any other source it matches nothing. The page offers it only under the client source, and the export carries the `anonymous` column.

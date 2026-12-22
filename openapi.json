@@ -7338,6 +7338,16 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "contentRetentionDays": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -7405,6 +7415,7 @@
         "required": [
           "catalogType",
           "config",
+          "contentRetentionDays",
           "createdAt",
           "credentialRef",
           "enabled",
@@ -12926,6 +12937,16 @@
           "attempts": {
             "type": "number"
           },
+          "contentClearedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "type": "string"
           },
@@ -13000,6 +13021,7 @@
         },
         "required": [
           "attempts",
+          "contentClearedAt",
           "createdAt",
           "deliveredAt",
           "event",
@@ -13050,6 +13072,16 @@
       },
       "WebhookSubscriptionDto": {
         "properties": {
+          "contentRetentionDays": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -13111,6 +13143,7 @@
           }
         },
         "required": [
+          "contentRetentionDays",
           "createdAt",
           "enabled",
           "events",
@@ -13128,6 +13161,16 @@
       },
       "WebhookSubscriptionListItem": {
         "properties": {
+          "contentRetentionDays": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -13199,6 +13242,7 @@
           }
         },
         "required": [
+          "contentRetentionDays",
           "createdAt",
           "enabled",
           "events",
@@ -45405,6 +45449,30 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -45510,6 +45578,30 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -45613,6 +45705,30 @@
                         "maximum": 1440,
                         "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
                         "type": "integer"
+                      }
+                    ]
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
                       }
                     ]
                   }
@@ -45805,6 +45921,30 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -45906,6 +46046,30 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -46005,6 +46169,30 @@
                         "maximum": 1440,
                         "description": "For how many minutes since its first attempt a delivery may be retried (1 to 1440, 60 when never set). A `Retry-After` past it ends the delivery.",
                         "type": "integer"
+                      }
+                    ]
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
                       }
                     ]
                   }
@@ -52118,6 +52306,30 @@
                   "enabled": {
                     "description": "Whether the integration instance is active.",
                     "type": "boolean"
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the content of what this integration received is kept (1 to 3650). Past it the payload and what a proactive message left behind are cleared, which cannot be undone; the event itself stays, so a replay still answers `duplicate`. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -52172,6 +52384,30 @@
                   "enabled": {
                     "description": "Whether the integration instance is active.",
                     "type": "boolean"
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the content of what this integration received is kept (1 to 3650). Past it the payload and what a proactive message left behind are cleared, which cannot be undone; the event itself stays, so a replay still answers `duplicate`. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -52226,6 +52462,30 @@
                   "enabled": {
                     "description": "Whether the integration instance is active.",
                     "type": "boolean"
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the content of what this integration received is kept (1 to 3650). Past it the payload and what a proactive message left behind are cleared, which cannot be undone; the event itself stays, so a replay still answers `duplicate`. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 }
               }
@@ -52373,6 +52633,16 @@
                           "additionalProperties": {},
                           "type": "object"
                         },
+                        "contentRetentionDays": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "createdAt": {
                           "format": "date-time",
                           "type": "string"
@@ -52450,6 +52720,7 @@
                       "required": [
                         "catalogType",
                         "config",
+                        "contentRetentionDays",
                         "createdAt",
                         "credentialRef",
                         "enabled",
@@ -52526,6 +52797,30 @@
                     "description": "Whether the integration instance is active.",
                     "type": "boolean"
                   },
+                  "contentRetentionDays": {
+                    "description": "For how many days the content of what this integration received is kept (1 to 3650). Past it the payload and what a proactive message left behind are cleared, which cannot be undone; the event itself stays, so a replay still answers `duplicate`. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "config": {
                     "description": "New provider-specific configuration map.",
                     "type": "object",
@@ -52572,6 +52867,30 @@
                     "description": "Whether the integration instance is active.",
                     "type": "boolean"
                   },
+                  "contentRetentionDays": {
+                    "description": "For how many days the content of what this integration received is kept (1 to 3650). Past it the payload and what a proactive message left behind are cleared, which cannot be undone; the event itself stays, so a replay still answers `duplicate`. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "config": {
                     "description": "New provider-specific configuration map.",
                     "type": "object",
@@ -52617,6 +52936,30 @@
                   "enabled": {
                     "description": "Whether the integration instance is active.",
                     "type": "boolean"
+                  },
+                  "contentRetentionDays": {
+                    "description": "For how many days the content of what this integration received is kept (1 to 3650). Past it the payload and what a proactive message left behind are cleared, which cannot be undone; the event itself stays, so a replay still answers `duplicate`. Null, the default, keeps it for good.",
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "maximum": 3650,
+                        "anyOf": [
+                          {
+                            "format": "integer",
+                            "default": 0,
+                            "type": "string"
+                          },
+                          {
+                            "minimum": 1,
+                            "maximum": 3650,
+                            "type": "integer"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "config": {
                     "description": "New provider-specific configuration map.",

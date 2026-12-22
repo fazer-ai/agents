@@ -20,6 +20,7 @@ import { proactiveSendMode } from "@/modules/service-window/service";
 import { attachSignature, signatureFor } from "@/modules/signature/service";
 import { mediaAnnotationFor } from "./annotations";
 import { replyKeyOf } from "./constants";
+import { channelErrorCode } from "./error-code";
 import { type LoadChatwootClientDeps, loadChatwootClient } from "./instance";
 import { literalForChatwoot } from "./liquid";
 import { chatwootMessageListLength, parseChatwootMessages } from "./messages";
@@ -165,11 +166,6 @@ function classify(code: string | null): ChannelFailureClass {
   if (ACCOUNT_ERROR_CODES.has(code)) return "account";
   if (RATE_LIMIT_ERROR_CODES.has(code)) return "rate_limit";
   return "unknown";
-}
-
-export function channelErrorCode(externalError: string): string | null {
-  const m = externalError.match(/^\s*(?:\(#(\d+)\)|(\d+)\b)/);
-  return m?.[1] ?? m?.[2] ?? null;
 }
 
 // Whether a refusal on this message gets a resend armed for it, once its webhook arrives: the same

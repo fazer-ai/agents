@@ -2370,6 +2370,9 @@ model IntegrationInstance {
   inboundSecretRef    String?             @map("inbound_secret_ref")
   routeTokenHash      String?             @unique @map("route_token_hash")
   routeToken          String?             @map("route_token")
+  // For how many days the content of what it received is kept; null keeps it. See
+  // src/modules/webhooks/content-retention.ts.
+  contentRetentionDays Int?            @map("content_retention_days")
   createdAt           DateTime            @default(now()) @map("created_at")
   updatedAt           DateTime            @updatedAt @map("updated_at")
 
@@ -2460,6 +2463,8 @@ model InboundDelivery {
   /// stamp yet), and falls back to the receipt-based rule that shipped before it (issue #356).
   claimedAt             DateTime?             @map("claimed_at")
   processedAt           DateTime?             @map("processed_at")
+  /// When the content retention cleared `payload`; null while the row still has it.
+  contentClearedAt      DateTime?             @map("content_cleared_at")
 
   tenant              Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   integrationInstance IntegrationInstance @relation(fields: [integrationInstanceId], references: [id], onDelete: Cascade)
@@ -2625,6 +2630,9 @@ model WebhookSubscription {
   authRefusals       Int       @default(0) @map("auth_refusals")
   authEpoch          Int       @default(0) @map("auth_epoch")
   pausedUntil        DateTime? @map("paused_until")
+  // For how many days the payload of a finished delivery is kept; null keeps it. See
+  // src/modules/webhooks/content-retention.ts.
+  contentRetentionDays Int?     @map("content_retention_days")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -2656,6 +2664,8 @@ model OutboundWebhookDelivery {
   // configured. Marking the second would put a warning on every unsigned-by-design subscription,
   // which is the most expensive noise available -- an operator who learns to skip the mark.
   unsignedReason String?               @map("unsigned_reason")
+  // When the content retention cleared `payload`; such a delivery can no longer be requeued.
+  contentClearedAt DateTime?           @map("content_cleared_at")
   createdAt      DateTime              @default(now()) @map("created_at")
   updatedAt      DateTime              @updatedAt @map("updated_at")
 

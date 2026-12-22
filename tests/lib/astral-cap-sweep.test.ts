@@ -472,6 +472,8 @@ const BARE_SLICES: Record<
   "src/graph/tools/label-view.ts": [1, "array"],
   "src/graph/tools/toolName.ts": [1, "ascii"],
   "src/graph/trace.ts": [4, "array + index"],
+  // The last four of a phone number, on a string already reduced to its digits.
+  "src/lib/phone-mask.ts": [1, "ascii"],
   // The queue of statement timeouts waiting to be stored, capped at a count of events.
   "src/lib/pool-stats.ts": [1, "array"],
   // Two. The array bound of the size-capped walk, and the whole 4-character groups of a glued JWT

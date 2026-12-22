@@ -1141,7 +1141,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     });
     expect(status.proactive).toMatchObject({
       status: "failed",
-      reason: "131026: Message undeliverable",
+      reason: "channel_error:131026",
     });
     const events = (await failedEvents()).map(
       (e) => (e.payload as { data: Record<string, unknown> }).data,
@@ -1606,6 +1606,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(await dispatchOf("ev-twin-a")).toMatchObject({
       status: "failed",
       reason: "131026: Message undeliverable",
+      answerUntil: null,
     });
     expect(await dispatchOf("ev-twin-b")).toMatchObject({
       status: "not_sent",
@@ -1789,6 +1790,11 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     cw.state.sendLandsThenThrows = "socket hang up";
     cw.state.readFails = true;
     await fire(event("ev-unconfirmed", { to: { phone: "+5521999990031" } }));
+    // The end of its window is already there: a report can still open it, and the content retention
+    // holds what it needs until then.
+    expect((await dispatchOf("ev-unconfirmed"))?.answerUntil).toBeInstanceOf(
+      Date,
+    );
     expect(await dispatchOf("ev-unconfirmed")).toMatchObject({
       status: "failed",
       reason: "send_unconfirmed",
@@ -2024,6 +2030,8 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     cw.state.sendFails = "(#131026) undeliverable to +5521999990038";
     await fire(event("ev-pii", { to: { phone: "+5521999990038" } }));
     expect((await dispatchOf("ev-pii")).reason).toContain("+5521999990038");
+    // Nobody can answer it, so no window holds its data back from the content retention.
+    expect((await dispatchOf("ev-pii")).answerUntil).toBeNull();
     const data = (await eventIdsOf("ev-pii")).map(
       (e) => (e.payload as { data: Record<string, unknown> }).data,
     );

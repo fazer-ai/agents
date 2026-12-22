@@ -2,13 +2,13 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { mediaAnnotationFor } from "@/modules/chatwoot/annotations";
 import {
-  channelErrorCode,
   mediaFallbackDedupeKey,
   resendExpected,
 } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
+import { channelErrorCode } from "@/modules/chatwoot/error-code";
 import {
   type LoadChatwootClientDeps,
   loadChatwootClient,

@@ -199,6 +199,18 @@ describe("WebhookSubscriptionModal", () => {
     expect(String(body?.url)).toBe("https://ops.example.com/hook");
   });
 
+  test("the content retention is sent only when it moved, and turning it off is sent as null", async () => {
+    await open({ contentRetentionDays: 1 });
+    expect(Object.hasOwn(await save(), "contentRetentionDays")).toBe(false);
+    cleanup();
+    calls.length = 0;
+    await open({ contentRetentionDays: 1 });
+    fireEvent.click(
+      screen.getByRole("switch", { name: /content of old|conteúdo/ }),
+    );
+    expect((await save()).contentRetentionDays).toBe(null);
+  });
+
   test("and the modal says so instead of reading as None", async () => {
     await open({ hasSecret: true, secretRef: null });
     expect(

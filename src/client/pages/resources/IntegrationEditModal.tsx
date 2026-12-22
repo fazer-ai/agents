@@ -36,6 +36,12 @@ import {
   useOnModalOpen,
   useToast,
 } from "@/client/components";
+import {
+  ContentRetentionField,
+  type ContentRetentionValue,
+  contentRetentionDays,
+  contentRetentionField,
+} from "@/client/components/ContentRetentionField";
 import { ServiceLogo } from "@/client/components/icons/ServiceLogo";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
@@ -227,6 +233,7 @@ type Form = {
   config: Record<string, unknown>;
   inboundAuthStrategy: AuthStrategy;
   inboundSecretRef: string;
+  contentRetention: ContentRetentionValue;
 };
 
 // Default config seed per toolpack (only the keys the modal surfaces; runtime fills the rest).
@@ -651,6 +658,7 @@ function emptyForm(): Form {
     config: {},
     inboundAuthStrategy: "NONE",
     inboundSecretRef: "",
+    contentRetention: null,
   };
 }
 
@@ -665,6 +673,7 @@ const INTEGRATION_FIELDS = ["name", "credentialRef"] as const;
 const INTEGRATION_INBOUND_FIELDS = [
   ...INTEGRATION_FIELDS,
   "inboundSecretRef",
+  "contentRetentionDays",
 ] as const;
 
 // A GENERIC webhook draws no outward credential, so its refusal has nothing to sit under.
@@ -690,6 +699,7 @@ function currentOf(form: Form) {
     inboundAuthStrategy: form.inboundAuthStrategy,
     inboundSecretRef: form.inboundSecretRef || null,
     enabled: form.enabled,
+    contentRetentionDays: contentRetentionDays(form.contentRetention),
   };
 }
 
@@ -828,6 +838,7 @@ export function IntegrationEditModal({
   // Active sub-tab for the Google Calendar config (calendars allowlist vs appointment reminders).
   const [calTab, setCalTab] = useState<"calendars" | "reminders">("calendars");
   const formBaseline = useRef("");
+  const loadedRetention = useRef<ContentRetentionValue>(null);
   const loadedConfig = useRef<Record<string, unknown>>({});
 
   // Fetches the calendars a google_oauth credential can access, so the operator picks from real
@@ -959,6 +970,7 @@ export function IntegrationEditModal({
             inboundAuthStrategy: (first?.defaultInboundAuth ??
               "NONE") as AuthStrategy,
             inboundSecretRef: "",
+            contentRetention: null,
           };
           setForm(next);
           formBaseline.current = JSON.stringify(next);
@@ -982,7 +994,9 @@ export function IntegrationEditModal({
           config: (inst.config ?? {}) as Record<string, unknown>,
           inboundAuthStrategy: inst.inboundAuthStrategy as AuthStrategy,
           inboundSecretRef: inst.inboundSecretRef ?? "",
+          contentRetention: contentRetentionField(inst.contentRetentionDays),
         };
+        loadedRetention.current = next.contentRetention;
         setForm(next);
         setInboundUrl(inst.inboundUrl);
         setRouteTokenStatus(inst.routeTokenStatus);
@@ -1035,9 +1049,16 @@ export function IntegrationEditModal({
     setSaving(true);
     try {
       if (editId) {
+        // The retention goes only when it moved: a form opened before someone else turned it off would
+        // turn it back on, and the next sweep clears for good what they chose to keep.
+        const { contentRetentionDays: retention, ...rest } = sent;
         const { data, error: err } = await api.api.v1.integrations
           .instances({ id: editId })
-          .patch(sent);
+          .patch(
+            retention === contentRetentionDays(loadedRetention.current)
+              ? rest
+              : sent,
+          );
         if (err || !data) throw err ?? new Error("no data");
         refusal.clear();
         showToast(t("integrations.saved", "Integration saved."), "success");
@@ -2291,6 +2312,25 @@ export function IntegrationEditModal({
                     tools={httpTools}
                   />
                 )}
+                <ContentRetentionField
+                  value={form.contentRetention}
+                  onChange={(contentRetention) =>
+                    setForm({ ...form, contentRetention })
+                  }
+                  hint={t(
+                    "contentRetention.integrationHint",
+                    "Once a day, clears what older events carried. It cannot be undone, and it does not reach the contact, the agent's memory or Chatwoot.",
+                  )}
+                  help={t(
+                    "contentRetention.integrationHelp",
+                    "The event stays on record, so a repeat of it is still recognized. For a proactive message, it also clears the channel's error text and what each button ran and answered. An event still being processed, or whose answer window is open, waits.",
+                  )}
+                  error={refusal.at(
+                    "contentRetentionDays",
+                    contentRetentionDays(form.contentRetention),
+                  )}
+                  disabled={saving}
+                />
                 {editId && (
                   <details className="border-border rounded-lg border p-3">
                     <summary className="cursor-pointer text-sm font-medium">

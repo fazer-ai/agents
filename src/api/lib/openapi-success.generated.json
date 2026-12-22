@@ -7302,6 +7302,16 @@
           "additionalProperties": {},
           "type": "object"
         },
+        "contentRetentionDays": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "format": "date-time",
           "type": "string"
@@ -7369,6 +7379,7 @@
       "required": [
         "catalogType",
         "config",
+        "contentRetentionDays",
         "createdAt",
         "credentialRef",
         "enabled",
@@ -12890,6 +12901,16 @@
         "attempts": {
           "type": "number"
         },
+        "contentClearedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "type": "string"
         },
@@ -12964,6 +12985,7 @@
       },
       "required": [
         "attempts",
+        "contentClearedAt",
         "createdAt",
         "deliveredAt",
         "event",
@@ -13014,6 +13036,16 @@
     },
     "WebhookSubscriptionDto": {
       "properties": {
+        "contentRetentionDays": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "format": "date-time",
           "type": "string"
@@ -13075,6 +13107,7 @@
         }
       },
       "required": [
+        "contentRetentionDays",
         "createdAt",
         "enabled",
         "events",
@@ -13092,6 +13125,16 @@
     },
     "WebhookSubscriptionListItem": {
       "properties": {
+        "contentRetentionDays": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "format": "date-time",
           "type": "string"
@@ -13163,6 +13206,7 @@
         }
       },
       "required": [
+        "contentRetentionDays",
         "createdAt",
         "enabled",
         "events",
@@ -18977,6 +19021,16 @@
                 "additionalProperties": {},
                 "type": "object"
               },
+              "contentRetentionDays": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "createdAt": {
                 "format": "date-time",
                 "type": "string"
@@ -19054,6 +19108,7 @@
             "required": [
               "catalogType",
               "config",
+              "contentRetentionDays",
               "createdAt",
               "credentialRef",
               "enabled",

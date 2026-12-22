@@ -6,6 +6,7 @@ import {
   parseQueryInstant,
 } from "@/api/lib/query-filters";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
+import { CONTENT_RETENTION_DAYS_RANGE } from "@/lib/content-retention";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
@@ -45,6 +46,7 @@ import { sendWebhookTest } from "@/modules/webhooks/outbound/test";
 // translate('errors.webhookSubscriptionNotFound', 'Webhook subscription not found')
 // translate('errors.webhookDeliveryNotFound', 'Webhook delivery not found')
 // translate('errors.webhookDeliveryNotDead', 'Only a dead delivery can be requeued; this one is {{status}}')
+// translate('errors.webhookDeliveryContentCleared', 'The retention period of this subscription already cleared the content of this delivery, so it can no longer be sent again.')
 // translate('errors.unknownDeliveryStatus', 'Unknown delivery status: {{status}}')
 // translate('errors.webhookHeadersInvalid', 'Invalid headers: {{reason}}.')
 // translate('errors.webhookHeadersTooMany', 'at most {{max}} headers')
@@ -89,8 +91,8 @@ const headersBody = t.Array(
   },
 );
 
-// The retry limits, in both writes.
-const retryLimitsBody = {
+// How deliveries are retried and kept, in both writes.
+const deliverySettingsBody = {
   maxAttempts: t.Optional(
     t.Integer({
       minimum: WEBHOOK_ATTEMPTS_RANGE.min,
@@ -104,6 +106,20 @@ const retryLimitsBody = {
       maximum: WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max,
       description: `For how many minutes since its first attempt a delivery may be retried (${WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min} to ${WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max}, ${WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT} when never set). A \`Retry-After\` past it ends the delivery.`,
     }),
+  ),
+  contentRetentionDays: t.Optional(
+    t.Union(
+      [
+        t.Integer({
+          minimum: CONTENT_RETENTION_DAYS_RANGE.min,
+          maximum: CONTENT_RETENTION_DAYS_RANGE.max,
+        }),
+        t.Null(),
+      ],
+      {
+        description: `For how many days the payload of a finished delivery is kept (${CONTENT_RETENTION_DAYS_RANGE.min} to ${CONTENT_RETENTION_DAYS_RANGE.max}). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.`,
+      },
+    ),
   ),
 };
 
@@ -214,7 +230,7 @@ export const webhooksController = new Elysia({
             description: "Whether the subscription receives deliveries.",
           }),
         ),
-        ...retryLimitsBody,
+        ...deliverySettingsBody,
       }),
       response: errors(400, 401, 403, 404, 422),
     },
@@ -272,7 +288,7 @@ export const webhooksController = new Elysia({
             description: "Whether the subscription receives deliveries.",
           }),
         ),
-        ...retryLimitsBody,
+        ...deliverySettingsBody,
       }),
       response: errors(400, 401, 403, 404, 422),
     },

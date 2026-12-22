@@ -20,7 +20,6 @@ import { clipText } from "@/lib/text";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
-import { channelErrorCode } from "@/modules/chatwoot/channel-failure";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
@@ -38,6 +37,7 @@ import {
   readProactiveOptions,
   readProactiveTemplate,
 } from "./definition";
+import { publicFailureReason } from "./failure-reason";
 import { renderSendRecord } from "./record";
 import {
   buildProactivePayload,
@@ -105,7 +105,7 @@ function view(r: {
     eventId: r.eventId,
     key: r.definitionKey,
     status: r.status,
-    reason: r.reason,
+    reason: r.reason === null ? null : publicFailureReason(r.reason),
   };
 }
 
@@ -956,7 +956,7 @@ async function dispatchClaimed(
       const owned = await scoped((db) =>
         db.proactiveDispatch.updateMany({
           where: { id: p.dispatchId, status: "sending" },
-          data: { sendId, recordSecret: encryptJson(draft) },
+          data: { sendId, answerUntil, recordSecret: encryptJson(draft) },
         }),
       );
       return owned.count === 0 ? LOST : null;
@@ -1053,7 +1053,8 @@ async function finish(
       data: {
         status,
         reason,
-        ...(opts?.keepRecord ? {} : { recordSecret: null }),
+        // A window nobody can answer in would only hold the data back from the content retention.
+        ...(opts?.keepRecord ? {} : { recordSecret: null, answerUntil: null }),
       },
     });
     if (moved.count === 0) return;
@@ -1068,21 +1069,6 @@ async function finish(
       reason,
     });
   });
-}
-
-// What a subscriber reads as the reason: this module's own codes as they are, and the channel's sentence
-// reduced to its error code. The sentence can quote the customer's number, and an outbound event carries
-// no contact data (api-and-fleet.md); the whole of it stays on the dispatch, which the console and the
-// signed status question read.
-export function publicFailureReason(reason: string): string {
-  if (/^[a-z_]+$/.test(reason)) return reason;
-  if (reason.startsWith("missing_field: ")) return reason;
-  if (reason.startsWith("template_unusable")) return "template_unusable";
-  const sentence = reason.startsWith("channel_error: ")
-    ? reason.slice("channel_error: ".length)
-    : reason;
-  const code = channelErrorCode(sentence);
-  return code === null ? "channel_error" : `channel_error:${code}`;
 }
 
 async function emitProactiveFailed(
@@ -1160,7 +1146,12 @@ export async function observeProactiveDelivery(p: {
         const reason = clipText(p.externalError ?? "failed", 500);
         const moved = await db.proactiveDispatch.updateMany({
           where: { id: row.id, status: row.status },
-          data: { status: "failed", reason, recordSecret: null },
+          data: {
+            status: "failed",
+            reason,
+            recordSecret: null,
+            answerUntil: null,
+          },
         });
         if (moved.count > 0 && row.status !== "failed")
           await emitProactiveFailed(db, p.tenantId, {

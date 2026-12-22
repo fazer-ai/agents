@@ -37,6 +37,8 @@ export interface WebhookDeliveryDto {
   // request does it in ITS log, so without this field the ledger shows a clean 2xx history for
   // deliveries nobody is accepting.
   unsignedReason: string | null;
+  // When the content retention cleared its payload; such a delivery can no longer be requeued.
+  contentClearedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -70,6 +72,7 @@ const SELECT = {
   deliveredAt: true,
   lastError: true,
   unsignedReason: true,
+  contentClearedAt: true,
   createdAt: true,
   updatedAt: true,
   subscription: { select: { enabled: true, pausedUntil: true } },
@@ -111,6 +114,7 @@ function toDto(r: DeliveryRow): WebhookDeliveryDto {
     deliveredAt: r.deliveredAt?.toISOString() ?? null,
     lastError: r.lastError,
     unsignedReason: r.unsignedReason,
+    contentClearedAt: r.contentClearedAt?.toISOString() ?? null,
     createdAt: r.createdAt.toISOString(),
     updatedAt: r.updatedAt.toISOString(),
   };
@@ -232,9 +236,10 @@ export async function requeueWebhookDelivery(
       FOR UPDATE
     `;
     const locked = await db.$queryRaw<
-      Array<{ status: string; attempts: number }>
+      Array<{ status: string; attempts: number; cleared: boolean }>
     >`
-      SELECT status::text AS status, attempts
+      SELECT status::text AS status, attempts,
+             content_cleared_at IS NOT NULL AS cleared
       FROM outbound_webhook_deliveries
       WHERE id = ${id}
       FOR UPDATE
@@ -252,6 +257,12 @@ export async function requeueWebhookDelivery(
         "errors.webhookDeliveryNotDead",
         { status: current.status },
         "status",
+      );
+    if (current.cleared)
+      throw new AppError(
+        "this delivery's content was cleared by the retention period of its subscription, so there is nothing left to send",
+        409,
+        "errors.webhookDeliveryContentCleared",
       );
     const requeued = await db.outboundWebhookDelivery.update({
       where: { id },

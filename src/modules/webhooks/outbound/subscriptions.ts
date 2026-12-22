@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
+import { CONTENT_RETENTION_DAYS_RANGE } from "@/lib/content-retention";
 import { AppError, NotFoundError } from "@/lib/errors";
 import { parseInput } from "@/lib/parse-input";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
@@ -12,6 +13,7 @@ import {
   undisclosedMoved,
 } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
+import { armContentRetention } from "@/modules/flowlog/retention";
 import {
   readableVaultRef,
   requireVaultRef,
@@ -65,6 +67,8 @@ export interface WebhookSubscriptionDto {
   // Until when nothing is sent, because the receiver refused the credential several times in a row;
   // null when it is not paused.
   pausedUntil: Date | null;
+  // For how many days the payload of a finished delivery is kept; null keeps it for good.
+  contentRetentionDays: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -79,6 +83,7 @@ const SELECT = {
   maxAttempts: true,
   retryWindowMinutes: true,
   pausedUntil: true,
+  contentRetentionDays: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -93,6 +98,7 @@ function toDto(row: {
   maxAttempts: number;
   retryWindowMinutes: number;
   pausedUntil: Date | null;
+  contentRetentionDays: number | null;
   createdAt: Date;
   updatedAt: Date;
 }): WebhookSubscriptionDto {
@@ -109,6 +115,7 @@ function toDto(row: {
     maxAttempts: row.maxAttempts,
     retryWindowMinutes: row.retryWindowMinutes,
     pausedUntil: pausedUntilNow(row.pausedUntil),
+    contentRetentionDays: row.contentRetentionDays,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -128,6 +135,7 @@ function auditProjection(dto: WebhookSubscriptionDto) {
     enabled: dto.enabled,
     maxAttempts: dto.maxAttempts,
     retryWindowMinutes: dto.retryWindowMinutes,
+    contentRetentionDays: dto.contentRetentionDays,
     secretRef: dto.secretRef,
     secretRefOpaque: dto.hasSecret && dto.secretRef === null,
     headers: dto.headers.map((h) => ({ name: h.name, secretRef: h.secretRef })),
@@ -222,7 +230,7 @@ export async function listWebhookSubscriptions(
   });
 }
 
-const retryLimits = {
+const deliverySettings = {
   maxAttempts: z
     .number()
     .int()
@@ -235,6 +243,12 @@ const retryLimits = {
     .min(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min)
     .max(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max)
     .optional(),
+  contentRetentionDays: z
+    .number()
+    .int()
+    .min(CONTENT_RETENTION_DAYS_RANGE.min)
+    .max(CONTENT_RETENTION_DAYS_RANGE.max)
+    .nullish(),
 };
 
 export const webhookSubscriptionCreateSchema = z
@@ -244,7 +258,7 @@ export const webhookSubscriptionCreateSchema = z
     secretRef: z.string().min(1).max(128).nullish(),
     headers: webhookHeadersInput.optional(),
     enabled: z.boolean().optional(),
-    ...retryLimits,
+    ...deliverySettings,
   })
   .strict();
 
@@ -290,6 +304,7 @@ export async function createWebhookSubscription(
         enabled: parsed.enabled ?? true,
         maxAttempts: parsed.maxAttempts,
         retryWindowMinutes: parsed.retryWindowMinutes,
+        contentRetentionDays: parsed.contentRetentionDays,
       },
       select: SELECT,
     });
@@ -302,6 +317,7 @@ export async function createWebhookSubscription(
   });
   // Reconcile the per-tenant heartbeat emitter against the new subscription state.
   await syncTenantHeartbeat(tenantId, base);
+  if (parsed.contentRetentionDays) await armContentRetention(tenantId, base);
   return toDto(row);
 }
 
@@ -313,7 +329,7 @@ export const webhookSubscriptionUpdateSchema = z
     // The whole list: what is sent replaces what is stored, and [] clears it.
     headers: webhookHeadersInput.optional(),
     enabled: z.boolean().optional(),
-    ...retryLimits,
+    ...deliverySettings,
   })
   .strict();
 
@@ -354,6 +370,8 @@ export async function updateWebhookSubscription(
   if (parsed.maxAttempts !== undefined) data.maxAttempts = parsed.maxAttempts;
   if (parsed.retryWindowMinutes !== undefined)
     data.retryWindowMinutes = parsed.retryWindowMinutes;
+  if (parsed.contentRetentionDays !== undefined)
+    data.contentRetentionDays = parsed.contentRetentionDays;
   const headersInput = parsed.headers;
   if (headersInput !== undefined) data.headers = headersInput;
   if (Object.keys(data).length === 0) {
@@ -430,7 +448,11 @@ export async function updateWebhookSubscription(
       "errors.webhookSubscriptionNotFound",
     );
   // An update may add/remove `heartbeat` or flip `enabled` — reconcile the per-tenant emitter.
-  if (ctx.tenantId !== null) await syncTenantHeartbeat(ctx.tenantId, base);
+  if (ctx.tenantId !== null) {
+    await syncTenantHeartbeat(ctx.tenantId, base);
+    if (parsed.contentRetentionDays)
+      await armContentRetention(ctx.tenantId, base);
+  }
   return toDto(row);
 }
 

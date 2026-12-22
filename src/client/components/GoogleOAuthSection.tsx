@@ -272,8 +272,6 @@ export function GoogleOAuthSection({
   );
   const [extraScopes, setExtraScopes] = useState("");
   const [connecting, setConnecting] = useState(false);
-  // Connection tests run so far: each one can settle an approval shown below it.
-  const [tested, setTested] = useState(0);
 
   const disconnectModal = useModalController<{
     title: string;
@@ -564,13 +562,11 @@ export function GoogleOAuthSection({
             <GoogleConnectionTest
               entryId={entryId}
               personalAccount={personalAccount}
-              onTested={() => setTested((n) => n + 1)}
             />
           )}
           {entryId && hasCalendar && (
             <GoogleApproval
               entryId={entryId}
-              tested={tested}
               personalAccount={personalAccount}
             />
           )}

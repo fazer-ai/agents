@@ -5,8 +5,7 @@ import { fetchBounded } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import type { TenantContext } from "@/lib/tenancy";
 import { CANCELLED_PREFIX } from "@/modules/integrations/toolpacks/google-calendar";
-import { ensureFreshGoogleAccess } from "@/modules/vault/google-oauth";
-import type { GoogleGrantee } from "./approval-store";
+import { ensureFreshGoogleAccessToken } from "@/modules/vault/google-oauth";
 import {
   callGoogleMcpTool,
   type GoogleMcpCallRecord,
@@ -65,7 +64,7 @@ export interface GoogleConnectionReport {
 export interface GoogleConnectionTestDeps {
   fetchImpl?: typeof fetch;
   assertSafe?: (url: string) => Promise<void>;
-  resolveAccess?: () => ReturnType<typeof ensureFreshGoogleAccess>;
+  resolveToken?: () => Promise<string>;
   now?: () => Date;
   recordUsage?: typeof recordGoogleMcpUsage;
 }
@@ -135,7 +134,7 @@ export async function testGoogleConnection(
 ): Promise<GoogleConnectionReport> {
   const written: Promise<void>[] = [];
   const report = await runChecks(ctx, entryId, opts, base, deps, written);
-  // The screen reads the credential's state again with the report in hand.
+  // The screen reads the call counts again with the report in hand.
   await Promise.all(written);
   return report;
 }
@@ -159,13 +158,12 @@ async function runChecks(
     calendars,
   });
   const credentialRef = `vault:${entryId}`;
-  // Who the calls go out as. A held change speaks for that account's approval on record, as the agent's
-  // own do. An accepted one does not: Google never asks on a calendar shared with no one, so it would
-  // clear a refusal that still stands on the others.
-  let who: GoogleGrantee | undefined;
+  // No call says whose it is, so none reaches the approvals on record. Google never asks on a
+  // calendar shared with no one, so a pass would clear a refusal that stands on the others, and a
+  // refusal would outlive the fix that makes the next test pass.
   const record = (
     rec: GoogleMcpCallRecord,
-    about: Pick<GoogleMcpUsageEvent, "write" | "account" | "guest"> = {},
+    write?: GoogleMcpUsageEvent["write"],
   ) => {
     const tenantId = ctx.tenantId;
     if (tenantId != null)
@@ -173,7 +171,7 @@ async function runChecks(
         (deps.recordUsage ?? recordGoogleMcpUsage)(
           tenantId,
           credentialRef,
-          { record: rec, ...about },
+          { record: rec, ...(write ? { write } : {}) },
           base,
         ),
       );
@@ -195,26 +193,21 @@ async function runChecks(
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.assertSafe ? { assertSafe: deps.assertSafe } : {}),
       onCall: (rec) =>
-        record(rec, {
-          ...(kind === "write" && rec.outcome === "ok"
-            ? { write: { ok: true } }
+        record(
+          rec,
+          kind === "write" && rec.outcome === "ok"
+            ? { ok: true }
             : kind === "write" && rec.outcome === "approval_required"
-              ? { write: { ok: false, cause: "agent_policy" } }
-              : {}),
-          ...(kind === "invite" ? { guest: "asked" } : {}),
-          ...(rec.outcome === "approval_required" && who
-            ? { account: who }
-            : {}),
-        }),
+              ? { ok: false, cause: "agent_policy" }
+              : undefined,
+        ),
     });
 
   let token: string;
   try {
-    const { accessToken, ...account } = deps.resolveAccess
-      ? await deps.resolveAccess()
-      : await ensureFreshGoogleAccess(ctx, entryId, base);
-    token = accessToken;
-    who = account;
+    token = deps.resolveToken
+      ? await deps.resolveToken()
+      : await ensureFreshGoogleAccessToken(ctx, entryId, base);
   } catch (err) {
     // Only a refusal of the stored grant (or no grant at all) means reconnecting. Google's
     // token endpoint failing or not answering is worth a second try first.

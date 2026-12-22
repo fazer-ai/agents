@@ -2,10 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
-import {
-  type GoogleConnectionTestDeps,
-  testGoogleConnection,
-} from "@/modules/integrations/google-mcp/connection-test";
+import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
 import {
   type FakeGoogleCalendar,
   fakeGoogleCalendar,
@@ -21,15 +18,6 @@ const ctx = {
   role: "TENANT_ADMIN",
 } as unknown as TenantContext;
 const noBase = undefined as unknown as PrismaClient;
-type GoogleAccess = Awaited<
-  ReturnType<NonNullable<GoogleConnectionTestDeps["resolveAccess"]>>
->;
-const ACCESS: GoogleAccess = {
-  accessToken: "tok",
-  email: "a@example.com",
-  sub: "s1",
-  clientId: "c",
-};
 const NOW = new Date("2099-06-22T15:00:00Z");
 
 function run(
@@ -37,7 +25,7 @@ function run(
   opts: {
     calendarId?: string;
     tokenValid?: boolean;
-    resolveAccess?: () => Promise<GoogleAccess>;
+    resolveToken?: () => Promise<string>;
     tokenInfo?: "down";
     assertSafe?: (url: string) => Promise<void>;
     usage?: unknown[];
@@ -65,7 +53,7 @@ function run(
       {
         fetchImpl,
         assertSafe: opts.assertSafe ?? (async () => undefined),
-        resolveAccess: opts.resolveAccess ?? (async () => ACCESS),
+        resolveToken: opts.resolveToken ?? (async () => "tok"),
         now: () => NOW,
         ...(opts.usage
           ? {
@@ -84,32 +72,23 @@ const steps = (r: Awaited<ReturnType<typeof testGoogleConnection>>) =>
   r.checks.map((c) => `${c.check}:${c.status}${c.step ? `:${c.step}` : ""}`);
 
 describe("google connection test", () => {
-  const recorded = async (hold: boolean) => {
+  test("its calls are on record before the report, and none speaks for an approval", async () => {
     const fake = fakeGoogleCalendar({
       calendars: [{ id: "c1@example.com", summary: "Clínica" }],
     });
-    if (hold)
-      fake.refuse = (tool) => (tool === "create_event" ? "approval" : null);
-    const usage: { record: { tool: string }; account?: unknown }[] = [];
+    fake.refuse = (tool, args) =>
+      tool === "create_event" && Array.isArray(args.attendees)
+        ? "approval"
+        : null;
+    const usage: { record: { tool: string } }[] = [];
     await run(fake, { calendarId: "c1@example.com", usage }).report;
-    return usage.map((u) => [u.record.tool, u.account]);
-  };
-
-  test("a refused change speaks for the account's approval, and is on record before the report", async () => {
-    expect(await recorded(true)).toEqual([
-      ["list_calendars", undefined],
-      ["create_event", { email: "a@example.com", sub: "s1", clientId: "c" }],
+    expect(usage.map((u) => u.record.tool)).toEqual([
+      "list_calendars",
+      "create_event",
+      "update_event",
+      "create_event",
     ]);
-  });
-
-  test("an accepted one says nothing of it, since Google never asks on a calendar shared with no one", async () => {
-    expect((await recorded(false)).map(([, account]) => account)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect(usage.some((u) => "account" in u)).toBe(false);
   });
 
   test("a working credential lists its calendars and skips the write without a calendar", async () => {
@@ -160,7 +139,7 @@ describe("google connection test", () => {
   test("a refresh Google's token endpoint fails to answer asks for a retry, not a reconnect", async () => {
     const fake = fakeGoogleCalendar();
     const r = await run(fake, {
-      resolveAccess: async () => {
+      resolveToken: async () => {
         throw new AppError("google token endpoint error: 503", 502);
       },
     }).report;
@@ -194,7 +173,7 @@ describe("google connection test", () => {
   test("a credential that cannot be refreshed asks to reconnect before calling Google", async () => {
     const fake = fakeGoogleCalendar();
     const r = await run(fake, {
-      resolveAccess: async () => {
+      resolveToken: async () => {
         throw new AppError("google_oauth credential is not connected", 400);
       },
     }).report;
@@ -249,8 +228,7 @@ describe("google connection test", () => {
       tool === "create_event" && Array.isArray(args.attendees)
         ? "approval"
         : null;
-    const usage: { account?: unknown; guest?: string }[] = [];
-    const r = await run(fake, { calendarId: "c1@example.com", usage }).report;
+    const r = await run(fake, { calendarId: "c1@example.com" }).report;
     expect(r.ok).toBe(true);
     expect(steps(r)).toEqual([
       "token:ok",
@@ -259,10 +237,6 @@ describe("google connection test", () => {
       "invite:failed:invite_policy",
     ]);
     expect(fake.events).toHaveLength(1);
-    // Marked as a refusal over the guest, which alone does not say booking is held.
-    expect(usage.filter((u) => u.account).map((u) => u.guest)).toEqual([
-      "asked",
-    ]);
   });
 
   test("the selector offers calendars past the first page", async () => {

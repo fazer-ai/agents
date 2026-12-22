@@ -284,11 +284,8 @@ function QuestionCard({
 export function GoogleApproval({
   entryId,
   personalAccount,
-  tested,
 }: {
   entryId: string;
-  // Changes when the connection test beside it ends, which can settle an approval.
-  tested: number;
   // The connected account is a personal Google account for sure, so no administrator's policy applies.
   personalAccount: boolean;
 }) {
@@ -317,10 +314,9 @@ export function GoogleApproval({
     setLoadFailed(!data);
   }, [entryId, language]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a test that ended is a reason to read again
   useEffect(() => {
     void load();
-  }, [load, tested]);
+  }, [load]);
 
   async function run(what: string, act: () => Promise<void>, reload = true) {
     setBusy(what);

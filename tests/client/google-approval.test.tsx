@@ -129,11 +129,7 @@ const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const mount = (personalAccount = false) =>
   render(
     <ToastProvider>
-      <GoogleApproval
-        entryId="5"
-        personalAccount={personalAccount}
-        tested={0}
-      />
+      <GoogleApproval entryId="5" personalAccount={personalAccount} />
     </ToastProvider>,
   );
 const openQuestion = async () => {
@@ -560,20 +556,4 @@ test("a refusal of the server that sent nothing, or a cut denial, claims no even
   fireEvent.click(await button("Don't allow"));
   await waitFor(() => expect(text()).toContain("It could not be done"));
   expect(text().includes("may have been created")).toBe(false);
-});
-
-test("a connection test run beside it refreshes what it says", async () => {
-  serve({
-    tool: { state: "refused", ...ON_RECORD, refusedAt: "2027-02-01T12:00:00Z" },
-  });
-  const at = (tested: number) => (
-    <ToastProvider>
-      <GoogleApproval entryId="5" personalAccount={false} tested={tested} />
-    </ToastProvider>
-  );
-  const view = render(at(0));
-  await button("Approve again");
-  serve({ tool: { state: "approved", ...ON_RECORD } });
-  view.rerender(at(1));
-  await screen.findByText(/Approved on/);
 });

@@ -18,6 +18,8 @@ import {
   AGENT_EXPORT_KIND,
   AGENT_EXPORT_VERSION,
 } from "@/modules/agents/transfer";
+import { readGoogleApprovalStatus } from "@/modules/integrations/google-mcp/approval";
+import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
 import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { agentConfigHealth } from "@/modules/mcp/read";
@@ -32,6 +34,7 @@ import {
 } from "@/modules/mcp/write-agents";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { encryptedUnderAnotherKey } from "@/tests/utils/foreign-key-blob";
+import { fakeGoogleCalendar } from "../utils/fake-google-calendar-mcp";
 
 // The same warnings the console's editor panel computes, asked for by something that is not a
 // browser. The state under test is the one an onboarding driven through MCP produces: a credential
@@ -1563,6 +1566,78 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
       data: { lastRefusedAt: new Date(Date.now() - 8 * 86_400_000) },
     });
     expect(await told()).toEqual([]);
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+  });
+
+  test("the connection test neither leaves nor clears a refusal on the approvals", async () => {
+    await approval({ daysAgo: 1, tools: ["calendar_create_event"] });
+    const vaultEntryId = BigInt(calendarRef.replace("vault:", ""));
+    const access = {
+      accessToken: "tok",
+      email: "a@example.com",
+      sub: null,
+      clientId: "c",
+    };
+    const connectionTest = async (held: boolean) => {
+      const fake = fakeGoogleCalendar();
+      fake.refuse = (tool) =>
+        held && tool === "create_event" ? "approval" : null;
+      const r = await testGoogleConnection(
+        ctx(tid),
+        vaultEntryId,
+        { calendarId: "c1@example.com" },
+        appDb,
+        {
+          fetchImpl: fake.fetchImpl,
+          assertSafe: async () => undefined,
+          resolveToken: async () => "tok",
+        },
+      );
+      expect(r.ok).toBe(!held);
+    };
+    const told = async () => (await googleIssues()).map((i) => i.googleProblem);
+    const booking = async () =>
+      (
+        await readGoogleApprovalStatus(
+          ctx(tid),
+          vaultEntryId,
+          { ...access, refreshToken: "r" } as unknown as Parameters<
+            typeof readGoogleApprovalStatus
+          >[2],
+          "en",
+          appDb,
+        )
+      ).tools[0]?.state;
+
+    // Held, fixed at Google, and tested again.
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+    await connectionTest(true);
+    expect(await told()).toEqual(["agent_policy"]);
+    await connectionTest(false);
+    expect([await told(), await booking()]).toEqual([[], "none"]);
+
+    await recordGoogleMcpUsage(
+      tid,
+      calendarRef,
+      {
+        record: {
+          product: "calendar",
+          endpoint: "v1self",
+          tool: "create_event",
+          outcome: "approval_required",
+        },
+        write: { ok: false, cause: "agent_policy" },
+        account: access,
+      },
+      appDb,
+    );
+    await connectionTest(false);
+    expect([await told(), await booking()]).toEqual([["agent_policy"], "held"]);
+
+    await approval({ daysAgo: 1, tools: ["calendar_create_event"] });
+    await connectionTest(true);
+    expect(await booking()).toBe("approved");
+    await connectionTest(false);
     await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
   });
 

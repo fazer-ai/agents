@@ -1789,6 +1789,11 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     cw.state.sendLandsThenThrows = "socket hang up";
     cw.state.readFails = true;
     await fire(event("ev-unconfirmed", { to: { phone: "+5521999990031" } }));
+    // The end of its window is already there: a report can still open it, and the content retention
+    // holds what it needs until then.
+    expect((await dispatchOf("ev-unconfirmed"))?.answerUntil).toBeInstanceOf(
+      Date,
+    );
     expect(await dispatchOf("ev-unconfirmed")).toMatchObject({
       status: "failed",
       reason: "send_unconfirmed",

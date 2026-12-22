@@ -956,7 +956,7 @@ async function dispatchClaimed(
       const owned = await scoped((db) =>
         db.proactiveDispatch.updateMany({
           where: { id: p.dispatchId, status: "sending" },
-          data: { sendId, recordSecret: encryptJson(draft) },
+          data: { sendId, answerUntil, recordSecret: encryptJson(draft) },
         }),
       );
       return owned.count === 0 ? LOST : null;

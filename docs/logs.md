@@ -211,7 +211,7 @@ The period counts from when the event arrived (`received_at`, or `created_at` of
 | `proactive_taps` | `detail`, `reply_text`, `answer_text` | the answer window of their dispatch |
 | `outbound_webhook_deliveries` | `payload` | the delivery to end, `DELIVERED` or `DEAD` |
 
-A dispatch the channel has not confirmed has no window yet, so it is held for as long as its definition's window could last, counted from the event. The two payload tables carry `content_cleared_at`. A dead delivery with it set can no longer be requeued: the request is refused with the reason, over REST and MCP. The dispatches are found by the content itself instead, because a late report from the channel, or an action that finishes after a pass, can write some again, and the next pass takes it.
+The window's end is written on the dispatch right before the send, so a send the channel has not confirmed is held for the window it was sent with, whatever its definition says now. A dispatch that has no end written and may still get one is held for the longest window a definition can have, 30 days, counted from the event. The two payload tables carry `content_cleared_at`. A dead delivery with it set can no longer be requeued: the request is refused with the reason, over REST and MCP. The dispatches are found by the content itself instead, because a late report from the channel, or an action that finishes after a pass, can write some again, and the next pass takes it.
 
 What stays on the rows: the event's own id and dedupe key, the status, the dates, and the text of the option tapped. A sender that puts personal data in `event_id` keeps it there.
 

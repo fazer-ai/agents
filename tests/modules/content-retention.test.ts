@@ -218,23 +218,27 @@ describe.skipIf(!dbUp)("content retention", () => {
     expect(await payloadOf(row.id)).toEqual(BODY);
   });
 
-  test("a send nobody confirmed is held for as long as its window could last", async () => {
+  test("a send nobody confirmed is held for the window it was sent with, and with none written for the longest one", async () => {
     const i = await integration(1);
-    const held = await inbound(i.id, 3);
-    await dispatchOf(held, 3, {
-      status: "failed",
-      reason: "send_unconfirmed",
-      recordSecret: "enc",
-    });
-    const done = await inbound(i.id, 9);
-    await dispatchOf(done, 9, {
-      status: "failed",
-      reason: "send_unconfirmed",
-      recordSecret: "enc",
-    });
+    const unconfirmed = async (age: number, answerUntil: Date | null) => {
+      const row = await inbound(i.id, age);
+      await dispatchOf(row, age, {
+        status: "failed",
+        reason: "send_unconfirmed",
+        recordSecret: "enc",
+        answerUntil,
+      });
+      return row.id;
+    };
+    const open = await unconfirmed(3, daysAhead(4));
+    const closed = await unconfirmed(3, daysAgo(1));
+    const unwritten = await unconfirmed(29, null);
+    const longGone = await unconfirmed(31, null);
     await sweep();
-    expect(await payloadOf(held.id)).toEqual(BODY);
-    expect(await payloadOf(done.id)).toEqual({});
+    expect(await payloadOf(open)).toEqual(BODY);
+    expect(await payloadOf(closed)).toEqual({});
+    expect(await payloadOf(unwritten)).toEqual(BODY);
+    expect(await payloadOf(longGone)).toEqual({});
   });
 
   test("what a dispatch and its taps left is cleared, a late write included", async () => {
@@ -389,6 +393,33 @@ describe.skipIf(!dbUp)("content retention", () => {
     expect(await sentPayload(row.id)).toEqual(BODY);
   });
 
+  test("a delivery requeued under the pass does not end it with others left", async () => {
+    const s = await subscription(7);
+    const requeued = await outbound(s.id, 15, "DEAD");
+    const others = [
+      await outbound(s.id, 15, "DEAD"),
+      await outbound(s.id, 15, "DEAD"),
+    ];
+    let running: Promise<unknown> = Promise.resolve();
+    await suDb.$transaction(async (db) => {
+      await db.outboundWebhookDelivery.update({
+        where: { id: requeued.id },
+        data: { status: "PENDING" },
+      });
+      running = sweepFlowlog(appDb, tenantId, { pauseMs: 0, batchRows: 1 });
+      for (let blocked = false; !blocked; ) {
+        const [r] = await suDb.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'
+             AND query LIKE '%outbound_webhook_deliveries SET payload%'`;
+        blocked = (r?.n ?? 0) > 0;
+      }
+    });
+    await running;
+    expect(await sentPayload(requeued.id)).toEqual(BODY);
+    for (const o of others) expect(await sentPayload(o.id)).toEqual({});
+  });
+
   test("setting a period arms the sweep of a workspace created since the boot", async () => {
     const sweeps = () =>
       suDb.schedulerJob.count({ where: { tenantId, kind: "FLOWLOG_SWEEP" } });
@@ -406,6 +437,23 @@ describe.skipIf(!dbUp)("content retention", () => {
     );
     expect(on.contentRetentionDays).toBe(7);
     expect(await sweeps()).toBe(1);
+
+    // Saving the form again leaves the run that is waiting where it is.
+    const soon = new Date(Date.now() + 30_000);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "FLOWLOG_SWEEP" },
+      data: { runAt: soon },
+    });
+    await updateIntegrationInstance(
+      ctx,
+      id,
+      { contentRetentionDays: 7 },
+      appDb,
+    );
+    const waiting = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId, kind: "FLOWLOG_SWEEP" },
+    });
+    expect(waiting.runAt).toEqual(soon);
     const off = await updateIntegrationInstance(
       ctx,
       id,
@@ -430,6 +478,19 @@ describe("what leaves the platform about a failure", () => {
       expect(publicFailureReason(r)).toBe(r);
   });
 
+  test("a phone number at the head of the sentence is no error code", () => {
+    for (const s of [
+      "5511998765432 is not registered",
+      "(#5511998765432) is not registered",
+      "99876-5432 is not registered",
+      "11 99876-5432 is not registered",
+      "channel_error:5511998765432",
+    ])
+      expect(publicFailureReason(s)).toBe("channel_error");
+    for (const s of ["131026: undeliverable", "(#131026) x", "131026"])
+      expect(publicFailureReason(s)).toBe("channel_error:131026");
+  });
+
   test("a phone number is masked in any spelling, and a code or a date is not", () => {
     expect(maskPhones("to +5511998765432 now")).toBe("to ••••5432 now");
     expect(maskPhones("to +55 (11) 99876-5432.")).toBe("to ••••5432.");
@@ -437,5 +498,6 @@ describe("what leaves the platform about a failure", () => {
     expect(maskPhones("131026 at 2026-12-22 14:30")).toBe(
       "131026 at 2026-12-22 14:30",
     );
+    expect(maskPhones("2026-12-22 5511998765432")).toBe("2026-12-22 ••••5432");
   });
 });

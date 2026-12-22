@@ -18,6 +18,7 @@ import {
   type OwnedAppointment,
   ownedAppointment,
   ownedAppointments,
+  renamedPrimary,
   settleLegacyClosedAppointment,
 } from "@/modules/appointments/record";
 import { readAppointmentReminderConfig } from "@/modules/appointments/settings";
@@ -573,6 +574,10 @@ const WRITE_NEEDS_APPROVAL =
 const READ_NEEDS_APPROVAL =
   "Google refused to let this calendar be read: it requires a person's approval for that, and this assistant cannot give it. Nothing was read or changed, and trying again gives the same answer. Tell the customer it could not be checked here and that the team will follow up. The operator fixes it by using a calendar the connected account owns, or in the Google Workspace admin console (agent policy).";
 
+// Not found, on a calendar this account cannot tell about: the event may still stand there.
+const CANCEL_UNSURE =
+  "Google did not find that appointment, but the connected account cannot tell whether it was removed: it may be on a calendar this account does not reach, or under a calendar id that has changed. It may still stand, so nothing was cancelled. Do not call this again for it now, the answer would be the same. Tell the customer the team will confirm the cancellation. The operator fixes it by checking which Google account is connected and which calendars are selected in the integration.";
+
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
 
@@ -882,7 +887,7 @@ async function holdingStart(
   access: { token: string; caller: CalendarCaller; allowed: string[] },
   calendarId: string,
   row: LegacyClosedAppointment,
-): Promise<{ elsewhere: bigint[]; unread: boolean }> {
+): Promise<{ elsewhere: bigint[]; unread: boolean; held: boolean }> {
   const { readable, othersHold } = await legacyConflicts(
     ctx.tenantId,
     row.externalId,
@@ -893,7 +898,7 @@ async function holdingStart(
   const read = await mapPool(
     readable,
     READ_CONCURRENCY,
-    async (o): Promise<"elsewhere" | "holds" | "unread"> => {
+    async (o): Promise<"elsewhere" | "holds" | "unread" | "held"> => {
       try {
         const res = await gcal(sel, ctx, access.token, "get_event", {
           calendarId:
@@ -902,10 +907,13 @@ async function holdingStart(
         });
         // NOTE: Not found is no failed read: the credential may hold another Google account
         // (readOwnedEvent says why), so the booking stands, and trying again changes nothing.
-        if (!res.ok) return isNotFound(res) ? "holds" : "unread";
+        if (!res.ok) {
+          if (res.kind === "approval_required") return "held";
+          return isNotFound(res) ? "holds" : "unread";
+        }
         const ev = eventOf(res.data, o.externalId);
         if (!ev) return "unread";
-        await adoptCredential(ctx, access.caller, o);
+        await adoptCredential(ctx, access.caller, ev, o);
         if (ev.status === "cancelled" || cancelledHere(ev)) return "elsewhere";
         const start = timePoint(ev.start, "UTC");
         if (start === null) return "unread";
@@ -920,6 +928,7 @@ async function holdingStart(
       .filter((_, i) => read[i] === "elsewhere")
       .map((o) => o.id),
     unread: read.includes("unread") && !read.includes("holds") && !othersHold,
+    held: read.includes("held") && !read.includes("holds") && !othersHold,
   };
 }
 
@@ -929,7 +938,8 @@ async function holdingStart(
 // changed closes it for good. One Google cannot find, or a call that fails, settles nothing: the
 // credential may hold another account, or Google may be down, and the next call tries again.
 // Never fails the caller's tool: it answers, per row in order, how the read went.
-type LegacyOutcome = "settled" | "waiting" | "not-found" | "failed";
+// `held` is a read Google keeps for a person's approval: unlike `failed`, trying again changes nothing.
+type LegacyOutcome = "settled" | "waiting" | "not-found" | "failed" | "held";
 
 async function settleLegacy(
   sel: IntegrationSelection,
@@ -956,6 +966,7 @@ async function settleLegacy(
             row.externalId,
             ctx.base,
           );
+          if (!res.ok && res.kind === "approval_required") return "held";
           return !res.ok && isNotFound(res) ? "not-found" : "failed";
         }
         // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
@@ -983,6 +994,7 @@ async function settleLegacy(
         );
         // NOTE: A reopen that waits on another live booking of the contact at that start is still open.
         if (others === null || reopened) return "settled";
+        if (others.held) return "held";
         return others.unread ? "failed" : "waiting";
       } catch (err) {
         logger.warn({ err }, "gcal: settling a record closed before failed");
@@ -1054,6 +1066,8 @@ async function resolveOwned(
             "This customer already has another appointment at that time, so this older one was not reopened. Work with the other one.",
         };
       }
+      if (outcome === "held")
+        return { failure: toolFailure(READ_NEEDS_APPROVAL) };
       if (outcome === "failed") {
         return {
           failure: toolFailure(
@@ -1101,7 +1115,7 @@ async function readOwnedEvent(
   caller: CalendarCaller,
 ): Promise<
   | { ok: true; ev: Record<string, unknown> }
-  | { ok: false; gone: true }
+  | { ok: false; gone: true; cancelled: boolean }
   | { ok: false; gone: false; failure: ToolFailure }
 > {
   let res: GoogleMcpResult;
@@ -1118,17 +1132,17 @@ async function readOwnedEvent(
     };
   }
   if (!res.ok) {
-    if (isNotFound(res)) return { ok: false, gone: true };
+    if (isNotFound(res)) return { ok: false, gone: true, cancelled: false };
     return { ok: false, gone: false, failure: failureFor(res, action, "read") };
   }
   const ev = eventOf(res.data, eventId);
-  if (ev) await adoptCredential(ctx, caller, owned);
+  if (ev) await adoptCredential(ctx, caller, ev, owned);
   // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
   // confirm or a move on it would bring back a time the customer gave up.
   if (!ev || ev.status === "cancelled" || cancelledHere(ev)) {
     if (ev) {
       await ctx.cancelAppointment?.(eventId);
-      return { ok: false, gone: true };
+      return { ok: false, gone: true, cancelled: true };
     }
     return {
       ok: false,
@@ -1139,16 +1153,63 @@ async function readOwnedEvent(
   return { ok: true, ev };
 }
 
+// Whether "not found" for a record's event proves it was removed. Google answers get_event with the
+// same text for a deleted event and for a calendar the account cannot read (measured live), so the
+// calendar itself is read. Two ids prove nothing even when they answer: `primary` is another calendar
+// under each account, unless the record names this one, and the old id of a renamed primary calendar
+// may be someone else's by now.
+async function missIsProof(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  owned: OwnedAppointment,
+  caller: CalendarCaller,
+): Promise<"proof" | "unsure" | { failure: ToolFailure }> {
+  const renamed = renamedPrimary(owned, caller);
+  if (renamed && renamed !== calendarId) return "unsure";
+  const named = owned.googleAccount !== null || owned.googleSubject !== null;
+  if (!named && (owned.calendarId ?? "primary") === "primary") return "unsure";
+  let res: GoogleMcpResult;
+  try {
+    const now = Date.now();
+    res = await gcal(sel, ctx, token, "list_events", {
+      calendarId,
+      startTime: new Date(now).toISOString(),
+      endTime: new Date(now + 60_000).toISOString(),
+      pageSize: 1,
+    });
+  } catch (err) {
+    logger.warn(
+      { err },
+      "gcal: reading the calendar of a missing event failed",
+    );
+    return {
+      failure: toolFailure(
+        "Failed to reach Google Calendar. Try again shortly.",
+      ),
+    };
+  }
+  if (res.ok) return "proof";
+  return isNotFound(res)
+    ? "unsure"
+    : { failure: failureFor(res, "read the calendar", "read") };
+}
+
 // A record that does not yet name its credential or account, whose event this call just read, is
 // this caller's.
 async function adoptCredential(
   ctx: ToolpackCtx,
   caller: CalendarCaller,
+  ev: Record<string, unknown>,
   owned: Pick<
     OwnedAppointment,
     "externalId" | "credentialRef" | "googleAccount" | "googleSubject"
   >,
 ): Promise<void> {
+  // NOTE: An event that comes without its title may be seen through a limited access to a shared
+  // calendar. Binding to that account would lock out the one that booked it.
+  if (typeof ev.summary !== "string") return;
   if (
     (owned.credentialRef || !caller.credentialRef) &&
     (owned.googleAccount || !caller.googleAccount) &&
@@ -1217,7 +1278,8 @@ function buildListEventsTool(
         legacy.slice(0, MAX_LEGACY_READS),
       );
       const legacyPending =
-        legacy.length > MAX_LEGACY_READS || settled.some((o) => o === "failed");
+        legacy.length > MAX_LEGACY_READS ||
+        settled.some((o) => o === "failed" || o === "held");
       const all = await ownedAppointments(
         ctx.tenantId,
         ctx.contactDbId,
@@ -1248,7 +1310,7 @@ function buildListEventsTool(
           });
           if (res.ok) {
             const ev = eventOf(res.data, r.externalId);
-            if (ev) await adoptCredential(ctx, caller, r);
+            if (ev) await adoptCredential(ctx, caller, ev, r);
             // NOTE: Another event, or none, in the answer: the list has to say one is missing.
             else unusable = true;
             if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
@@ -2328,9 +2390,22 @@ function buildCancelEventTool(
       );
       // NOTE: Removed in Google already: the appointment is gone either way. The record is retired
       // here, since the customer asked for it to stop standing, which readOwnedEvent never does on a
-      // not-found.
+      // not-found. Only once the calendar shows the event is really gone: retiring one that still
+      // stands loses it for the customer.
       if (!cur.ok) {
         if (!cur.gone) return cur.failure;
+        if (!cur.cancelled) {
+          const gone = await missIsProof(
+            sel,
+            ctx,
+            token,
+            calendarId,
+            own.owned,
+            caller,
+          );
+          if (gone === "unsure") return didNothing(CANCEL_UNSURE);
+          if (gone !== "proof") return gone.failure;
+        }
         await ctx.cancelAppointment?.(input.eventId);
         return acted("The appointment was already cancelled.");
       }

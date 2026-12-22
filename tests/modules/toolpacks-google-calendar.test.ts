@@ -926,6 +926,114 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("an account that sees the event without its title does not become the booking's, by the list, by id or as a conflict", async () => {
+      const run = async (contact: bigint, how: "list" | "id" | "conflict") => {
+        const h = harness(contact);
+        const ev = h.fake.addEvent({
+          id: `limited-${contact}-${process.pid}`,
+          summary: "Consulta",
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+        const record = (externalId: string) =>
+          recordAppointment({
+            tenantId,
+            threadId: h.threadId,
+            externalId,
+            startISO: at("10:00"),
+            summary: "Consulta",
+            calendarId: "primary",
+            contactId: contact,
+            base: appDb,
+          });
+        await record(ev.id);
+        let asked = ev.id;
+        if (how === "conflict") {
+          const legacy = h.fake.addEvent({
+            id: `limited-legacy-${contact}-${process.pid}`,
+            summary: "Consulta",
+            start: at("10:00"),
+            end: at("11:00"),
+          });
+          await record(legacy.id);
+          const closedAt = new Date("2026-12-01T12:00:00Z");
+          await suDb.appointment.updateMany({
+            where: { tenantId, externalId: legacy.id },
+            data: { cancelledAt: closedAt, legacyResetAt: closedAt },
+          });
+          asked = legacy.id;
+        }
+        h.fake.refuse = (tool, args) =>
+          tool === "get_event" && args.eventId === ev.id
+            ? {
+                answer: {
+                  id: ev.id,
+                  status: "confirmed",
+                  visibility: "private",
+                  start: ev.start,
+                  end: ev.end,
+                },
+              }
+            : tool === "update_event"
+              ? { http: 403 }
+              : null;
+        const limited = { account: "limitada@example.com", subject: "S-LIM" };
+        if (how === "list")
+          await h.tool("calendar_list_events", {}, limited).invoke({});
+        else
+          await h
+            .tool("calendar_confirm_appointment", {}, limited)
+            .invoke({ eventId: asked })
+            .catch(() => undefined);
+        const row = await suDb.appointment.findFirst({
+          where: { tenantId, externalId: ev.id },
+          select: { googleAccount: true, googleSubject: true },
+        });
+        h.fake.refuse = () => null;
+        const listed = (await h
+          .tool(
+            "calendar_list_events",
+            {},
+            { account: "dona@example.com", subject: "S-DONA" },
+          )
+          .invoke({})) as string;
+        return { ...row, listed: listed.includes(ev.id) };
+      };
+      const free = { googleAccount: null, googleSubject: null, listed: true };
+      expect({
+        list: await run(778n, "list"),
+        id: await run(779n, "id"),
+        conflict: await run(780n, "conflict"),
+      }).toEqual({ list: free, id: free, conflict: free });
+    });
+
+    test("an account known only by its id is taken by the record that names none", async () => {
+      const h = harness(781n);
+      const ev = h.fake.addEvent({
+        id: `subonly-${process.pid}`,
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: h.threadId,
+        externalId: ev.id,
+        startISO: at("10:00"),
+        calendarId: "primary",
+        contactId: 781n,
+        base: appDb,
+      });
+      await h
+        .tool("calendar_list_events", {}, { account: null, subject: "S-781" })
+        .invoke({});
+      expect(
+        await suDb.appointment.findFirst({
+          where: { tenantId, externalId: ev.id },
+          select: { googleAccount: true, googleSubject: true },
+        }),
+      ).toEqual({ googleAccount: null, googleSubject: "S-781" });
+    });
+
     test("an answer about another event, or none, adopts no account", async () => {
       const h = harness(724n);
       const ev = h.fake.addEvent({
@@ -1593,6 +1701,46 @@ describe.skipIf(!dbUp)(
           },
         });
       });
+    });
+
+    test("a read Google holds for approval while settling is said as such, never as something to try again", async () => {
+      const run = async (contact: bigint, held: "event" | "conflict") => {
+        const h = harness(contact);
+        const ev = await closedBefore(h, contact);
+        const other = h.fake.addEvent({
+          id: `held-${contact}-${process.pid}`,
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+        await recordAppointment({
+          tenantId,
+          threadId: h.threadId,
+          externalId: other.id,
+          startISO: at("10:00"),
+          calendarId: "primary",
+          contactId: contact,
+          base: appDb,
+        });
+        const id = held === "event" ? ev.id : other.id;
+        h.fake.refuse = (tool, args) =>
+          tool === "get_event" && args.eventId === id ? "approval" : null;
+        const out = await h
+          .tool("calendar_confirm_appointment")
+          .invoke({ eventId: ev.id })
+          .then(String, (e: unknown) => String(e));
+        const s = await state(ev.id);
+        return {
+          held: out.includes("refused to let this calendar be read"),
+          again: out.includes("Try again shortly"),
+          standing: s.standing,
+          marked: s.marked,
+        };
+      };
+      const want = { held: true, again: false, standing: false, marked: true };
+      expect({
+        event: await run(782n, "event"),
+        conflict: await run(783n, "conflict"),
+      }).toEqual({ event: want, conflict: want });
     });
 
     test("a record that kept no title is not reopened on a titled event, only on an untitled one", async () => {
@@ -2331,6 +2479,183 @@ describe.skipIf(!dbUp)(
         .invoke({ eventId: id })) as string;
       expect(out).toContain("already cancelled");
       expect((await rowOf(id))?.cancelledAt).not.toBeNull();
+    });
+
+    // Measured live: on a calendar the account cannot read, get_event answers the same "could not be
+    // found or has been deleted" as for a deleted event. Only list_events tells the two apart.
+    describe("cancelling a booking Google cannot find", () => {
+      const TEAM = "agenda-da-equipe@example.com";
+      const CAL_NOT_FOUND =
+        "The requested calendar could not be found or has been deleted.";
+      const lost = async (
+        h: Harness,
+        contact: bigint,
+        over: Partial<Parameters<typeof recordAppointment>[0]> = {},
+      ) => {
+        const id = `lost-${contact}-${process.pid}`;
+        await recordAppointment({
+          tenantId,
+          threadId: h.threadId,
+          externalId: id,
+          startISO: at("10:00"),
+          summary: "Consulta",
+          calendarId: TEAM,
+          contactId: contact,
+          base: appDb,
+          ...over,
+        });
+        return id;
+      };
+      const cancel = async (
+        h: Harness,
+        id: string,
+        calendarIds = [TEAM],
+        who: { account?: string | null; subject?: string | null } = {},
+      ) => {
+        const out = await h
+          .tool("calendar_cancel_event", { calendarIds }, who)
+          .invoke({ eventId: id })
+          .then(String, (e: unknown) => String(e));
+        return {
+          cancelled: out.includes("already cancelled"),
+          again: out.includes("Try again shortly"),
+          stop: out.includes("Do not call this again"),
+          standing: (await rowOf(id))?.cancelledAt === null,
+        };
+      };
+      const DONE = {
+        cancelled: true,
+        again: false,
+        stop: false,
+        standing: false,
+      };
+      const UNSURE = {
+        cancelled: false,
+        again: false,
+        stop: true,
+        standing: true,
+      };
+      const unreadable = (h: Harness) => {
+        h.fake.refuse = (tool) =>
+          tool === "list_events" ? { isError: CAL_NOT_FOUND } : null;
+      };
+
+      test("booked before accounts were recorded and deleted by the team since: closed, as the calendar can be read", async () => {
+        const h = harness(770n);
+        expect(await cancel(h, await lost(h, 770n))).toEqual(DONE);
+      });
+
+      test("on a calendar the account cannot read: nothing is closed, whether or not the record names the account", async () => {
+        const bare = harness(771n);
+        unreadable(bare);
+        const named = harness(772n);
+        unreadable(named);
+        expect({
+          bare: await cancel(bare, await lost(bare, 771n)),
+          named: await cancel(
+            named,
+            await lost(named, 772n, {
+              credentialRef: "vault:1",
+              googleAccount: "clinica@example.com",
+            }),
+          ),
+        }).toEqual({ bare: UNSURE, named: UNSURE });
+      });
+
+      test("on the old id of a renamed primary calendar: nothing is closed, even if someone else's calendar answers there", async () => {
+        const h = harness(773n);
+        const id = await lost(h, 773n, {
+          calendarId: "antigo@example.com",
+          credentialRef: "vault:1",
+          googleAccount: "antigo@example.com",
+          googleSubject: "S-773",
+        });
+        expect(
+          await cancel(h, id, ["antigo@example.com"], {
+            account: "novo@example.com",
+            subject: "S-773",
+          }),
+        ).toEqual(UNSURE);
+      });
+
+      test('on "primary", which is another calendar under each account: closed only when the record names this one', async () => {
+        const bare = harness(774n);
+        const named = harness(775n);
+        expect({
+          bare: await cancel(
+            bare,
+            await lost(bare, 774n, { calendarId: "primary" }),
+            ["primary"],
+          ),
+          named: await cancel(
+            named,
+            await lost(named, 775n, {
+              calendarId: "primary",
+              credentialRef: "vault:1",
+              googleAccount: "clinica@example.com",
+            }),
+            ["primary"],
+          ),
+        }).toEqual({ bare: UNSURE, named: DONE });
+      });
+
+      test("Google failing while the calendar is checked is a failure to retry", async () => {
+        const h = harness(776n);
+        h.fake.refuse = (tool) =>
+          tool === "list_events" ? { http: 503 } : null;
+        expect(await cancel(h, await lost(h, 776n))).toEqual({
+          cancelled: false,
+          again: true,
+          stop: false,
+          standing: true,
+        });
+      });
+
+      test("the record left open is not listed, takes no slot and stops no new booking, and is cancelled for good once the calendar is reachable", async () => {
+        const h = harness(777n);
+        const id = await lost(h, 777n);
+        unreadable(h);
+        const first = await cancel(h, id);
+        h.fake.refuse = () => null;
+        const config = { calendarIds: [TEAM], createMeetLink: false };
+        const listed = (await h
+          .tool("calendar_list_events", config)
+          .invoke({})) as string;
+        const free = (await h
+          .tool("calendar_check_availability", {
+            ...config,
+            slotDurationMinutes: 60,
+          })
+          .invoke({ timeMin: at("10:00"), timeMax: at("11:00") })) as string;
+        const rebooked = await book(h, "10:00", {}, config);
+        h.fake.addEvent({
+          id,
+          calendarId: TEAM,
+          summary: "Consulta",
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+        const out = (await h
+          .tool("calendar_cancel_event", config)
+          .invoke({ eventId: id })) as string;
+        expect({
+          first,
+          listed: listed.includes(id),
+          free: (JSON.parse(free) as { slots: unknown[] }).slots.length > 0,
+          rebooked: typeof rebooked.id,
+          cancelled: out.includes("was cancelled"),
+          mark: h.fake.events.find((e) => e.id === id)?.summary,
+          standing: (await rowOf(id))?.cancelledAt === null,
+        }).toEqual({
+          first: UNSURE,
+          listed: false,
+          free: true,
+          rebooked: "string",
+          cancelled: true,
+          mark: "[CANCELADO] Consulta",
+          standing: false,
+        });
+      });
     });
 
     test("a guest Google will not let us remove: the slot is freed and the reply says the guest stayed", async () => {

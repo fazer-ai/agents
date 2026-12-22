@@ -399,9 +399,9 @@ export async function adoptAppointmentCredential(
         data: { googleAccount: caller.googleAccount },
       });
     }
-    // NOTE: Only onto a record of this same account by email: the caller just reached it, and from
-    // now on an email rename does not lose it.
-    if (caller.googleSubject && caller.googleAccount) {
+    // NOTE: Only onto a record of this same account by email, or that names no email when the caller
+    // has none either: the caller just reached it, and from now on an email rename does not lose it.
+    if (caller.googleSubject) {
       await db.appointment.updateMany({
         where: {
           ...where,

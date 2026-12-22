@@ -153,6 +153,8 @@ export function calendarHarness(opts: {
         summary: ev.summary,
         calendarId: ev.calendarId,
         credentialRef,
+        // The account `ctx` answers for by default: a booking of today's names the one it was made with.
+        googleAccount: "clinica@example.com",
       });
     },
   };

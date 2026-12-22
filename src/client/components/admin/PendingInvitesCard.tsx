@@ -30,7 +30,7 @@ export function PendingInvitesCard({
   showTenant: boolean;
   tenantNameById: Map<string, string>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [invites, setInvites] = useState<Invite[]>([]);
   const [loading, setLoading] = useState(true);
   const [revoking, setRevoking] = useState<string | null>(null);
@@ -150,7 +150,7 @@ export function PendingInvitesCard({
                     </Badge>
                   </td>
                   <td className="text-text-secondary px-2 py-3">
-                    {formatDate(invite.expiresAt)}
+                    {formatDate(invite.expiresAt, i18n.language)}
                   </td>
                   <td className="px-2 py-3">
                     <Button

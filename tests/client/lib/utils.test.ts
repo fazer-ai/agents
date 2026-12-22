@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { isValidSlug, slugify } from "@/client/lib/utils";
+import { afterEach, describe, expect, test } from "bun:test";
+import { formatDate, isValidSlug, slugify } from "@/client/lib/utils";
 
 describe("slugify", () => {
   test("lowercases and hyphenates spaces", () => {
@@ -54,5 +54,30 @@ describe("isValidSlug", () => {
     expect(isValidSlug("-acme")).toBe(false);
     expect(isValidSlug("acme-")).toBe(false);
     expect(isValidSlug("")).toBe(false);
+  });
+});
+
+describe("formatDate", () => {
+  const saved = process.env.TZ;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  });
+
+  test("the order of day and month is the console's language", () => {
+    expect(formatDate("2026-12-22T15:00:00.000Z", "pt-BR")).toBe("22/12/2026");
+    expect(formatDate("2026-12-22T15:00:00.000Z", "en")).toBe("12/22/2026");
+  });
+
+  test("the day is the viewer's, not UTC's", () => {
+    process.env.TZ = "America/Sao_Paulo";
+    expect(formatDate("2026-12-23T01:00:00.000Z", "pt-BR")).toBe("22/12/2026");
+    process.env.TZ = "Asia/Tokyo";
+    expect(formatDate("2026-12-22T16:00:00.000Z", "pt-BR")).toBe("23/12/2026");
+  });
+
+  test("an absent or invalid date is a dash", () => {
+    for (const d of [null, undefined, "", "not a date"])
+      expect(formatDate(d, "pt-BR")).toBe("-");
   });
 });

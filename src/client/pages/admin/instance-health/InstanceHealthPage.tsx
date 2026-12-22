@@ -329,7 +329,7 @@ function SignalCard({
   // as a curve on the right, not as an hour.
   windowMs: number;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const firing = (alerts ?? [signal]).find(
     (s) => s.firing && (s.signal === signal.signal || !s.stale),
   );
@@ -350,7 +350,9 @@ function SignalCard({
           {signal.stale && (
             <Badge variant="warning">
               {t("instanceHealth.signalStale", "Not updated since {{time}}", {
-                time: signal.at ? new Date(signal.at).toLocaleTimeString() : "",
+                time: signal.at
+                  ? new Date(signal.at).toLocaleTimeString(i18n.language)
+                  : "",
               })}
             </Badge>
           )}
@@ -639,7 +641,7 @@ export function InstanceHealthPage({ pollMs = POLL_MS }: { pollMs?: number }) {
             {t(
               "instanceHealth.stale",
               "Could not refresh since {{time}}: the figures below are from before then.",
-              { time: staleSince.toLocaleTimeString() },
+              { time: staleSince.toLocaleTimeString(i18n.language) },
             )}
           </div>
         )}

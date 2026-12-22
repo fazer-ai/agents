@@ -4961,12 +4961,16 @@ export function BehaviorTab({
                   ? t("editor.observabilityFullDetailUntil", {
                       defaultValue: "On until {{when}}.",
                       when:
-                        observability.fullDetailUntil?.toLocaleString() ?? "",
+                        observability.fullDetailUntil?.toLocaleString(
+                          i18n.language,
+                        ) ?? "",
                     })
                   : t("editor.observabilityFullDetailUntilUnsaved", {
                       defaultValue: "On until {{when}} once you save.",
                       when:
-                        observability.fullDetailUntil?.toLocaleString() ?? "",
+                        observability.fullDetailUntil?.toLocaleString(
+                          i18n.language,
+                        ) ?? "",
                     })
                 : null}
             </p>

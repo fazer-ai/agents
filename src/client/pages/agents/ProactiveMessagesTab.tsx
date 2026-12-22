@@ -541,7 +541,7 @@ function DefinitionCard({
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [dispatches, setDispatches] = useState<Dispatch[] | null>(null);
   const [integrationId, setIntegrationId] = useState(integrations[0]?.id ?? "");
@@ -716,7 +716,7 @@ function DefinitionCard({
                 </Badge>
                 <code className="text-text-secondary">{x.eventId}</code>
                 <span className="text-text-muted">
-                  {new Date(x.createdAt).toLocaleString()}
+                  {new Date(x.createdAt).toLocaleString(i18n.language)}
                 </span>
                 {x.reason && <span className="text-error">{x.reason}</span>}
                 {(x.taps ?? []).map((tap) => (

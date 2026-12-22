@@ -27,6 +27,7 @@ const RULES = [
   "modal",
   "publicEnv",
   "pageContainer",
+  "dateLanguage",
   "other",
 ] as const;
 type Rule = (typeof RULES)[number];
@@ -50,6 +51,7 @@ function ruleOf(message: string): Rule {
   if (message.includes("process.env.BUN_PUBLIC_")) return "publicEnv";
   if (message.startsWith("Page components must render inside"))
     return "pageContainer";
+  if (message.startsWith("A date, a time or a number")) return "dateLanguage";
   return "other";
 }
 
@@ -463,6 +465,30 @@ const CLIENT_SAMPLES: Record<string, [string, Partial<Hits>]> = {
     { publicEnv: 1 },
   ],
   "node-env.tsx": [`export const a = process.env.NODE_ENV;\n`, {}],
+  "date-no-language.ts": [
+    `export const f = (d: Date) => [d.toLocaleString(), d.toLocaleDateString(), d.toLocaleTimeString()];\n`,
+    { dateLanguage: 3 },
+  ],
+  "date-optional-chain.ts": [
+    `export const f = (d?: Date) => d?.toLocaleString() ?? "";\n`,
+    { dateLanguage: 1 },
+  ],
+  "date-fixed-language.ts": [
+    `export const f = (d: Date) => [d.toLocaleDateString("en-US", { timeZone: "UTC" }), new Intl.DateTimeFormat("pt-BR").format(d)];\n`,
+    { dateLanguage: 2 },
+  ],
+  "date-undefined-language.ts": [
+    `export const f = (d: Date) => [d.toLocaleString(undefined, { dateStyle: "short" }), new Intl.DateTimeFormat().format(d)];\n`,
+    { dateLanguage: 2 },
+  ],
+  "date-language.ts": [
+    `export const f = (d: Date, locale: string) => [d.toLocaleString(locale), d.toLocaleDateString(locale, { month: "short" }), new Intl.DateTimeFormat(locale).format(d)];\n`,
+    {},
+  ],
+  "date-zone-read.ts": [
+    `export const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;\n`,
+    {},
+  ],
   // NOTE: the page rule is scoped to the top of the pages directory, so a bare page here passes.
   "page-outside-pages.tsx": [
     `export function ProbePage() {\n  return <div />;\n}\n`,

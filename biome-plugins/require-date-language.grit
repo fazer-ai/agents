@@ -1,0 +1,26 @@
+// Refuses a date, a time or a number of the console written with no language, or with one fixed in the
+// code: `d.toLocaleString()`, `d.toLocaleDateString("en-US")`, `new Intl.DateTimeFormat("en-US", …)`.
+// Without a language the browser's is used, and it may not be the console's. Pass `i18n.language`
+// from `useTranslation()`, or a `locale` parameter outside a component (docs/i18n.md).
+// `Intl.DateTimeFormat().resolvedOptions()` reads the viewer's zone and formats nothing, so it passes.
+language js;
+
+pattern no_language() { r"\(\s*(?:\)|(?:undefined|null|\[\s*\]|[\x22\x27\x60])[\s\S]*)" }
+
+or {
+    JsCallExpression(callee = $callee, arguments = $args) as $site where {
+        $callee <: r"[\s\S]*\.\s*toLocale(?:Date|Time)?String",
+        $args <: no_language()
+    },
+    JsNewExpression(callee = $callee, arguments = $args) as $site where {
+        $callee <: r"Intl\s*\.\s*DateTimeFormat",
+        $args <: no_language()
+    },
+    JsCallExpression(callee = $callee, arguments = $args) as $site where {
+        $callee <: r"Intl\s*\.\s*DateTimeFormat",
+        $args <: no_language(),
+        not $site <: within JsCallExpression(callee = $outer) where { $outer <: r"[\s\S]*\.\s*resolvedOptions" }
+    }
+} where {
+    register_diagnostic(span = $site, message = "A date, a time or a number on the console follows its language: pass `i18n.language` from `useTranslation()` (or a `locale` parameter outside a component).")
+}

@@ -92,7 +92,7 @@ function ApiKeySection({
   emptyTitle: string;
   emptyDescription: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const fleet = scope === "fleet";
   const [keys, setKeys] = useState<ApiKey[]>([]);
@@ -239,12 +239,12 @@ function ApiKeySection({
                 <span className="text-text-muted text-xs">
                   {key.lastUsedAt
                     ? t("apiKeys.lastUsed", "Last used {{date}}", {
-                        date: formatDate(key.lastUsedAt),
+                        date: formatDate(key.lastUsedAt, i18n.language),
                       })
                     : t("apiKeys.neverUsed", "Never used")}
                   {" · "}
                   {t("apiKeys.createdAt", "Created {{date}}", {
-                    date: formatDate(key.createdAt),
+                    date: formatDate(key.createdAt, i18n.language),
                   })}
                 </span>
               </div>

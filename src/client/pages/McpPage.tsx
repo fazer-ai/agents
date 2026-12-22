@@ -37,7 +37,7 @@ type InfoData = Awaited<ReturnType<typeof api.api.v1.mcp.me.info.get>>["data"];
 
 // biome-ignore lint/plugin/require-page-container: renders inside SettingsLayout's PageContainer as the /settings/mcp sub-route.
 export function McpPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { user } = useAuth();
   const { showToast } = useToast();
   const [connections, setConnections] = useState<MyConnection[]>([]);
@@ -291,7 +291,7 @@ export function McpPage() {
                     </div>
                     <span className="text-text-muted mt-1 text-xs">
                       {t("mcp.my.connectedAt", "Connected {{date}}", {
-                        date: formatDate(conn.connectedAt),
+                        date: formatDate(conn.connectedAt, i18n.language),
                       })}
                     </span>
                   </div>

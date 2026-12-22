@@ -21504,6 +21504,39 @@
         "type": "object"
       }
     },
+    "GET /v1/proactive-messages/in-use": {
+      "200": {
+        "properties": {
+          "inUse": {
+            "type": "boolean"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "inUse",
+          "instance"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/proactive-messages/inboxes": {
       "200": {
         "properties": {

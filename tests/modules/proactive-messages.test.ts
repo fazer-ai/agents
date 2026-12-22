@@ -35,6 +35,7 @@ import {
   createProactiveDefinition,
   deleteProactiveDefinition,
   listProactiveDispatches,
+  proactiveMessagesInUse,
   updateProactiveDefinition,
 } from "@/modules/proactive-messages/service";
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
@@ -464,6 +465,22 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       where: { tenantId, action: "proactive_message.create" },
     });
     expect(audit).toBe(1);
+  });
+
+  test("proactive messages are in use where the workspace has a definition, and another's does not count", async () => {
+    const other = await suDb.tenant.create({
+      data: { slug: `${SLUG}-in-use`, name: "in use" },
+    });
+    try {
+      const read = (id: bigint) =>
+        proactiveMessagesInUse({ ...ctx(), tenantId: id }, appDb);
+      expect([await read(tenantId), await read(other.id)]).toEqual([
+        true,
+        false,
+      ]);
+    } finally {
+      await suDb.tenant.delete({ where: { id: other.id } });
+    }
   });
 
   test("the key is unique across the workspace's agents, and a repeat is refused by name", async () => {

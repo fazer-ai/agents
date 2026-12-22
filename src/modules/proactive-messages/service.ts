@@ -376,6 +376,18 @@ export async function listProactiveDefinitions(
   });
 }
 
+// Whether the workspace has any definition, in any agent: what a screen outside the feature asks before
+// showing a piece of it.
+export async function proactiveMessagesInUse(
+  ctx: TenantContext,
+  base: PrismaClient = basePrisma,
+): Promise<boolean> {
+  const row = await runScopedOn(base, ctx, (db) =>
+    db.proactiveMessageDefinition.findFirst({ select: { id: true } }),
+  );
+  return row !== null;
+}
+
 export async function getProactiveDefinition(
   ctx: TenantContext,
   id: bigint,

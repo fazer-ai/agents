@@ -59,6 +59,8 @@ In the agent editor the kind has its own section (`tools-code`) between HTTP and
 
 **No switch for `enabled`, and the absence is a decision.** Which agents may call the tool is the GRANT, on the agent, which is the whole control the console offers for the HTTP tool this editor is the sibling of (`payloadOf` in `ToolEditModal.tsx` sends no `enabled` either). A second, tool-wide switch beside the grant is a second answer to one question, and the two disagree the moment an operator uses only one of them. The column itself stays and everything that reads it stays with it: the assembly skips a disabled row, a bundle carries the flag, the list badges it, `code_tool_update` writes it. The form does not even CARRY the value: sending back what it read would let a save that never touched the field revert an `enabled: false` written over MCP while the modal sat open, and a test asserts the absence on both `formFromCodeTool` and `payloadOfCodeTool`.
 
+**The editor's popups are drawn on the dialog's layer, not in the field** (`popupLayer` in `CodeMirrorField.tsx`). Inside the field, the completion list, its explanation and the hover were cut by the rounded border and by the modal's scroll. They stay within the modal's box (`data-modal-box`), because a press past it closes the modal.
+
 **The body is `components/CodeEditor.tsx`, CodeMirror 6** (issue #538), themed off the CSS custom properties so a theme switch costs no rebuild, and needing no `unsafe-eval`: `styleSrc` already carries `'unsafe-inline'`, which is CodeMirror's one point of friction with the CSP. Since #562 the field itself is **`components/CodeMirrorField.tsx`** and `CodeEditor` is its JavaScript caller: the shell owns the view built once, the controlled document, the accessibility attributes on the contenteditable, the placeholder, the character cap and the Escape claim, and knows no language. What the editor IS arrives as `extensions`, memoized by the caller and held in a compartment, so a rename in the arguments panel reconfigures the completion source under a mounted editor instead of rebuilding it with the cursor and the undo history inside. The cap travels as ONE prop carrying the number and the two sentences that report it — a cap without words is a field that silently stops accepting text — and only the number reaches the view, because an object is a fresh identity per render and the view is built against the cap.
 
 **What it completes is the vocabulary that EXISTS**, from `lib/code-tool-vocabulary.ts` (the same list `code_tool_schema` serves over MCP and the help popover renders, so the three surfaces cannot disagree) plus the arguments as they stand in the panel above, live, so `input.` offers a field the operator renamed a second ago rather than the one last saved. Each entry carries its type and whether it can be ABSENT, which is the pair a body needs before writing a line against it.
@@ -221,6 +223,17 @@ check it. `editor.limitsMaxHistoryTokensHelp` is the reference.
 - `t("key", "Default")` everywhere; `bun i18n:extract` auto-adds keys to `en.json` AND `pt-BR.json` (copying the English default into pt-BR — **new pt-BR keys must then be translated**). Run `bun check` (which runs the extractor) after adding strings.
 - The extractor **fails on conflicting defaults**: the same key must use the identical default string at every call site (e.g. a Switch `aria-label` and its visible label sharing a key must match). Use distinct keys or align the defaults.
 - Decorative punctuation in JSX text must be in `biome.jsonc`'s `noJsxLiterals.allowedStrings`, or computed into a variable (`{pctLabel}`); dynamic `t()` needs a `// t('key','Default')` magic comment + `biome-ignore`, so prefer passing already-translated strings to helpers.
+
+## A piece of an optional feature shows where the feature is in use
+
+A feature a workspace may never set up sometimes adds a piece to a screen of another feature: a section in a menu, a suggestion in an editor, a field. That piece is shown only when the feature is **in use**: the workspace has it set up, or the item on the screen already uses it. To everyone else it is about something that does not exist in their workspace.
+
+- The screen where the feature is set up is always visible, or nobody would find it.
+- Unknown is hidden. Until the answer arrives, or when it cannot be read, the piece is not drawn and the rest of the screen does not wait for it.
+- An item that already uses the feature shows the piece whatever the workspace answers, so what is stored can always be edited.
+- Hiding is only visual. The save, REST and MCP take the same values as before.
+
+First case (agents#2089): the "Proactive message data" section of the HTTP tool's "Insert variable" menu and the `context.proactive` suggestion of the code tool editor, through `useProactiveInUse` (`src/client/hooks/`) and `GET /v1/proactive-messages/in-use`.
 
 ## Two standing product rules for anything that persists or shows a date
 

@@ -138,9 +138,12 @@ function wasCut(err: unknown): boolean {
 }
 
 // The tools with the same thing to say, together: approved in one go, they share state and dates.
-function sameStates(tools: ToolStatus[]): [ToolStatus, ...ToolStatus[]][] {
+function sameStates(
+  tools: ToolStatus[],
+  language: string,
+): [ToolStatus, ...ToolStatus[]][] {
   const day = (iso: string | null) =>
-    iso ? new Date(iso).toLocaleDateString() : "";
+    iso ? new Date(iso).toLocaleDateString(language) : "";
   const out = new Map<string, [ToolStatus, ...ToolStatus[]]>();
   for (const s of tools) {
     const key = [s.state, day(s.approvedAt), day(s.refusedAt)].join("|");
@@ -549,7 +552,7 @@ export function GoogleApproval({
             </Button>
           </Notice>
         )}
-        {sameStates(status.tools).map(([tool, ...same]) => (
+        {sameStates(status.tools, i18n.language).map(([tool, ...same]) => (
           <div key={tool.tool} className="flex flex-col gap-1">
             <p className="text-text-primary text-xs font-medium">
               {[tool, ...same]

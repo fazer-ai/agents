@@ -68,7 +68,14 @@ async function readApprovalProblems(
   return (Object.keys(TOOLS_NEEDING) as ApprovableTool[]).flatMap((tool) => {
     const row = approvals.get(tool);
     const state = approvalState(row, now);
-    if (!row || state === "none" || state === "approved") return [];
+    // With nothing approved, the write warning of the credential already tells the refusal.
+    if (
+      !row?.approvedAt ||
+      state === "none" ||
+      state === "held" ||
+      state === "approved"
+    )
+      return [];
     return [
       {
         tool,

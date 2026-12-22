@@ -51,6 +51,9 @@ export function fakeGoogleApproval() {
     states: [] as string[],
     // The next call that matches runs, and its answer is lost on the way back.
     loseAnswerTo: null as string | null,
+    // What Google answers to the next answered question instead of running it.
+    refuseAnswer: null as (() => Response) | null,
+    refuseRequest: null as (() => Response) | null,
     // The next call that matches never reaches Google's tool either.
     dropCallTo: null as string | null,
     // Questions Google no longer remembers.
@@ -212,6 +215,13 @@ export function fakeGoogleApproval() {
         },
         400,
       );
+    if (requestState === undefined && state.refuseRequest)
+      return state.refuseRequest();
+    if (typeof requestState === "string" && state.refuseAnswer) {
+      const refusal = state.refuseAnswer;
+      state.refuseAnswer = null;
+      return refusal();
+    }
     if (
       typeof requestState === "string" &&
       !state.forgetStates &&
@@ -268,5 +278,5 @@ export function fakeGoogleApproval() {
     });
   }) as unknown as typeof fetch;
 
-  return { state, fetchImpl };
+  return { state, fetchImpl, rpc, isError };
 }

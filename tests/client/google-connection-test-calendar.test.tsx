@@ -19,6 +19,7 @@ import {
 const { GoogleConnectionTest } = await import(
   "@/client/components/GoogleConnectionTest"
 );
+const { GOOGLE_DOCS_ANCHORS } = await import("@/client/lib/docs");
 const { ToastProvider } = await import("@/client/components/Toast");
 
 const realFetch = globalThis.fetch;
@@ -90,7 +91,7 @@ test("picking another calendar hides the results of the one that was tested", as
   serve([listed(), wrote]);
   render(
     <ToastProvider>
-      <GoogleConnectionTest entryId="1" />
+      <GoogleConnectionTest entryId="1" personalAccount={false} />
     </ToastProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
@@ -119,7 +120,7 @@ test("a refreshed list without the selected calendar moves the selection to one 
   ]);
   render(
     <ToastProvider>
-      <GoogleConnectionTest entryId="1" />
+      <GoogleConnectionTest entryId="1" personalAccount={false} />
     </ToastProvider>,
   );
   const run = screen.getByRole("button", { name: /test connection/i });
@@ -154,7 +155,7 @@ test("a failed cleanup on a calendar that left the list stays on screen, under t
   ]);
   render(
     <ToastProvider>
-      <GoogleConnectionTest entryId="1" />
+      <GoogleConnectionTest entryId="1" personalAccount={false} />
     </ToastProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
@@ -175,3 +176,36 @@ test("a failed cleanup on a calendar that left the list stays on screen, under t
     inviteShown: after.includes("Inviting a guest"),
   }).toEqual({ writeShown: true, inviteShown: false });
 });
+
+test.each([true, false])(
+  "a held write leads to the section of the account's kind, personal: %s",
+  async (personalAccount) => {
+    serve([
+      {
+        ok: false,
+        checks: [
+          { check: "token", status: "ok" },
+          { check: "calendar", status: "ok" },
+          { check: "write", status: "failed", step: "write_policy" },
+          { check: "invite", status: "skipped" },
+        ],
+        calendars: BOTH,
+      },
+    ]);
+    render(
+      <ToastProvider>
+        <GoogleConnectionTest entryId="1" personalAccount={personalAccount} />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
+    const link = await screen.findByRole("link", {
+      name: personalAccount ? /Learn more/ : /See how to fix it/,
+    });
+    const { personalAccount: personal, workspacePolicy } = GOOGLE_DOCS_ANCHORS;
+    expect(
+      link
+        .getAttribute("href")
+        ?.endsWith(personalAccount ? personal : workspacePolicy),
+    ).toBe(true);
+  },
+);

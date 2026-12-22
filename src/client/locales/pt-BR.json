@@ -6038,6 +6038,7 @@
       "error": "Não foi possível concluir. Tente de novo.",
       "failed": {
         "admin_blocked": "O administrador desta conta Google bloqueia esta ação para agentes de IA, então não há o que aprovar aqui. Só o administrador pode mudar isso.",
+        "answer_refused": "O Google não aceitou a resposta. O pedido pode ter vencido. Abra outro.",
         "changed": "Este evento foi alterado no Google Agenda depois de criado, então ele não é apagado por aqui. Se ainda for um teste, apague por lá.",
         "checking": "Uma resposta anterior ao Google se perdeu, e ainda não dá para saber se ela valeu. Tente de novo em dois minutos.",
         "expired": "Este pedido não vale mais. Nada foi aprovado com ele. Abra outro.",
@@ -6071,6 +6072,8 @@
         "approved": "Aprovada em {{approved}}. Vence por volta de {{expires}}.",
         "expired": "A permissão provavelmente venceu (data estimada: {{expires}}). Aprove de novo.",
         "expiring": "A permissão vence por volta de {{expires}}. Enquanto ela vale, o Google não pergunta de novo. Para renovar agora, remova a permissão no Google e aprove outra vez aqui. Ou espere vencer e aprove de novo.",
+        "held": "O Google recusou o agente em {{refused}}. Uma pessoa pode aprovar aqui, mas em conta Google Workspace a política do administrador também decide.",
+        "heldPersonal": "O Google recusou o agente em {{refused}}. Aprove para liberar.",
         "none": "Nenhuma aprovação registrada. Ela só é necessária se o Google estiver recusando o agente.",
         "refused": "O Google recusou o agente em {{refused}}, depois da aprovação de {{approved}}. A permissão pode ter sido removida no Google. Aprove de novo.",
         "unconfirmed": "Aprovada agora há pouco, ainda não confirmada. O Google pode levar alguns segundos para aplicar."

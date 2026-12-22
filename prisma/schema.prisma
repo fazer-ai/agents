@@ -2805,7 +2805,8 @@ model GoogleToolApproval {
   oauthClientId String    @map("oauth_client_id")
   googleSubject String?   @map("google_subject")
   googleAccount String?   @map("google_account")
-  approvedAt    DateTime  @map("approved_at")
+  // NULL while nobody approved: the row then only says that Google held this tool's call.
+  approvedAt    DateTime? @map("approved_at")
   approvedBy    BigInt?   @map("approved_by")
   // The last time Google held this tool's call for approval, and the last time it ran it.
   lastRefusedAt DateTime? @map("last_refused_at")

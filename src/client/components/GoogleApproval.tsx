@@ -38,6 +38,7 @@ const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
 // t('vault.googleApproval.failed.unknown', 'Google did not answer, so we do not know whether it went through. Try again in a moment.')
 // t('vault.googleApproval.failed.unproven', 'Google did not let the connected account read this event, so we cannot tell whether it is still there or was changed. Check it in Google Calendar.')
 // t('vault.googleApproval.failed.changed', 'This event was changed in Google Calendar after it was created, so it is not deleted from here. If it is still a test, delete it there.')
+// t('vault.googleApproval.failed.answer_refused', 'Google did not accept the answer. The request may have expired. Open a new one.')
 // t('vault.googleApproval.failed.refused', 'Google refused the request. The connection test above shows whether something is wrong with the credential.')
 const FAILED_KEYS: Record<Failed["reason"], string> = {
   admin_blocked: "vault.googleApproval.failed.admin_blocked",
@@ -47,6 +48,7 @@ const FAILED_KEYS: Record<Failed["reason"], string> = {
   unknown: "vault.googleApproval.failed.unknown",
   unproven: "vault.googleApproval.failed.unproven",
   changed: "vault.googleApproval.failed.changed",
+  answer_refused: "vault.googleApproval.failed.answer_refused",
   refused: "vault.googleApproval.failed.refused",
 };
 
@@ -107,6 +109,10 @@ function GooglePermissionsLink() {
   );
 }
 
+function isUnapproved(tool: ToolStatus): boolean {
+  return tool.state === "none" || tool.state === "held";
+}
+
 function isStanding(tool: ToolStatus): boolean {
   return tool.state === "approved" || tool.state === "unconfirmed";
 }
@@ -125,7 +131,13 @@ function sameStates(tools: ToolStatus[]): [ToolStatus, ...ToolStatus[]][] {
   return [...out.values()];
 }
 
-function ToolState({ tool }: { tool: ToolStatus }) {
+function ToolState({
+  tool,
+  personalAccount,
+}: {
+  tool: ToolStatus;
+  personalAccount: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const day = (iso: string | null) =>
     iso ? new Date(iso).toLocaleDateString(i18n.language) : "";
@@ -139,6 +151,22 @@ function ToolState({ tool }: { tool: ToolStatus }) {
             "vault.googleApproval.state.none",
             "No approval on record. It is only needed if Google is refusing the agent.",
           )}
+        </Notice>
+      );
+    case "held":
+      return (
+        <Notice tone="warn">
+          {personalAccount
+            ? t(
+                "vault.googleApproval.state.heldPersonal",
+                "Google refused the agent on {{refused}}. Approve to let it through.",
+                { refused: day(tool.refusedAt) },
+              )
+            : t(
+                "vault.googleApproval.state.held",
+                "Google refused the agent on {{refused}}. A person can approve it here, but on a Google Workspace account the administrator's policy also decides.",
+                { refused: day(tool.refusedAt) },
+              )}
         </Notice>
       );
     case "approved":
@@ -222,7 +250,14 @@ function QuestionCard({
 // A person's approval of the agent's bookings, on a connected google_oauth credential. Google asks,
 // the person answers: this block opens the question, sends back the button they clicked and never
 // answers by itself. Its test event stays listed until it is gone.
-export function GoogleApproval({ entryId }: { entryId: string }) {
+export function GoogleApproval({
+  entryId,
+  personalAccount,
+}: {
+  entryId: string;
+  // The connected account is a personal Google account for sure, so no administrator's policy applies.
+  personalAccount: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [status, setStatus] = useState<Status | null>(null);
@@ -462,10 +497,10 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
             disabled={busy !== null}
             onClick={() => void start()}
           >
-            {status.tools.every((tool) => tool.state === "none")
+            {status.tools.every(isUnapproved)
               ? t("vault.googleApproval.start", "Approve bookings")
               : status.tools.some(
-                    (tool) => tool.state !== "none" && !isStanding(tool),
+                    (tool) => !isUnapproved(tool) && !isStanding(tool),
                   )
                 ? t("vault.googleApproval.startAgain", "Approve again")
                 : t(
@@ -509,7 +544,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
                 .map((s) => t(TOOL_KEYS[s.tool], s.tool))
                 .join(" · ")}
             </p>
-            <ToolState tool={tool} />
+            <ToolState tool={tool} personalAccount={personalAccount} />
           </div>
         ))}
         {step.kind === "idle" && standing && (

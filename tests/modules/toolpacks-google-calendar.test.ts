@@ -2301,7 +2301,7 @@ describe.skipIf(!dbUp)(
       );
     });
 
-    test("a refused invite is the approval's answer, and the booking without the guest is not", async () => {
+    test("a refused invite and the booking without the guest say which is which", async () => {
       const h = harness();
       h.fake.refuse = (tool, args) =>
         tool === "create_event" && Array.isArray(args.attendees)
@@ -2321,10 +2321,34 @@ describe.skipIf(!dbUp)(
       expect(
         h.usage
           .filter((u) => u.record.tool === "create_event")
-          .map((u) => [u.record.outcome, u.account?.sub]),
+          .map((u) => [u.record.outcome, u.account?.sub, u.guest]),
       ).toEqual([
-        ["approval_required", "sub-1"],
-        ["ok", undefined],
+        ["approval_required", "sub-1", "asked"],
+        ["ok", "sub-1", "dropped"],
+      ]);
+    });
+
+    test("a change that changes nothing is marked, since Google never asks about it", async () => {
+      const h = harness();
+      const who = { subject: "sub-1" };
+      const { id } = await book(h);
+      const update = h.tool("calendar_update_event", {}, who);
+      const cancel = h.tool("calendar_cancel_event", {}, who);
+      const eventId = String(id);
+      const summary = String(h.fake.events[0]?.summary);
+      await update.invoke({ eventId, summary });
+      await update.invoke({ eventId, summary: "Outro" });
+      await update.invoke({ eventId, summary: "Outro", description: "Sala 2" });
+      await cancel.invoke({ eventId });
+      expect(
+        h.usage
+          .filter((u) => u.record.tool === "update_event")
+          .map((u) => [u.unchanged ?? false, u.write?.ok]),
+      ).toEqual([
+        [true, undefined],
+        [false, true],
+        [false, true],
+        [false, true],
       ]);
     });
 

@@ -5813,6 +5813,7 @@
       "error": "It could not be done. Try again.",
       "failed": {
         "admin_blocked": "The administrator of this Google account blocks AI agents from this action, so nothing can be approved here. Only the administrator can change it.",
+        "answer_refused": "Google did not accept the answer. The request may have expired. Open a new one.",
         "changed": "This event was changed in Google Calendar after it was created, so it is not deleted from here. If it is still a test, delete it there.",
         "checking": "An earlier answer to Google got lost, and we are still checking whether it went through. Try again in two minutes.",
         "expired": "This request is no longer valid. Nothing was approved with it. Open a new one.",
@@ -5846,6 +5847,8 @@
         "approved": "Approved on {{approved}}. Expires around {{expires}}.",
         "expired": "The permission has probably expired (estimated date: {{expires}}). Approve again.",
         "expiring": "The permission expires around {{expires}}. While it is valid, Google does not ask again, so to renew it now remove the permission in Google and approve again here. Or wait until it expires and approve again.",
+        "held": "Google refused the agent on {{refused}}. A person can approve it here, but on a Google Workspace account the administrator's policy also decides.",
+        "heldPersonal": "Google refused the agent on {{refused}}. Approve to let it through.",
         "none": "No approval on record. It is only needed if Google is refusing the agent.",
         "refused": "Google refused the agent on {{refused}}, after the approval of {{approved}}. The permission may have been removed in Google. Approve again.",
         "unconfirmed": "Approved just now, not confirmed yet. Google may take a few seconds to apply it."

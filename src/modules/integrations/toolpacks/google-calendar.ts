@@ -462,8 +462,10 @@ function flattenTime(t: unknown): string | null {
 }
 // Which bookkeeping a call gets in the per-credential count. "write" is a Calendar change whose
 // refusal says something about the credential (config health reads it); "invite" is the same
-// change carrying a guest, whose refusal says only that inviting needs approval.
-type CallKind = "read" | "write" | "invite";
+// change carrying a guest, whose refusal says only that inviting needs approval, and "without_guest"
+// the write that repeats it after that refusal. "no_change" is an update to what the event already
+// has, which Google runs without looking at any permission.
+type CallKind = "read" | "write" | "invite" | "without_guest" | "no_change";
 
 // One tools/call to Google's Calendar MCP server, counted against the integration's credential.
 async function gcal(
@@ -501,16 +503,19 @@ async function gcal(
     // An accepted invite is an accepted write too, while a refused one says nothing about writes
     // without a guest, which is what the write-policy warning is about.
     const write =
-      kind === "read"
+      kind === "read" || (kind === "no_change" && res.ok)
         ? undefined
         : res.ok
           ? ({ ok: true } as const)
-          : kind === "write" && res.kind === "approval_required"
+          : kind !== "invite" && res.kind === "approval_required"
             ? ({ ok: false, cause: "agent_policy" } as const)
             : undefined;
     ctx.onGoogleMcpUsage?.(sel.credentialRef, {
       record,
       ...(write ? { write } : {}),
+      ...(kind === "invite" ? { guest: "asked" as const } : {}),
+      ...(kind === "without_guest" ? { guest: "dropped" as const } : {}),
+      ...(kind === "no_change" ? { unchanged: true } : {}),
       ...(caller && kind !== "read"
         ? {
             account: {
@@ -2123,9 +2128,15 @@ function buildCreateEventTool(
         // for, so it is booked once more without the guest, and the reply says no invite went out.
         // One retry, never a loop: a refusal without a guest is the policy blocking writes at all.
         if (!res.ok && res.kind === "approval_required" && invite.email) {
-          // No caller: a private calendar takes this one without any permission, so its answer says
-          // nothing about the approval on record, whose refusal has just been told.
-          res = await gcal(sel, ctx, token, "create_event", args, "write");
+          res = await gcal(
+            sel,
+            ctx,
+            token,
+            "create_event",
+            args,
+            "without_guest",
+            caller,
+          );
           if (res.ok) {
             invitedEmail = null;
             inviteNotSent = INVITE_NEEDS_APPROVAL;
@@ -2333,6 +2344,8 @@ function buildUpdateEventTool(
           "The appointment already has those times, and nothing else was given to change.",
         );
       }
+      const rewrites = (field: "summary" | "description") =>
+        args[field] !== undefined && args[field] !== (ownerEv[field] ?? "");
       let res: GoogleMcpResult;
       try {
         res = await gcal(
@@ -2341,7 +2354,9 @@ function buildUpdateEventTool(
           token,
           "update_event",
           { ...args, ...notificationLevel(ownerEv, ctx) },
-          "write",
+          moved || rewrites("summary") || rewrites("description")
+            ? "write"
+            : "no_change",
           caller,
         );
       } catch (err) {
@@ -2509,7 +2524,7 @@ function buildCancelEventTool(
             token,
             "update_event",
             { ...base, ...notificationLevel(cur.ev, ctx) },
-            "write",
+            "without_guest",
             caller,
           );
           if (res.ok) guestNote = UNINVITE_NEEDS_APPROVAL;

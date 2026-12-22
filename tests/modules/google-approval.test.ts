@@ -27,6 +27,7 @@ import {
   approvalState,
 } from "@/modules/integrations/google-mcp/approval-store";
 import {
+  type GoogleMcpUsageEvent,
   readGoogleCredentialIssues,
   recordGoogleMcpUsage,
 } from "@/modules/integrations/google-mcp/usage";
@@ -122,6 +123,10 @@ const suDb = su as PrismaClient;
 const CLINIC = { sub: "sub-clinic", email: "clinic@example.com" };
 const OTHER = { sub: "sub-other", email: "other@example.com" };
 
+const SERVICE_DISABLED = await Bun.file(
+  "tests/fixtures/google-mcp/calendar-tools-call-service-disabled.json",
+).text();
+
 describe.skipIf(!dbUp)("approving Google's booking tool", () => {
   let tenantId = 0n;
   let entryId = 0n;
@@ -203,13 +208,18 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     );
   const state = async () => (await status()).tools[0]?.state;
   const changeState = async () => (await status()).tools[1]?.state;
-  const agentHears = (tool: string, outcome: "ok" | "approval_required") =>
+  const agentHears = (
+    tool: string,
+    outcome: "ok" | "approval_required",
+    about: Partial<GoogleMcpUsageEvent> = {},
+  ) =>
     recordGoogleMcpUsage(
       tenantId,
       `vault:${entryId}`,
       {
         record: { product: "calendar", endpoint: "v1self", tool, outcome },
         account: { ...CLINIC, clientId },
+        ...about,
       },
       appDb,
       now,
@@ -675,6 +685,19 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       expect(await state()).toBe("refused");
     });
 
+    test("carries a refusal of the guest too, which counts once there is an approval", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      later(5 * 60_000);
+      await agentHears("create_event", "approval_required", {
+        guest: "asked",
+      });
+      await agentHears("create_event", "ok", { guest: "dropped" });
+      expect((await ask()).status).toBe("recovered");
+      expect(await state()).toBe("refused");
+    });
+
     test("clears the write warning the refused booking had left", async () => {
       await suDb.googleMcpCallCount.deleteMany({ where: { tenantId } });
       later(-60_000);
@@ -718,6 +741,223 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       expect((await ask()).status).toBe("question");
       expect((await status()).events).toEqual([]);
       expect(await state()).toBe("none");
+    });
+  });
+
+  describe("a refusal with no approval on record", () => {
+    const rows = () =>
+      suDb.googleToolApproval.findMany({ where: { tenantId } });
+
+    test("is told with its date, on that tool, account and client only", async () => {
+      await agentHears("update_event", "approval_required");
+      expect((await status()).tools).toMatchObject([
+        { tool: "create_event", state: "none", refusedAt: null },
+        {
+          tool: "update_event",
+          state: "held",
+          approvedAt: null,
+          expiresAt: null,
+          refusedAt: "2027-01-10T15:40:00.000Z",
+        },
+      ]);
+      clientId = "c2";
+      expect(await changeState()).toBe("none");
+      clientId = "c";
+      account = OTHER;
+      expect(await changeState()).toBe("none");
+    });
+
+    test("never reads as an approval, however old it is", async () => {
+      await agentHears("create_event", "approval_required");
+      for (const days of [0, 80, 200]) {
+        now = new Date(now.getTime() + days * DAY);
+        expect((await status()).tools[0]).toMatchObject({
+          state: "held",
+          approvedAt: null,
+          expiresAt: null,
+        });
+      }
+    });
+
+    test("heard many times at once stays on one row, and every call is counted", async () => {
+      await suDb.googleMcpCallCount.deleteMany({ where: { tenantId } });
+      await Promise.all(
+        Array.from({ length: 8 }, () =>
+          agentHears("create_event", "approval_required"),
+        ),
+      );
+      later(60_000);
+      await agentHears("create_event", "approval_required");
+      expect(await rows()).toHaveLength(1);
+      expect((await status()).tools[0]?.refusedAt).toBe(
+        "2027-01-10T15:41:00.000Z",
+      );
+      const [day] = await suDb.googleMcpCallCount.findMany({
+        where: { tenantId },
+      });
+      expect(day?.calls).toBe(9);
+    });
+
+    test("heard at once on both sides of midnight keeps the count of each day", async () => {
+      // One day's calls wait for each other on its count, so only two days can race for the row.
+      await suDb.googleMcpCallCount.deleteMany({ where: { tenantId } });
+      await Promise.all(
+        Array.from({ length: 20 }, (_, i) => {
+          later(i % 2 === 0 ? DAY : -DAY);
+          return agentHears("update_event", "approval_required");
+        }),
+      );
+      expect(await rows()).toHaveLength(1);
+      const days = await suDb.googleMcpCallCount.findMany({
+        where: { tenantId },
+      });
+      expect(days.map((d) => d.calls)).toEqual([10, 10]);
+    });
+
+    test("goes away when Google later runs a change with that tool", async () => {
+      await agentHears("update_event", "approval_required");
+      later(60_000);
+      await agentHears("create_event", "ok");
+      expect(await changeState()).toBe("held");
+      await agentHears("update_event", "ok", { unchanged: true });
+      expect(await changeState()).toBe("held");
+      await agentHears("update_event", "ok");
+      expect((await status()).tools[1]).toMatchObject({
+        state: "none",
+        refusedAt: null,
+      });
+    });
+
+    test("is filled by the approval that follows, on the same row", async () => {
+      await agentHears("create_event", "approval_required");
+      const [before] = await rows();
+      later(60_000);
+      await approve();
+      const [after, ...more] = await rows();
+      expect(more).toEqual([]);
+      expect(after?.id).toBe(before?.id as bigint);
+      expect(after?.approvedBy).toBe(7n);
+      expect(await state()).toBe("approved");
+    });
+
+    test("only of the guest says nothing about booking", async () => {
+      await agentHears("create_event", "approval_required", {
+        guest: "asked",
+      });
+      later(1000);
+      await agentHears("create_event", "ok", { guest: "dropped" });
+      expect(await state()).toBe("none");
+      expect(await rows()).toEqual([]);
+      await agentHears("create_event", "approval_required", {
+        guest: "asked",
+      });
+      await agentHears("create_event", "approval_required", {
+        guest: "dropped",
+      });
+      expect(await state()).toBe("held");
+    });
+
+    test("of a tool nobody can approve is not kept", async () => {
+      await agentHears("get_event", "approval_required");
+      expect(await rows()).toEqual([]);
+    });
+
+    test("that cannot be written does not fail the call", async () => {
+      await agentHears("create_event", "approval_required", {
+        account: { ...CLINIC, clientId: "bad\u0000id" },
+      });
+      expect(await rows()).toEqual([]);
+    });
+  });
+
+  test("with an approval on record, a refused invite counts and the booking without the guest does not hide it", async () => {
+    await approve();
+    later(5 * 60_000);
+    await agentHears("create_event", "approval_required", { guest: "asked" });
+    later(1000);
+    await agentHears("create_event", "ok", { guest: "dropped" });
+    await agentHears("create_event", "ok", { unchanged: true });
+    expect(await state()).toBe("refused");
+  });
+
+  describe("an answer Google turned down", () => {
+    const invalid = () =>
+      google.rpc({ error: { code: -32602, message: "Invalid params." } }, 400);
+
+    test("says so with Google's words, approves nothing and is not sent again", async () => {
+      const q = await question();
+      google.state.refuseAnswer = invalid;
+      const before = google.state.calls.length;
+      expect(await answer(q.envelope)).toMatchObject({
+        status: "failed",
+        reason: "answer_refused",
+        detail: expect.stringContaining("Invalid params."),
+      });
+      expect(google.state.calls.length).toBe(before + 1);
+      expect(await state()).toBe("none");
+      expect((await status()).events).toEqual([]);
+    });
+
+    test("the same for a tool error, for moving and for deleting", async () => {
+      const id = await approve();
+      const change = await changeQuestion(id);
+      google.state.refuseAnswer = () => google.isError("No longer valid.");
+      expect(await answer(change.envelope)).toMatchObject({
+        reason: "answer_refused",
+        detail: "No longer valid.",
+      });
+      const r = await askRemoval(id);
+      if (r.status !== "question") throw new Error(r.status);
+      google.state.refuseAnswer = invalid;
+      expect(
+        await answerGoogleEventRemoval(
+          ctx(),
+          entryId,
+          BigInt(id),
+          { envelope: r.envelope },
+          appDb,
+          deps(),
+        ),
+      ).toMatchObject({ reason: "answer_refused" });
+      expect(google.state.events.size).toBe(1);
+    });
+
+    test.each([
+      [
+        "a blocking administrator",
+        () => google.isError("Blocked.", "AdminPolicyBlock"),
+        "admin_blocked",
+      ],
+      [
+        "a refused token",
+        () => new Response("Invalid token", { status: 401 }),
+        "refused",
+      ],
+      [
+        "a service turned off",
+        () => new Response(SERVICE_DISABLED, { status: 403 }),
+        "refused",
+      ],
+      [
+        "too many calls",
+        () => new Response("slow down", { status: 429 }),
+        "refused",
+      ],
+      ["no answer", () => new Response("down", { status: 503 }), "unknown"],
+      [
+        "an answer nobody can read",
+        () => new Response("<html>", { status: 200 }),
+        "unknown",
+      ],
+    ])("keeps the known cause: %s", async (_n, refusal, reason) => {
+      const q = await question();
+      google.state.refuseAnswer = refusal;
+      expect(await answer(q.envelope)).toMatchObject({ reason });
+    });
+
+    test("a request Google turns down before any question is not called expired", async () => {
+      google.state.refuseRequest = invalid;
+      expect(await ask()).toMatchObject({ reason: "refused" });
     });
   });
 

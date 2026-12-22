@@ -6208,6 +6208,7 @@
         "reason": {
           "enum": [
             "admin_blocked",
+            "answer_refused",
             "changed",
             "checking",
             "expired",
@@ -22701,6 +22702,7 @@
                     "approved",
                     "expired",
                     "expiring",
+                    "held",
                     "none",
                     "refused",
                     "unconfirmed"

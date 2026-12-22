@@ -1,5 +1,6 @@
 -- A person's "always allow" for a Google MCP tool, answered in the credential's screen, and the test
--- event that answering creates, kept until it is gone from the calendar. New tables only.
+-- event that answering creates, kept until it is gone from the calendar. A row with no
+-- `approved_at` only says that Google refused that tool. New tables only.
 BEGIN;
 
 CREATE TABLE "google_tool_approvals" (
@@ -11,7 +12,7 @@ CREATE TABLE "google_tool_approvals" (
     "oauth_client_id" TEXT NOT NULL,
     "google_subject" TEXT,
     "google_account" TEXT,
-    "approved_at" TIMESTAMP(3) NOT NULL,
+    "approved_at" TIMESTAMP(3),
     "approved_by" BIGINT,
     "last_refused_at" TIMESTAMP(3),
     "last_ok_at" TIMESTAMP(3),

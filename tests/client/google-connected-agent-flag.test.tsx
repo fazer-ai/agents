@@ -18,13 +18,13 @@ afterAll(() => {
   globalThis.fetch = realFetch;
 });
 
-function connected(scopes: string[]) {
+function connected(scopes: string[], tools: object[] = []) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     const body = url.endsWith("/status")
       ? { connected: true, email: "a@example.com", scopes }
       : url.endsWith("/approval")
-        ? { tools: [], events: [] }
+        ? { tools, events: [] }
         : { days: [] };
     return new Response(JSON.stringify(body), {
       status: 200,
@@ -60,4 +60,22 @@ test("one that reaches only Drive shows neither", async () => {
   await waitFor(() => expect(text()).toContain("Connected as a@example.com"));
   expect(text()).not.toContain("Open the clients in Google Cloud");
   expect(text()).not.toContain("Calendar permissions");
+});
+
+test("an address outside Google's own domains keeps the administrator's policy in the refusal", async () => {
+  connected(
+    ["https://www.googleapis.com/auth/calendar"],
+    [
+      {
+        tool: "create_event",
+        state: "held",
+        approvedAt: null,
+        expiresAt: null,
+        refusedAt: "2027-01-10T12:00:00Z",
+      },
+    ],
+  );
+  await waitFor(() =>
+    expect(text()).toContain("the administrator's policy also decides"),
+  );
 });

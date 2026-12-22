@@ -14,6 +14,10 @@ import { Tooltip } from "@/client/components/Tooltip";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { DOCS_PATHS } from "@/client/lib/docs";
+import {
+  emailDomain,
+  isPersonalGoogleDomain,
+} from "@/client/lib/google-account";
 import { watchOAuthPopup } from "@/client/lib/oauthPopup";
 
 // Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
@@ -466,6 +470,7 @@ export function GoogleOAuthSection({
   }
 
   const isConnected = !!status?.connected;
+  const personalAccount = isPersonalGoogleDomain(emailDomain(status?.email));
   const hasCalendar = !!status?.scopes?.includes(
     "https://www.googleapis.com/auth/calendar",
   );
@@ -554,9 +559,17 @@ export function GoogleOAuthSection({
           )}
 
           {entryId && (
-            <GoogleConnectionTest entryId={entryId} email={status?.email} />
+            <GoogleConnectionTest
+              entryId={entryId}
+              personalAccount={personalAccount}
+            />
           )}
-          {entryId && hasCalendar && <GoogleApproval entryId={entryId} />}
+          {entryId && hasCalendar && (
+            <GoogleApproval
+              entryId={entryId}
+              personalAccount={personalAccount}
+            />
+          )}
 
           <div className="flex justify-end">
             <Button variant="danger" size="sm" onClick={askDisconnect}>

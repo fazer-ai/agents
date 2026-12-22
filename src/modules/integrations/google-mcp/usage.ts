@@ -3,7 +3,11 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
-import { type GoogleGrantee, noteToolAnswer } from "./approval-store";
+import {
+  type AnswerLimits,
+  type GoogleGrantee,
+  noteToolAnswer,
+} from "./approval-store";
 import type { GoogleMcpCallRecord } from "./client";
 
 // What this deployment asked of Google's MCP servers with each google_oauth credential, per UTC
@@ -25,7 +29,7 @@ function utcDay(now: Date): Date {
 // person's approval (`-32021` or `input_required`), which an unattended agent cannot give.
 export type GoogleWriteBlockCause = "agent_policy";
 
-export interface GoogleMcpUsageEvent {
+export interface GoogleMcpUsageEvent extends AnswerLimits {
   record: GoogleMcpCallRecord;
   // Set on a Calendar write: whether Google accepted it, or why it did not.
   write?: { ok: true } | { ok: false; cause: GoogleWriteBlockCause };
@@ -130,11 +134,13 @@ export async function recordGoogleMcpUsage(
       )
         await noteToolAnswer(
           db,
+          tenantId,
           vaultEntryId,
           tool,
           event.account,
           outcome === "ok" ? "ok" : "refused",
           now,
+          event,
         );
     });
   } catch (err) {

@@ -115,7 +115,8 @@ export interface GoogleApprovalFailed {
   // permanent permission for it. "expired": the question is no longer valid. "checking": an earlier
   // answer was lost and its event may still appear. "unknown": Google did not answer, so nobody
   // knows whether it ran. "unproven": Google shows the connected account neither the event nor its
-  // absence. "changed": the event is not the test one as it was created. "refused": anything else.
+  // absence. "changed": the event is not the test one as it was created. "answer_refused": Google
+  // turned the answer down for no cause we know. "refused": anything else.
   reason:
     | "admin_blocked"
     | "no_always"
@@ -124,6 +125,7 @@ export interface GoogleApprovalFailed {
     | "unknown"
     | "unproven"
     | "changed"
+    | "answer_refused"
     | "refused";
   // Google's own words.
   detail?: string;
@@ -547,7 +549,7 @@ async function recoverGrant(
   const current = (await readApprovals(db, c.entryId, who)).get(
     row.approvesTool,
   );
-  if (current && current.approvedAt >= at) return;
+  if (current?.approvedAt && current.approvedAt >= at) return;
   await grantOn(db, c, row.approvesTool, who, at, row.createdBy, {
     refusedAt: row.refusedAt,
   });
@@ -708,7 +710,7 @@ export async function readGoogleApprovalStatus(
   const connected = !!(cred.accessToken && cred.refreshToken);
   const who = granteeOf(cred);
   return runScopedOn(base, ctx, async (db) => {
-    const approvals = connected
+    const approvals: Awaited<ReturnType<typeof readApprovals>> = connected
       ? await readApprovals(db, entryId, who)
       : new Map();
     const events = await db.googleApprovalEvent.findMany({
@@ -725,10 +727,12 @@ export async function readGoogleApprovalStatus(
         return {
           tool,
           state,
-          approvedAt: row?.approvedAt.toISOString() ?? null,
-          expiresAt: row ? approvalExpiry(row.approvedAt).toISOString() : null,
+          approvedAt: row?.approvedAt?.toISOString() ?? null,
+          expiresAt: row?.approvedAt
+            ? approvalExpiry(row.approvedAt).toISOString()
+            : null,
           refusedAt:
-            state === "refused"
+            state === "refused" || state === "held"
               ? (row?.lastRefusedAt?.toISOString() ?? null)
               : null,
         };
@@ -908,6 +912,18 @@ async function openAnswer(
 
 const EXPIRED: GoogleApprovalFailed = { status: "failed", reason: "expired" };
 
+// Why an answer did not count. Google asking again proves the question was no longer the one open. A
+// refusal of the answer itself proves nothing, so it only says that the request may have expired,
+// and the refusals with a cause we know (the token, the service, an administrator) keep their own.
+function answerFailed(f: GoogleMcpFailure): GoogleApprovalFailed {
+  if (f.kind === "approval_required") return EXPIRED;
+  const r = failed(f);
+  return r.reason === "refused" &&
+    (f.kind === "protocol" || f.kind === "tool_error")
+    ? { ...r, reason: "answer_refused" }
+    : r;
+}
+
 // The grant of an answered question. Google runs a call without looking at its answer when somebody
 // else's took effect since the question opened, and then that one stands, with its date and author.
 async function grantAnswered(
@@ -918,7 +934,11 @@ async function grantAnswered(
 ): Promise<void> {
   const { who } = c.access;
   const current = (await readApprovals(db, c.entryId, who)).get(e.tool);
-  if (current && current.approvedAt.getTime() > e.exp - ENVELOPE_TTL_MS) return;
+  if (
+    current?.approvedAt &&
+    current.approvedAt.getTime() > e.exp - ENVELOPE_TTL_MS
+  )
+    return;
   await grantOn(db, c, e.tool, who, clickedAt, c.ctx.userId ?? null);
 }
 
@@ -977,7 +997,7 @@ async function answerChange(
     return { status: "approved", eventId };
   }
   if (didNotRun(res)) await updateEvent(c, row.id, { approvesTool: null });
-  return res.kind === "approval_required" ? EXPIRED : failed(res);
+  return answerFailed(res);
 }
 
 // Sends Google the choice a person clicked. "always" runs the call that was asked about.
@@ -1045,7 +1065,7 @@ export async function answerGoogleApproval(
   }
   if (didNotRun(res)) await dropEvent(c, rowId);
   // Asked again: the answer no longer matched a question Google was waiting on.
-  return res.kind === "approval_required" ? EXPIRED : failed(res);
+  return answerFailed(res);
 }
 
 async function loadEvent(
@@ -1222,7 +1242,7 @@ export async function answerGoogleEventRemoval(
   const res = await callGoogle(c, e.tool, e.args, {
     answer: { requestState: e.requestState, choice: "ALLOW_ONCE" },
   });
-  if (!res.ok) return res.kind === "approval_required" ? EXPIRED : failed(res);
+  if (!res.ok) return answerFailed(res);
   await clearEvent(c, row, "deleted");
   return { status: "removed" };
 }

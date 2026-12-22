@@ -54,7 +54,7 @@ const CHECK_KEYS: Record<TestCheck["check"], string> = {
 // personal account's.
 function fixAnchor(
   step: NonNullable<TestCheck["step"]>,
-  email: string | undefined,
+  personalAccount: boolean,
 ): string | null {
   switch (step) {
     case "enable_service":
@@ -63,7 +63,7 @@ function fixAnchor(
       return GOOGLE_DOCS_ANCHORS.aiAgentClient;
     case "write_policy":
     case "invite_policy":
-      return /@(gmail|googlemail)\.com$/i.test(email ?? "")
+      return personalAccount
         ? GOOGLE_DOCS_ANCHORS.personalAccount
         : GOOGLE_DOCS_ANCHORS.workspacePolicy;
     case "admin_policy":
@@ -98,11 +98,11 @@ function CheckIcon({ check }: { check: TestCheck }) {
 // The connection test and the call counter of a connected google_oauth credential.
 export function GoogleConnectionTest({
   entryId,
-  email,
+  personalAccount,
 }: {
   entryId: string;
-  // The connected account's address, which tells a personal account from the rest.
-  email?: string;
+  // The connected account is a personal Google account for sure (its address is on a Google domain).
+  personalAccount: boolean;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -208,7 +208,7 @@ export function GoogleConnectionTest({
       {report && (
         <ul className="flex flex-col gap-2" aria-live="polite">
           {shown.map((c) => {
-            const anchor = c.step ? fixAnchor(c.step, email) : null;
+            const anchor = c.step ? fixAnchor(c.step, personalAccount) : null;
             return (
               <li key={c.check} className="flex flex-col gap-0.5">
                 <span className="flex items-center gap-2 text-sm">

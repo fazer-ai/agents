@@ -120,10 +120,10 @@ function serve(
 
 const text = () => document.body.textContent ?? "";
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
-const mount = () =>
+const mount = (personalAccount = false) =>
   render(
     <ToastProvider>
-      <GoogleApproval entryId="5" />
+      <GoogleApproval entryId="5" personalAccount={personalAccount} />
     </ToastProvider>,
   );
 const openQuestion = async () => {
@@ -346,4 +346,28 @@ test("a booking approved here is not followed by word that Google asked nothing"
   fireEvent.click(await button("Always allow"));
   await button("Delete");
   expect(text().includes("Google did not ask for approval")).toBe(false);
+});
+
+const HELD = { state: "held", refusedAt: "2027-01-10T12:00:00Z" };
+
+test.each([true, false])(
+  "a refusal with nothing approved is told by date, and what approving does by personal account: %s",
+  async (personal) => {
+    serve({ tool: HELD, changeTool: { state: "none" } });
+    mount(personal);
+    await button("Approve bookings");
+    expect(text()).toContain("Google refused the agent on 1/10/2027.");
+    expect(text().includes("Approve to let it through.")).toBe(personal);
+    expect(text().includes("the administrator's policy also decides")).toBe(
+      !personal,
+    );
+    expect(screen.queryByRole("button", { name: /I removed the/ })).toBeNull();
+  },
+);
+
+test("moving refused and booking approved asks for what is missing", async () => {
+  serve({ tool: { state: "approved", ...ON_RECORD }, changeTool: HELD });
+  mount();
+  await button("Approve what is missing");
+  expect(screen.queryByRole("button", { name: /I removed the/ })).toBeNull();
 });

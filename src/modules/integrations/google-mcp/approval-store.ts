@@ -70,11 +70,14 @@ export type ApprovalState =
   | "held"
   // Approved, and Google has not contradicted it.
   | "approved"
-  // Refused within the first minute: the permission may still be on its way.
+  // Refused within the first minute after the click, when the permission may not have applied yet, and
+  // not called since. Only Google's next answer settles it.
   | "unconfirmed"
   | "expiring"
   // Past the estimated date with no refusal since.
   | "expired"
+  // Past the estimated date, and Google accepted a call after it.
+  | "outlasted"
   // Google held a call after the approval: removed there, or no longer valid.
   | "refused";
 
@@ -97,13 +100,15 @@ export function approvalState(
   if (!row) return "none";
   const { approvedAt, lastRefusedAt: refused, lastOkAt: ok } = row;
   if (!approvedAt) return refused && (!ok || refused > ok) ? "held" : "none";
-  if (refused && refused >= approvedAt && (!ok || refused > ok)) {
-    return now.getTime() - approvedAt.getTime() < APPROVAL_SETTLE_MS
-      ? "unconfirmed"
-      : "refused";
-  }
-  const left = approvalExpiry(approvedAt).getTime() - now.getTime();
+  const standing = refused && refused >= approvedAt && (!ok || refused > ok);
+  const early =
+    standing && refused.getTime() - approvedAt.getTime() < APPROVAL_SETTLE_MS;
+  if (standing && !early) return "refused";
+  const expiry = approvalExpiry(approvedAt);
+  if (ok && ok >= expiry) return "outlasted";
+  const left = expiry.getTime() - now.getTime();
   if (left <= 0) return "expired";
+  if (early) return "unconfirmed";
   return left <= APPROVAL_WARN_DAYS * DAY_MS ? "expiring" : "approved";
 }
 

@@ -2,8 +2,10 @@ import { randomInt } from "node:crypto";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { getGlobalBranding } from "@/api/features/branding/branding.service";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
+import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import basePrisma from "@/api/lib/prisma";
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
+import { OutboundTimeoutError } from "@/lib/outbound";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { isNotFound } from "@/modules/integrations/toolpacks/google-calendar";
@@ -41,7 +43,13 @@ import { type GoogleMcpUsageEvent, recordGoogleMcpUsage } from "./usage";
 // back inside an encrypted envelope and is written nowhere. An answer that gets lost is told as
 // unknown and never looked up later.
 
-const TIMEOUT_MS = 20_000;
+// All a request may spend on Google, so that its own answer, the title of an event that may exist
+// included, leaves before the server gives up on the connection.
+const BUDGET_MS = Math.min(20_000, HTTP_IDLE_TIMEOUT_S * 1000 - 3000);
+// Reading the event is quick, and the call after it needs the time.
+const READ_MS = 5000;
+// With less than this left nothing is sent: an answer would hardly come.
+const LEAST_MS = 3000;
 const ENVELOPE_TTL_MS = 10 * 60_000;
 const EVENT_MS = 15 * 60_000;
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -58,6 +66,8 @@ export interface GoogleApprovalDeps {
     clientId: string;
   }>;
   now?: () => Date;
+  // Milliseconds of a clock that only goes forward.
+  tick?: () => number;
   brandName?: () => Promise<string | null>;
 }
 
@@ -67,6 +77,9 @@ export interface GoogleApprovalStatus {
   // Which account and OAuth client this answer is about, opaque: a request sends it back, so a
   // person never approves for an account that replaced the one they were shown.
   connection: string;
+  // The title a request opened from this answer gives its test event. It is on screen before anything
+  // is sent, so a cut connection cannot take it away, and it travels back inside `connection`.
+  eventTitle: string;
   tools: {
     tool: ApprovableTool;
     state: ApprovalState;
@@ -232,14 +245,28 @@ function accountChanged(): ConflictError {
   );
 }
 
-function sameConnection(blob: string, who: GoogleGrantee): boolean {
-  let shown: GoogleGrantee;
+function tooSlow(): AppError {
+  return new AppError(
+    "Google took too long, and nothing was sent",
+    504,
+    "errors.googleApprovalTooSlow",
+  );
+}
+
+// What the person was shown when they opened a request.
+interface Shown extends GoogleGrantee {
+  eventTitle: string;
+}
+
+function readShown(blob: string): Shown {
+  let shown: Shown;
   try {
-    shown = decryptJson<GoogleGrantee>(blob);
+    shown = decryptJson<Shown>(blob);
   } catch {
     throw invalidEnvelope();
   }
-  return shown?.clientId === who.clientId && sameGoogleAccount(shown, who);
+  if (typeof shown?.eventTitle !== "string") throw invalidEnvelope();
+  return shown;
 }
 
 function newCode(): string {
@@ -275,6 +302,8 @@ interface Call {
   deps: GoogleApprovalDeps;
   access: { accessToken: string; who: GoogleGrantee };
   language: ConsoleLanguage;
+  // What is left of the budget, in milliseconds.
+  left: () => number;
 }
 
 async function openCall(
@@ -284,10 +313,19 @@ async function openCall(
   base: PrismaClient,
   deps: GoogleApprovalDeps,
 ): Promise<Call> {
-  const got = deps.resolveAccess
-    ? await deps.resolveAccess()
-    : await ensureFreshGoogleAccess(ctx, entryId, base);
+  const tick = deps.tick ?? (() => performance.now());
+  const from = tick();
+  let got: Awaited<ReturnType<typeof ensureFreshGoogleAccess>>;
+  try {
+    got = deps.resolveAccess
+      ? await deps.resolveAccess()
+      : await ensureFreshGoogleAccess(ctx, entryId, base);
+  } catch (err) {
+    // Google's token endpoint not answering. Nothing was sent to the calendar.
+    throw err instanceof OutboundTimeoutError ? tooSlow() : err;
+  }
   return {
+    left: () => BUDGET_MS - (tick() - from),
     ctx,
     entryId,
     base,
@@ -313,13 +351,15 @@ function tenantOf(ctx: TenantContext): bigint {
   return ctx.tenantId;
 }
 
-function callGoogle(
+async function callGoogle(
   c: Call,
   tool: string,
   args: Record<string, unknown>,
   person?: GoogleMcpCallOptions["person"],
   write?: GoogleMcpUsageEvent["write"],
 ): Promise<GoogleMcpResult> {
+  const left = Math.round(c.left());
+  if (left < LEAST_MS) throw tooSlow();
   return callGoogleMcpTool({
     product: "calendar",
     tool,
@@ -328,7 +368,7 @@ function callGoogle(
     endpoint: person ? "v1" : "v1self",
     // Only what a person reads is asked in their language: the rest is told apart by its text.
     language: person && c.language === "pt-BR" ? "pt-BR" : "en-US",
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: person ? left : Math.min(READ_MS, left),
     ...(person ? { person } : {}),
     ...(c.deps.fetchImpl ? { fetchImpl: c.deps.fetchImpl } : {}),
     ...(c.deps.assertSafe ? { assertSafe: c.deps.assertSafe } : {}),
@@ -494,9 +534,16 @@ export async function readGoogleApprovalStatus(
   ctx: TenantContext,
   entryId: bigint,
   cred: GoogleOAuthCredential,
+  language: ConsoleLanguage,
   base: PrismaClient = basePrisma,
-  now: Date = new Date(),
+  deps: Pick<GoogleApprovalDeps, "now" | "brandName"> = {},
 ): Promise<GoogleApprovalStatus> {
+  const now = deps.now?.() ?? new Date();
+  const brand =
+    (deps.brandName
+      ? await deps.brandName()
+      : (await getGlobalBranding(base)).brandName) || "fazer.ai agents";
+  const title = eventTitle(language, brand, newCode());
   const connected = !!(cred.accessToken && cred.refreshToken);
   const who = granteeOf(cred);
   return runScopedOn(base, ctx, async (db) => {
@@ -505,7 +552,8 @@ export async function readGoogleApprovalStatus(
       : new Map();
     return {
       account: who.email,
-      connection: encryptJson(who),
+      connection: encryptJson({ ...who, eventTitle: title } satisfies Shown),
+      eventTitle: title,
       tools: APPROVABLE_TOOLS.map((tool) => {
         const row = approvals.get(tool);
         const state = approvalState(row, now);
@@ -536,12 +584,10 @@ export async function requestGoogleApproval(
   deps: GoogleApprovalDeps = {},
 ): Promise<GoogleApprovalRequestResult> {
   const c = await openCall(ctx, entryId, opts.language, base, deps);
-  if (!sameConnection(opts.connection, c.access.who)) throw accountChanged();
-  const brand =
-    (deps.brandName
-      ? await deps.brandName()
-      : (await getGlobalBranding(base)).brandName) || "fazer.ai agents";
-  const title = eventTitle(opts.language, brand, newCode());
+  const { eventTitle: title, ...shown } = readShown(opts.connection);
+  const { who } = c.access;
+  if (shown.clientId !== who.clientId || !sameGoogleAccount(shown, who))
+    throw accountChanged();
   // Yesterday, on the hour, and free: it holds nobody's time while it is there.
   const startsAt = new Date(clock(c).getTime() - 86_400_000);
   startsAt.setUTCMinutes(0, 0, 0);

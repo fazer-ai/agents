@@ -87,18 +87,29 @@ async function testWriting(): Promise<void> {
   });
 }
 
+let told = 0;
+const onTested = () => {
+  told++;
+};
+
 test("picking another calendar hides the results of the one that was tested", async () => {
   serve([listed(), wrote]);
   render(
     <ToastProvider>
-      <GoogleConnectionTest entryId="1" personalAccount={false} />
+      <GoogleConnectionTest
+        onTested={onTested}
+        entryId="1"
+        personalAccount={false}
+      />
     </ToastProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
   await waitFor(() => {
     if (!screen.queryByRole("combobox")) throw new Error("no select");
   });
+  const before = told;
   await testWriting();
+  await waitFor(() => expect(told).toBe(before + 1));
   const onPrivate = text().includes("Creating and cancelling an event");
   const select = screen.getByRole("combobox");
   fireEvent.change(select, { target: { value: "shared" } });
@@ -120,7 +131,11 @@ test("a refreshed list without the selected calendar moves the selection to one 
   ]);
   render(
     <ToastProvider>
-      <GoogleConnectionTest entryId="1" personalAccount={false} />
+      <GoogleConnectionTest
+        onTested={onTested}
+        entryId="1"
+        personalAccount={false}
+      />
     </ToastProvider>,
   );
   const run = screen.getByRole("button", { name: /test connection/i });
@@ -155,7 +170,11 @@ test("a failed cleanup on a calendar that left the list stays on screen, under t
   ]);
   render(
     <ToastProvider>
-      <GoogleConnectionTest entryId="1" personalAccount={false} />
+      <GoogleConnectionTest
+        onTested={onTested}
+        entryId="1"
+        personalAccount={false}
+      />
     </ToastProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: /test connection/i }));
@@ -194,7 +213,11 @@ test.each([true, false])(
     ]);
     render(
       <ToastProvider>
-        <GoogleConnectionTest entryId="1" personalAccount={personalAccount} />
+        <GoogleConnectionTest
+          onTested={onTested}
+          entryId="1"
+          personalAccount={personalAccount}
+        />
       </ToastProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: /test connection/i }));

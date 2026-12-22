@@ -13872,6 +13872,32 @@
           }
         }
       },
+      "GatewayTimeout": {
+        "description": "Gateway timeout: an upstream dependency did not answer in time.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "description": "Gateway timeout: an upstream dependency did not answer in time.",
+              "type": "object",
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "field": {
+                  "type": "string"
+                },
+                "turnId": {
+                  "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
       "InternalError": {
         "description": "Internal error — the request failed on the server.",
         "content": {
@@ -42895,7 +42921,7 @@
           "Resources"
         ],
         "summary": "Google approval status",
-        "description": "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each.",
+        "description": "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the title the next request gives its test event.",
         "parameters": [
           {
             "name": "id",
@@ -42904,6 +42930,18 @@
             "schema": {
               "description": "Vault entry id (BigInt serialized as a decimal string).",
               "type": "string"
+            }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pt-BR",
+                "en"
+              ]
             }
           },
           {
@@ -42928,6 +42966,9 @@
                       ]
                     },
                     "connection": {
+                      "type": "string"
+                    },
+                    "eventTitle": {
                       "type": "string"
                     },
                     "instance": {
@@ -42989,6 +43030,7 @@
                               "expiring",
                               "held",
                               "none",
+                              "outlasted",
                               "refused",
                               "unconfirmed"
                             ],
@@ -43017,6 +43059,7 @@
                   "required": [
                     "account",
                     "connection",
+                    "eventTitle",
                     "instance",
                     "tools"
                   ],
@@ -43036,6 +43079,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
           }
         },
         "operationId": "getV1VaultByIdOauthGoogleApproval"
@@ -43218,6 +43264,12 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
           }
         },
         "operationId": "postV1VaultByIdOauthGoogleApprovalRequest"
@@ -43376,6 +43428,12 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
           }
         },
         "operationId": "postV1VaultByIdOauthGoogleApprovalAnswer"
@@ -43540,6 +43598,12 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
           }
         },
         "operationId": "postV1VaultByIdOauthGoogleApprovalChanges"

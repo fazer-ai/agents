@@ -46,10 +46,17 @@ export type AgentGoogleProblem =
 
 interface ApprovalProblem {
   tool: ApprovableTool;
-  // null: refused so soon after the click that nothing can be said yet.
-  problem: "approval_refused" | "approval_expiring" | "approval_expired" | null;
+  // null: refused so soon after the click that nothing can be said yet. "agent_policy": refused with
+  // nothing approved.
+  problem:
+    | "agent_policy"
+    | "approval_refused"
+    | "approval_expiring"
+    | "approval_expired"
+    | null;
   at: Date;
-  expiresAt: Date;
+  // null with nothing approved.
+  expiresAt: Date | null;
 }
 
 // What stands about the approvals of the account connected right now, one per tool.
@@ -66,32 +73,47 @@ async function readApprovalProblems(
     return [];
   }
   const approvals = await readApprovals(db, entry.id, granteeOf(cred));
-  return (Object.keys(TOOLS_NEEDING) as ApprovableTool[]).flatMap((tool) => {
-    const kept = approvals.get(tool);
-    // An old refusal with no call since stops counting, as the credential's own does (usage.ts).
-    const row =
-      kept?.lastRefusedAt && kept.lastRefusedAt < problemWindowStart(now)
-        ? { ...kept, lastRefusedAt: null }
-        : kept;
-    const state = approvalState(row, now);
-    // With nothing approved, the write warning of the credential already tells the refusal.
-    if (
-      !row?.approvedAt ||
-      state === "none" ||
-      state === "held" ||
-      state === "approved"
-    )
-      return [];
-    return [
-      {
-        tool,
-        problem:
-          state === "unconfirmed" ? null : (`approval_${state}` as const),
-        at: state === "refused" ? (row.lastRefusedAt ?? now) : row.approvedAt,
-        expiresAt: approvalExpiry(row.approvedAt),
-      },
-    ];
-  });
+  return (Object.keys(TOOLS_NEEDING) as ApprovableTool[]).flatMap(
+    (tool): ApprovalProblem[] => {
+      const kept = approvals.get(tool);
+      // An old refusal with no call since stops counting, as the credential's own does (usage.ts).
+      const row =
+        kept?.lastRefusedAt && kept.lastRefusedAt < problemWindowStart(now)
+          ? { ...kept, lastRefusedAt: null }
+          : kept;
+      const state = approvalState(row, now);
+      if (
+        !row ||
+        state === "none" ||
+        state === "approved" ||
+        state === "outlasted"
+      )
+        return [];
+      const refusedAt = row.lastRefusedAt ?? now;
+      // The credential's own write warning ends with any accepted change, and this tool may still be
+      // refused by then.
+      if (!row.approvedAt)
+        return [
+          {
+            tool,
+            problem: "agent_policy",
+            at: refusedAt,
+            expiresAt: null,
+          },
+        ];
+      return [
+        {
+          tool,
+          problem:
+            state === "unconfirmed" || state === "held"
+              ? null
+              : (`approval_${state}` as const),
+          at: state === "refused" ? refusedAt : row.approvedAt,
+          expiresAt: approvalExpiry(row.approvedAt),
+        },
+      ];
+    },
+  );
 }
 
 export interface AgentGoogleCredentialIssue {
@@ -176,17 +198,24 @@ export async function readAgentGoogleIssuesOn(
         },
       ];
     const out: AgentGoogleCredentialIssue[] = [];
-    if (issue && !own.some((a) => a.problem === null))
+    const writes = own.some((a) => a.problem === null) ? undefined : issue;
+    const held = writes ?? own.find((a) => a.problem === "agent_policy");
+    if (held)
       out.push({
         ...about,
-        problem: issue.problem,
-        at: issue.at.toISOString(),
+        problem: "agent_policy",
+        at: held.at.toISOString(),
       });
     // The one that lapses first speaks for the credential.
-    const lapsing = own
-      .filter((a) => a.problem !== null)
-      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime())[0];
-    if (lapsing?.problem)
+    const [lapsing] = own
+      .flatMap(({ problem, at, expiresAt }) =>
+        expiresAt &&
+        (problem === "approval_expiring" || problem === "approval_expired")
+          ? [{ problem, at, expiresAt }]
+          : [],
+      )
+      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime());
+    if (lapsing)
       out.push({
         ...about,
         problem: lapsing.problem,

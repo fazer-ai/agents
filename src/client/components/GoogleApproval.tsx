@@ -20,7 +20,10 @@ type RequestResult = NonNullable<
   Awaited<ReturnType<ReturnType<typeof approvalApi>["request"]["post"]>>["data"]
 >["result"];
 type Question = Extract<RequestResult, { status: "question" }>;
-type Failed = Extract<RequestResult, { status: "failed" }>;
+type Failed = Omit<Extract<RequestResult, { status: "failed" }>, "reason"> & {
+  // "cut": this screen lost the server's own answer.
+  reason: Extract<RequestResult, { status: "failed" }>["reason"] | "cut";
+};
 type TestEvent = Extract<RequestResult, { status: "not_asked" }>["event"];
 type Calendars = NonNullable<
   Awaited<
@@ -40,6 +43,7 @@ const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
 // t('vault.googleApproval.failed.unproven', 'We could not check the test event in Google Calendar, so we sent nothing and moving and cancelling was not approved. Open another request.')
 // t('vault.googleApproval.failed.answer_refused', 'Google did not accept the answer. The request may have expired. Open a new one.')
 // t('vault.googleApproval.failed.refused', 'Google refused the request. The connection test above shows whether something is wrong with the credential.')
+// t('vault.googleApproval.failed.cut', 'The connection was cut before the answer, so we do not know whether it went through. Wait a minute and reload this page before you open another request.')
 const FAILED_KEYS: Record<Failed["reason"], string> = {
   admin_blocked: "vault.googleApproval.failed.admin_blocked",
   no_always: "vault.googleApproval.failed.no_always",
@@ -50,6 +54,7 @@ const FAILED_KEYS: Record<Failed["reason"], string> = {
   unproven: "vault.googleApproval.failed.unproven",
   answer_refused: "vault.googleApproval.failed.answer_refused",
   refused: "vault.googleApproval.failed.refused",
+  cut: "vault.googleApproval.failed.cut",
 };
 
 // t('vault.googleApproval.tool.create_event', 'Booking')
@@ -62,9 +67,14 @@ const TOOL_KEYS: Record<ToolStatus["tool"], string> = {
 type Step =
   | { kind: "idle" }
   | { kind: "pick" }
-  | { kind: "approve"; q: Question }
+  // `title`: of the event the answer creates.
+  | { kind: "approve"; q: Question; title: string }
   // The second request, about the event the first one left.
   | { kind: "approveChange"; q: Question };
+
+function titleOf(step: Extract<Step, { q: Question }>): string | null {
+  return step.kind === "approve" ? step.title : null;
+}
 
 function Notice({
   tone,
@@ -113,7 +123,16 @@ function isUnapproved(tool: ToolStatus): boolean {
 }
 
 function isStanding(tool: ToolStatus): boolean {
-  return tool.state === "approved" || tool.state === "unconfirmed";
+  return ["approved", "unconfirmed", "outlasted"].includes(tool.state);
+}
+
+// Whether a call that failed may still have run on the server. A refusal comes with the server's own
+// message, and only its generic 500 does not say how far it got.
+function wasCut(err: unknown): boolean {
+  return (
+    !apiErrorMessage(err) ||
+    (err as { status?: unknown } | null)?.status === 500
+  );
 }
 
 // The tools with the same thing to say, together: approved in one go, they share state and dates.
@@ -183,7 +202,18 @@ function ToolState({
         <Notice tone="info">
           {t(
             "vault.googleApproval.state.unconfirmed",
-            "Approved just now, not confirmed yet. Google may take a few seconds to apply it.",
+            "Approved on {{approved}}, not confirmed yet: Google refused the agent right after the click, before the permission applied. The agent's next change confirms it, or “Test writing” above.",
+            { approved },
+          )}
+        </Notice>
+      );
+    case "outlasted":
+      return (
+        <Notice tone="ok">
+          {t(
+            "vault.googleApproval.state.outlasted",
+            "Approved on {{approved}}. The estimated end ({{expires}}) has passed and Google still accepts what the agent does.",
+            { approved, expires },
           )}
         </Notice>
       );
@@ -252,8 +282,11 @@ function QuestionCard({
 export function GoogleApproval({
   entryId,
   personalAccount,
+  tested,
 }: {
   entryId: string;
+  // Changes when the connection test beside it ends, which can settle an approval.
+  tested: number;
   // The connected account is a personal Google account for sure, so no administrator's policy applies.
   personalAccount: boolean;
 }) {
@@ -267,7 +300,7 @@ export function GoogleApproval({
   const [failure, setFailure] = useState<Failed | null>(null);
   const [notAsked, setNotAsked] = useState<ToolStatus["tool"][]>([]);
   // The test events this screen left in the calendar. Closed, the audit still has their links.
-  const [left, setLeft] = useState<TestEvent[]>([]);
+  const [left, setLeft] = useState<(TestEvent & { key: number })[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const language = i18n.language.toLowerCase().startsWith("pt")
     ? ("pt-BR" as const)
@@ -276,25 +309,18 @@ export function GoogleApproval({
   // A refresh that fails keeps what is on screen, the open question included.
   const load = useCallback(async () => {
     const { data } = await approvalApi(entryId)
-      .get()
+      .get({ query: { language } })
       .catch(() => ({ data: null }));
     if (data) setStatus(data);
     setLoadFailed(!data);
-  }, [entryId]);
+  }, [entryId, language]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a test that ended is a reason to read again
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, tested]);
 
-  // A permission just given is read again when its first minute is over: only then does a refusal of
-  // it count (APPROVAL_SETTLE_MS on the server).
-  useEffect(() => {
-    if (!status?.tools.some((tool) => tool.state === "unconfirmed")) return;
-    const timer = setTimeout(() => void load(), 61_000);
-    return () => clearTimeout(timer);
-  }, [status, load]);
-
-  async function run(what: string, act: () => Promise<void>) {
+  async function run(what: string, act: () => Promise<void>, reload = true) {
     setBusy(what);
     try {
       await act();
@@ -306,59 +332,83 @@ export function GoogleApproval({
       );
     } finally {
       setBusy(null);
-      void load();
+      if (reload) void load();
     }
   }
 
   const start = () =>
-    run("start", async () => {
-      setFailure(null);
-      setNotAsked([]);
-      const { data, error } =
-        await api.api.v1.integrations.google.calendars.get({
-          query: { credentialRef: `vault:${entryId}` },
-        });
-      if (error) throw error;
-      const list = data?.calendars ?? [];
-      setCalendars(list);
-      setCalendarId(
-        list.find((c) => c.id === calendarId)?.id ??
-          list.find((c) => c.primary)?.id ??
-          list[0]?.id ??
-          "",
-      );
-      setStep({ kind: "pick" });
-    });
+    run(
+      "start",
+      async () => {
+        setFailure(null);
+        setNotAsked([]);
+        const { data, error } =
+          await api.api.v1.integrations.google.calendars.get({
+            query: { credentialRef: `vault:${entryId}` },
+          });
+        if (error) throw error;
+        const list = data?.calendars ?? [];
+        setCalendars(list);
+        setCalendarId(
+          list.find((c) => c.id === calendarId)?.id ??
+            list.find((c) => c.primary)?.id ??
+            list[0]?.id ??
+            "",
+        );
+        setStep({ kind: "pick" });
+        // The title on screen is the one the request sends, so it stays put.
+      },
+      false,
+    );
 
-  const keep = (ev: TestEvent) => setLeft((all) => [...all, ev]);
+  const keep = (ev: TestEvent) =>
+    setLeft((all) => [...all, { ...ev, key: all.length }]);
+
+  // The answer of the server never came, and it may have reached Google. `title` is the event's, when
+  // the call was the one that creates it.
+  function lost(err: unknown, title: string | null) {
+    if (!wasCut(err)) throw err;
+    setStep({ kind: "idle" });
+    setFailure({ status: "failed", reason: "cut" });
+    if (title)
+      keep({
+        title,
+        link: null,
+        account: status?.account ?? null,
+        handle: null,
+      });
+  }
 
   // The second question, about moving and cancelling, asked by moving the test event.
   async function askChange(ev: TestEvent) {
     if (!ev.handle) return;
-    const { data, error } = await approvalApi(entryId).changes.post({
-      event: ev.handle,
-      language,
-    });
-    if (error) throw error;
+    const { data, error } = await approvalApi(entryId)
+      .changes.post({ event: ev.handle, language })
+      .catch((error: unknown) => ({ data: null, error }));
+    if (error) return lost(error, null);
     const r = data?.result;
     if (r?.status === "question") setStep({ kind: "approveChange", q: r });
     if (r?.status === "failed") setFailure(r);
-    if (r?.status === "not_asked")
+    // With moving on record and only booking to approve, not asking about it is what we expect.
+    if (r?.status === "not_asked" && !movingOnly)
       setNotAsked((tools) => [...tools, "update_event"]);
   }
 
   const openQuestion = () =>
     run("open", async () => {
       setFailure(null);
-      const { data, error } = await approvalApi(entryId).request.post({
-        connection: status?.connection ?? "",
-        calendarId,
-        language,
-      });
-      if (error) throw error;
+      const title = status?.eventTitle ?? "";
+      const { data, error } = await approvalApi(entryId)
+        .request.post({
+          connection: status?.connection ?? "",
+          calendarId,
+          language,
+        })
+        .catch((error: unknown) => ({ data: null, error }));
+      if (error) return lost(error, title);
       const r = data?.result;
       if (r?.status === "question") {
-        setStep({ kind: "approve", q: r });
+        setStep({ kind: "approve", q: r, title });
         return;
       }
       setStep({ kind: "idle" });
@@ -374,13 +424,19 @@ export function GoogleApproval({
       }
     });
 
-  const answer = (q: Question, choice: "always" | "deny", changing: boolean) =>
+  // `title`: of the event the answer creates, null when it moves one.
+  const answer = (
+    q: Question,
+    choice: "always" | "deny",
+    title: string | null,
+  ) =>
     run(choice, async () => {
-      const { data, error } = await approvalApi(entryId).answer.post({
-        envelope: q.envelope,
-        choice,
-      });
+      const changing = title === null;
+      const { data, error } = await approvalApi(entryId)
+        .answer.post({ envelope: q.envelope, choice })
+        .catch((error: unknown) => ({ data: null, error }));
       setStep({ kind: "idle" });
+      if (error && choice === "always") return lost(error, title);
       if (error) throw error;
       const r = data?.result;
       if (r?.status === "failed") {
@@ -415,6 +471,8 @@ export function GoogleApproval({
   const [booking, moving] = status?.tools ?? [];
   const bookingOnly =
     !!booking && !!moving && isStanding(booking) && !isStanding(moving);
+  const movingOnly =
+    !!booking && !!moving && isStanding(moving) && !isStanding(booking);
 
   if (!status)
     return loadFailed ? (
@@ -579,6 +637,13 @@ export function GoogleApproval({
               ))}
             </Select>
           </FormField>
+          <p className="text-text-secondary text-xs">
+            {t(
+              "vault.googleApproval.eventTitle",
+              "Title of the test event: “{{title}}”",
+              { title: status.eventTitle },
+            )}
+          </p>
           <div className="flex justify-end gap-2">
             <Button
               size="sm"
@@ -631,9 +696,7 @@ export function GoogleApproval({
               variant="secondary"
               loading={busy === "deny"}
               disabled={busy !== null}
-              onClick={() =>
-                void answer(step.q, "deny", step.kind === "approveChange")
-              }
+              onClick={() => void answer(step.q, "deny", titleOf(step))}
             >
               {t("vault.googleApproval.deny", "Don't allow")}
             </Button>
@@ -641,9 +704,7 @@ export function GoogleApproval({
               size="sm"
               loading={busy === "always"}
               disabled={busy !== null}
-              onClick={() =>
-                void answer(step.q, "always", step.kind === "approveChange")
-              }
+              onClick={() => void answer(step.q, "always", titleOf(step))}
             >
               {t("vault.googleApproval.always", "Always allow")}
             </Button>
@@ -653,7 +714,7 @@ export function GoogleApproval({
 
       {step.kind !== "approveChange" &&
         left.map((ev) => (
-          <Notice key={ev.title} tone="info">
+          <Notice key={ev.key} tone="info">
             <span>
               {ev.link
                 ? t(

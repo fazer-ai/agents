@@ -22542,6 +22542,9 @@
           "connection": {
             "type": "string"
           },
+          "eventTitle": {
+            "type": "string"
+          },
           "instance": {
             "properties": {
               "instanceId": {
@@ -22601,6 +22604,7 @@
                     "expiring",
                     "held",
                     "none",
+                    "outlasted",
                     "refused",
                     "unconfirmed"
                   ],
@@ -22629,6 +22633,7 @@
         "required": [
           "account",
           "connection",
+          "eventTitle",
           "instance",
           "tools"
         ],

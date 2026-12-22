@@ -19,7 +19,9 @@ const { ToastProvider } = await import("@/client/components/Toast");
 const realFetch = globalThis.fetch;
 afterEach(() => {
   broken = false;
+  cutAt = null;
   failedLoads = 0;
+  loads = 0;
   cleanup();
 });
 afterAll(() => {
@@ -47,7 +49,9 @@ const EVENT = {
 };
 
 let broken = false;
+let cutAt: { path: string; how: () => Response | Promise<never> } | null = null;
 let failedLoads = 0;
+let loads = 0;
 function serve(
   over: {
     tool?: object;
@@ -74,6 +78,7 @@ function serve(
       });
     const path = url.split("/approval")[1] ?? "";
     if ((init?.method ?? "GET").toUpperCase() === "GET") {
+      loads++;
       if (broken) {
         failedLoads++;
         return new Response("{}", { status: 500 });
@@ -81,6 +86,7 @@ function serve(
       return json({
         account: "a@example.com",
         connection: "conn-a",
+        eventTitle: "[CANCELLED] next (KLMNP)",
         tools: [
           {
             tool: "create_event",
@@ -102,6 +108,11 @@ function serve(
       });
     }
     posts.push({ path, body: JSON.parse(String(init?.body ?? "{}")) });
+    if (cutAt?.path === path) {
+      const { how } = cutAt;
+      cutAt = null;
+      return how();
+    }
     if (path === "/request") return json({ result: over.request ?? QUESTION });
     if (path === "/answer")
       return json({
@@ -118,7 +129,11 @@ const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const mount = (personalAccount = false) =>
   render(
     <ToastProvider>
-      <GoogleApproval entryId="5" personalAccount={personalAccount} />
+      <GoogleApproval
+        entryId="5"
+        personalAccount={personalAccount}
+        tested={0}
+      />
     </ToastProvider>,
   );
 const openQuestion = async () => {
@@ -414,29 +429,110 @@ test("moving refused and booking approved asks for what is missing", async () =>
   expect(screen.queryByRole("button", { name: /I removed the/ })).toBeNull();
 });
 
-test("a permission not confirmed yet is read again once the first minute is over", async () => {
-  const realTimeout = globalThis.setTimeout;
-  const waits: (() => void)[] = [];
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms !== 61_000) return realTimeout(fn, ms);
-    waits.push(fn);
-    return 0;
-  }) as unknown as typeof setTimeout;
-  try {
-    const both = (state: string) => ({
-      tool: { state, ...ON_RECORD },
-      changeTool: { state, ...ON_RECORD },
-    });
-    serve(both("unconfirmed"));
-    mount();
-    await screen.findByText(/Approved just now/);
-    expect(waits.length).toBe(1);
-    serve(both("refused"));
-    waits[0]?.();
-    await button("Approve again");
-    expect(text().includes("Approved just now")).toBe(false);
-    expect(waits.length).toBe(1);
-  } finally {
-    globalThis.setTimeout = realTimeout;
-  }
+test("an approval not confirmed yet says what settles it and offers nothing to approve", async () => {
+  serve({ tool: { state: "unconfirmed", ...ON_RECORD } });
+  mount();
+  await screen.findByText(/Google refused the agent right after the click/);
+  expect(names().some((n) => /^Approve/.test(n))).toBe(false);
+});
+
+test("a permission accepted past its estimated date says so, with nothing to approve", async () => {
+  serve({ tool: { state: "outlasted", ...ON_RECORD } });
+  mount();
+  await screen.findByText(/Google still accepts/);
+  expect(text().includes("probably expired")).toBe(false);
+  expect(names().some((n) => /^Approve/.test(n))).toBe(false);
+});
+
+test("moving already approved, not asking about it does not send the person to remove it", async () => {
+  serve({
+    tool: { state: "refused", ...ON_RECORD, refusedAt: "2027-02-01T12:00:00Z" },
+    changeTool: { state: "approved", ...ON_RECORD },
+    change: { status: "not_asked" },
+  });
+  mount();
+  fireEvent.click(await button("Approve again"));
+  fireEvent.click(await button("Open Google's request"));
+  fireEvent.click(await button("Always allow"));
+  await eventLink();
+  expect(text().includes("Google did not ask")).toBe(false);
+  expect(text().includes("remove it there")).toBe(false);
+});
+
+test("the title is on screen before the request is sent", async () => {
+  const posts = serve();
+  mount();
+  fireEvent.click(await button("Approve bookings"));
+  await button("Open Google's request");
+  expect(text()).toContain("[CANCELLED] next (KLMNP)");
+  // Another read would change the title under the person's eyes.
+  expect(loads).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+const CUTS: [string, () => Response | Promise<never>][] = [
+  ["the connection dropped", () => Promise.reject(new TypeError("dropped"))],
+  ["a proxy gave up", () => new Response("<html>", { status: 504 })],
+  [
+    "the server broke",
+    () => Response.json({ error: "Internal error" }, { status: 500 }),
+  ],
+];
+for (const when of ["/request", "/answer"])
+  test.each(CUTS)(
+    `${when} cut short keeps the title on screen: %s`,
+    async (_n, cut) => {
+      serve();
+      cutAt = { path: when, how: cut };
+      await openQuestion();
+      if (when === "/answer") fireEvent.click(await button("Always allow"));
+      await waitFor(() => expect(text()).toContain("The connection was cut"));
+      expect(text()).toContain(
+        "“[CANCELLED] next (KLMNP)” may have been created",
+      );
+      expect(text()).toContain("signed in to Google as a@example.com");
+    },
+  );
+
+test("a second request cut short keeps the event and says so", async () => {
+  serve();
+  cutAt = { path: "/changes", how: () => Promise.reject(new TypeError("x")) };
+  await openQuestion();
+  fireEvent.click(await button("Always allow"));
+  await eventLink();
+  expect(text()).toContain("The connection was cut");
+  expect(text().includes("may have been created")).toBe(false);
+});
+
+test("a refusal of the server that sent nothing, or a cut denial, claims no event", async () => {
+  serve();
+  const refusal = { error: "Google took too long. Nothing was sent." };
+  cutAt = {
+    path: "/request",
+    how: () => Response.json(refusal, { status: 504 }),
+  };
+  await openQuestion();
+  await waitFor(() => expect(text()).toContain(refusal.error));
+  expect(text().includes("may have been created")).toBe(false);
+  cutAt = { path: "/answer", how: () => Promise.reject(new TypeError("x")) };
+  fireEvent.click(await button("Open Google's request"));
+  fireEvent.click(await button("Don't allow"));
+  await waitFor(() => expect(text()).toContain("It could not be done"));
+  expect(text().includes("may have been created")).toBe(false);
+});
+
+test("a connection test run beside it refreshes what it says", async () => {
+  serve({
+    tool: { state: "refused", ...ON_RECORD, refusedAt: "2027-02-01T12:00:00Z" },
+  });
+  const at = (tested: number) => (
+    <ToastProvider>
+      <GoogleApproval entryId="5" personalAccount={false} tested={tested} />
+    </ToastProvider>
+  );
+  const view = render(at(0));
+  await button("Approve again");
+  serve({ tool: { state: "approved", ...ON_RECORD } });
+  view.rerender(at(1));
+  await screen.findByText(/Approved on/);
 });

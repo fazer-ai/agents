@@ -99,10 +99,13 @@ function CheckIcon({ check }: { check: TestCheck }) {
 export function GoogleConnectionTest({
   entryId,
   personalAccount,
+  onTested,
 }: {
   entryId: string;
   // The connected account is a personal Google account for sure (its address is on a Google domain).
   personalAccount: boolean;
+  // A test ended, and what it wrote also says whether the approvals on record hold.
+  onTested: () => void;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -168,6 +171,7 @@ export function GoogleConnectionTest({
     } finally {
       setRunning(false);
       void loadUsage();
+      onTested();
     }
   }
 

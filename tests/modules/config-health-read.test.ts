@@ -1524,6 +1524,48 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
     await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
   });
 
+  test("a tool still refused is told when another one was accepted since", async () => {
+    await approval({
+      daysAgo: 1,
+      tools: ["calendar_create_event", "calendar_cancel_event"],
+    });
+    const vaultEntryId = BigInt(calendarRef.replace("vault:", ""));
+    const change = await suDb.googleToolApproval.create({
+      data: {
+        tenantId: tid,
+        vaultEntryId,
+        tool: "update_event",
+        accountKey: "email:a@example.com",
+        oauthClientId: "c",
+        googleAccount: "a@example.com",
+        lastRefusedAt: new Date(Date.now() - 3_600_000),
+      },
+    });
+    await usage("ok", true);
+    const told = async () => (await googleIssues()).map((i) => i.googleProblem);
+    expect(await told()).toEqual(["agent_policy"]);
+    // Told once, also while the credential's own warning stands.
+    await usage("approval_required", true);
+    expect(await told()).toEqual(["agent_policy"]);
+    await usage("ok", true);
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: ["calendar_create_event"] },
+    });
+    expect(await told()).toEqual([]);
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: ["calendar_cancel_event"] },
+    });
+    expect(await told()).toEqual(["agent_policy"]);
+    await suDb.googleToolApproval.update({
+      where: { id: change.id },
+      data: { lastRefusedAt: new Date(Date.now() - 8 * 86_400_000) },
+    });
+    expect(await told()).toEqual([]);
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+  });
+
   test("a voice agent, which books by the same Calendar tools, is warned too", async () => {
     await usage("approval_required", true);
     await suDb.agent.update({

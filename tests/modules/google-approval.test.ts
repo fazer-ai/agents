@@ -4,11 +4,13 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
+import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import type { TenantContext } from "@/lib/tenancy";
 import {
   answerGoogleApproval,
@@ -59,9 +61,39 @@ describe("the state of an approval on record", () => {
       "unconfirmed",
     ],
     [
-      "that refusal still the last answer after a minute",
-      row({ lastRefusedAt: at(1000) }),
+      "that refusal still the last answer after a minute, or days",
+      row({ lastRefusedAt: at(59_000) }),
+      5 * DAY,
+      "unconfirmed",
+    ],
+    [
+      "refused once the first minute is over",
+      row({ lastRefusedAt: at(60_000) }),
       60_000,
+      "refused",
+    ],
+    [
+      "that early refusal does not outlive the estimated end",
+      row({ lastRefusedAt: at(1000) }),
+      90 * DAY,
+      "expired",
+    ],
+    [
+      "accepted after the estimated end",
+      row({ lastOkAt: at(91 * DAY) }),
+      95 * DAY,
+      "outlasted",
+    ],
+    [
+      "accepted only before the estimated end",
+      row({ lastOkAt: at(89 * DAY) }),
+      95 * DAY,
+      "expired",
+    ],
+    [
+      "refused after being accepted past the estimated end",
+      row({ lastOkAt: at(91 * DAY), lastRefusedAt: at(92 * DAY) }),
+      95 * DAY,
       "refused",
     ],
     [
@@ -150,7 +182,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     requestGoogleApproval(
       ctx(),
       entryId,
-      { connection: (await status()).connection, calendarId, language },
+      { connection: (await status(language)).connection, calendarId, language },
       appDb,
       deps(),
     );
@@ -188,7 +220,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     new Date(
       [...google.state.events.values()][0]?.start.dateTime ?? "",
     ).toISOString();
-  const status = () =>
+  const status = (language: "pt-BR" | "en" = "pt-BR") =>
     readGoogleApprovalStatus(
       ctx(),
       entryId,
@@ -200,8 +232,9 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
         email: account.email,
         ...(account.sub ? { sub: account.sub } : {}),
       },
+      language,
       appDb,
-      now,
+      { now: () => now, brandName: async () => brand },
     );
   const state = async () => (await status()).tools[0]?.state;
   const changeState = async () => (await status()).tools[1]?.state;
@@ -300,6 +333,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     expect(await status()).toEqual({
       account: CLINIC.email,
       connection: expect.any(String),
+      eventTitle: expect.any(String),
       tools: [
         {
           tool: "create_event",
@@ -535,6 +569,103 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       { action, tool: "create_event", account, event },
       { action, tool: "update_event", account, event },
     ]);
+  });
+
+  describe("a slow Google", () => {
+    // The budget's clock, moved by hand.
+    let spent = 0;
+    let slowAccess = 0;
+    let onFetch = () => {};
+    const slow = (): GoogleApprovalDeps => ({
+      ...deps(),
+      tick: () => spent,
+      fetchImpl: ((...args: Parameters<typeof fetch>) => {
+        onFetch();
+        return google.fetchImpl(...args);
+      }) as typeof fetch,
+      resolveAccess: async () => {
+        spent += slowAccess;
+        return { accessToken: "tok", ...account, clientId };
+      },
+    });
+    const answerSlowly = (envelope: string) =>
+      answerGoogleApproval(
+        ctx(),
+        entryId,
+        { envelope, choice: "always" },
+        appDb,
+        slow(),
+      );
+    // The time limits the calls to Google were given, in order.
+    const limitsOf = async (act: () => Promise<unknown>) => {
+      const spy = spyOn(globalThis, "setTimeout");
+      const limits: number[] = [];
+      onFetch = () => limits.push(Number(spy.mock.calls.at(-1)?.[1]));
+      try {
+        await act();
+      } finally {
+        onFetch = () => {};
+        spy.mockRestore();
+      }
+      return limits;
+    };
+    beforeEach(() => {
+      spent = 0;
+      slowAccess = 0;
+    });
+
+    test("the calls of a request fit the time the server keeps its connection open", async () => {
+      const q = await changeQuestion(await approve());
+      slowAccess = 6000;
+      const limits = await limitsOf(() => answerSlowly(q.envelope));
+      expect(limits).toEqual([5000, 14_000]);
+      expect(slowAccess + limits.reduce((a, b) => a + b)).toBeLessThanOrEqual(
+        HTTP_IDLE_TIMEOUT_S * 1000,
+      );
+      expect(HTTP_IDLE_TIMEOUT_S).toBe(25);
+    });
+
+    test("with no time left nothing is sent, and it says so", async () => {
+      const q = await question();
+      const before = google.state.calls.length;
+      slowAccess = 18_000;
+      await expect(answerSlowly(q.envelope)).rejects.toMatchObject({
+        statusCode: 504,
+        translationKey: "errors.googleApprovalTooSlow",
+      });
+      expect(google.state.calls.length).toBe(before);
+      expect(await state()).toBe("none");
+    });
+
+    test("time that ran out on the reading of the event leaves it where it was", async () => {
+      const q = await changeQuestion(await approve());
+      google.state.whileReading = async () => {
+        spent = 18_000;
+      };
+      await expect(answerSlowly(q.envelope)).rejects.toMatchObject({
+        statusCode: 504,
+      });
+      expect(startOf()).toBe("2027-01-09T15:00:00.000Z");
+    });
+  });
+
+  test("the title of the event is told before anything is sent, and is the one used", async () => {
+    const shown = await status();
+    expect(shown.eventTitle).toMatch(/^\[CANCELADO\] .*\([2-9A-Z]{5}\)$/);
+    expect(google.state.calls).toEqual([]);
+    expect((await status()).eventTitle).not.toBe(shown.eventTitle);
+    google.state.policy = "open";
+    const r = await requestGoogleApproval(
+      ctx(),
+      entryId,
+      { connection: shown.connection, calendarId, language: "pt-BR" },
+      appDb,
+      deps(),
+    );
+    expect(r).toMatchObject({ event: { title: shown.eventTitle } });
+    expect([...google.state.events.values()][0]?.summary).toBe(
+      shown.eventTitle,
+    );
   });
 
   describe("an answer that got lost", () => {
@@ -1100,15 +1231,29 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       });
     });
 
-    test("a refusal in the first minute only waits", async () => {
+    test("a refusal in the first minute only waits for the next answer", async () => {
       await approve();
       later(1000);
       await agentCall("approval_required");
       expect(await state()).toBe("unconfirmed");
-      later(60_000);
+      later(DAY);
+      expect(await state()).toBe("unconfirmed");
+      await agentCall("approval_required");
       expect(await state()).toBe("refused");
       await agentCall("ok");
       expect(await state()).toBe("approved");
+    });
+
+    test("a call accepted after the estimated date ends the expired state, with no new date", async () => {
+      await approve();
+      later(91 * DAY);
+      expect(await state()).toBe("expired");
+      await agentCall("ok");
+      expect((await status()).tools[0]).toMatchObject({
+        state: "outlasted",
+        approvedAt: "2027-01-10T15:40:00.000Z",
+        expiresAt: "2027-04-10T15:40:00.000Z",
+      });
     });
 
     test("another account, another tool and the person's endpoint say nothing about it", async () => {

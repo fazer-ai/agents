@@ -60,6 +60,8 @@ export function fakeGoogleApproval() {
     dropCallTo: null as string | null,
     // What happens while Google works on the next answer.
     whileAnswering: null as (() => Promise<void>) | null,
+    // What happens while Google works on the next reading of an event.
+    whileReading: null as (() => Promise<void>) | null,
     // Questions Google no longer remembers.
     forgetStates: false,
     calendarHidden: false,
@@ -160,6 +162,11 @@ export function fakeGoogleApproval() {
     if (choice && state.whileAnswering) {
       const meanwhile = state.whileAnswering;
       state.whileAnswering = null;
+      await meanwhile();
+    }
+    if (tool === "get_event" && state.whileReading) {
+      const meanwhile = state.whileReading;
+      state.whileReading = null;
       await meanwhile();
     }
     const answered = (r: Response) => {

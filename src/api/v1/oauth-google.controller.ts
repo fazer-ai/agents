@@ -61,6 +61,7 @@ import { replaceVaultSecret, vaultRefWhere } from "@/modules/vault/service";
 // translate('errors.googleOAuthRefreshFailed', 'Could not refresh the Google credential: the answer carried no access token. Reconnect it.')
 // translate('errors.googleOAuthWrongKind', 'This credential is not a Google OAuth credential')
 // translate('errors.googleApprovalInvalid', 'This approval request is not valid. Open a new one.')
+// translate('errors.googleApprovalTooSlow', 'Google took too long to answer. Nothing was sent. Try again in a moment.')
 // translate('errors.googleApprovalAccountChanged', 'The connected Google account changed. Open a new request.')
 
 const USAGE_DAYS = 7;
@@ -241,7 +242,7 @@ export const oauthGoogleVaultController = new Elysia({
   // it proves a session, not a click, which is as far as a server can tell.
   .get(
     "/:id/oauth/google/approval",
-    async ({ tenantContext, params }) => {
+    async ({ tenantContext, params, query }) => {
       const ctx = ctxOrThrow(tenantContext);
       const id = requireDbId(params.id);
       return {
@@ -250,6 +251,7 @@ export const oauthGoogleVaultController = new Elysia({
           ctx,
           id,
           await loadGoogleCredential(ctx, id),
+          query.language ?? "en",
         )),
       };
     },
@@ -257,10 +259,11 @@ export const oauthGoogleVaultController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Google approval status",
-        "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each.",
+        "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the title the next request gives its test event.",
       ),
       params: idParams,
-      response: errors(400, 401, 403, 404),
+      query: t.Object({ language: t.Optional(consoleLanguage) }),
+      response: errors(400, 401, 403, 404, 422),
     },
   )
   .post(
@@ -298,7 +301,7 @@ export const oauthGoogleVaultController = new Elysia({
         }),
         language: consoleLanguage,
       }),
-      response: errors(400, 401, 403, 404, 409, 422),
+      response: errors(400, 401, 403, 404, 409, 422, 502, 504),
     },
   )
   .post(
@@ -330,7 +333,7 @@ export const oauthGoogleVaultController = new Elysia({
             'What the person clicked: "always" lets the agent use the tool that was asked about from now on, "deny" does not.',
         }),
       }),
-      response: errors(400, 401, 403, 404, 409, 422),
+      response: errors(400, 401, 403, 404, 409, 422, 502, 504),
     },
   )
   .post(
@@ -363,7 +366,7 @@ export const oauthGoogleVaultController = new Elysia({
         }),
         language: consoleLanguage,
       }),
-      response: errors(400, 401, 403, 404, 409, 422),
+      response: errors(400, 401, 403, 404, 409, 422, 502, 504),
     },
   )
   // Disconnect: best-effort revoke the refresh token, then drop the tokens (keep clientId/secret).

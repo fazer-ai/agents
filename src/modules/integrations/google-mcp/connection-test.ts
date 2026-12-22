@@ -5,7 +5,8 @@ import { fetchBounded } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import type { TenantContext } from "@/lib/tenancy";
 import { CANCELLED_PREFIX } from "@/modules/integrations/toolpacks/google-calendar";
-import { ensureFreshGoogleAccessToken } from "@/modules/vault/google-oauth";
+import { ensureFreshGoogleAccess } from "@/modules/vault/google-oauth";
+import type { GoogleGrantee } from "./approval-store";
 import {
   callGoogleMcpTool,
   type GoogleMcpCallRecord,
@@ -64,7 +65,7 @@ export interface GoogleConnectionReport {
 export interface GoogleConnectionTestDeps {
   fetchImpl?: typeof fetch;
   assertSafe?: (url: string) => Promise<void>;
-  resolveToken?: () => Promise<string>;
+  resolveAccess?: () => ReturnType<typeof ensureFreshGoogleAccess>;
   now?: () => Date;
   recordUsage?: typeof recordGoogleMcpUsage;
 }
@@ -132,6 +133,22 @@ export async function testGoogleConnection(
   base: PrismaClient = basePrisma,
   deps: GoogleConnectionTestDeps = {},
 ): Promise<GoogleConnectionReport> {
+  const written: Promise<void>[] = [];
+  const report = await runChecks(ctx, entryId, opts, base, deps, written);
+  // The screen reads the credential's state again with the report in hand.
+  await Promise.all(written);
+  return report;
+}
+
+async function runChecks(
+  ctx: TenantContext,
+  entryId: bigint,
+  opts: { calendarId?: string },
+  base: PrismaClient,
+  deps: GoogleConnectionTestDeps,
+  // What each call left to be recorded.
+  written: Promise<void>[],
+): Promise<GoogleConnectionReport> {
   const checks: GoogleConnectionCheck[] = [];
   const report = (
     ok: boolean,
@@ -142,17 +159,22 @@ export async function testGoogleConnection(
     calendars,
   });
   const credentialRef = `vault:${entryId}`;
+  // Who the calls go out as: what Google answers to a change also speaks for that account's approval
+  // on record, as the agent's own calls do.
+  let who: GoogleGrantee | undefined;
   const record = (
     rec: GoogleMcpCallRecord,
-    write?: GoogleMcpUsageEvent["write"],
+    about: Pick<GoogleMcpUsageEvent, "write" | "account" | "guest"> = {},
   ) => {
     const tenantId = ctx.tenantId;
     if (tenantId != null)
-      void (deps.recordUsage ?? recordGoogleMcpUsage)(
-        tenantId,
-        credentialRef,
-        { record: rec, ...(write ? { write } : {}) },
-        base,
+      written.push(
+        (deps.recordUsage ?? recordGoogleMcpUsage)(
+          tenantId,
+          credentialRef,
+          { record: rec, ...about },
+          base,
+        ),
       );
   };
   const call = (
@@ -172,21 +194,24 @@ export async function testGoogleConnection(
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.assertSafe ? { assertSafe: deps.assertSafe } : {}),
       onCall: (rec) =>
-        record(
-          rec,
-          kind === "write" && rec.outcome === "ok"
-            ? { ok: true }
+        record(rec, {
+          ...(kind === "write" && rec.outcome === "ok"
+            ? { write: { ok: true } }
             : kind === "write" && rec.outcome === "approval_required"
-              ? { ok: false, cause: "agent_policy" }
-              : undefined,
-        ),
+              ? { write: { ok: false, cause: "agent_policy" } }
+              : {}),
+          ...(kind === "invite" ? { guest: "asked" } : {}),
+          ...(kind !== "read" && who ? { account: who } : {}),
+        }),
     });
 
   let token: string;
   try {
-    token = deps.resolveToken
-      ? await deps.resolveToken()
-      : await ensureFreshGoogleAccessToken(ctx, entryId, base);
+    const { accessToken, ...account } = deps.resolveAccess
+      ? await deps.resolveAccess()
+      : await ensureFreshGoogleAccess(ctx, entryId, base);
+    token = accessToken;
+    who = account;
   } catch (err) {
     // Only a refusal of the stored grant (or no grant at all) means reconnecting. Google's
     // token endpoint failing or not answering is worth a second try first.

@@ -6032,10 +6032,12 @@
       "denied": "Nada foi aprovado.",
       "deny": "Não permitir",
       "error": "Não foi possível concluir. Tente de novo.",
+      "eventTitle": "Título do evento de teste: “{{title}}”",
       "failed": {
         "admin_blocked": "O administrador desta conta Google bloqueia esta ação para agentes de IA, então não há o que aprovar aqui. Só o administrador pode mudar isso.",
         "answer_refused": "O Google não aceitou a resposta. O pedido pode ter vencido. Abra outro.",
         "changed": "O evento de teste foi alterado no Google Agenda, então não enviamos nada e remarcar e cancelar não foi aprovado. Abra outro pedido.",
+        "cut": "A conexão caiu antes da resposta, então não sabemos se valeu. Espere um minuto e recarregue esta página antes de abrir outro pedido.",
         "expired": "Este pedido não vale mais. Nada foi aprovado com ele. Abra outro.",
         "gone": "O Google não encontrou o evento de teste, então não enviamos nada e remarcar e cancelar não foi aprovado. Abra outro pedido.",
         "no_always": "O Google não ofereceu uma permissão permanente para esta conta. O administrador pode exigir que uma pessoa aprove cada ação, e o agente não tem como esperar por isso.",
@@ -6070,8 +6072,9 @@
         "held": "O Google recusou o agente em {{refused}}. Uma pessoa pode aprovar aqui, mas em conta Google Workspace a política do administrador também decide.",
         "heldPersonal": "O Google recusou o agente em {{refused}}. Aprove para liberar.",
         "none": "Nenhuma aprovação registrada. Ela só é necessária se o Google estiver recusando o agente.",
+        "outlasted": "Aprovada em {{approved}}. O fim estimado ({{expires}}) já passou e o Google continua aceitando o que o agente faz.",
         "refused": "O Google recusou o agente em {{refused}}, depois da aprovação de {{approved}}. A permissão pode ter sido removida no Google. Aprove de novo.",
-        "unconfirmed": "Aprovada agora há pouco, ainda não confirmada. O Google pode levar alguns segundos para aplicar."
+        "unconfirmed": "Aprovada em {{approved}}, ainda não confirmada: o Google recusou o agente logo depois do clique, antes de a permissão valer. A próxima alteração do agente confirma, ou “Testar escrita”, acima."
       },
       "title": "Permissões da agenda",
       "tool": {

@@ -1,7 +1,13 @@
 /// <reference lib="dom" />
 
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 // A credential connected before the OAuth client was marked for an AI agent is where the calendar
 // tools stop, so the mark's step shows there too, and only when the credential reaches the calendar.
@@ -18,14 +24,18 @@ afterAll(() => {
   globalThis.fetch = realFetch;
 });
 
+let approvalReads = 0;
 function connected(scopes: string[], tools: object[] = []) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url.includes("/approval?")) approvalReads++;
     const body = url.endsWith("/status")
       ? { connected: true, email: "a@example.com", scopes }
-      : url.endsWith("/approval")
+      : url.includes("/approval?")
         ? { tools }
-        : { days: [] };
+        : url.endsWith("/test")
+          ? { ok: true, checks: [], calendars: [] }
+          : { days: [] };
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -53,6 +63,16 @@ test("a connected credential with the calendar shows the mark's step and the app
   );
   expect(text()).toContain("Use this client for an AI-powered agent");
   await waitFor(() => expect(text()).toContain("Calendar permissions"));
+});
+
+test("a connection test makes the approval read again", async () => {
+  connected(["https://www.googleapis.com/auth/calendar"]);
+  await waitFor(() => expect(text()).toContain("Calendar permissions"));
+  const before = approvalReads;
+  fireEvent.click(
+    await screen.findByRole("button", { name: /test connection/i }),
+  );
+  await waitFor(() => expect(approvalReads).toBe(before + 1));
 });
 
 test("one that reaches only Drive shows neither", async () => {

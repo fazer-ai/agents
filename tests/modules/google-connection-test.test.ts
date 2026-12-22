@@ -84,19 +84,31 @@ const steps = (r: Awaited<ReturnType<typeof testGoogleConnection>>) =>
   r.checks.map((c) => `${c.check}:${c.status}${c.step ? `:${c.step}` : ""}`);
 
 describe("google connection test", () => {
-  test("each change tells whose approval it speaks for, and is on record before the report", async () => {
+  const recorded = async (hold: boolean) => {
     const fake = fakeGoogleCalendar({
       calendars: [{ id: "c1@example.com", summary: "Clínica" }],
     });
-    const usage: { account?: unknown; guest?: string }[] = [];
+    if (hold)
+      fake.refuse = (tool) => (tool === "create_event" ? "approval" : null);
+    const usage: { record: { tool: string }; account?: unknown }[] = [];
     await run(fake, { calendarId: "c1@example.com", usage }).report;
-    const who = { email: "a@example.com", sub: "s1", clientId: "c" };
-    expect(usage.map((u) => [u.account, u.guest])).toEqual([
-      [undefined, undefined],
-      [who, undefined],
-      [who, undefined],
-      [who, "asked"],
-      [who, "asked"],
+    return usage.map((u) => [u.record.tool, u.account]);
+  };
+
+  test("a refused change speaks for the account's approval, and is on record before the report", async () => {
+    expect(await recorded(true)).toEqual([
+      ["list_calendars", undefined],
+      ["create_event", { email: "a@example.com", sub: "s1", clientId: "c" }],
+    ]);
+  });
+
+  test("an accepted one says nothing of it, since Google never asks on a calendar shared with no one", async () => {
+    expect((await recorded(false)).map(([, account]) => account)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
     ]);
   });
 
@@ -237,7 +249,8 @@ describe("google connection test", () => {
       tool === "create_event" && Array.isArray(args.attendees)
         ? "approval"
         : null;
-    const r = await run(fake, { calendarId: "c1@example.com" }).report;
+    const usage: { account?: unknown; guest?: string }[] = [];
+    const r = await run(fake, { calendarId: "c1@example.com", usage }).report;
     expect(r.ok).toBe(true);
     expect(steps(r)).toEqual([
       "token:ok",
@@ -246,6 +259,10 @@ describe("google connection test", () => {
       "invite:failed:invite_policy",
     ]);
     expect(fake.events).toHaveLength(1);
+    // Marked as a refusal over the guest, which alone does not say booking is held.
+    expect(usage.filter((u) => u.account).map((u) => u.guest)).toEqual([
+      "asked",
+    ]);
   });
 
   test("the selector offers calendars past the first page", async () => {

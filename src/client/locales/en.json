@@ -5812,7 +5812,7 @@
         "admin_blocked": "The administrator of this Google account blocks AI agents from this action, so nothing can be approved here. Only the administrator can change it.",
         "answer_refused": "Google did not accept the answer. The request may have expired. Open a new one.",
         "changed": "The test event was changed in Google Calendar, so we sent nothing and moving and cancelling was not approved. Open another request.",
-        "cut": "The connection was cut before the answer, so we do not know whether it went through. Wait a minute and reload this page before you open another request.",
+        "cut": "The connection was cut before the answer, so we do not know whether it went through. Write down the title of the event below, wait a minute and reload this page before you open another request.",
         "expired": "This request is no longer valid. Nothing was approved with it. Open a new one.",
         "gone": "Google did not find the test event, so we sent nothing and moving and cancelling was not approved. Open another request.",
         "no_always": "Google did not offer a permanent permission for this account. The administrator may require a person to approve every action, and the agent cannot wait for that.",
@@ -5849,7 +5849,7 @@
         "none": "No approval on record. It is only needed if Google is refusing the agent.",
         "outlasted": "Approved on {{approved}}. The estimated end ({{expires}}) has passed and Google still accepts what the agent does.",
         "refused": "Google refused the agent on {{refused}}, after the approval of {{approved}}. The permission may have been removed in Google. Approve again.",
-        "unconfirmed": "Approved on {{approved}}, not confirmed yet: Google refused the agent right after the click, before the permission applied. The agent's next change confirms it, or “Test writing” above."
+        "unconfirmed": "Approved on {{approved}}, not confirmed yet: Google refused the agent right after the click, before the permission applied. The agent's next change settles it."
       },
       "title": "Calendar permissions",
       "tool": {

@@ -159,8 +159,9 @@ async function runChecks(
     calendars,
   });
   const credentialRef = `vault:${entryId}`;
-  // Who the calls go out as: what Google answers to a change also speaks for that account's approval
-  // on record, as the agent's own calls do.
+  // Who the calls go out as. A held change speaks for that account's approval on record, as the agent's
+  // own do. An accepted one does not: Google never asks on a calendar shared with no one, so it would
+  // clear a refusal that still stands on the others.
   let who: GoogleGrantee | undefined;
   const record = (
     rec: GoogleMcpCallRecord,
@@ -201,7 +202,9 @@ async function runChecks(
               ? { write: { ok: false, cause: "agent_policy" } }
               : {}),
           ...(kind === "invite" ? { guest: "asked" } : {}),
-          ...(kind !== "read" && who ? { account: who } : {}),
+          ...(rec.outcome === "approval_required" && who
+            ? { account: who }
+            : {}),
         }),
     });
 

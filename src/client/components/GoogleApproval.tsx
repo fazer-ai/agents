@@ -43,7 +43,7 @@ const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
 // t('vault.googleApproval.failed.unproven', 'We could not check the test event in Google Calendar, so we sent nothing and moving and cancelling was not approved. Open another request.')
 // t('vault.googleApproval.failed.answer_refused', 'Google did not accept the answer. The request may have expired. Open a new one.')
 // t('vault.googleApproval.failed.refused', 'Google refused the request. The connection test above shows whether something is wrong with the credential.')
-// t('vault.googleApproval.failed.cut', 'The connection was cut before the answer, so we do not know whether it went through. Wait a minute and reload this page before you open another request.')
+// t('vault.googleApproval.failed.cut', 'The connection was cut before the answer, so we do not know whether it went through. Write down the title of the event below, wait a minute and reload this page before you open another request.')
 const FAILED_KEYS: Record<Failed["reason"], string> = {
   admin_blocked: "vault.googleApproval.failed.admin_blocked",
   no_always: "vault.googleApproval.failed.no_always",
@@ -202,7 +202,7 @@ function ToolState({
         <Notice tone="info">
           {t(
             "vault.googleApproval.state.unconfirmed",
-            "Approved on {{approved}}, not confirmed yet: Google refused the agent right after the click, before the permission applied. The agent's next change confirms it, or “Test writing” above.",
+            "Approved on {{approved}}, not confirmed yet: Google refused the agent right after the click, before the permission applied. The agent's next change settles it.",
             { approved },
           )}
         </Notice>

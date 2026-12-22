@@ -433,6 +433,7 @@ test("an approval not confirmed yet says what settles it and offers nothing to a
   serve({ tool: { state: "unconfirmed", ...ON_RECORD } });
   mount();
   await screen.findByText(/Google refused the agent right after the click/);
+  expect(text().includes("Test writing")).toBe(false);
   expect(names().some((n) => /^Approve/.test(n))).toBe(false);
 });
 
@@ -491,6 +492,8 @@ for (const when of ["/request", "/answer"])
         "“[CANCELLED] next (KLMNP)” may have been created",
       );
       expect(text()).toContain("signed in to Google as a@example.com");
+      // A reload takes the title off the screen, and nothing else shows it.
+      expect(text()).toContain("Write down the title of the event below");
     },
   );
 

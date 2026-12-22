@@ -29,7 +29,7 @@ import {
 } from "@/modules/tool-definitions/appointment";
 import {
   normalizeToolShapes,
-  renderedVariableNames,
+  sentVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
   hasProactiveToken,
@@ -972,9 +972,8 @@ export function buildHttpTool(
     method === "POST" || method === "PUT" || method === "PATCH";
   // The data fields this tool sends. A declared field of the same name is no field at all: the value is
   // the message's, and the model neither sees nor supplies it.
-  const proactiveNames = new Set(
-    [...renderedVariableNames({ ...shapes, method })].filter(isProactiveName),
-  );
+  const sentNames = sentVariableNames({ ...shapes, method });
+  const proactiveNames = new Set([...sentNames].filter(isProactiveName));
   const proactiveFields = [...proactiveNames].map(
     (n) => proactiveFieldOf(n) as string,
   );
@@ -986,8 +985,7 @@ export function buildHttpTool(
   const maxChars =
     deps.maxResponseChars ?? effectiveMaxResponseChars(def.maxResponseChars);
   const expectedStatuses = normalizeExpectedStatuses(def.expectedStatuses);
-  const usesConversationRef =
-    renderedVariableNames(shapes).has(CONVERSATION_REF_VAR);
+  const usesConversationRef = sentNames.has(CONVERSATION_REF_VAR);
 
   // Schema = the AI-filled fields. When an ack is configured, the model MUST write the holding message
   // itself (__wait_message is required, not optional): the operator's ackMessage is only a TONE example,

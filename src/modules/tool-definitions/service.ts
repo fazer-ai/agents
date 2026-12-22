@@ -50,7 +50,11 @@ import {
   lockToolNames,
   toolsUnderModelName,
 } from "./namespace";
-import { normalizeToolShapes, renderedVariableNames } from "./normalize";
+import {
+  normalizeToolShapes,
+  renderedVariableNames,
+  sentVariableNames,
+} from "./normalize";
 import {
   isProactiveName,
   malformedProactiveToken,
@@ -516,7 +520,7 @@ function assertRuntimeNames(
     );
   }
   if (integrationId !== null) return;
-  if (!renderedVariableNames(shapes).has("conversation_ref")) return;
+  if (!sentVariableNames(shapes).has("conversation_ref")) return;
   throw new AppError(
     "this tool sends {{conversation_ref}}, so it has to name the generic webhook integration the reference is for (conversationRefIntegrationId)",
     400,
@@ -983,7 +987,10 @@ export async function createToolDefinition(
         db,
         data.conversationRefIntegrationId,
       );
-    assertRuntimeNames(shapes, conversationRefIntegrationId);
+    assertRuntimeNames(
+      { ...shapes, method: data.method ?? DEFAULT_HTTP_METHOD },
+      conversationRefIntegrationId,
+    );
     const row = await db.toolDefinition.create({
       data: {
         tenantId,
@@ -1183,6 +1190,7 @@ export async function updateToolDefinition(
     }
     if (
       data.conversationRefIntegrationId !== undefined ||
+      data.method !== undefined ||
       data.urlTemplate !== undefined ||
       data.headers !== undefined ||
       data.query !== undefined ||
@@ -1196,6 +1204,7 @@ export async function updateToolDefinition(
           query: shapes.query ?? current.query,
           body: shapes.body ?? current.body,
           inputSchema: shapes.inputSchema ?? current.inputSchema,
+          method: data.method ?? current.method,
         },
         nextRefIntegration,
       );

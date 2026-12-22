@@ -200,12 +200,13 @@ function collectUnknownTokens(
 }
 
 // Every {{name}} a tool's templates RENDER: the URL, header values, query values, a raw body, kv body
-// values and legacy fixed fields. ONE reader for both askers: the write refuses a tool rendering
-// `{{conversation_ref}}` without naming its integration, and the runtime mints the ref only for a
-// tool that renders it. Two readers could disagree, leaving a tool accepted that refuses every call.
+// values and legacy fixed fields. For what the request carries, ask `sentVariableNames`.
 const DOUBLE_BRACE = new RegExp(
   `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`,
   "g",
+);
+const LONE_DOUBLE_BRACE = new RegExp(
+  `^\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}$`,
 );
 
 export function renderedVariableNames(shapes: {
@@ -242,6 +243,87 @@ export function renderedVariableNames(shapes: {
     if (isPlainObject(f) && f.source === "fixed") add(f.value);
   }
   return names;
+}
+
+// What of `renderedVariableNames` the request CARRIES. `buildHttpTool` drops a query value whose key the
+// URL already has, a body its method does not send, a body row a later one replaces, and a fixed field
+// nothing reads. A name found only there must not choose a message, ask for one or mint a reference.
+export function sentVariableNames(
+  shapes: Parameters<typeof renderedVariableNames>[0],
+): Set<string> {
+  const { urlTemplate, headers, method } = shapes;
+  const inUrl = urlQueryKeys(urlTemplate);
+  const schema = isPlainObject(shapes.inputSchema) ? shapes.inputSchema : {};
+  const given = Object.entries(
+    typeof shapes.query === "object" && shapes.query !== null
+      ? shapes.query
+      : {},
+  ).filter(([, v]) => v != null);
+  const query = Object.fromEntries(given.filter(([k]) => !inUrl.has(k)));
+  const stored = shapes.body;
+  const body =
+    isPlainObject(stored) && stored.mode === "kv" && Array.isArray(stored.rows)
+      ? { ...stored, rows: keptRows(stored.rows, schema) }
+      : stored;
+  const names = renderedVariableNames({
+    urlTemplate,
+    headers,
+    query,
+    body,
+    method,
+  });
+  // A body that is neither raw nor kv is the older shape, where the fields themselves are the body, or
+  // the query of a method with no body and no query of its own.
+  const mode = isPlainObject(shapes.body) ? shapes.body.mode : undefined;
+  const byField = mode !== "raw" && mode !== "kv";
+  const fields = Object.entries(schema).filter(([name]) => {
+    if (names.has(name)) return true;
+    if (!byField) return false;
+    return sendsBody(method) || (given.length === 0 && !inUrl.has(name));
+  });
+  for (const n of renderedVariableNames({
+    inputSchema: Object.fromEntries(fields),
+  })) {
+    names.add(n);
+  }
+  return names;
+}
+
+// The query keys a URL template writes out. A key holding a placeholder is known only on the call, so
+// it stands under a name no tool uses and takes nothing out.
+function urlQueryKeys(urlTemplate: unknown): Set<string> {
+  if (typeof urlTemplate !== "string") return new Set();
+  try {
+    const url = new URL(
+      urlTemplate.replace(DOUBLE_BRACE, "__placeholder__"),
+      "http://base.invalid",
+    );
+    return new Set(url.searchParams.keys());
+  } catch {
+    return new Set();
+  }
+}
+
+// The rows of a kv body that reach it: of two with one key, the later writes over the earlier. A row
+// that is only a field of the model may write nothing, so it replaces no other.
+function keptRows(rows: unknown[], schema: Record<string, unknown>): unknown[] {
+  const written = new Set<string>();
+  return rows
+    .toReversed()
+    .filter((row) => {
+      if (!isPlainObject(row) || typeof row.key !== "string") return false;
+      const key = row.key.trim();
+      if (!key || written.has(key)) return false;
+      const value = typeof row.value === "string" ? row.value : "";
+      const lone = value.match(LONE_DOUBLE_BRACE)?.[1];
+      const field =
+        lone !== undefined && Object.hasOwn(schema, lone)
+          ? schema[lone]
+          : undefined;
+      if (!isPlainObject(field) || field.source === "fixed") written.add(key);
+      return true;
+    })
+    .toReversed();
 }
 
 function sendsBody(method: unknown): boolean {

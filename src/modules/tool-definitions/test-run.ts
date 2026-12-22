@@ -39,7 +39,7 @@ import { unsupportedBodyShape } from "./body-shape";
 import {
   CONTEXT_VAR_NAMES,
   normalizeToolShapes,
-  renderedVariableNames,
+  sentVariableNames,
 } from "./normalize";
 import {
   carriedProactiveFields,
@@ -172,8 +172,8 @@ export async function runToolTest(
     body: d.body,
     inputSchema: d.inputSchema,
   });
-  const rendered = renderedVariableNames({ ...shapes, method });
-  if (rendered.has(CONVERSATION_REF_VAR)) {
+  const sent = sentVariableNames({ ...shapes, method });
+  if (sent.has(CONVERSATION_REF_VAR)) {
     throw new AppError(
       "this tool sends {{conversation_ref}}, which only exists inside a conversation: a test run has none to hand. Try it from a test conversation instead.",
       400,
@@ -184,7 +184,7 @@ export async function runToolTest(
   assertProactiveNames(shapes);
   // The same for `{{proactive.<field>}}`: with no message behind the run, the operator types the values.
   const proactiveData = deps.proactiveData ?? testProactiveData(input.context);
-  if (!deps.proactiveData) assertProactiveFilled(rendered, proactiveData);
+  if (!deps.proactiveData) assertProactiveFilled(sent, proactiveData);
 
   // A reference no reader parses is refused without echoing it: a stored column can hold arbitrary
   // text, and the request would otherwise go out with empty fields. A parsed one is checked by the

@@ -555,6 +555,9 @@ if (appUrl && suUrl) {
 const appDb = app as PrismaClient;
 const suDb = su as PrismaClient;
 
+const OLD_EMAIL = "antigo@example.com";
+const NEW_EMAIL = "novo@example.com";
+
 describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
   let tenantId = 0n;
   let instanceId = 0n;
@@ -1582,6 +1585,86 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     ]);
     expect(calendar.foreign).toEqual([]);
   });
+
+  // The job keeps the calendar id it was armed with, and the id of a primary calendar is the
+  // account's email: after a rename the old one can answer "not found", which drops a reminder.
+  for (const [label, sub, calendar, asked, sends] of [
+    ["the same account, renamed", "S-1", OLD_EMAIL, NEW_EMAIL, true],
+    ["another account id", "S-2", OLD_EMAIL, OLD_EMAIL, false],
+    ["a colleague's calendar", "S-1", "colega@example.com", "", false],
+  ] as const) {
+    test(`a reminder armed on a primary calendar's old id: ${label}`, async () => {
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-renamed-${label.length}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+            email: NEW_EMAIL,
+            sub,
+          }),
+        },
+        select: { id: true },
+      });
+      const startISO = new Date(Date.now() + 2 * 3_600_000).toISOString();
+      const job = await armed(`reminder:evt-renamed-${label.length}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        calendarId: calendar,
+        startISO,
+      });
+      await suDb.appointment.deleteMany({
+        where: { tenantId, externalId: "evt-1" },
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:renamed`,
+        externalId: "evt-1",
+        startISO,
+        calendarId: calendar,
+        credentialRef: `vault:${google.id}`,
+        googleAccount: OLD_EMAIL,
+        googleSubject: "S-1",
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      fake.addEvent({
+        id: "evt-1",
+        summary: "Consulta",
+        calendarId: NEW_EMAIL,
+        start: startISO,
+        end: new Date(Date.parse(startISO) + 3_600_000).toISOString(),
+      });
+      const s = stubClient();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+          makeClient: s.makeClient,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+        await suDb.appointment.deleteMany({
+          where: { tenantId, externalId: "evt-1" },
+        });
+      }
+      expect({
+        asked: fake.callsTo("get_event").map((c) => c.args.calendarId),
+        sent: s.sent.map(([c]) => c),
+      }).toEqual({ asked: [asked || calendar], sent: sends ? [CONV_ID] : [] });
+    });
+  }
 
   // get_event of a deleted event answers an error ("could not be found or has been deleted"), not
   // `status: "cancelled"`, and calendar_cancel_event keeps the event titled "[CANCELADO] …". Both

@@ -8,6 +8,7 @@ import { xmlAttr } from "@/lib/xml";
 import {
   adoptAppointmentCredential,
   type CalendarCaller,
+  calendarOf,
   deferLegacyClosedAppointment,
   type LegacyClosedAppointment,
   legacyClosedAppointment,
@@ -895,7 +896,8 @@ async function holdingStart(
     async (o): Promise<"elsewhere" | "holds" | "unread"> => {
       try {
         const res = await gcal(sel, ctx, access.token, "get_event", {
-          calendarId: o.calendarId ?? calendarId,
+          calendarId:
+            calendarOf(o, access.caller, access.allowed) ?? calendarId,
           eventId: o.externalId,
         });
         // NOTE: Not found is no failed read: the credential may hold another Google account
@@ -944,7 +946,7 @@ async function settleLegacy(
     async (row): Promise<LegacyOutcome> => {
       try {
         const res = await gcal(sel, ctx, token, "get_event", {
-          calendarId: row.calendarId ?? calendarId,
+          calendarId: calendarOf(row, caller, access.allowed) ?? calendarId,
           eventId: row.externalId,
         });
         const ev = res.ok ? eventOf(res.data, row.externalId) : null;
@@ -1034,7 +1036,9 @@ async function resolveOwned(
       ctx.base,
     );
     const legacyCalendar =
-      legacy?.calendarId ?? pinnedCalendarId(allowed) ?? null;
+      (legacy && calendarOf(legacy, caller, allowed)) ??
+      pinnedCalendarId(allowed) ??
+      null;
     if (legacy && legacyCalendar && allowed.includes(legacyCalendar)) {
       const [outcome] = await settleLegacy(
         sel,
@@ -1067,14 +1071,15 @@ async function resolveOwned(
     }
   }
   if (!owned) return { refusal: FOREIGN_EVENT };
-  if (owned.calendarId) {
-    if (!allowed.includes(owned.calendarId)) {
+  const recorded = calendarOf(owned, caller, allowed);
+  if (recorded) {
+    if (!allowed.includes(recorded)) {
       return {
         refusal:
           "That appointment is on a calendar this integration no longer allows, so it cannot be changed here.",
       };
     }
-    return { owned, calendarId: owned.calendarId };
+    return { owned, calendarId: recorded };
   }
   const pick = pickCalendarId(allowed, labels, requested);
   if ("error" in pick) return { refusal: pick.error };

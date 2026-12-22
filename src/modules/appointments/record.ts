@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { parseStartMs } from "@/modules/appointments/context";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
 
@@ -71,15 +71,34 @@ export async function recordAppointment(
     ...(args.googleAccount ? { googleAccount: args.googleAccount } : {}),
     ...(args.googleSubject ? { googleSubject: args.googleSubject } : {}),
   };
-  await runScopedOn(base, sysCtx(args.tenantId), (db) =>
-    db.appointment.upsert({
-      where: {
-        tenantId_provider_externalId: {
-          tenantId: args.tenantId,
-          provider,
-          externalId: args.externalId,
-        },
+  await runScopedOn(base, sysCtx(args.tenantId), async (db) => {
+    const where = {
+      tenantId_provider_externalId: {
+        tenantId: args.tenantId,
+        provider,
+        externalId: args.externalId,
       },
+    };
+    const before = args.googleSubject
+      ? await db.appointment.findUnique({
+          where,
+          select: {
+            calendarId: true,
+            googleAccount: true,
+            googleSubject: true,
+          },
+        })
+      : null;
+    // NOTE: On the same calendar, the same account keeps the email it booked under: it is what tells
+    // that the calendar was its primary one, once the account is renamed (renamedPrimary).
+    if (
+      before?.googleAccount &&
+      before.googleSubject === args.googleSubject &&
+      before.calendarId === data.calendarId
+    )
+      data.googleAccount = before.googleAccount;
+    await db.appointment.upsert({
+      where,
       create: {
         tenantId: args.tenantId,
         provider,
@@ -89,8 +108,8 @@ export async function recordAppointment(
       },
       update:
         args.contactId != null ? { ...data, contactId: args.contactId } : data,
-    }),
-  );
+    });
+  });
   return "recorded";
 }
 
@@ -218,6 +237,82 @@ function reachedBy(caller: CalendarCaller) {
   return ways.length === 1 ? byCredential : { OR: ways };
 }
 
+// The id of an account's primary calendar is its email, so a Workspace admin renaming the account
+// renames that calendar, and the records booked before keep the old id. This answers the calendar's
+// id now, or null when the record is not such a case. It is one only when the record and the caller
+// name the same account id, never by email: the old address may belong to someone else by now. And
+// only when the calendar is the email the record itself was booked under: a colleague's calendar,
+// whose id is an email too, is not.
+export function renamedPrimary(
+  row: {
+    calendarId: string | null;
+    googleAccount: string | null;
+    googleSubject: string | null;
+  },
+  caller: CalendarCaller,
+): string | null {
+  if (!row.googleSubject || row.googleSubject !== caller.googleSubject)
+    return null;
+  if (!row.googleAccount || row.calendarId !== row.googleAccount) return null;
+  if (!caller.googleAccount || caller.googleAccount === row.googleAccount)
+    return null;
+  return caller.googleAccount;
+}
+
+// The calendar to ask Google about a record on: the one it names, or that one's id now, only when
+// the integration allows it.
+export function calendarOf(
+  row: Parameters<typeof renamedPrimary>[0],
+  caller: CalendarCaller,
+  allowed: string[],
+): string | null {
+  const now = renamedPrimary(row, caller);
+  return now && allowed.includes(now) ? now : row.calendarId;
+}
+
+// renamedPrimary for a caller that holds the event and the calendar id it was armed with, not the
+// record (a reminder's job).
+export async function renamedCalendarOf(
+  tenantId: bigint,
+  externalId: string,
+  calendarId: string,
+  caller: CalendarCaller,
+  base: PrismaClient = basePrisma,
+): Promise<string | null> {
+  if (!caller.googleSubject) return null;
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findFirst({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        calendarId,
+      },
+      select: { calendarId: true, googleAccount: true, googleSubject: true },
+    }),
+  );
+  return row && renamedPrimary(row, caller);
+}
+
+// renamedPrimary as a query: the records it answers for when `calendars` holds the caller's current
+// primary id.
+function onRenamedPrimary(
+  db: ScopedDb,
+  calendars: string[],
+  caller: CalendarCaller,
+) {
+  const { googleAccount, googleSubject } = caller;
+  if (!googleSubject || !googleAccount || !calendars.includes(googleAccount))
+    return [];
+  return [
+    {
+      googleSubject,
+      googleAccount: { not: googleAccount },
+      calendarId: { equals: db.appointment.fields.googleAccount },
+    },
+  ];
+}
+
 // THE Google Calendar appointment `externalId` when it is still standing AND belongs to this contact,
 // or null. The Calendar tools' ownership gate: an event with no record (made by the staff, or before
 // records existed) and a record of another contact answer the same null.
@@ -263,9 +358,11 @@ export async function ownedAppointments(
         cancelledAt: null,
         AND: [
           {
-            OR: includeUnplaced
-              ? [{ calendarId }, { calendarId: null }]
-              : [{ calendarId }],
+            OR: [
+              { calendarId },
+              ...(includeUnplaced ? [{ calendarId: null }] : []),
+              ...onRenamedPrimary(db, [calendarId], caller),
+            ],
           },
           reachedBy(caller),
         ],
@@ -325,6 +422,8 @@ export interface LegacyClosedAppointment {
   calendarId: string | null;
   startAt: Date;
   summary: string | null;
+  googleAccount: string | null;
+  googleSubject: string | null;
 }
 
 const LEGACY_SELECT = {
@@ -332,6 +431,8 @@ const LEGACY_SELECT = {
   calendarId: true,
   startAt: true,
   summary: true,
+  googleAccount: true,
+  googleSubject: true,
 } as const;
 
 function legacyWhere(
@@ -366,9 +467,11 @@ export async function legacyClosedAppointments(
     db.appointment.findMany({
       where: {
         ...legacyWhere(tenantId, contactId, caller, now),
-        OR: includeUnplaced
-          ? [{ calendarId }, { calendarId: null }]
-          : [{ calendarId }],
+        OR: [
+          { calendarId },
+          ...(includeUnplaced ? [{ calendarId: null }] : []),
+          ...onRenamedPrimary(db, [calendarId], caller),
+        ],
       },
       select: LEGACY_SELECT,
       // The mark doubles as the turn: one that could not be settled is pushed to the back
@@ -469,6 +572,7 @@ export async function legacyConflicts(
             OR: [
               { calendarId: { in: allowedCalendars } },
               { calendarId: null },
+              ...onRenamedPrimary(db, allowedCalendars, caller),
             ],
           },
         ],
@@ -523,7 +627,13 @@ export async function settleLegacyClosedAppointment(
     }
     const row = await db.appointment.findFirst({
       where,
-      select: { id: true, contactId: true, startAt: true },
+      select: {
+        id: true,
+        contactId: true,
+        startAt: true,
+        googleAccount: true,
+        googleSubject: true,
+      },
     });
     if (!row) return false;
     // NOTE: Two closed records of one contact at one start settle one after the other, so the check
@@ -561,7 +671,9 @@ export async function settleLegacyClosedAppointment(
         ...(caller.credentialRef
           ? { credentialRef: caller.credentialRef }
           : {}),
-        ...(caller.googleAccount
+        // The same account keeps the email it booked under (renamedPrimary reads it).
+        ...(caller.googleAccount &&
+        !(row.googleAccount && row.googleSubject === caller.googleSubject)
           ? { googleAccount: caller.googleAccount }
           : {}),
         ...(caller.googleSubject

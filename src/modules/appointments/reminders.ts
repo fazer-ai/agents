@@ -23,6 +23,7 @@ import {
   cancelThreadAppointmentRecords,
   type RecordAppointmentResult,
   recordAppointment,
+  renamedCalendarOf,
   storedAppointmentStart,
 } from "@/modules/appointments/record";
 import { REMINDER_KEY_ROOT } from "@/modules/appointments/reminder-keys";
@@ -43,7 +44,7 @@ import {
   type JobResult,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
-import { ensureFreshGoogleAccessToken } from "@/modules/vault/google-oauth";
+import { ensureFreshGoogleAccess } from "@/modules/vault/google-oauth";
 import { readVaultRefId } from "@/modules/vault/service";
 
 // Deterministic appointment reminders, with no Google polling: one APPOINTMENT_REMINDER job per
@@ -619,8 +620,28 @@ async function fetchEventStatus(
   const entryId = readVaultRefId(credentialRef);
   if (entryId === null) return undefined;
   let token: string;
+  let calendar = calendarId;
   try {
-    token = await ensureFreshGoogleAccessToken(sysCtx(tenantId), entryId, base);
+    const access = await ensureFreshGoogleAccess(
+      sysCtx(tenantId),
+      entryId,
+      base,
+    );
+    token = access.accessToken;
+    // NOTE: The job keeps the id it was armed with. On a primary calendar of an account renamed since,
+    // Google can answer "not found" for it, and that would drop the reminder of a standing booking.
+    calendar =
+      (await renamedCalendarOf(
+        tenantId,
+        eventId,
+        calendarId,
+        {
+          credentialRef,
+          googleAccount: access.email,
+          googleSubject: access.sub,
+        },
+        base,
+      )) ?? calendarId;
   } catch {
     return undefined;
   }
@@ -629,7 +650,7 @@ async function fetchEventStatus(
     res = await callGoogleMcpTool({
       product: "calendar",
       tool: "get_event",
-      args: { calendarId, eventId },
+      args: { calendarId: calendar, eventId },
       token,
       timeoutMs: FETCH_TIMEOUT_MS,
       onCall: (record) => {

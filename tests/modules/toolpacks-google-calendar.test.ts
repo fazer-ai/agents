@@ -629,6 +629,275 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    // The id of an account's primary calendar is its email, so an admin renaming the account renames
+    // the calendar too, and the records keep the old one.
+    describe("the primary calendar of a renamed account", () => {
+      const OLD = "antigo@example.com";
+      const NEW = "novo@example.com";
+      const SUB = "S-RENAMED";
+      const seed = async (
+        h: Harness,
+        contact: bigint,
+        key: string,
+        over: {
+          from?: string;
+          eventOn?: string;
+          calendarId?: string;
+          eventStart?: string;
+        } = {},
+      ) => {
+        const from = over.from ?? OLD;
+        const ev = h.fake.addEvent({
+          id: `primary-${key}-${process.pid}`,
+          summary: "Consulta",
+          calendarId: over.eventOn ?? NEW,
+          start: over.eventStart ?? at("10:00"),
+          end: over.eventStart ? at("16:00") : at("11:00"),
+        });
+        await recordAppointment({
+          tenantId,
+          threadId: h.threadId,
+          externalId: ev.id,
+          startISO: at("10:00"),
+          summary: "Consulta",
+          calendarId: over.calendarId ?? from,
+          contactId: contact,
+          credentialRef: "vault:1",
+          googleAccount: from,
+          googleSubject: SUB,
+          base: appDb,
+        });
+        return ev;
+      };
+      const say = (
+        h: Harness,
+        name: string,
+        args: Record<string, unknown>,
+        calendarIds: string[],
+        who: { account: string; subject: string | null },
+      ) =>
+        h
+          .tool(name, { calendarIds }, who)
+          .invoke(args)
+          .then(String, (e: unknown) => String(e));
+      const askedOf = (h: Harness, id: string) =>
+        h.fake.calls
+          .filter((c) => c.args.eventId === id)
+          .map((c) => c.args.calendarId);
+
+      for (const [way, contact, from, to] of [
+        ["renamed", 756n, OLD, NEW],
+        ["renamed back", 757n, NEW, OLD],
+      ] as const) {
+        test(`${way}: the customer still lists, confirms, moves and cancels, always on the calendar's current id`, async () => {
+          const h = harness(contact);
+          const ev = await seed(h, contact, way.replace(" ", "-"), {
+            from,
+            eventOn: to,
+          });
+          const who = { account: to, subject: SUB };
+          const list = await say(h, "calendar_list_events", {}, [to], who);
+          const confirm = await say(
+            h,
+            "calendar_confirm_appointment",
+            { eventId: ev.id },
+            [to],
+            who,
+          );
+          const move = await say(
+            h,
+            "calendar_update_event",
+            { eventId: ev.id, start: at("15:00"), end: at("16:00") },
+            [to],
+            who,
+          );
+          const cancel = await say(
+            h,
+            "calendar_cancel_event",
+            { eventId: ev.id },
+            [to],
+            who,
+          );
+          expect({
+            listed: list.includes(ev.id),
+            confirmed: confirm.includes("marked as confirmed"),
+            moved: move.includes(ev.id),
+            cancelled: cancel.includes("was cancelled"),
+            asked: [...new Set(askedOf(h, ev.id))],
+          }).toEqual({
+            listed: true,
+            confirmed: true,
+            moved: true,
+            cancelled: true,
+            asked: [to],
+          });
+        });
+      }
+
+      // Each of these must reach nothing and ask Google nothing about the booking.
+      for (const [key, contact, over, calendarIds, who] of [
+        [
+          "the old address given to another person",
+          758n,
+          { eventOn: OLD },
+          [OLD],
+          { account: OLD, subject: "S-HEIR" },
+        ],
+        [
+          "another account whose address is on the list",
+          759n,
+          {},
+          [NEW],
+          { account: NEW, subject: "S-HEIR" },
+        ],
+        [
+          "an account the platform has no id for",
+          760n,
+          {},
+          [NEW],
+          { account: NEW, subject: null },
+        ],
+        [
+          "a booking on a colleague's calendar",
+          761n,
+          { calendarId: "colega@example.com" },
+          [NEW],
+          { account: NEW, subject: SUB },
+        ],
+        [
+          "the primary calendar off the allowed list",
+          762n,
+          {},
+          ["agenda-da-clinica@example.com"],
+          { account: NEW, subject: SUB },
+        ],
+      ] as const) {
+        test(`${key}: the booking stays out of reach`, async () => {
+          const h = harness(contact);
+          const ev = await seed(h, contact, String(contact), over);
+          const list = await say(
+            h,
+            "calendar_list_events",
+            {},
+            [...calendarIds],
+            who,
+          );
+          const cancel = await say(
+            h,
+            "calendar_cancel_event",
+            { eventId: ev.id },
+            [...calendarIds],
+            who,
+          );
+          expect({
+            listed: list.includes(ev.id),
+            refused: /not associated|no longer allows/.test(cancel),
+            asked: askedOf(h, ev.id),
+            standing: (await rowOf(ev.id))?.cancelledAt === null,
+          }).toEqual({
+            listed: false,
+            refused: true,
+            asked: [],
+            standing: true,
+          });
+        });
+      }
+
+      test("a record the old /reset closed is reopened on the current id, by the list and by id, and stays reachable", async () => {
+        const who = { account: NEW, subject: SUB };
+        const run = async (contact: bigint, first: "list" | "id") => {
+          const h = harness(contact);
+          const ev = await seed(h, contact, `legacy-${first}`);
+          const closedAt = new Date("2026-12-01T12:00:00Z");
+          await suDb.appointment.updateMany({
+            where: { tenantId, externalId: ev.id },
+            data: { cancelledAt: closedAt, legacyResetAt: closedAt },
+          });
+          if (first === "list")
+            await say(h, "calendar_list_events", {}, [NEW], who);
+          else
+            await say(
+              h,
+              "calendar_confirm_appointment",
+              { eventId: ev.id },
+              [NEW],
+              who,
+            );
+          const list = await say(h, "calendar_list_events", {}, [NEW], who);
+          return {
+            standing: (await rowOf(ev.id))?.cancelledAt === null,
+            listed: list.includes(ev.id),
+            asked: [...new Set(askedOf(h, ev.id))],
+          };
+        };
+        const ok = { standing: true, listed: true, asked: [NEW] };
+        expect({
+          list: await run(763n, "list"),
+          id: await run(764n, "id"),
+        }).toEqual({ list: ok, id: ok });
+      });
+
+      test("a conflicting booking is read on the current id, so one the team moved away does not hold the start", async () => {
+        const h = harness(765n);
+        const other = await seed(h, 765n, "conflict", {
+          eventStart: at("15:00"),
+        });
+        const legacy = h.fake.addEvent({
+          id: `primary-waiting-${process.pid}`,
+          summary: "Consulta",
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+        await recordAppointment({
+          tenantId,
+          threadId: h.threadId,
+          externalId: legacy.id,
+          startISO: at("10:00"),
+          summary: "Consulta",
+          calendarId: "primary",
+          contactId: 765n,
+          base: appDb,
+        });
+        const closedAt = new Date("2026-12-01T12:00:00Z");
+        await suDb.appointment.updateMany({
+          where: { tenantId, externalId: legacy.id },
+          data: { cancelledAt: closedAt, legacyResetAt: closedAt },
+        });
+        await say(
+          h,
+          "calendar_list_events",
+          { calendarId: "primary" },
+          ["primary", NEW],
+          { account: NEW, subject: SUB },
+        );
+        expect({
+          asked: askedOf(h, other.id),
+          reopened: (await rowOf(legacy.id))?.cancelledAt === null,
+        }).toEqual({ asked: [NEW], reopened: true });
+      });
+
+      test("a move made while the list still has the old id keeps the booking reachable once the list has the new one", async () => {
+        const h = harness(766n);
+        const ev = await seed(h, 766n, "window", { eventOn: OLD });
+        const who = { account: NEW, subject: SUB };
+        await say(
+          h,
+          "calendar_update_event",
+          { eventId: ev.id, start: at("15:00"), end: at("16:00") },
+          [OLD],
+          who,
+        );
+        const live = h.fake.events.find((e) => e.id === ev.id);
+        if (!live) throw new Error("no event");
+        live.calendarId = NEW;
+        const list = await say(h, "calendar_list_events", {}, [NEW], who);
+        expect({
+          moved: localHM((await rowOf(ev.id))?.startIso ?? at("00:00")),
+          listed: list.includes(ev.id),
+        }).toEqual({ moved: "15:00", listed: true });
+      });
+    });
+
     test("a record that names no Google account takes the one that reads its event", async () => {
       const h = harness(709n);
       const ev = h.fake.addEvent({

@@ -68,6 +68,11 @@ import {
   renderedVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
+  isProactiveFieldName,
+  isProactiveName,
+  proactiveToken,
+} from "@/modules/tool-definitions/proactive-placeholder";
+import {
   clipToModelLimit,
   effectiveMaxResponseChars,
   enclosingBlock,
@@ -131,7 +136,7 @@ function loneTokenName(value: string): string | null {
 }
 
 // Non-anchored token pattern matching the runtime (graph/tools/http.ts PLACEHOLDER): {{name}} with an
-// alphanumeric/underscore name. Drives the inline {{token}} highlighting in the URL/query/headers/body.
+// alphanumeric/underscore name, `secret.<field>` or `proactive.<field>`. Drives the inline {{token}} highlighting in the URL/query/headers/body.
 const TOOL_TOKEN_SOURCE = `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`;
 
 // Context variable names the runtime interpolates (shared with the normalization module so
@@ -240,6 +245,7 @@ export function templatePreviewFor(args: {
 // Exported and pure so the agreement is a test.
 export function contextNamesReferencedBy(
   payload: {
+    method?: unknown;
     urlTemplate?: unknown;
     query?: unknown;
     headers?: unknown;
@@ -258,48 +264,10 @@ export function contextNamesReferencedBy(
         }
       : {},
   );
-  const found = new Set<string>();
-  const scan = (node: unknown): void => {
-    if (typeof node !== "string") return;
-    for (const m of node.matchAll(new RegExp(TOOL_TOKEN_SOURCE, "g"))) {
-      const name = m[1] as string;
-      if (NATIVE_VAR_NAMES.has(name)) found.add(name);
-    }
-  };
-  // NOTE: only the strings the runtime interpolates, paired site for site with
-  // `graph/tools/http.ts` (a test checks the pairing). A generic deep walk would also find tokens
-  // in a field's DESCRIPTION and in NESTED header or query values, which `buildHttpTool` never
-  // interpolates, and ask the operator for a value nothing uses.
-  scan(shapes.urlTemplate);
-  for (const bag of [shapes.headers, shapes.query]) {
-    if (!bag || typeof bag !== "object" || Array.isArray(bag)) continue;
-    // Top level only, and `String(v)` because that is what the runtime does with a non-string.
-    for (const v of Object.values(bag)) scan(typeof v === "string" ? v : null);
-  }
-  const body = shapes.body;
-  if (body && typeof body === "object" && !Array.isArray(body)) {
-    const bag = body as Record<string, unknown>;
-    if (bag.mode === "raw") scan(bag.raw);
-    if (bag.mode === "kv" && Array.isArray(bag.rows)) {
-      for (const row of bag.rows) {
-        if (row && typeof row === "object") {
-          scan((row as Record<string, unknown>).value);
-        }
-      }
-    }
-  }
-  // A legacy FIXED field's value is a template the runtime resolves (`fixedValues`); every other
-  // key of a field declaration — type, description, enum — is metadata it never reads as one.
-  const schema = shapes.inputSchema;
-  if (schema && typeof schema === "object" && !Array.isArray(schema)) {
-    for (const field of Object.values(schema as Record<string, unknown>)) {
-      if (field && typeof field === "object" && !Array.isArray(field)) {
-        const f = field as Record<string, unknown>;
-        if (f.source === "fixed") scan(f.value);
-      }
-    }
-  }
-  return [...found];
+  // The runtime's own scan, method included, so the dialog asks for what the run requires.
+  return [
+    ...renderedVariableNames({ ...shapes, method: payload?.method }),
+  ].filter((name) => NATIVE_VAR_NAMES.has(name) || isProactiveName(name));
 }
 // `secretNames` is what the selected credential answers to: `secret` for a single-value one, one
 // `secret.<field>` per field of a `multi_field` one, nothing without a credential.
@@ -313,6 +281,7 @@ function isKnownToolToken(
   return (
     params.includes(name) ||
     KNOWN_VAR_NAMES.has(name) ||
+    isProactiveName(name) ||
     secretNames.includes(name)
   );
 }
@@ -1370,6 +1339,58 @@ function VarItem({
   );
 }
 
+// `{{proactive.<field>}}` for a field typed here: the names are the external system's own, so there is
+// no list to pick from. The keys stay in the box, or the menu would take them as a search.
+function ProactiveVarInsert({
+  onInsert,
+}: {
+  onInsert: (token: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [field, setField] = useState("");
+  const name = field.trim();
+  const valid = isProactiveFieldName(name);
+  const insert = () => {
+    if (valid) onInsert(proactiveToken(name));
+  };
+  return (
+    <div className="flex flex-col gap-1.5 px-2 py-1.5">
+      <span className="text-text-muted text-xs">
+        {t(
+          "tools.varsProactiveDesc",
+          "A value your system sent with the latest message the customer can still answer. Without one, the tool does not run.",
+        )}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <Input
+          value={field}
+          onChange={(e) => setField(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") return;
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              e.preventDefault();
+              insert();
+            }
+          }}
+          aria-label={t("tools.varsProactiveField", "Field name")}
+          placeholder={t("tools.varsProactiveField", "Field name")}
+          wrapperClassName="min-w-0 flex-1"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={!valid}
+          onClick={insert}
+        >
+          {t("tools.varsProactiveInsert", "Insert")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 // "Insert variable" picker that drops a {{token}} into the field at the caret. The declared AI fields
 // are offered when `params` is passed (the URL/query/headers/body — never an AI field's own metadata);
 // the native context variables are always offered; {{secret}} only when a credential is selected.
@@ -1391,12 +1412,13 @@ function VariablePicker({
   contextOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
   const paramList = (params ?? []).filter(Boolean);
   const vars = nativeVarItems(t).filter(
     (v) => !contextOnly || NATIVE_VAR_NAMES.has(v.name),
   );
   return (
-    <DropdownMenuPrimitive.Root>
+    <DropdownMenuPrimitive.Root open={open} onOpenChange={setOpen}>
       <DropdownMenuPrimitive.Trigger asChild>
         {compact ? (
           <button
@@ -1449,6 +1471,19 @@ function VariablePicker({
               onInsert={onInsert}
             />
           ))}
+          {!contextOnly && (
+            <>
+              <PickerSectionLabel divider>
+                {t("tools.varsProactive", "Proactive message data")}
+              </PickerSectionLabel>
+              <ProactiveVarInsert
+                onInsert={(token) => {
+                  setOpen(false);
+                  onInsert(token);
+                }}
+              />
+            </>
+          )}
           {secretNames.length > 0 && (
             <>
               <PickerSectionLabel divider>

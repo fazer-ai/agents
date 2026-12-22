@@ -121,6 +121,7 @@ import {
   storableResponseTemplate,
 } from "@/modules/tool-definitions/response-template";
 import {
+  assertProactiveNames,
   assertSecretPlaceholdersFit,
   type HttpToolMethod,
   readHttpMethod,
@@ -2632,6 +2633,18 @@ async function createMissingComponents(
       });
       continue;
     }
+    // A `proactive.*` name the write refuses: the token would go out as literal text.
+    try {
+      assertProactiveNames(shapes);
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      warnings.push({
+        code: "httpToolProactiveUnusable",
+        params: { name: tdef.name },
+        target: { kind: "tool", name: tdef.name },
+      });
+      continue;
+    }
     // The `{{secret}}` / `{{secret.<field>}}` pairing the REST and MCP writes refuse, against the
     // credential this import resolved: a tool that renders an empty credential on every call is
     // skipped like the unusable URL above. The check only reads, so catching its refusal leaves the
@@ -2847,7 +2860,9 @@ async function createMissingComponents(
           reason:
             w.kind === "syntax"
               ? `line ${w.line}, column ${w.column}: ${w.message}`
-              : "the code never returns a value",
+              : w.kind === "proactiveRead"
+                ? `line ${w.line}: context.proactive is read without naming a field`
+                : "the code never returns a value",
         },
         target: { kind: "codeTool", name },
       });

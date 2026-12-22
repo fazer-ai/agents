@@ -1882,6 +1882,24 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "proactiveRead"
+                ],
+                "type": "string"
+              },
+              "line": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "line"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2125,6 +2143,20 @@
                   "kind",
                   "limit",
                   "logs"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "no_proactive_message"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
                 ],
                 "type": "object"
               },
@@ -6368,6 +6400,7 @@
               "httpToolConversationRefNotFound",
               "httpToolCredNotFound",
               "httpToolMethodUnsupported",
+              "httpToolProactiveUnusable",
               "httpToolRenamed",
               "httpToolReused",
               "httpToolReusedNotSensitive",
@@ -29009,7 +29042,7 @@
                     "type": "string"
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -29216,7 +29249,7 @@
                     "type": "string"
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -29423,7 +29456,7 @@
                     "type": "string"
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -29632,7 +29665,7 @@
                     ]
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -29833,7 +29866,7 @@
                     ]
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -30034,7 +30067,7 @@
                     ]
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -30540,7 +30573,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact placeholders. Names outside the runtime's own list are ignored.",
+                    "description": "Values for the conversation/contact placeholders. A tool that uses `proactive.<field>` needs a value for each, under that name. Names outside the runtime's own list are ignored.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -30663,7 +30696,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact placeholders. Names outside the runtime's own list are ignored.",
+                    "description": "Values for the conversation/contact placeholders. A tool that uses `proactive.<field>` needs a value for each, under that name. Names outside the runtime's own list are ignored.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -30786,7 +30819,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact placeholders. Names outside the runtime's own list are ignored.",
+                    "description": "Values for the conversation/contact placeholders. A tool that uses `proactive.<field>` needs a value for each, under that name. Names outside the runtime's own list are ignored.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -31050,7 +31083,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
                     "type": "string"
                   }
                 }
@@ -31094,7 +31127,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
                     "type": "string"
                   }
                 }
@@ -31138,7 +31171,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
                     "type": "string"
                   }
                 }
@@ -31337,7 +31370,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
                     "type": "string"
                   },
                   "enabled": {
@@ -31375,7 +31408,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
                     "type": "string"
                   },
                   "enabled": {
@@ -31413,7 +31446,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
                     "type": "string"
                   },
                   "enabled": {
@@ -31692,7 +31725,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact variables. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+                    "description": "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -31738,7 +31771,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact variables. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+                    "description": "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -31784,7 +31817,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact variables. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+                    "description": "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {

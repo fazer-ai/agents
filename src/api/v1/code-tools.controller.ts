@@ -70,7 +70,7 @@ export const writeBody = t.Object({
   code: t.Optional(
     t.String({
       description:
-        "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, conversationAttributes, contactAttributes), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+        "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
     }),
   ),
   enabled: t.Optional(
@@ -211,7 +211,7 @@ export const codeToolsController = new Elysia({
         context: t.Optional(
           t.Record(t.String(), t.String(), {
             description:
-              "Values for the conversation/contact variables. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+              "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
           }),
         ),
         timezone: t.Optional(

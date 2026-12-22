@@ -842,55 +842,61 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(errorOf(toPost)).toContain("several fields");
   });
 
-  test("the agent import skips a tool whose placeholders the matched credential cannot serve, and says so", async () => {
-    const bundle = {
-      version: 1,
-      kind: "fazer-ai.agent",
-      agent: {
-        name: `Imported-${n++}`,
-        systemPrompt: "p",
-        modelConfig: {},
-        settings: {},
-        transferWithSummary: false,
-        businessHours: null,
-        followUpHours: null,
-        tools: [],
-        credentials: [{ name: "single", kind: "generic" }],
-      },
-      components: {
-        mcpServers: [],
-        integrations: [],
-        knowledgeBases: [],
-        httpTools: [
-          {
-            name: `imported_field_${n++}`,
-            label: "Imported",
-            description: null,
-            method: "GET",
-            urlTemplate: `https://${PUBLIC}/v1/thing`,
-            allowedHosts: [PUBLIC],
-            headers: { "X-A": "{{secret.api_token}}" },
-            inputSchema: {},
-            outputSchema: {},
-            body: {},
-            credentialRef: "single",
-            riskTier: "medium",
-            ackEnabled: false,
-          },
-        ],
-      },
-    };
-    const before = await su?.toolDefinition.count({ where: { tenantId } });
-    const r = await importAgent(
-      ctx(),
-      bundle as unknown as Parameters<typeof importAgent>[1],
-      appDb,
-    );
-    expect(r.warnings.map((w) => w.code)).toContain("httpToolSecretUnusable");
-    expect(await su?.toolDefinition.count({ where: { tenantId } })).toBe(
-      before,
-    );
-  });
+  test.each([
+    ["{{secret.api_token}}", "httpToolSecretUnusable"],
+    ["{{proactive.}}", "httpToolProactiveUnusable"],
+  ])(
+    "the agent import skips a tool whose placeholder %s cannot be served, and says so",
+    async (placeholder, code) => {
+      const bundle = {
+        version: 1,
+        kind: "fazer-ai.agent",
+        agent: {
+          name: `Imported-${n++}`,
+          systemPrompt: "p",
+          modelConfig: {},
+          settings: {},
+          transferWithSummary: false,
+          businessHours: null,
+          followUpHours: null,
+          tools: [],
+          credentials: [{ name: "single", kind: "generic" }],
+        },
+        components: {
+          mcpServers: [],
+          integrations: [],
+          knowledgeBases: [],
+          httpTools: [
+            {
+              name: `imported_field_${n++}`,
+              label: "Imported",
+              description: null,
+              method: "GET",
+              urlTemplate: `https://${PUBLIC}/v1/thing`,
+              allowedHosts: [PUBLIC],
+              headers: { "X-A": placeholder },
+              inputSchema: {},
+              outputSchema: {},
+              body: {},
+              credentialRef: "single",
+              riskTier: "medium",
+              ackEnabled: false,
+            },
+          ],
+        },
+      };
+      const before = await su?.toolDefinition.count({ where: { tenantId } });
+      const r = await importAgent(
+        ctx(),
+        bundle as unknown as Parameters<typeof importAgent>[1],
+        appDb,
+      );
+      expect(r.warnings.map((w) => w.code)).toContain(code as never);
+      expect(await su?.toolDefinition.count({ where: { tenantId } })).toBe(
+        before,
+      );
+    },
+  );
   test("a patch that only changes the credential reads a legacy {secret} as the runtime does", async () => {
     // A row from before the write normalized single braces: `buildHttpTool` still sends `{secret}`.
     const legacy = await su?.toolDefinition.create({

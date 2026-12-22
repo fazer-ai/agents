@@ -54,6 +54,7 @@ describe("contextNamesReferencedBy", () => {
     // NOTE: the OpenAPI-style form, which a raw `{{name}}` scan would miss.
     ["{contact_id}", ["contact_id"]],
     ["{ contact_id }", ["contact_id"]],
+    ["{{proactive.order id}}", ["proactive.order id"]],
     // Not a context variable, so not a box: the operator does not supply these.
     ["{{secret}}", []],
     ["{{qty}}", []],
@@ -68,6 +69,18 @@ describe("contextNamesReferencedBy", () => {
         inputSchema: {},
       }),
     ).toEqual(expected);
+  });
+
+  test("reads a value stored as a list, and no body a GET keeps", () => {
+    const names = (method: string) =>
+      contextNamesReferencedBy({
+        method,
+        urlTemplate: `https://${HOST}/v1/x`,
+        headers: { "x-id": ["{{proactive.id}}"] },
+        body: { mode: "raw", raw: "{{contact_id}}" },
+      });
+    expect(names("GET")).toEqual(["proactive.id"]);
+    expect(names("POST")).toEqual(["proactive.id", "contact_id"]);
   });
 
   test("finds them in query, headers, a raw body and a fixed field value", () => {

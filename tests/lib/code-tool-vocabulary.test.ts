@@ -30,6 +30,7 @@ describe("the code tool vocabulary answers for what the runtime builds", () => {
     expect(extra.sort()).toEqual([
       "contactAttributes",
       "conversationAttributes",
+      "proactive",
     ]);
   });
 
@@ -49,7 +50,10 @@ describe("the code tool vocabulary answers for what the runtime builds", () => {
 
   test("the bags are objects and every interpolated value is a string", () => {
     for (const v of CODE_TOOL_CONTEXT_VARS) {
-      const expected = v.name.endsWith("Attributes") ? "object" : "string";
+      const expected =
+        v.name.endsWith("Attributes") || v.name === "proactive"
+          ? "object"
+          : "string";
       expect([v.name, v.type]).toEqual([v.name, expected]);
     }
   });
@@ -81,7 +85,10 @@ describe("the code tool vocabulary answers for what the runtime builds", () => {
         true,
       ]);
       if (!v.always) {
-        expect([v.name, /absent/i.test(v.description)]).toEqual([v.name, true]);
+        expect([v.name, /absent|without/i.test(v.description)]).toEqual([
+          v.name,
+          true,
+        ]);
       }
     }
   });

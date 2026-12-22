@@ -162,6 +162,7 @@ export async function assertFetchBackTool(
     where: { id: parsed.toolId },
     select: {
       enabled: true,
+      method: true,
       urlTemplate: true,
       headers: true,
       query: true,

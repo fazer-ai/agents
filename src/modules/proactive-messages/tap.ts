@@ -31,6 +31,7 @@ import {
   type ProactiveActionBehavior,
   readProactiveOptions,
   renderActionArgs,
+  SENT_STATUSES,
 } from "./definition";
 import { renderTapRecord, type TapRecordInput } from "./record";
 
@@ -43,9 +44,6 @@ import { renderTapRecord, type TapRecordInput } from "./record";
 // `consumed`: a fixed action answered it (or another delivery of the same message is answering it),
 // and no turn runs for it.
 export type TapVerdict = "none" | "agent" | "consumed";
-
-// The statuses of a dispatch whose template reached the channel.
-const SENT_STATUSES = ["sent", "delivered", "read"];
 
 export interface TapDeps {
   now?: () => Date;
@@ -299,6 +297,7 @@ export async function handleProactiveTap(p: {
         tenantId: p.tenantId,
         tool: action.tool,
         args,
+        data,
         timezone,
         base,
         revision,

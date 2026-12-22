@@ -27,6 +27,7 @@ import {
   tryResolveApiKeyEntry,
   tryResolveVaultEntry,
   updateVaultEntry,
+  validateBaseUrl,
 } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { codeOnly } from "@/tests/utils/source-text";
@@ -276,6 +277,15 @@ describe.skipIf(!dbUp)("vault: a base URL the kind cannot use", () => {
       expect(row?.baseUrl).toBe(ELSEWHERE);
     });
   }
+
+  test("an address that reads the data of a message is refused", () => {
+    expect(() =>
+      validateBaseUrl("https://api.example.com/{{proactive.id}}"),
+    ).toThrow("{{proactive.<field>}}");
+    expect(validateBaseUrl("https://api.example.com/{{account_id}}")).toBe(
+      "https://api.example.com/{{account_id}}",
+    );
+  });
 
   test("the redirect the issue describes is refused, and the kind that exists for it is not", async () => {
     // The sharpest case: an `openai` credential carrying a base URL the console never shows.

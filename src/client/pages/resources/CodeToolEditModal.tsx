@@ -138,14 +138,20 @@ const CODE_TOOL_FIELDS = [
   "code",
 ] as const;
 
-// The one static warning the body produces, in words: a parse error with its line and column, or a
-// body that never returns. Read twice — under the code field while typing, and in the toast the
+function warningTextsOf(warnings: CodeSyntaxWarning[], t: TFunction): string[] {
+  return warnings.map((w) => warningTextOf(w, t));
+}
+
+// One static warning of the body, in words. Read twice — under the code field while typing, and in the toast the
 // save answers with — and written once, because the two have to say the same thing.
-function warningTextOf(
-  warning: CodeSyntaxWarning | undefined,
-  t: TFunction,
-): string | null {
-  if (!warning) return null;
+function warningTextOf(warning: CodeSyntaxWarning, t: TFunction): string {
+  if (warning.kind === "proactiveRead") {
+    return t(
+      "codeTools.proactiveReadWarning",
+      "Line {{line}}: name the field, as in context.proactive.order_id. The code only receives the fields it names.",
+      { line: warning.line },
+    );
+  }
   return warning.kind === "syntax"
     ? t(
         "codeTools.syntaxWarning",
@@ -326,7 +332,7 @@ export function CodeToolEditModal({
       // warning the operator never saw (they saved before the 300 ms debounce drew it) would be
       // lost behind a plain "saved". It is the one thing they need to know about this save: the
       // body was stored as written and will fail when the agent calls it. So it goes in the toast.
-      const saveWarning = warningTextOf(data.warnings[0], t);
+      const saveWarning = warningTextsOf(data.warnings, t).join(" ");
       if (saveWarning) {
         showToast(
           t("codeTools.savedWithWarning", "Code tool saved. {{warning}}", {
@@ -377,10 +383,10 @@ export function CodeToolEditModal({
     baselineRef.current !== null &&
     JSON.stringify(form) !== baselineRef.current;
 
-  // The one static warning the body produces, if any: a parse error with its line and column, or a
-  // body that never returns. Rendered as a SIBLING under the code field, never inside its FormField,
+  // The static warnings the body produces: a parse error with its line and column, or a body that never
+  // returns and a read of the message's data that names no field. Rendered as a SIBLING under the code field, never inside its FormField,
   // whose description shares a slot with its error (docs/ui.md).
-  const warningText = warningTextOf(syntaxWarnings[0], t);
+  const warningTexts = warningTextsOf(syntaxWarnings, t);
 
   return (
     <>
@@ -543,9 +549,11 @@ export function CodeToolEditModal({
                 aria-label={t("codeTools.code", "Code")}
               />
             </FormField>
-            {warningText && (
-              <p className="text-warning -mt-2 text-xs">{warningText}</p>
-            )}
+            {warningTexts.map((text) => (
+              <p key={text} className="text-warning -mt-2 text-xs">
+                {text}
+              </p>
+            ))}
 
             <div className="-mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
               <Button

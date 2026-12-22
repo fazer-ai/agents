@@ -36,6 +36,7 @@ import {
   normalizePhone,
   readProactiveOptions,
   readProactiveTemplate,
+  SENT_STATUSES,
 } from "./definition";
 import { publicFailureReason } from "./failure-reason";
 import { renderSendRecord } from "./record";
@@ -391,9 +392,6 @@ interface PendingRecord {
   sentAt: string;
   answerUntil: string;
 }
-
-// The statuses of a dispatch whose template reached the channel.
-const SENT_STATUSES = ["sent", "delivered", "read"];
 
 // Why an agent may not send as the definition's agent on its inbox right now, or null when it may. Read
 // at the start of a dispatch and again right before the send, since a turn wait can be long: a

@@ -565,7 +565,8 @@
         "conversationAttributes": "Os atributos personalizados da conversa, espelhados do Chatwoot e lidos no momento da CHAMADA, então um valor que o set_custom_attribute escreveu num passo ANTERIOR do turno já está aqui. Não um escrito no mesmo passo: as chamadas de ferramenta de uma mesma mensagem do modelo rodam juntas, então essas duas correm. Objeto vazio quando não há nenhum.",
         "inbox_id": "Id da caixa de entrada no Chatwoot. Ausente fora de uma conversa.",
         "inbox_name": "O nome da caixa de entrada. Ausente quando ela não tem nome.",
-        "message_id": "Id no Chatwoot da mensagem que disparou este turno. Ausente fora de uma conversa."
+        "message_id": "Id no Chatwoot da mensagem que disparou este turno. Ausente fora de uma conversa.",
+        "proactive": "Os dados que o seu sistema enviou com a última mensagem ativa desta conversa que o cliente ainda pode responder e que traz todos os campos citados no código. Cite cada campo pelo nome (context.proactive.order_id): só esses chegam aqui. Sem uma mensagem assim, o código não roda."
       },
       "contextRoot": "Os valores da conversa.",
       "global": {
@@ -591,6 +592,7 @@
     "namePlaceholder": "Consultar CPF",
     "noArguments": "Sem argumentos",
     "noReturnWarning": "O código nunca retorna um valor; o agente receberia undefined.",
+    "proactiveReadWarning": "Linha {{line}}: indique o campo pelo nome, como em context.proactive.order_id. O código só recebe os campos que ele cita.",
     "saved": "Ferramenta de código salva.",
     "savedWithWarning": "Ferramenta de código salva. {{warning}}",
     "saveError": "Não foi possível salvar.",
@@ -2835,6 +2837,7 @@
       "httpToolConversationRefNotFound": "A ferramenta \"{{tool}}\" entrega a referência da conversa ao webhook genérico \"{{integration}}\", que não foi encontrado aqui, então ela vai recusar a execução até um ser escolhido.",
       "httpToolCredNotFound": "A credencial \"{{credential}}\" da ferramenta \"{{tool}}\" não foi encontrada aqui, então ficou em branco.",
       "httpToolMethodUnsupported": "A ferramenta \"{{name}}\" pede o método HTTP {{method}}, que não é um dos que a plataforma envia, então ela não foi importada. O resto do agente foi.",
+      "httpToolProactiveUnusable": "A ferramenta \"{{name}}\" usa proactive.<campo> de um jeito que a plataforma não lê, então ela não foi importada. O resto do agente foi.",
       "httpToolRenamed": "A ferramenta \"{{name}}\" tem o nome de uma ferramenta nativa, então foi importada como \"{{renamed}}\"; um prompt que a cite pelo nome precisa acompanhar.",
       "httpToolReused": "A ferramenta \"{{name}}\" já existia e foi reaproveitada; confira se está certa.",
       "httpToolReusedNotSensitive": "A ferramenta \"{{name}}\" veio marcada como sensível no pacote, mas a que foi reaproveitada aqui não está, então os argumentos e o resultado dela podem ser registrados quando os valores das ferramentas são gravados no log ou o Langfuse recebe o conteúdo. Ligue Dados sensíveis nessa ferramenta se eles devem ficar de fora.",
@@ -5949,6 +5952,10 @@
     "varsAiFields": "Campos da IA",
     "varsCredential": "Credencial",
     "varsNative": "Variáveis de contexto",
+    "varsProactive": "Dados da mensagem ativa",
+    "varsProactiveDesc": "Um valor que o seu sistema enviou com a última mensagem que o cliente ainda pode responder. Sem ela, a ferramenta não roda.",
+    "varsProactiveField": "Nome do campo",
+    "varsProactiveInsert": "Inserir",
     "varsSecret": "Credencial selecionada",
     "varsSecretDesc": "Insere a credencial onde a injeção automática não alcança.",
     "varsSecretField": "Um campo da credencial selecionada."

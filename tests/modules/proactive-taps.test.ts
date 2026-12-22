@@ -722,6 +722,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       tenantId,
       tool: { kind: "code", id: String(tool.id) },
       args: {},
+      data: {},
       timezone: "America/Sao_Paulo",
       base: appDb,
     });
@@ -1023,6 +1024,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
         tenantId,
         tool: { kind, id: String(toolId) },
         args: {},
+        data: {},
         timezone: "America/Sao_Paulo",
         base: broken,
       });

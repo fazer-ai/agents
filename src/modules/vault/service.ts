@@ -13,6 +13,7 @@ import {
   undisclosedMoved,
 } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
+import { hasProactiveToken } from "@/modules/tool-definitions/proactive-placeholder";
 import { SECRET_FIELD_NAME_RE } from "@/modules/tool-definitions/secret-placeholder";
 import { resumeSubscriptionsUsing } from "@/modules/webhooks/outbound/pause";
 import {
@@ -707,6 +708,14 @@ const PARAM_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 export function validateBaseUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
+  // A credential serves many tools, so its address takes no message's data.
+  if (hasProactiveToken(trimmed)) {
+    throw new AppError(
+      "baseUrl cannot use {{proactive.<field>}}: write it in the URL of the tool",
+      400,
+      "errors.vaultBaseUrlProactive",
+    );
+  }
   if (!HTTPS_RE.test(trimmed)) {
     throw new AppError(
       "baseUrl must be a valid http(s) URL",

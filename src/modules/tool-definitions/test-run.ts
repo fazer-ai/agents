@@ -41,10 +41,16 @@ import {
   normalizeToolShapes,
   renderedVariableNames,
 } from "./normalize";
+import {
+  carriedProactiveFields,
+  proactiveFieldOf,
+  proactiveToken,
+} from "./proactive-placeholder";
 import { readResponseTemplateResult } from "./response-template";
 import {
   assertMaxResponseChars,
   assertNoSecretFieldsUnattached,
+  assertProactiveNames,
   assertSecretPlaceholdersFit,
   DEFAULT_HTTP_METHOD,
   readHttpMethod,
@@ -79,6 +85,7 @@ export interface ToolTestInput {
   // Values for the conversation/contact placeholders, which no model supplies and no test has.
   // Filtered to the names the runtime actually interpolates, so this cannot become a second way to
   // introduce a variable the editor does not know about.
+  // `proactive.<field>` names a data field of a proactive message the same way.
   context?: Record<string, string>;
 }
 
@@ -118,6 +125,9 @@ export interface ToolTestDeps {
   // The caller's deadline (an inbound lookup's delivery window): aborting it cancels the request,
   // not only the wait for it.
   signal?: AbortSignal;
+  // The data `{{proactive.<field>}}` reads, for a run with a message behind it (a button's action). A
+  // test has none, and takes the values from `context`.
+  proactiveData?: Record<string, unknown>;
   resolveCredentialImpl?: (ref: string) => Promise<string | null>;
   resolveCredentialFieldsImpl?: (
     ref: string,
@@ -153,24 +163,28 @@ export async function runToolTest(
   if (tpl.declared && !tpl.ok) throw new AppError(tpl.problem, 400);
   assertMaxResponseChars(d.maxResponseChars);
 
-  // NOTE: a test run has no conversation for `{{conversation_ref}}`. Refused up front because the
+  // A test run has no conversation for `{{conversation_ref}}`. Refused up front because the
   // runtime's own refusal would read as a problem with a definition that may be fine.
-  if (
-    renderedVariableNames(
-      normalizeToolShapes({
-        urlTemplate: d.urlTemplate,
-        headers: d.headers,
-        query: d.query,
-        body: d.body,
-        inputSchema: d.inputSchema,
-      }).shapes,
-    ).has(CONVERSATION_REF_VAR)
-  ) {
+  const { shapes } = normalizeToolShapes({
+    urlTemplate: d.urlTemplate,
+    headers: d.headers,
+    query: d.query,
+    body: d.body,
+    inputSchema: d.inputSchema,
+  });
+  const rendered = renderedVariableNames({ ...shapes, method });
+  if (rendered.has(CONVERSATION_REF_VAR)) {
     throw new AppError(
       "this tool sends {{conversation_ref}}, which only exists inside a conversation: a test run has none to hand. Try it from a test conversation instead.",
       400,
     );
   }
+
+  // The save's rule for these names, or a token it refuses would go out as text.
+  assertProactiveNames(shapes);
+  // The same for `{{proactive.<field>}}`: with no message behind the run, the operator types the values.
+  const proactiveData = deps.proactiveData ?? testProactiveData(input.context);
+  if (!deps.proactiveData) assertProactiveFilled(rendered, proactiveData);
 
   // A reference no reader parses is refused without echoing it: a stored column can hold arbitrary
   // text, and the request would otherwise go out with empty fields. A parsed one is checked by the
@@ -310,6 +324,8 @@ export async function runToolTest(
     },
     timeoutMs: deps.timeoutMs ?? DEFAULT_HTTP_TOOL_TIMEOUT_MS,
     context,
+    proactiveData: async (fields) =>
+      carriedProactiveFields(proactiveData, fields),
     onSideEffectError: (e) =>
       notes.push({
         phase: e.phase,
@@ -406,6 +422,38 @@ export async function runToolTest(
       ),
     notes,
   };
+}
+
+// What a test run types for the data of a proactive message, by field.
+export function testProactiveData(
+  context: Record<string, string> | undefined,
+): Record<string, unknown> {
+  const data: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(context ?? {})) {
+    const field = proactiveFieldOf(k);
+    if (field !== null && typeof v === "string") data[field] = v;
+  }
+  return data;
+}
+
+export function assertProactiveFilled(
+  names: Iterable<string>,
+  data: Record<string, unknown>,
+): void {
+  const missing = [...names].flatMap((n) => {
+    const field = proactiveFieldOf(n);
+    return field !== null && !carriedProactiveFields(data, [field])
+      ? [field]
+      : [];
+  });
+  if (missing.length === 0) return;
+  throw new AppError(
+    `this tool uses the data of a proactive message, and a test run has none: fill in ${missing.map(proactiveToken).join(", ")}`,
+    400,
+    "errors.toolTestProactiveMissing",
+    { fields: missing.join(", ") },
+    "context",
+  );
 }
 
 async function readCredentialMeta(

@@ -374,7 +374,7 @@ export function WebhooksPage() {
                   {signingLabel(sub, t)}
                   {" · "}
                   {t("webhooks.createdAt", "Created {{date}}", {
-                    date: formatDate(sub.createdAt),
+                    date: formatDate(sub.createdAt, i18n.language),
                   })}
                 </span>
               </div>

@@ -708,7 +708,7 @@ export function toastAlertTestResult(
 }
 
 export function AlertChannelsSection() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [channels, setChannels] = useState<AlertChannel[]>([]);
   const [loading, setLoading] = useState(true);
@@ -910,7 +910,7 @@ export function AlertChannelsSection() {
                   {signingLabel(ch, t)}
                   {" · "}
                   {t("alerts.createdAt", "Created {{date}}", {
-                    date: formatDate(ch.createdAt),
+                    date: formatDate(ch.createdAt, i18n.language),
                   })}
                 </span>
               </div>

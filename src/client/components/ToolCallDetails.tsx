@@ -45,7 +45,7 @@ export function ToolCallDetails({
   // A sentence under the result saying it is cut and why the whole one is not here.
   outputNote?: string | null;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [showFull, setShowFull] = useState(false);
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -72,7 +72,7 @@ export function ToolCallDetails({
       setLoading(false);
     }
   };
-  const chars = (fullOutputChars ?? 0).toLocaleString();
+  const chars = (fullOutputChars ?? 0).toLocaleString(i18n.language);
   const showError = !isEmpty(error);
   if (!showArgs && !showOutput && !showError) return null;
   return (

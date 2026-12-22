@@ -186,7 +186,7 @@ function ConversationsSkeleton() {
 }
 
 export function ConversationsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -526,10 +526,12 @@ export function ConversationsPage() {
                   "conversations.drill.range",
                   "started {{from}} to {{to}}",
                   {
-                    from: new Date(createdSince).toLocaleDateString(),
+                    from: new Date(createdSince).toLocaleDateString(
+                      i18n.language,
+                    ),
                     to: new Date(
                       new Date(createdUntil).getTime() - 1,
-                    ).toLocaleDateString(),
+                    ).toLocaleDateString(i18n.language),
                   },
                 )}`
               : ""}

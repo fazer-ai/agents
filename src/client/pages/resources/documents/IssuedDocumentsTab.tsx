@@ -35,7 +35,7 @@ export function IssuedDocumentsTab({
   // read failed), when a missing name says nothing about whether the template still exists.
   templateNames: Map<string, string> | null;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const confirm = useModalController<ConfirmPayload>();
   const [search, setSearch] = useState("");
@@ -303,7 +303,7 @@ export function IssuedDocumentsTab({
                       {" · "}
                     </>
                   )}
-                  {new Date(doc.createdAt).toLocaleString()}
+                  {new Date(doc.createdAt).toLocaleString(i18n.language)}
                   {doc.conversationId && (
                     <>
                       {" · "}

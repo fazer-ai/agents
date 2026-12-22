@@ -44,7 +44,7 @@ type TenantsData = Awaited<ReturnType<typeof api.api.v1.tenants.get>>["data"];
 type Tenant = NonNullable<TenantsData>["tenants"][number];
 
 export function McpAdminSections() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [tab, setTab] = useState<"clients" | "tokens" | "approvals">("clients");
   const [clients, setClients] = useState<McpClient[]>([]);
@@ -398,7 +398,7 @@ export function McpAdminSections() {
                       </div>
                       <span className="text-text-muted text-xs">
                         {t("mcp.admin.expiresAt", "Expires {{date}}", {
-                          date: formatDate(token.expiresAt),
+                          date: formatDate(token.expiresAt, i18n.language),
                         })}
                       </span>
                     </div>
@@ -450,7 +450,7 @@ export function McpAdminSections() {
                       </div>
                       <span className="text-text-muted text-xs">
                         {t("mcp.admin.approvedAt", "Approved {{date}}", {
-                          date: formatDate(approval.createdAt),
+                          date: formatDate(approval.createdAt, i18n.language),
                         })}
                       </span>
                     </div>

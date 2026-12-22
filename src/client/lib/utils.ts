@@ -19,11 +19,15 @@ export function cn(...classes: ClassValue[]): string {
     .join(" ");
 }
 
-export function formatDate(date: string | Date | null | undefined): string {
+// A moment's day, in the viewer's zone and in the console's language (docs/ui.md).
+export function formatDate(
+  date: string | Date | null | undefined,
+  locale: string,
+): string {
   if (!date) return "-";
   const d = date instanceof Date ? date : new Date(date);
   if (Number.isNaN(d.getTime())) return "-";
-  return d.toLocaleDateString("en-US", { timeZone: "UTC" });
+  return d.toLocaleDateString(locale);
 }
 
 // Locale-aware absolute date+time, for tooltips/titles next to a relative label.

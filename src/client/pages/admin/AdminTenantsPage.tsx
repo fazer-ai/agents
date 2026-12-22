@@ -17,7 +17,7 @@ type TenantRow = NonNullable<TenantsData>["tenants"][number];
 const TENANT_SKELETON_KEYS = ["tenant-0", "tenant-1", "tenant-2"];
 
 export function AdminTenantsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { user } = useAuth();
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -116,7 +116,7 @@ export function AdminTenantsPage() {
                       {tenant.userCount}
                     </td>
                     <td className="text-text-secondary px-2 py-3">
-                      {formatDate(tenant.createdAt)}
+                      {formatDate(tenant.createdAt, i18n.language)}
                     </td>
                     <td className="px-2 py-3">
                       <div className="flex items-center gap-1">

@@ -434,7 +434,7 @@ function selectionSummary(ch: Channel, t: TFunction): string {
 
 // Polled at the screen's cadence, so a delivery that fails or recovers shows without a reload.
 export function InstanceAlertChannels({ pollMs }: { pollMs: number }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [channels, setChannels] = useState<Channel[]>([]);
   const [loading, setLoading] = useState(true);
@@ -641,7 +641,7 @@ export function InstanceAlertChannels({ pollMs }: { pollMs: number }) {
           {t(
             "instanceHealth.channelsStale",
             "Could not refresh the channels since {{time}}: their delivery status is from before then.",
-            { time: staleSince.toLocaleTimeString() },
+            { time: staleSince.toLocaleTimeString(i18n.language) },
           )}
         </div>
       )}
@@ -701,7 +701,7 @@ export function InstanceAlertChannels({ pollMs }: { pollMs: number }) {
                     ` · ${t("alerts.signed", "Signed")}`}
                   {" · "}
                   {t("alerts.createdAt", "Created {{date}}", {
-                    date: formatDate(ch.createdAt),
+                    date: formatDate(ch.createdAt, i18n.language),
                   })}
                 </span>
                 {ch.unsignedReason && (

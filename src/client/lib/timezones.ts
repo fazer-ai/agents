@@ -1,6 +1,7 @@
 export function formatTimezoneLabel(tz: string): string {
   try {
     // Extract offset via longOffset — gives "GMT-03:00", "GMT+00:00", "GMT" (for UTC)
+    // biome-ignore lint/plugin/require-date-language: the offset is parsed below, never shown
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone: tz,
       timeZoneName: "longOffset",
@@ -33,6 +34,7 @@ export function formatTimezoneLabel(tz: string): string {
 function timezoneOffsetMinutes(tz: string): number {
   try {
     const raw =
+      // biome-ignore lint/plugin/require-date-language: the offset is parsed below, never shown
       new Intl.DateTimeFormat("en-US", {
         timeZone: tz,
         timeZoneName: "longOffset",

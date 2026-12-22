@@ -402,7 +402,7 @@ function TurnGroupCard({
 
 export function LogsPage() {
   const clientChannelEnabled = useClientChannelEnabled();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const stage = searchParams.get("stage") ?? "";
@@ -710,8 +710,8 @@ export function LogsPage() {
                 : t("logs.scopedFromDashboard", "From the dashboard")}
             {since && until
               ? ` · ${t("logs.scopedRange", "{{from}} to {{to}}", {
-                  from: new Date(since).toLocaleDateString(),
-                  to: new Date(until).toLocaleDateString(),
+                  from: new Date(since).toLocaleDateString(i18n.language),
+                  to: new Date(until).toLocaleDateString(i18n.language),
                 })}`
               : ""}
             <button

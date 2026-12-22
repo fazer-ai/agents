@@ -138,7 +138,7 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
     },
     ref,
   ) => {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const id = useId();
     const holds = useContext(RangeHoldsContext);
     // A browser reports text it cannot read as a number ("1e", "abc" pasted) as an empty value, which
@@ -180,8 +180,8 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
         : problem === "whole"
           ? t("numberInput.whole", "Use a whole number.")
           : t("numberInput.range", "Between {{min}} and {{max}}.", {
-              min: range.min.toLocaleString(),
-              max: range.max.toLocaleString(),
+              min: range.min.toLocaleString(i18n.language),
+              max: range.max.toLocaleString(i18n.language),
             });
     return (
       <Input

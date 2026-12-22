@@ -61,7 +61,7 @@ const USER_SKELETON_KEYS = [
 ];
 
 export function AdminUsersPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const roleLabel = useRoleLabel();
   const { showToast } = useToast();
   const { user: currentUser } = useAuth();
@@ -502,10 +502,10 @@ export function AdminUsersPage() {
                             <RoleBadge role={user.role} />
                           </td>
                           <td className="text-text-secondary px-2 py-3">
-                            {formatDate(user.createdAt)}
+                            {formatDate(user.createdAt, i18n.language)}
                           </td>
                           <td className="text-text-secondary px-2 py-3">
-                            {formatDate(user.lastLoginAt)}
+                            {formatDate(user.lastLoginAt, i18n.language)}
                           </td>
                           <td className="px-2 py-3">
                             <div className="flex items-center gap-1">

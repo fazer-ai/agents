@@ -12,7 +12,10 @@ export type CodeSyntaxWarning =
   | { kind: "syntax"; line: number; column: number; message: string }
   // No `return` anywhere in the body itself (nested functions do not count): the tool would answer
   // `undefined` on every call, which is the mistake a first-time author makes most.
-  | { kind: "noReturn" };
+  | { kind: "noReturn" }
+  // A read of `context.proactive` whose field the source does not name (./code-tool-proactive.ts): the
+  // body would not be handed it.
+  | { kind: "proactiveRead"; line: number };
 
 const WRAPPER_HEAD = "(function (input, context) {\n";
 const WRAPPER_TAIL = "\n})";
@@ -24,21 +27,31 @@ const ECMA_VERSION = 2023;
 export async function checkCodeToolSyntax(
   code: string,
 ): Promise<CodeSyntaxWarning[]> {
-  const { parse } = await import("acorn");
   let program: AcornNode;
   try {
-    program = parse(`${WRAPPER_HEAD}${code}${WRAPPER_TAIL}`, {
-      ecmaVersion: ECMA_VERSION,
-      sourceType: "script",
-      locations: true,
-    }) as unknown as AcornNode;
+    program = await parseCodeToolBody(code);
   } catch (e) {
     return [syntaxWarning(e, code.split("\n"))];
   }
-  return hasReturn(program) ? [] : [{ kind: "noReturn" }];
+  const { proactiveReadsOf } = await import("./code-tool-proactive");
+  const { unnamed } = await proactiveReadsOf(code);
+  return [
+    ...(hasReturn(program) ? [] : [{ kind: "noReturn" as const }]),
+    ...(unnamed ? [{ kind: "proactiveRead" as const, ...unnamed }] : []),
+  ];
 }
 
-interface AcornNode {
+// The body's tree, parsed as the sandbox runs it. Throws acorn's own error for a body that does not parse.
+export async function parseCodeToolBody(code: string): Promise<AcornNode> {
+  const { parse } = await import("acorn");
+  return parse(`${WRAPPER_HEAD}${code}${WRAPPER_TAIL}`, {
+    ecmaVersion: ECMA_VERSION,
+    sourceType: "script",
+    locations: true,
+  }) as unknown as AcornNode;
+}
+
+export interface AcornNode {
   type: string;
   [key: string]: unknown;
 }
@@ -74,7 +87,7 @@ function hasReturn(program: AcornNode): boolean {
 
 function firstFunction(node: AcornNode): AcornNode | undefined {
   if (node.type === "FunctionExpression") return node;
-  for (const child of children(node)) {
+  for (const child of childNodes(node)) {
     const found = firstFunction(child);
     if (found) return found;
   }
@@ -90,10 +103,10 @@ function containsReturn(node: AcornNode): boolean {
   ) {
     return false;
   }
-  return children(node).some(containsReturn);
+  return childNodes(node).some(containsReturn);
 }
 
-function children(node: AcornNode): AcornNode[] {
+export function childNodes(node: AcornNode): AcornNode[] {
   const out: AcornNode[] = [];
   for (const [key, value] of Object.entries(node)) {
     if (key === "type" || key === "loc" || key === "start" || key === "end")

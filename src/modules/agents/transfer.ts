@@ -2847,7 +2847,9 @@ async function createMissingComponents(
           reason:
             w.kind === "syntax"
               ? `line ${w.line}, column ${w.column}: ${w.message}`
-              : "the code never returns a value",
+              : w.kind === "proactiveRead"
+                ? `line ${w.line}: context.proactive is read without naming a field`
+                : "the code never returns a value",
         },
         target: { kind: "codeTool", name },
       });

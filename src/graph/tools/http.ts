@@ -32,6 +32,13 @@ import {
   renderedVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
+  isProactiveName,
+  noProactiveMessage,
+  type ProactiveDataReader,
+  proactiveFieldOf,
+  proactiveValueText,
+} from "@/modules/tool-definitions/proactive-placeholder";
+import {
   clipToModelLimit,
   effectiveMaxResponseChars,
   type ProjectedResponse,
@@ -160,6 +167,9 @@ export interface HttpToolDeps {
   // only on a real conversation; absent in the playground (no client / no conversation). An
   // explicit `false` says the run was called off after the ack, and the tool does not run.
   emitAck?: (message: string) => Promise<boolean | undefined>;
+  // Reads `{{proactive.<field>}}` off the message that counts for THIS conversation. Absent off a real
+  // conversation (the playground) ⇒ a tool that uses the variable refuses to run.
+  proactiveData?: ProactiveDataReader;
   // Conversation/contact context for {{placeholder}} interpolation in fixed fields, headers, the URL
   // and a raw body (e.g. {{conversation_id}}, {{contact_name}}). NEVER a secret.
   context?: Record<string, string>;
@@ -955,11 +965,24 @@ export function buildHttpTool(
   );
   const urlTemplate = shapes.urlTemplate as string;
   const headerTemplates = (shapes.headers ?? {}) as Record<string, string>;
-  const fields = parseFields(shapes.inputSchema);
   const bodyCfg = parseBody(shapes.body);
   const method = def.method.toUpperCase();
   const isBodyMethod =
     method === "POST" || method === "PUT" || method === "PATCH";
+  // The data fields this tool sends. A declared field of the same name is no field at all: the value is
+  // the message's, and the model neither sees nor supplies it.
+  const proactiveNames = new Set(
+    [
+      ...renderedVariableNames({ ...shapes, method }),
+      ...placeholderNames(def.credentialBaseUrl ?? ""),
+    ].filter(isProactiveName),
+  );
+  const proactiveFields = [...proactiveNames].map(
+    (n) => proactiveFieldOf(n) as string,
+  );
+  const fields = parseFields(shapes.inputSchema).filter(
+    (f) => !proactiveNames.has(f.name),
+  );
   const doFetch = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_HTTP_TOOL_TIMEOUT_MS;
   const maxChars =
@@ -1022,11 +1045,11 @@ export function buildHttpTool(
     // and the ref has to correlate by then. Every refusal here sends nothing, and says why in the
     // words the model can pass on.
     let context = baseContext;
+    const refused = (why: string): string => {
+      sentNothing(true);
+      return `Could not call the tool (${why}).`;
+    };
     if (usesConversationRef) {
-      const refused = (why: string): string => {
-        sentNothing(true);
-        return `Could not call the tool (${why}).`;
-      };
       if (def.conversationRefIntegrationId == null) {
         return refused(
           "it sends a conversation reference but names no integration to hand it for",
@@ -1046,13 +1069,6 @@ export function buildHttpTool(
         );
       }
       context = { ...baseContext, [CONVERSATION_REF_VAR]: minted.ref };
-      // The mint is a transaction, and the ack below asks the send fence only AFTER it has sent. So
-      // the wait the mint adds is fenced here, before anything can leave: an agent switched off,
-      // flipped to monitoring or taken over during it sends neither the ack nor the request. The ref
-      // stays minted, which costs nothing: it is stable per conversation and correlates nothing new.
-      if (deps.stillWanted && !(await deps.stillWanted().catch(() => true))) {
-        return refused("the run was called off before the request was sent");
-      }
       // The minted ref is the only value the name can have. The write refuses a field of that name,
       // and this covers a row that reached the table another way: every renderer reads the input
       // before the context, so a model-filled `conversation_ref` would otherwise go out instead.
@@ -1060,6 +1076,35 @@ export function buildHttpTool(
         const { [CONVERSATION_REF_VAR]: _shadow, ...rest } = input;
         input = rest;
       }
+    }
+    // 0b. `{{proactive.<field>}}`, read before anything is sent, for the same reasons.
+    let proactiveData: Record<string, unknown> = {};
+    if (proactiveNames.size > 0) {
+      const read = deps.proactiveData
+        ? await deps.proactiveData(proactiveFields)
+        : null;
+      if (!read) return refused(noProactiveMessage(proactiveFields));
+      proactiveData = read;
+      context = { ...context };
+      for (const name of proactiveNames) {
+        context[name] = proactiveValueText(
+          read[proactiveFieldOf(name) as string],
+        );
+      }
+      input = Object.fromEntries(
+        Object.entries(input).filter(([k]) => !proactiveNames.has(k)),
+      );
+    }
+    // Both are waits, and the ack below asks the send fence only AFTER it has sent. So they are fenced
+    // here, before anything can leave: an agent switched off, flipped to monitoring or taken over
+    // meanwhile sends neither the ack nor the request. A minted ref stays, which costs nothing: it is
+    // stable per conversation and correlates nothing new.
+    if (
+      (usesConversationRef || proactiveNames.size > 0) &&
+      deps.stillWanted &&
+      !(await deps.stillWanted().catch(() => true))
+    ) {
+      return refused("the run was called off before the request was sent");
     }
 
     // 0. Ack (the model-written holding message): required when an ack is configured. The schema
@@ -1287,7 +1332,10 @@ export function buildHttpTool(
           // called `secret.token` does not shadow the vault, as it does not elsewhere.
           const lone = value.match(LONE_PLACEHOLDER)?.[1];
           const ph = lone && secretFieldOf(lone) === null ? lone : undefined;
-          if (ph && ph in input) {
+          if (ph && proactiveNames.has(ph)) {
+            // Alone in a row it goes as the data holds it, as a fixed action's argument does.
+            payload[k] = proactiveData[proactiveFieldOf(ph) as string];
+          } else if (ph && ph in input) {
             if (input[ph] != null) payload[k] = input[ph];
           } else if (
             ph &&

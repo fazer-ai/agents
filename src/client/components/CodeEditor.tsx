@@ -29,7 +29,7 @@ import { CodeMirrorField } from "./CodeMirrorField";
 // "The code tool editor".
 
 // The context descriptions as they reach the POPUP, which is console text and therefore bilingual.
-// Twelve static `t()` calls rather than one keyed by `v.name`: a computed key is invisible to
+// Static `t()` calls rather than one keyed by `v.name`: a computed key is invisible to
 // `bun i18n:extract`, which deletes every key it cannot see, and it is refused by
 // `no-dynamic-i18n-key`. Same shape as `nativeTools.ts`, for the same reason. The English defaults
 // are the vocabulary's own sentences and a test holds the two equal, so this copy cannot drift from
@@ -79,6 +79,10 @@ function contextDescriptions(t: TFunction): Record<string, string> {
     agent_name: t(
       "codeTools.completion.context.agent_name",
       "The agent's name. The one value that is always present.",
+    ),
+    proactive: t(
+      "codeTools.completion.context.proactive",
+      "The data your system sent with the latest proactive message of this conversation that the customer can still answer and that carries every field the code names. Name each field in the code (context.proactive.order_id): only those are here. Without such a message the code does not run.",
     ),
     conversationAttributes: t(
       "codeTools.completion.context.conversationAttributes",

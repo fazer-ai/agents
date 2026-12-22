@@ -68,6 +68,11 @@ import {
   renderedVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
+  isProactiveFieldName,
+  isProactiveName,
+  proactiveToken,
+} from "@/modules/tool-definitions/proactive-placeholder";
+import {
   clipToModelLimit,
   effectiveMaxResponseChars,
   enclosingBlock,
@@ -131,7 +136,7 @@ function loneTokenName(value: string): string | null {
 }
 
 // Non-anchored token pattern matching the runtime (graph/tools/http.ts PLACEHOLDER): {{name}} with an
-// alphanumeric/underscore name. Drives the inline {{token}} highlighting in the URL/query/headers/body.
+// alphanumeric/underscore name, `secret.<field>` or `proactive.<field>`. Drives the inline {{token}} highlighting in the URL/query/headers/body.
 const TOOL_TOKEN_SOURCE = `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`;
 
 // Context variable names the runtime interpolates (shared with the normalization module so
@@ -263,7 +268,7 @@ export function contextNamesReferencedBy(
     if (typeof node !== "string") return;
     for (const m of node.matchAll(new RegExp(TOOL_TOKEN_SOURCE, "g"))) {
       const name = m[1] as string;
-      if (NATIVE_VAR_NAMES.has(name)) found.add(name);
+      if (NATIVE_VAR_NAMES.has(name) || isProactiveName(name)) found.add(name);
     }
   };
   // NOTE: only the strings the runtime interpolates, paired site for site with
@@ -313,6 +318,7 @@ function isKnownToolToken(
   return (
     params.includes(name) ||
     KNOWN_VAR_NAMES.has(name) ||
+    isProactiveName(name) ||
     secretNames.includes(name)
   );
 }
@@ -1370,6 +1376,58 @@ function VarItem({
   );
 }
 
+// `{{proactive.<field>}}` for a field typed here: the names are the external system's own, so there is
+// no list to pick from. The keys stay in the box, or the menu would take them as a search.
+function ProactiveVarInsert({
+  onInsert,
+}: {
+  onInsert: (token: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [field, setField] = useState("");
+  const name = field.trim();
+  const valid = isProactiveFieldName(name);
+  const insert = () => {
+    if (valid) onInsert(proactiveToken(name));
+  };
+  return (
+    <div className="flex flex-col gap-1.5 px-2 py-1.5">
+      <span className="text-text-muted text-xs">
+        {t(
+          "tools.varsProactiveDesc",
+          "A value your system sent with the latest message the customer can still answer. Without one, the tool does not run.",
+        )}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <Input
+          value={field}
+          onChange={(e) => setField(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") return;
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              e.preventDefault();
+              insert();
+            }
+          }}
+          aria-label={t("tools.varsProactiveField", "Field name")}
+          placeholder={t("tools.varsProactiveField", "Field name")}
+          wrapperClassName="min-w-0 flex-1"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={!valid}
+          onClick={insert}
+        >
+          {t("tools.varsProactiveInsert", "Insert")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 // "Insert variable" picker that drops a {{token}} into the field at the caret. The declared AI fields
 // are offered when `params` is passed (the URL/query/headers/body — never an AI field's own metadata);
 // the native context variables are always offered; {{secret}} only when a credential is selected.
@@ -1391,12 +1449,13 @@ function VariablePicker({
   contextOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
   const paramList = (params ?? []).filter(Boolean);
   const vars = nativeVarItems(t).filter(
     (v) => !contextOnly || NATIVE_VAR_NAMES.has(v.name),
   );
   return (
-    <DropdownMenuPrimitive.Root>
+    <DropdownMenuPrimitive.Root open={open} onOpenChange={setOpen}>
       <DropdownMenuPrimitive.Trigger asChild>
         {compact ? (
           <button
@@ -1449,6 +1508,19 @@ function VariablePicker({
               onInsert={onInsert}
             />
           ))}
+          {!contextOnly && (
+            <>
+              <PickerSectionLabel divider>
+                {t("tools.varsProactive", "Proactive message data")}
+              </PickerSectionLabel>
+              <ProactiveVarInsert
+                onInsert={(token) => {
+                  setOpen(false);
+                  onInsert(token);
+                }}
+              />
+            </>
+          )}
           {secretNames.length > 0 && (
             <>
               <PickerSectionLabel divider>

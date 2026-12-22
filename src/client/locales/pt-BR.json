@@ -565,7 +565,8 @@
         "conversationAttributes": "Os atributos personalizados da conversa, espelhados do Chatwoot e lidos no momento da CHAMADA, então um valor que o set_custom_attribute escreveu num passo ANTERIOR do turno já está aqui. Não um escrito no mesmo passo: as chamadas de ferramenta de uma mesma mensagem do modelo rodam juntas, então essas duas correm. Objeto vazio quando não há nenhum.",
         "inbox_id": "Id da caixa de entrada no Chatwoot. Ausente fora de uma conversa.",
         "inbox_name": "O nome da caixa de entrada. Ausente quando ela não tem nome.",
-        "message_id": "Id no Chatwoot da mensagem que disparou este turno. Ausente fora de uma conversa."
+        "message_id": "Id no Chatwoot da mensagem que disparou este turno. Ausente fora de uma conversa.",
+        "proactive": "Os dados que o seu sistema enviou com a última mensagem ativa desta conversa que o cliente ainda pode responder e que traz todos os campos citados no código. Cite cada campo pelo nome (context.proactive.order_id): só esses chegam aqui. Sem uma mensagem assim, o código não roda."
       },
       "contextRoot": "Os valores da conversa.",
       "global": {
@@ -591,6 +592,7 @@
     "namePlaceholder": "Consultar CPF",
     "noArguments": "Sem argumentos",
     "noReturnWarning": "O código nunca retorna um valor; o agente receberia undefined.",
+    "proactiveReadWarning": "Linha {{line}}: indique o campo pelo nome, como em context.proactive.order_id. O código só recebe os campos que ele cita.",
     "saved": "Ferramenta de código salva.",
     "savedWithWarning": "Ferramenta de código salva. {{warning}}",
     "saveError": "Não foi possível salvar.",
@@ -5949,6 +5951,10 @@
     "varsAiFields": "Campos da IA",
     "varsCredential": "Credencial",
     "varsNative": "Variáveis de contexto",
+    "varsProactive": "Dados da mensagem ativa",
+    "varsProactiveDesc": "Um valor que o seu sistema enviou com a última mensagem que o cliente ainda pode responder. Sem ela, a ferramenta não roda.",
+    "varsProactiveField": "Nome do campo",
+    "varsProactiveInsert": "Inserir",
     "varsSecret": "Credencial selecionada",
     "varsSecretDesc": "Insere a credencial onde a injeção automática não alcança.",
     "varsSecretField": "Um campo da credencial selecionada."

@@ -115,6 +115,15 @@ describe("what the scan cannot see", () => {
   });
 });
 
+test("the dialog asks for each field of a proactive message the code reads, an alias included", async () => {
+  render(
+    withI18n(
+      <OpenDialog code="const { proactive: p } = context; return p.order_id;" />,
+    ),
+  );
+  expect(await screen.findByLabelText("proactive.order_id")).toBeTruthy();
+});
+
 // A blank box means "the turn did not have it", which is the case a body has to survive, EXCEPT for
 // the one variable a turn always has. `httpToolContext` spreads `agent_name` unconditionally and
 // the vocabulary says `always: true` on that basis, so a body may read it without a `??`. A dialog

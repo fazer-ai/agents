@@ -23,6 +23,7 @@ import {
   renderedVariableNames,
   type ToolShapePatch,
 } from "./normalize";
+import { isProactiveName } from "./proactive-placeholder";
 import {
   isSecretName,
   PLACEHOLDER_NAME_SOURCE,
@@ -31,11 +32,14 @@ import {
 import { DEFAULT_HTTP_METHOD } from "./service";
 
 // Every name the runtime resolves itself rather than taking from the model: the context variables,
-// and `{{conversation_ref}}`, which `buildHttpTool` mints on the call. Neither is an orphan placeholder.
+// `{{conversation_ref}}`, which `buildHttpTool` mints on the call, and `{{proactive.<field>}}`. None is
+// an orphan placeholder.
 const RUNTIME_VAR_NAMES = new Set<string>([
   ...CONTEXT_VAR_NAMES,
   ...HTTP_TOOL_ONLY_VAR_NAMES,
 ]);
+const isRuntimeVar = (name: string): boolean =>
+  RUNTIME_VAR_NAMES.has(name) || isProactiveName(name);
 
 // The SAME grammar the runtime interpolates with (`PLACEHOLDER` in graph/tools/http.ts), whitespace
 // inside the braces included. Read as TOKENS, never by compiling a regex around a name: an input
@@ -500,7 +504,7 @@ function buildsARequest(
     // asks `n in input` and finds Object.prototype's member. Undeclared, and still not an orphan.
     if (name in {}) continue;
     if (ai.names.has(name)) continue;
-    if (RUNTIME_VAR_NAMES.has(name)) continue;
+    if (isRuntimeVar(name)) continue;
     const value = fixed.get(name);
     if (value === undefined) return false;
     // A FIXED field brings its own dependencies, and the runtime tracks them: a `path` whose value is
@@ -510,7 +514,7 @@ function buildsARequest(
     for (const dep of namesIn(value)) {
       if (isSecretName(dep)) continue;
       if (dep in {}) continue;
-      if (RUNTIME_VAR_NAMES.has(dep)) continue;
+      if (isRuntimeVar(dep)) continue;
       return false;
     }
   }

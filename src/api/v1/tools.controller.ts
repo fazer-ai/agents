@@ -29,6 +29,9 @@ import {
 // throw site rather than an English sentence on a pt-BR caller's screen.
 // translate('errors.toolConversationRefIntegrationInvalid', 'The conversation reference has to be for a generic webhook integration of this workspace.')
 // translate('errors.toolConversationRefFieldReserved', 'The field name conversation_ref is reserved for the conversation reference the agent creates. Give the field another name.')
+// translate('errors.toolProactiveFieldReserved', 'A field name cannot start with proactive. because that prefix reads the data of a proactive message. Give the field another name.')
+// translate('errors.toolProactiveTokenInvalid', '{{token}} names no field of a proactive message. Write the field name after proactive., with no braces in it.')
+// translate('errors.toolTestProactiveMissing', 'This tool uses the data of a proactive message, and a test run has none. Fill in: {{fields}}.')
 // translate('errors.toolConversationRefIntegrationRequired', 'This tool sends the conversation reference (conversation_ref), so it has to name the generic webhook integration the reference is for.')
 // translate('errors.toolSecretFieldWithoutCredential', 'A secret.<field> placeholder reads one field of a multi-field credential, and this tool has no credential attached. Attach the multi-field credential, or remove the placeholder.')
 // translate('errors.toolSecretFieldNeedsMultiField', 'A secret.<field> placeholder reads one field of a multi-field credential, and the credential attached to this tool is of the "{{kind}}" type, which has no fields. Use the secret placeholder alone, or attach a multi-field credential.')
@@ -95,7 +98,7 @@ export const writeBody = t.Object({
   urlTemplate: t.Optional(
     t.String({
       description:
-        "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+        "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
     }),
   ),
   allowedHosts: t.Optional(
@@ -388,7 +391,7 @@ export const toolsController = new Elysia({
         context: t.Optional(
           t.Record(t.String(), t.String(), {
             description:
-              "Values for the conversation/contact placeholders. Names outside the runtime's own list are ignored.",
+              "Values for the conversation/contact placeholders. A tool that uses `proactive.<field>` needs a value for each, under that name. Names outside the runtime's own list are ignored.",
           }),
         ),
       }),

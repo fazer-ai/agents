@@ -1846,6 +1846,24 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "proactiveRead"
+              ],
+              "type": "string"
+            },
+            "line": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "line"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2089,6 +2107,20 @@
                 "kind",
                 "limit",
                 "logs"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "no_proactive_message"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
               ],
               "type": "object"
             },

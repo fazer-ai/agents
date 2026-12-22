@@ -11,6 +11,7 @@ import { runCodeToolDefinition } from "@/graph/tools/code";
 import { SANDBOX_CODE_MAX_CHARS } from "@/graph/tools/code-sandbox-limits";
 import { parseToolInputSchema } from "@/graph/tools/http";
 import { resolveTimezone } from "@/graph/tools/zone-offset";
+import { proactiveReadsOf } from "@/lib/code-tool-proactive";
 import {
   type CodeSyntaxWarning,
   checkCodeToolSyntax,
@@ -20,6 +21,14 @@ import {
   CONTEXT_VAR_NAMES,
   hasReservedFieldName,
 } from "@/modules/tool-definitions/normalize";
+import {
+  carriedProactiveFields,
+  PROACTIVE_PREFIX,
+} from "@/modules/tool-definitions/proactive-placeholder";
+import {
+  assertProactiveFilled,
+  testProactiveData,
+} from "@/modules/tool-definitions/test-run";
 
 export interface CodeToolTestInput {
   definition: {
@@ -31,7 +40,10 @@ export interface CodeToolTestInput {
   args?: Record<string, unknown>;
   // Values for the conversation/contact variables, which no model supplies and no test has.
   // Filtered to the names the runtime actually exposes.
+  // `proactive.<field>` gives a field of `context.proactive` the same way.
   context?: Record<string, string>;
+  // The data `context.proactive` holds, for a run with a message behind it (a button's action).
+  proactiveData?: Record<string, unknown>;
   // The zone `Date` runs in; an unknown one falls back to UTC, as at run time.
   timezone?: string;
 }
@@ -105,6 +117,14 @@ export async function runCodeToolTest(
     const v = input.context?.[name];
     if (typeof v === "string") context[name] = v;
   }
+  const proactiveData = input.proactiveData ?? testProactiveData(input.context);
+  if (!input.proactiveData) {
+    const { fields } = await proactiveReadsOf(def.code);
+    assertProactiveFilled(
+      fields.map((f) => `${PROACTIVE_PREFIX}${f}`),
+      proactiveData,
+    );
+  }
   const [warnings, run] = await Promise.all([
     checkCodeToolSyntax(def.code),
     runCodeToolDefinition(
@@ -118,6 +138,8 @@ export async function runCodeToolTest(
       {
         timezone: resolveTimezone(input.timezone ?? "UTC"),
         context,
+        proactiveData: async (fields) =>
+          carriedProactiveFields(proactiveData, fields),
       },
     ),
   ]);

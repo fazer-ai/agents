@@ -1,5 +1,5 @@
 import { AlertTriangle, Check } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -15,7 +15,9 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { proactiveReadsOf } from "@/lib/code-tool-proactive";
 import { CONTEXT_VAR_NAMES } from "@/modules/tool-definitions/normalize";
+import { PROACTIVE_PREFIX } from "@/modules/tool-definitions/proactive-placeholder";
 import {
   type ArgProblem,
   argProblem,
@@ -148,7 +150,22 @@ export function CodeToolTestModal({
   // Asked of the BODY, so the ordinary tool opens with the variables its code names. `allContext`
   // is the way out when the scan cannot see the read (destructuring, an alias).
   const seenContextNames = contextNamesUsedBy(target?.definition.code ?? "");
-  const contextNames = allContext ? [...CONTEXT_VAR_NAMES] : seenContextNames;
+  // Read off the syntax tree, as the run reads them: without a value for each, it is refused.
+  const [proactiveNames, setProactiveNames] = useState<string[]>([]);
+  const code = target?.definition.code ?? "";
+  useEffect(() => {
+    let live = true;
+    void proactiveReadsOf(code).then(({ fields }) => {
+      if (live) setProactiveNames(fields.map((f) => `${PROACTIVE_PREFIX}${f}`));
+    });
+    return () => {
+      live = false;
+    };
+  }, [code]);
+  const contextNames = [
+    ...proactiveNames,
+    ...(allContext ? CONTEXT_VAR_NAMES : seenContextNames),
+  ];
   const typeLabels = fieldTypeLabels(t);
   const typeText = (bad: { reason: string; itemType?: string }) =>
     bad.itemType

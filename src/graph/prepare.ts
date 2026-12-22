@@ -169,6 +169,7 @@ import {
 } from "@/modules/other-inboxes/settings";
 import { agentHasProactiveDefinitions } from "@/modules/proactive-messages/presence";
 import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
+import { proactiveDataReader } from "@/modules/proactive-messages/tool-data";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
 import {
   readServiceWindowConfig,
@@ -1710,6 +1711,17 @@ export async function buildToolset(
             base: ctx.base,
           })
       : undefined;
+  // `{{proactive.<field>}}` and `context.proactive`: the data of the message sent in this conversation.
+  // On a muted turn too, since it only reads.
+  const proactiveData =
+    ctx.conversationId > 0
+      ? proactiveDataReader({
+          base: ctx.base,
+          tenantId: ctx.tenantId,
+          chatwootInstanceId: ctx.instanceId,
+          chatwootConversationId: ctx.conversationId,
+        })
+      : undefined;
   // Slow-tool ack: posts the per-tool "I'll look into that…" message (with a typing indicator)
   // before the tool runs; a failure is swallowed so it never blocks the tool. Only on a real
   // conversation (the playground uses conversationId 0 and a dummy client), and not on a muted turn,
@@ -2312,6 +2324,7 @@ export async function buildToolset(
         appointmentBooked: appointmentBookedFn,
         cancelAppointment: cancelAppointmentFn,
         conversationRef: conversationRefFn,
+        proactiveData,
         onSideEffectError,
       }),
       code: buildCodeTools(cfg.codeToolDefs, {
@@ -2326,6 +2339,7 @@ export async function buildToolset(
           conversationDbId: cfg.conversationDbId ?? null,
           contactDbId: cfg.contactDbId ?? null,
         }),
+        proactiveData,
         onSideEffectError,
       }),
       mcp: mcpTools,

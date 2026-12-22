@@ -9,6 +9,8 @@ export const PROACTIVE_SEND_ID_PREFIX = "proactive:";
 
 export const PROACTIVE_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const PROACTIVE_FIELD_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+// The statuses of a dispatch whose template reached the channel.
+export const SENT_STATUSES: string[] = ["sent", "delivered", "read"];
 export const PROACTIVE_NAME_MAX = 120;
 export const PROACTIVE_DESCRIPTION_MAX = 2000;
 export const PROACTIVE_OPTIONS_MAX = 10;

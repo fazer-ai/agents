@@ -146,6 +146,13 @@ function warningTextOf(
   t: TFunction,
 ): string | null {
   if (!warning) return null;
+  if (warning.kind === "proactiveRead") {
+    return t(
+      "codeTools.proactiveReadWarning",
+      "Line {{line}}: name the field, as in context.proactive.order_id. The code only receives the fields it names.",
+      { line: warning.line },
+    );
+  }
   return warning.kind === "syntax"
     ? t(
         "codeTools.syntaxWarning",

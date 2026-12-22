@@ -547,7 +547,8 @@
         "conversationAttributes": "The conversation's custom attributes, mirrored from Chatwoot and read when the tool is CALLED, so a value set_custom_attribute wrote in an EARLIER step of the turn is already here. Not one written in the same step: the tool calls of a single model message run together, so those two race. Empty object when there are none.",
         "inbox_id": "Chatwoot inbox id. Absent outside a conversation.",
         "inbox_name": "The inbox's name. Absent when the inbox has none.",
-        "message_id": "Chatwoot id of the message that triggered this turn. Absent outside a conversation."
+        "message_id": "Chatwoot id of the message that triggered this turn. Absent outside a conversation.",
+        "proactive": "The data your system sent with the latest proactive message of this conversation that the customer can still answer and that carries every field the code names. Name each field in the code (context.proactive.order_id): only those are here. Without such a message the code does not run."
       },
       "contextRoot": "The conversation's values.",
       "global": {
@@ -573,6 +574,7 @@
     "namePlaceholder": "Look up CPF",
     "noArguments": "No arguments",
     "noReturnWarning": "The code never returns a value; the agent would receive undefined.",
+    "proactiveReadWarning": "Line {{line}}: name the field, as in context.proactive.order_id. The code only receives the fields it names.",
     "saved": "Code tool saved.",
     "savedWithWarning": "Code tool saved. {{warning}}",
     "saveError": "Could not save.",
@@ -5724,6 +5726,10 @@
     "varsAiFields": "AI fields",
     "varsCredential": "Credential",
     "varsNative": "Context variables",
+    "varsProactive": "Proactive message data",
+    "varsProactiveDesc": "A value your system sent with the latest message the customer can still answer. Without one, the tool does not run.",
+    "varsProactiveField": "Field name",
+    "varsProactiveInsert": "Insert",
     "varsSecret": "Selected credential",
     "varsSecretDesc": "Inserts the credential where auto-injection doesn't reach.",
     "varsSecretField": "A field of the selected credential."

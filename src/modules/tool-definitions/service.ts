@@ -52,6 +52,10 @@ import {
 } from "./namespace";
 import { normalizeToolShapes, renderedVariableNames } from "./normalize";
 import {
+  isProactiveName,
+  malformedProactiveToken,
+} from "./proactive-placeholder";
+import {
   announceFollowedAgents,
   type RenameToolResult,
   renameCustomTool,
@@ -488,10 +492,12 @@ async function resolveConversationRefIntegration(
   );
 }
 
-function assertConversationRefNamed(
+// What the runtime resolves itself: `{{conversation_ref}}` and `{{proactive.<field>}}`.
+function assertRuntimeNames(
   shapes: Parameters<typeof renderedVariableNames>[0],
   integrationId: bigint | null,
 ): void {
+  assertProactiveNames(shapes);
   // The name belongs to the minted ref: a field of that name would put a value the model (or a
   // constant) chose where the receiver expects the handle, and the callback would never correlate.
   const schema = shapes.inputSchema;
@@ -520,7 +526,56 @@ function assertConversationRefNamed(
   );
 }
 
-// The same two questions for a caller that previews without writing (the MCP dry run), asked in a
+// A declared `proactive.*` field would be dropped at run time, since the value is the message's, and a
+// token the grammar does not read would go out as literal text.
+function assertProactiveNames(
+  shapes: Parameters<typeof renderedVariableNames>[0],
+): void {
+  const schema = shapes.inputSchema;
+  if (
+    schema &&
+    typeof schema === "object" &&
+    !Array.isArray(schema) &&
+    Object.keys(schema).some(isProactiveName)
+  ) {
+    throw new AppError(
+      "a field name cannot start with proactive.: that prefix reads the data of a proactive message",
+      400,
+      "errors.toolProactiveFieldReserved",
+      undefined,
+      "inputSchema",
+    );
+  }
+  for (const key of [
+    "urlTemplate",
+    "headers",
+    "query",
+    "body",
+    "inputSchema",
+  ] as const) {
+    const token = firstMalformedProactive(shapes[key]);
+    if (token === null) continue;
+    throw new AppError(
+      `${token} names no field of a proactive message's data (expected {{proactive.<field>}})`,
+      400,
+      "errors.toolProactiveTokenInvalid",
+      { token },
+      key,
+    );
+  }
+}
+
+function firstMalformedProactive(value: unknown): string | null {
+  if (typeof value === "string") return malformedProactiveToken(value);
+  if (!value || typeof value !== "object") return null;
+  for (const v of Object.values(value)) {
+    const found = firstMalformedProactive(v);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+// The same questions for a caller that previews without writing (the MCP dry run), asked in a
 // scoped read of their own. ADVISORY, like the other preview checks: the apply asks them again inside
 // its own transaction, which is the authority.
 export async function assertToolConversationRefResolvable(
@@ -531,7 +586,7 @@ export async function assertToolConversationRefResolvable(
 ): Promise<void> {
   await runScopedOn(base, ctx, async (db) => {
     const id = await resolveConversationRefIntegration(db, rawIntegrationId);
-    assertConversationRefNamed(shapes, id);
+    assertRuntimeNames(shapes, id);
   });
 }
 
@@ -928,7 +983,7 @@ export async function createToolDefinition(
         db,
         data.conversationRefIntegrationId,
       );
-    assertConversationRefNamed(shapes, conversationRefIntegrationId);
+    assertRuntimeNames(shapes, conversationRefIntegrationId);
     const row = await db.toolDefinition.create({
       data: {
         tenantId,
@@ -1134,7 +1189,7 @@ export async function updateToolDefinition(
       data.body !== undefined ||
       data.inputSchema !== undefined
     ) {
-      assertConversationRefNamed(
+      assertRuntimeNames(
         {
           urlTemplate: shapes.urlTemplate ?? current.urlTemplate,
           headers: shapes.headers ?? current.headers,

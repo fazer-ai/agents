@@ -21,8 +21,8 @@ export interface CodeToolContextVar {
   description: string;
 }
 
-// The eleven interpolated names, in the order `CONTEXT_VAR_NAMES` declares them, plus the two attribute
-// bags the precondition loader reads at CALL time. The list is asserted against `CONTEXT_VAR_NAMES`
+// The eleven interpolated names, in the order `CONTEXT_VAR_NAMES` declares them, plus the data of a
+// proactive message and the two attribute bags, all read at CALL time. The list is asserted against `CONTEXT_VAR_NAMES`
 // by test, so a name added to the runtime's allowlist and not described here fails rather than
 // quietly going undiscoverable.
 export const CODE_TOOL_CONTEXT_VARS: readonly CodeToolContextVar[] = [
@@ -94,6 +94,13 @@ export const CODE_TOOL_CONTEXT_VARS: readonly CodeToolContextVar[] = [
     type: "string",
     always: true,
     description: "The agent's name. The one value that is always present.",
+  },
+  {
+    name: "proactive",
+    type: "object",
+    always: false,
+    description:
+      "The data your system sent with the latest proactive message of this conversation that the customer can still answer and that carries every field the code names. Name each field in the code (context.proactive.order_id): only those are here. Without such a message the code does not run.",
   },
   {
     name: "conversationAttributes",

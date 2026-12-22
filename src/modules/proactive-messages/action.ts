@@ -54,6 +54,9 @@ export type ActionToolRunner = (p: {
   tenantId: bigint;
   tool: { kind: ActionToolKind; id: string };
   args: Record<string, unknown>;
+  // The tapped message's own `data`, which `{{proactive.<field>}}` and `context.proactive` read in a tool
+  // a button runs: not the latest message's, as in a tool the agent calls.
+  data: Record<string, unknown>;
   timezone: string;
   base: PrismaClient;
   // The revision of an earlier call of the same tap: a definition changed since is not run.
@@ -137,6 +140,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
           code: tool.code,
         },
         args: p.args,
+        proactiveData: p.data,
         timezone: p.timezone,
       });
       if (run.failed || run.outcome.kind !== "value")
@@ -242,7 +246,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         args: p.args,
       },
       base,
-      { fetchImpl },
+      { fetchImpl, proactiveData: p.data },
     );
     const ok = !result.failed && result.status >= 200 && result.status < 300;
     if (!ok)

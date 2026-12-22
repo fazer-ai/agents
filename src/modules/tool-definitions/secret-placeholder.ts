@@ -4,8 +4,10 @@
 //   {{secret}}          the whole value of a single-value credential.
 //   {{secret.<field>}}  one field of a `multi_field` credential (operator-defined field names).
 //
-// The dot is accepted ONLY after `secret`: every other placeholder keeps the old `[a-zA-Z0-9_]+`
-// grammar, so a template that happened to carry `{{contact.name}}` stays literal text exactly as before.
+// The dot is accepted ONLY after `secret` and `proactive` (./proactive-placeholder.ts): every other
+// placeholder keeps the old `[a-zA-Z0-9_]+` grammar, so a template that happened to carry `{{contact.name}}` stays literal text exactly as before.
+
+import { PROACTIVE_NAME_SOURCE } from "./proactive-placeholder";
 
 export const SECRET_VAR = "secret";
 const SECRET_FIELD_PREFIX = "secret.";
@@ -15,7 +17,7 @@ const SECRET_FIELD_PREFIX = "secret.";
 export const SECRET_FIELD_NAME_RE = /^[a-zA-Z0-9_]{1,64}$/;
 
 // The name group of a placeholder, as a regex SOURCE so each reader compiles its own flags.
-export const PLACEHOLDER_NAME_SOURCE = "secret\\.[a-zA-Z0-9_]+|[a-zA-Z0-9_]+";
+export const PLACEHOLDER_NAME_SOURCE = `secret\\.[a-zA-Z0-9_]+|${PROACTIVE_NAME_SOURCE}|[a-zA-Z0-9_]+`;
 
 // Whether a placeholder name reads the credential (`secret` or `secret.<field>`).
 export function isSecretName(name: string): boolean {

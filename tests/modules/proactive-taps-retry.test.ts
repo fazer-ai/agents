@@ -794,6 +794,7 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
         revision,
         tool: { kind: "http", id: String(id) },
         args: {},
+        data: {},
         timezone: "America/Sao_Paulo",
         base: appDb,
       })) as ActionRun & { transient?: boolean; retryAfterMs?: number | null };
@@ -879,6 +880,7 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
           tenantId: tid,
           tool: { kind: "http", id: String(write) },
           args: {},
+          data: {},
           timezone: "America/Sao_Paulo",
           base: appDb,
           idempotencyKey,

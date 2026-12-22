@@ -54,6 +54,7 @@ describe("contextNamesReferencedBy", () => {
     // NOTE: the OpenAPI-style form, which a raw `{{name}}` scan would miss.
     ["{contact_id}", ["contact_id"]],
     ["{ contact_id }", ["contact_id"]],
+    ["{{proactive.order id}}", ["proactive.order id"]],
     // Not a context variable, so not a box: the operator does not supply these.
     ["{{secret}}", []],
     ["{{qty}}", []],

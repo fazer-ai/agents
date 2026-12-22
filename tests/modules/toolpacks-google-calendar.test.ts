@@ -1724,6 +1724,19 @@ describe.skipIf(!dbUp)(
         const id = held === "event" ? ev.id : other.id;
         h.fake.refuse = (tool, args) =>
           tool === "get_event" && args.eventId === id ? "approval" : null;
+        // The conflict is a live booking too, so a list that reads it fails as a whole: only the
+        // settling is asked here, with the live read answered.
+        let reads = 0;
+        const refuse = h.fake.refuse;
+        h.fake.refuse = (tool, args) => {
+          if (tool === "get_event" && args.eventId === id && reads++ > 0)
+            return null;
+          return refuse(tool, args);
+        };
+        const list = (await h
+          .tool("calendar_list_events")
+          .invoke({})) as string;
+        h.fake.refuse = refuse;
         const out = await h
           .tool("calendar_confirm_appointment")
           .invoke({ eventId: ev.id })
@@ -1732,11 +1745,20 @@ describe.skipIf(!dbUp)(
         return {
           held: out.includes("refused to let this calendar be read"),
           again: out.includes("Try again shortly"),
+          listHeld: list.includes("calling again gives the same answer"),
+          listAgain: list.includes("Call again shortly"),
           standing: s.standing,
           marked: s.marked,
         };
       };
-      const want = { held: true, again: false, standing: false, marked: true };
+      const want = {
+        held: true,
+        again: false,
+        listHeld: true,
+        listAgain: false,
+        standing: false,
+        marked: true,
+      };
       expect({
         event: await run(782n, "event"),
         conflict: await run(783n, "conflict"),
@@ -2576,6 +2598,56 @@ describe.skipIf(!dbUp)(
             subject: "S-773",
           }),
         ).toEqual(UNSURE);
+      });
+
+      // The credential still answers with the email of its consent, so nothing says it was renamed, and
+      // the old address is someone else's readable calendar by now. `primary` is always the account's.
+      test("on the account's own email: closed only when the event is not on its primary calendar either", async () => {
+        const own = "clinica@example.com";
+        const run = async (
+          contact: bigint,
+          stands: boolean,
+          over: Partial<Parameters<typeof recordAppointment>[0]>,
+        ) => {
+          const h = harness(contact);
+          const id = await lost(h, contact, { calendarId: own, ...over });
+          if (stands)
+            h.fake.addEvent({
+              id,
+              calendarId: "primary",
+              summary: "Consulta",
+              start: at("10:00"),
+              end: at("11:00"),
+            });
+          return cancel(h, id, [own]);
+        };
+        const named = { credentialRef: "vault:1", googleAccount: own };
+        expect({
+          named: await run(784n, true, named),
+          bare: await run(785n, true, {}),
+          gone: await run(786n, false, named),
+        }).toEqual({ named: UNSURE, bare: UNSURE, gone: DONE });
+      });
+
+      test("an answer about the calendar that cannot be used proves nothing", async () => {
+        const run = async (contact: bigint, answer: unknown) => {
+          const h = harness(contact);
+          h.fake.refuse = (tool) =>
+            tool === "list_events" ? { answer } : null;
+          const got = await cancel(h, await lost(h, contact));
+          return [got.cancelled, got.standing];
+        };
+        expect({
+          none: await run(787n, null),
+          text: await run(788n, "ok"),
+          shape: await run(789n, { events: "x" }),
+          empty: await run(790n, {}),
+        }).toEqual({
+          none: [false, true],
+          text: [false, true],
+          shape: [false, true],
+          empty: [true, false],
+        });
       });
 
       test('on "primary", which is another calendar under each account: closed only when the record names this one', async () => {

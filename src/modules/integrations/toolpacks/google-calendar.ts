@@ -1157,7 +1157,8 @@ async function readOwnedEvent(
 // same text for a deleted event and for a calendar the account cannot read (measured live), so the
 // calendar itself is read. Two ids prove nothing even when they answer: `primary` is another calendar
 // under each account, unless the record names this one, and the old id of a renamed primary calendar
-// may be someone else's by now.
+// may be someone else's by now. The account's own email may be such an old id too, since the
+// credential keeps the email of its consent: there, `primary` has to miss the event as well.
 async function missIsProof(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -1190,10 +1191,37 @@ async function missIsProof(
       ),
     };
   }
-  if (res.ok) return "proof";
-  return isNotFound(res)
-    ? "unsure"
-    : { failure: failureFor(res, "read the calendar", "read") };
+  if (!res.ok)
+    return isNotFound(res)
+      ? "unsure"
+      : { failure: failureFor(res, "read the calendar", "read") };
+  // Google leaves `events` out of an empty list.
+  const data = asRecord(res.data);
+  if (!data || !Array.isArray(data.events ?? []))
+    return {
+      failure: failureFor(UNREADABLE_LIST, "read the calendar", "read"),
+    };
+  if (calendarId !== caller.googleAccount) return "proof";
+  try {
+    res = await gcal(sel, ctx, token, "get_event", {
+      calendarId: "primary",
+      eventId: owned.externalId,
+    });
+  } catch (err) {
+    logger.warn({ err }, "gcal: reading the primary calendar failed");
+    return {
+      failure: toolFailure(
+        "Failed to reach Google Calendar. Try again shortly.",
+      ),
+    };
+  }
+  if (!res.ok)
+    return isNotFound(res)
+      ? "proof"
+      : { failure: failureFor(res, "read the calendar", "read") };
+  return eventOf(res.data, owned.externalId)?.status === "cancelled"
+    ? "proof"
+    : "unsure";
 }
 
 // A record that does not yet name its credential or account, whose event this call just read, is
@@ -1278,8 +1306,8 @@ function buildListEventsTool(
         legacy.slice(0, MAX_LEGACY_READS),
       );
       const legacyPending =
-        legacy.length > MAX_LEGACY_READS ||
-        settled.some((o) => o === "failed" || o === "held");
+        legacy.length > MAX_LEGACY_READS || settled.includes("failed");
+      const legacyHeld = settled.includes("held");
       const all = await ownedAppointments(
         ctx.tenantId,
         ctx.contactDbId,
@@ -1368,6 +1396,11 @@ function buildListEventsTool(
         ...(legacyPending || unusable
           ? [
               "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
+            ]
+          : []),
+        ...(legacyHeld
+          ? [
+              "Google requires a person's approval to read some of this customer's earlier bookings, so this list may be missing one, and calling again gives the same answer. If the one the customer means is not here, tell them the team will check it.",
             ]
           : []),
       ];

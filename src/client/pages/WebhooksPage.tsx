@@ -342,7 +342,7 @@ export function WebhooksPage() {
           {subscriptions.map((sub) => (
             <Card
               key={sub.id}
-              className="flex flex-wrap items-center justify-between gap-4"
+              className="flex flex-col justify-between gap-4 md:flex-row md:items-center"
             >
               <div className="flex min-w-0 flex-col gap-2">
                 <div className="flex items-center gap-2">
@@ -378,7 +378,7 @@ export function WebhooksPage() {
                   })}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Switch
                   checked={sub.enabled}
                   onCheckedChange={() => void toggleEnabled(sub)}

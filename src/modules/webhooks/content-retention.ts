@@ -17,12 +17,13 @@ const WINDOW_GRACE = Prisma.sql`interval '1 hour'`;
 
 // The dispatch `p` is done with its data: the answer window, in which a tap reads it, is over. Its end
 // is written right before the send, so it stands for a send the channel has not confirmed too. A
-// dispatch that has none and may still open one is held for as long as the longest window.
+// dispatch that has none and may still open one is held for as long as the longest window, from its last
+// write: the send can go out long after the event arrived.
 const windowOver = (now: Date) => Prisma.sql`
   COALESCE(
     p.answer_until,
     CASE WHEN p.status IN ('queued', 'sending') OR p.record_secret IS NOT NULL
-         THEN p.created_at + make_interval(hours => ${ANSWER_WINDOW_HOURS_MAX}::int)
+         THEN p.updated_at + make_interval(hours => ${ANSWER_WINDOW_HOURS_MAX}::int)
     END,
     '-infinity'::timestamp) < ${now}::timestamp - ${WINDOW_GRACE}`;
 

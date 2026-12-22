@@ -220,9 +220,14 @@ describe.skipIf(!dbUp)("content retention", () => {
 
   test("a send nobody confirmed is held for the window it was sent with, and with none written for the longest one", async () => {
     const i = await integration(1);
-    const unconfirmed = async (age: number, answerUntil: Date | null) => {
+    const unconfirmed = async (
+      age: number,
+      answerUntil: Date | null,
+      sentAge = age,
+    ) => {
       const row = await inbound(i.id, age);
       await dispatchOf(row, age, {
+        updatedAt: daysAgo(sentAge),
         status: "failed",
         reason: "send_unconfirmed",
         recordSecret: "enc",
@@ -234,11 +239,13 @@ describe.skipIf(!dbUp)("content retention", () => {
     const closed = await unconfirmed(3, daysAgo(1));
     const unwritten = await unconfirmed(29, null);
     const longGone = await unconfirmed(31, null);
+    const sentLate = await unconfirmed(32, null, 29);
     await sweep();
     expect(await payloadOf(open)).toEqual(BODY);
     expect(await payloadOf(closed)).toEqual({});
     expect(await payloadOf(unwritten)).toEqual(BODY);
     expect(await payloadOf(longGone)).toEqual({});
+    expect(await payloadOf(sentLate)).toEqual(BODY);
   });
 
   test("a dispatch whose delivery is still to be run again keeps its send record, and gives it up once finished", async () => {
@@ -386,6 +393,15 @@ describe.skipIf(!dbUp)("content retention", () => {
       where: { id: old.id },
     });
     expect(after.status).toBe("DEAD");
+    // What a release from before the retention does to requeue: the status alone.
+    for (const status of ["PENDING", "SENDING"] as const)
+      await expect(
+        (async () =>
+          await suDb.outboundWebhookDelivery.update({
+            where: { id: old.id },
+            data: { status },
+          }))(),
+      ).rejects.toThrow("cleared_is_final");
     const again = await requeueWebhookDelivery(ctx, recent.id, appDb);
     expect(again.status).toBe("PENDING");
     expect(await sentPayload(recent.id)).toEqual(BODY);

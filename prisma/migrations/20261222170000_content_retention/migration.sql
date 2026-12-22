@@ -13,3 +13,10 @@ ALTER TABLE "webhook_subscriptions"
 -- When the sweep cleared the row's payload. NULL while the row still has it.
 ALTER TABLE "inbound_deliveries" ADD COLUMN "content_cleared_at" TIMESTAMP(3);
 ALTER TABLE "outbound_webhook_deliveries" ADD COLUMN "content_cleared_at" TIMESTAMP(3);
+
+-- A cleared delivery never goes out again. Held here and not only by the requeue, because a release from
+-- before this one, running beside it or after a rollback, requeues by the status alone and would sign and
+-- send the empty payload. NOT VALID: no row is cleared yet, so there is nothing to scan for.
+ALTER TABLE "outbound_webhook_deliveries"
+  ADD CONSTRAINT "outbound_webhook_deliveries_cleared_is_final_check"
+    CHECK ("content_cleared_at" IS NULL OR "status" IN ('DELIVERED', 'DEAD')) NOT VALID;

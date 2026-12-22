@@ -772,6 +772,8 @@ describe("the edit dialog, rendered", () => {
         });
       }
       if (path === "/api/v1/tools/1") return json({ tool });
+      if (path === "/api/v1/proactive-messages/in-use")
+        return json({ instance: {}, inUse: true });
       if (path === "/api/v1/vault") return json({ entries: vaultEntries });
       return json({ items: [], entries: [], instances: [] });
     }) as unknown as typeof fetch;

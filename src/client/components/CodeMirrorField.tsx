@@ -24,6 +24,7 @@ import {
   keymap,
   lineNumbers,
   placeholder as placeholderExt,
+  tooltips,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -62,15 +63,29 @@ const highlight = HighlightStyle.define([
   { tag: tags.invalid, color: "var(--color-error)" },
 ]);
 
+// Where the completion list, its explanation and the hover are drawn. Inside the field they are cut by
+// its rounded border and again by the modal's scroll, so they go to the dialog's full-screen layer, kept
+// within the modal's box: a press past its edge is a press outside, and would close it. Still inside the
+// dialog's own element, or its focus trap would refuse them.
+function popupLayer(field: HTMLElement): Extension {
+  const dialog = field.closest<HTMLElement>("[role=dialog]");
+  const box = field.closest<HTMLElement>("[data-modal-box]");
+  return tooltips({
+    parent: dialog ?? document.body,
+    ...(box ? { tooltipSpace: () => box.getBoundingClientRect() } : {}),
+  });
+}
+
 const theme = EditorView.theme({
-  "&": {
+  // NOTE: the popup layer carries the theme's class too, so what draws the field names the editor.
+  "&.cm-editor": {
     backgroundColor: "var(--color-bg-tertiary)",
     color: "var(--color-text-primary)",
     borderRadius: "0.5rem",
     border: "1px solid var(--color-border)",
     fontSize: "0.75rem",
   },
-  "&.cm-focused": {
+  "&.cm-editor.cm-focused": {
     outline: "none",
     borderColor: "var(--color-border-focus)",
   },
@@ -93,6 +108,7 @@ const theme = EditorView.theme({
     },
   ".cm-placeholder": { color: "var(--color-text-placeholder)" },
   ".cm-tooltip": {
+    fontSize: "0.75rem",
     backgroundColor: "var(--color-bg-secondary)",
     border: "1px solid var(--color-border)",
     borderRadius: "0.5rem",
@@ -284,6 +300,7 @@ export function CodeMirrorField({
       extSlot.of(extensions ?? []),
       syntaxHighlighting(highlight),
       theme,
+      popupLayer(parent),
       EditorView.lineWrapping,
       keymap.of([
         ...closeBracketsKeymap,

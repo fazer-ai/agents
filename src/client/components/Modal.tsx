@@ -962,6 +962,7 @@ export function Modal({
                   moving the top edge the first frame was centered at. */}
               <div
                 ref={anchorContent}
+                data-modal-box=""
                 className={cn(
                   "border-border bg-bg-secondary group-data-[state=closed]:zoom-out-95 group-data-[state=open]:zoom-in-95 group-data-[state=closed]:animate-out group-data-[state=open]:animate-in absolute left-1/2 flex w-[calc(100vw-2rem)] origin-top -translate-x-1/2 flex-col rounded-xl border",
                   {

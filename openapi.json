@@ -35036,6 +35036,73 @@
         "operationId": "getV1Proactive-messagesInboxes"
       }
     },
+    "/v1/proactive-messages/in-use": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Tell whether proactive messages are in use",
+        "description": "Whether the workspace has at least one proactive message definition, in any agent.",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "inUse": {
+                      "type": "boolean"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "inUse",
+                    "instance"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1Proactive-messagesIn-use",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ]
+      }
+    },
     "/v1/proactive-messages/{id}": {
       "get": {
         "tags": [

@@ -26,6 +26,7 @@ import {
   listProactiveDefinitions,
   listProactiveDispatches,
   listProactiveInboxes,
+  proactiveMessagesInUse,
   updateProactiveDefinition,
 } from "@/modules/proactive-messages/service";
 
@@ -313,6 +314,21 @@ export const proactiveMessagesController = new Elysia({
       ),
       query: agentQuery,
       response: errors(400, 401, 403, 404, 422),
+    },
+  )
+  .get(
+    "/in-use",
+    async ({ tenantContext }) => ({
+      instance: instanceIdentity,
+      inUse: await proactiveMessagesInUse(ctxOrThrow(tenantContext)),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Tell whether proactive messages are in use",
+        "Whether the workspace has at least one proactive message definition, in any agent.",
+      ),
+      response: errors(400, 401, 403, 404),
     },
   )
   .get(

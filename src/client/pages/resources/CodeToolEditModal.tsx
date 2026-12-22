@@ -20,6 +20,7 @@ import {
   useToast,
 } from "@/client/components";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
+import { useProactiveInUse } from "@/client/hooks/useProactiveInUse";
 import { api } from "@/client/lib/api";
 import { SANDBOX_CODE_MAX_CHARS } from "@/graph/tools/code-sandbox-limits";
 import { normalizeToolName } from "@/graph/tools/toolName";
@@ -200,6 +201,7 @@ export function CodeToolEditModal({
   // dropped (see the open handler).
   const sessionRef = useRef<object | null>(null);
   const testModal = useModalController<CodeToolTestTarget>();
+  const proactiveInUse = useProactiveInUse(modal);
 
   const editId = modal.payload?.id;
 
@@ -544,6 +546,9 @@ export function CodeToolEditModal({
                 // NOTE: the names as they stand in the panel above, so `input.` completes to an
                 // argument the operator renamed a second ago, not the one that was last saved.
                 argumentNames={trimmedNames}
+                offersProactive={
+                  proactiveInUse || /\bproactive\b/.test(form.code)
+                }
                 maxLength={SANDBOX_CODE_MAX_CHARS}
                 placeholder={starterCode(t)}
                 aria-label={t("codeTools.code", "Code")}

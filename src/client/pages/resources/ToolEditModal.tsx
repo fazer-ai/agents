@@ -4,7 +4,9 @@ import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { AlertTriangle, Braces, Plus, Trash2 } from "lucide-react";
 import {
+  createContext,
   type ReactNode,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -36,6 +38,7 @@ import {
 import { CodeMirrorField } from "@/client/components/CodeMirrorField";
 import { Tooltip } from "@/client/components/Tooltip";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
+import { useProactiveInUse } from "@/client/hooks/useProactiveInUse";
 import { api } from "@/client/lib/api";
 import { firstJsonProblem, reindentJson } from "@/client/lib/sampleJson";
 import {
@@ -1331,9 +1334,11 @@ function VarItem({
       className="text-text-secondary data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary flex flex-col gap-0.5 rounded-md px-2 py-1.5 text-sm transition-colors outline-none"
       onSelect={() => onInsert(token)}
     >
-      <span className="flex items-center gap-2">
-        <code className="text-accent font-mono text-xs">{token}</code>
-        <span className="truncate">{label}</span>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <code className="text-accent min-w-0 font-mono text-xs break-words">
+          {token}
+        </code>
+        <span className="min-w-0 break-words">{label}</span>
       </span>
       {description && (
         <span className="text-text-muted text-xs">{description}</span>
@@ -1394,6 +1399,16 @@ function ProactiveVarInsert({
   );
 }
 
+// Whether the pickers under it offer a proactive message's data: in use in the workspace, or read by the
+// tool on the screen already (docs/ui.md).
+const ProactivePieceContext = createContext(false);
+
+// Any text of the form with the token counts: a field the request leaves out only shows the section.
+const PROACTIVE_TOKEN = /\{\{\s*proactive\./;
+function readsProactiveData(form: ToolForm): boolean {
+  return PROACTIVE_TOKEN.test(JSON.stringify(form));
+}
+
 // "Insert variable" picker that drops a {{token}} into the field at the caret. The declared AI fields
 // are offered when `params` is passed (the URL/query/headers/body — never an AI field's own metadata);
 // the native context variables are always offered; {{secret}} only when a credential is selected.
@@ -1415,6 +1430,7 @@ function VariablePicker({
   contextOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const offersProactive = useContext(ProactivePieceContext);
   const [open, setOpen] = useState(false);
   const paramList = (params ?? []).filter(Boolean);
   const vars = nativeVarItems(t).filter(
@@ -1474,7 +1490,7 @@ function VariablePicker({
               onInsert={onInsert}
             />
           ))}
-          {!contextOnly && (
+          {!contextOnly && offersProactive && (
             <>
               <PickerSectionLabel divider>
                 {t("tools.varsProactive", "Proactive message data")}
@@ -1546,6 +1562,7 @@ export function ToolEditModal({
   const actedId = useId();
   const { showToast } = useToast();
   const [form, setForm] = useState(emptyForm());
+  const proactiveInUse = useProactiveInUse(modal);
   // The generic webhook integrations a tool can hand `{{conversation_ref}}` for, read on
   // open. Null until loaded; an empty list is an answer, and the picker says so.
   const [genericIntegrations, setGenericIntegrations] = useState<
@@ -2131,7 +2148,9 @@ export function ToolEditModal({
     JSON.stringify(form) !== baselineRef.current;
 
   return (
-    <>
+    <ProactivePieceContext.Provider
+      value={proactiveInUse || readsProactiveData(form)}
+    >
       <Modal
         modal={modal}
         size="lg"
@@ -3485,7 +3504,7 @@ export function ToolEditModal({
           setSample(tidy?.ok ? tidy.text : raw, status);
         }}
       />
-    </>
+    </ProactivePieceContext.Provider>
   );
 }
 

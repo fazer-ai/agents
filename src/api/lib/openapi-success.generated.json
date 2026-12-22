@@ -12938,6 +12938,16 @@
         "subscriptionId": {
           "type": "string"
         },
+        "subscriptionPausedUntil": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unsignedReason": {
           "anyOf": [
             {
@@ -12963,6 +12973,7 @@
         "status",
         "subscriptionEnabled",
         "subscriptionId",
+        "subscriptionPausedUntil",
         "unsignedReason",
         "updatedAt"
       ],
@@ -13028,6 +13039,23 @@
         "id": {
           "type": "string"
         },
+        "maxAttempts": {
+          "type": "number"
+        },
+        "pausedUntil": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryWindowMinutes": {
+          "type": "number"
+        },
         "secretRef": {
           "anyOf": [
             {
@@ -13053,6 +13081,9 @@
         "hasSecret",
         "headers",
         "id",
+        "maxAttempts",
+        "pausedUntil",
+        "retryWindowMinutes",
         "secretRef",
         "updatedAt",
         "url"
@@ -13085,6 +13116,23 @@
         },
         "id": {
           "type": "string"
+        },
+        "maxAttempts": {
+          "type": "number"
+        },
+        "pausedUntil": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryWindowMinutes": {
+          "type": "number"
         },
         "secretRef": {
           "anyOf": [
@@ -13121,6 +13169,9 @@
         "hasSecret",
         "headers",
         "id",
+        "maxAttempts",
+        "pausedUntil",
+        "retryWindowMinutes",
         "secretRef",
         "signingState",
         "updatedAt",
@@ -28336,6 +28387,39 @@
       }
     },
     "POST /v1/webhooks/subscriptions": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/WebhookSubscriptionDto"
+          }
+        },
+        "required": [
+          "instance",
+          "subscription"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/webhooks/subscriptions/{id}/resume": {
       "200": {
         "properties": {
           "instance": {

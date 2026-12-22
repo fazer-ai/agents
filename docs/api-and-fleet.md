@@ -129,8 +129,9 @@ TENANT_ADMIN. RLS fences every read/write to the active tenant; the secret value
 
 - `GET /webhooks/events` — the closed `OUTBOUND_EVENTS` set, flat in `events` and grouped in `families` (the console form groups by it).
 - `GET /webhooks/subscriptions` — list this tenant's subscriptions.
-- `POST /webhooks/subscriptions` — create (`url`, `events[]` of names or family wildcards, optional `secretRef`, `headers[]`, `enabled`).
+- `POST /webhooks/subscriptions` — create (`url`, `events[]` of names or family wildcards, optional `secretRef`, `headers[]`, `enabled`, `maxAttempts`, `retryWindowMinutes`).
 - `PATCH /webhooks/subscriptions/:id` — update any of those (`secretRef: null` clears it, `headers` replaces the whole list and `[]` clears it).
+- `POST /webhooks/subscriptions/:id/resume`: end the pause of "Pause after refused credentials" below. MCP: `webhook_resume` (dry-run by default).
 - `DELETE /webhooks/subscriptions/:id` — delete (clears its deliveries first, in the same scoped transaction).
 
 Validation: each `event` ∈ `OUTBOUND_EVENTS` (unknown → 400 `errors.unknownWebhookEvent`); `url` passes `assertSafeOutboundUrl` (anti-SSRF, https-only) on create/update. A foreign/missing id under RLS yields 404, never a cross-tenant write. UI: the `/webhooks` page (top-level nav, admin-gated).
@@ -168,9 +169,9 @@ TENANT_ADMIN, RLS-scoped, keyset paginated by id desc (same shape as `/v1/logs`)
 
 **The payload never crosses this surface.** It is the tenant's own data, it does not go through the PII scrub `execution_logs` rows get at write, and the subscriber already receives it at their endpoint — the ledger answers whether the event arrived, not what was in it. Same call as the dead-delivery alert line (#325).
 
-**Requeue semantics.** `status` → `PENDING`, `attempts` → **0**, `nextAttemptAt` → null, `lastError` kept. The reset is what makes it a requeue: `finalizeFailure` gives up at `attempts + 1 >= MAX_ATTEMPTS`, so a row put back at 8 dies on its first post while the same row at 0 earns the full ladder. The count it died at survives in the `webhook` flow-log line. Only `DEAD` is accepted, and the guard is the `status: "DEAD"` in the update's own `where` rather than a branch above it: `SENDING` means a POST is in flight and a second claim would deliver it twice, `PENDING` is already queued, and replaying a `DELIVERED` event is a different promise. Any other status is refused with 409 naming it. The requeue writes one `info` `webhook` flow-log line (`action: "requeued"`, `attemptsBefore`, `subscriptionEnabled`) — `info` never pages, since `dispatchAlertsForEvent` only routes `warn`/`error`.
+**Requeue semantics.** `status` → `PENDING`, `attempts` → **0**, `nextAttemptAt` and `firstAttemptAt` → null, `lastError` kept. The reset is what makes it a requeue: `finalizeFailure` gives up at the subscription's attempts and retry window, so a row put back with its old count dies on its first post while the same row at 0 earns the full ladder. The requeue also ends a pause of the subscription, and the deliveries waiting on it go out too. The count it died at survives in the `webhook` flow-log line. Only `DEAD` is accepted, and the guard is the `status: "DEAD"` in the update's own `where` rather than a branch above it: `SENDING` means a POST is in flight and a second claim would deliver it twice, `PENDING` is already queued, and replaying a `DELIVERED` event is a different promise. Any other status is refused with 409 naming it. The requeue writes one `info` `webhook` flow-log line (`action: "requeued"`, `attemptsBefore`, `subscriptionEnabled`) — `info` never pages, since `dispatchAlertsForEvent` only routes `warn`/`error`.
 
-`subscriptionEnabled` rides on every delivery DTO because the claim joins `enabled = true`: a delivery on a disabled subscription sits at `PENDING` untouched, and without that field a correct requeue is indistinguishable from one that did nothing.
+`subscriptionEnabled` rides on every delivery DTO because the claim joins `enabled = true`: a delivery on a disabled subscription sits at `PENDING` untouched, and without that field a correct requeue is indistinguishable from one that did nothing. `subscriptionPausedUntil` is there for the same reason: a paused subscription holds its deliveries at `PENDING` too.
 
 `unsignedReason` rides on it for the same kind of reason (issue #724). A signing secret is a vault reference, and it can stop resolving after the subscription was saved and verified: the entry is deleted, or it is created and never filled. The worker does **not** hold the payload back — it POSTs unsigned, which is what it has always done and what keeps a receiver that does not verify working — but the row now records it, as a sentence naming which of the two problems it is, written on every terminal write **including `DELIVERED`**. That is the one the ledger could not distinguish before: the receiver rejecting an unsigned request does it in ITS log, so without the field a subscription whose deliveries are being thrown away on arrival shows a clean 2xx history. `null` means either it signed or no secret is configured.
 
@@ -185,7 +186,25 @@ A single-replica tick (`WEBHOOK_WORKER_ENABLED`, `WEBHOOK_WORKER_INTERVAL_MS`) t
 1. **Reaps** stale `SENDING` rows (a crash between claim and outcome would strand them) back to `PENDING` — cross-tenant via `asSuperAdmin`; `attempts` untouched (the claim never bumped it).
 2. **Claims** due `PENDING` deliveries cross-tenant (`asSuperAdmin`, the worker has no tenant) with `UPDATE ... FROM (SELECT ... FOR UPDATE OF d SKIP LOCKED LIMIT n) ...` flipping them to `SENDING`. The `enabled = true` join leaves a disabled subscription's deliveries `PENDING` (it does not kill them).
 3. For each, **outside any transaction**: `assertSafeOutboundUrl` (anti-SSRF, https-only, no redirects), resolves the per-tenant signing secret via a **tenant-scoped** read (`runScopedOn`, RLS active — least privilege, not the cross-tenant bypass), signs, and POSTs with a timeout.
-4. **Records the outcome** scoped to the row's tenant: `DELIVERED` (2xx); back to `PENDING` with `nextAttemptAt` from full-jitter backoff (`nextBackoffMs`); or `DEAD` after `MAX_ATTEMPTS`. An SSRF-blocked URL goes straight to `DEAD` (it can never succeed).
+4. **Records the outcome** scoped to the row's tenant: `DELIVERED` (2xx); back to `PENDING` with a `nextAttemptAt`; or `DEAD`. "Retries" below says which. An SSRF-blocked URL goes straight to `DEAD` (it can never succeed).
+
+#### Retries
+
+**What is retried.** A timeout, a broken connection, 408, 429 and 5xx (`transientStatus`, `src/lib/http-retry.ts`, shared with the fixed actions of proactive messages). Any other answer, a redirect included, ends the delivery on the first request as `DEAD`, with the status in `lastError`. A header or signing credential that cannot be read is retried too: no request went out.
+
+**Until when.** Each subscription has two limits, and the first one reached ends the delivery: `maxAttempts` (default 8, 1 to 20) and `retryWindowMinutes` (default 60, 1 to 1440), counted from the delivery's first attempt (`firstAttemptAt`), not from the event, so time spent queued or behind a pause does not use it. A delivery whose next attempt would start past the window ends right away.
+
+**How long between attempts.** Full-jitter backoff (`nextBackoffMs`): up to 2 s after the first attempt, doubling up to an hour, so 8 attempts are used up within about 4 minutes. A `Retry-After` (seconds or an HTTP date) is the least the next attempt waits. It is never shortened: past the window, it ends the delivery.
+
+#### Pause after refused credentials
+
+A 401 or 403 ends its delivery like any answer that will not change, and also counts on the subscription. Five in a row pause it for 15 minutes (`pause.ts`), so a revoked credential does not turn the whole queue into dead deliveries. Any other answer starts the count over. An attempt that got no answer leaves it as it is. Both numbers are fixed.
+
+- **While paused**, new events are still queued and nothing is claimed, so no attempt is used. Other subscriptions are not affected, even to the same host. The pause writes one `error` `webhook` flow-log line (`action: "paused"`, `refusals`, `pausedUntil`), which alert channels carry, and `pausedUntil` is on the subscription (REST, `webhook_list`, the card on the console).
+- **When it ends**, one delivery goes first, alone. Refused, it pauses the subscription again. Any other answer lets the rest go.
+- **It ends early** when the URL, the signing secret or the headers change, when the value of a vault credential any of them reads changes, on a resume, and on a requeue of one of its deliveries.
+
+`auth_epoch` moves on every resume, and a refusal counts only against the epoch its delivery was claimed under: a request already out with the old credential cannot pause the new one. A batch sends each subscription's deliveries in waves no larger than the refusals still allowed, so a long backlog on a refused credential costs five requests.
 
 Headers: the subscription's extra headers (above), then `x-fazerai-delivery` (the delivery id — a **stable dedupe key**, so at-least-once retries are safe for receivers), and when a secret is configured `x-fazerai-signature` (`sha256=` + HMAC-SHA256 over `"{timestamp}.{rawBody}"`, hex) + `x-fazerai-timestamp` (unix seconds). Receivers verify the timestamp window (anti-replay) and recompute over the raw body. See `signing.ts` (`signOutbound`/`verifyOutboundSignature`); every emit site builds its headers through `outboundHeaders`.
 

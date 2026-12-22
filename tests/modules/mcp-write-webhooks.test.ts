@@ -12,6 +12,8 @@ import {
   integrationUpdate,
   webhookCreate,
   webhookDelete,
+  webhookResume,
+  webhookUpdate,
 } from "@/modules/mcp/write-webhooks";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { outboundUrl } from "../utils/outbound";
@@ -185,6 +187,91 @@ describe.skipIf(!dbUp)("MCP webhooks/alerts/integrations tools (DB)", () => {
       where: { tenantId: tenantA, action: "webhook.create" },
     });
     expect(audits).toBe(1);
+  });
+
+  test("the retry limits: out of range is refused by the preview too, in range they are stored", async () => {
+    const p = principal({ tenantId: tenantA });
+    const args = {
+      url: outboundUrl("/limits"),
+      events: ["conversation.created"],
+    };
+    const deps = { base: appDb };
+    for (const bad of [
+      { max_attempts: 0 },
+      { max_attempts: 21 },
+      { max_attempts: 2.5 },
+      { retry_window_minutes: -1 },
+      { retry_window_minutes: 1441 },
+    ])
+      expect((await webhookCreate(p, { ...args, ...bad }, deps)).ok).toBe(
+        false,
+      );
+    const r = await webhookCreate(
+      p,
+      { ...args, max_attempts: 4, dry_run: false },
+      deps,
+    );
+    expect(r.ok).toBe(true);
+    const row = await suDb.webhookSubscription.findFirstOrThrow({
+      where: { tenantId: tenantA, url: args.url },
+    });
+    expect([row.maxAttempts, row.retryWindowMinutes]).toEqual([4, 60]);
+    await webhookUpdate(
+      p,
+      {
+        webhook_id: String(row.id),
+        retry_window_minutes: 120,
+        dry_run: false,
+      },
+      deps,
+    );
+    const after = await suDb.webhookSubscription.findUniqueOrThrow({
+      where: { id: row.id },
+    });
+    expect([after.maxAttempts, after.retryWindowMinutes]).toEqual([4, 120]);
+  });
+
+  test("webhook_resume previews the pause and ends it only on apply, in its own tenant", async () => {
+    const until = new Date(Date.now() + 600_000);
+    const row = await suDb.webhookSubscription.create({
+      data: {
+        tenantId: tenantA,
+        url: outboundUrl("/paused"),
+        events: ["conversation.created"],
+        authRefusals: 5,
+        pausedUntil: until,
+      },
+    });
+    const read = () =>
+      suDb.webhookSubscription.findUniqueOrThrow({ where: { id: row.id } });
+    const args = { webhook_id: String(row.id) };
+    const deps = { base: appDb };
+    const preview = await webhookResume(
+      principal({ tenantId: tenantA }),
+      args,
+      deps,
+    );
+    expect(preview.ok && preview.data.current).toMatchObject({
+      pausedUntil: until,
+    });
+    const foreign = await webhookResume(
+      principal({ tenantId: tenantB }),
+      { ...args, dry_run: false },
+      deps,
+    );
+    expect(foreign.ok).toBe(false);
+    expect((await read()).pausedUntil).toEqual(until);
+    await webhookResume(
+      principal({ tenantId: tenantA }),
+      { ...args, dry_run: false },
+      deps,
+    );
+    expect(await read()).toMatchObject({ pausedUntil: null, authRefusals: 0 });
+    expect(
+      await suDb.auditLog.count({
+        where: { tenantId: tenantA, action: "webhook.resume" },
+      }),
+    ).toBe(1);
   });
 
   test("alert_channel_create stores the token-bearing URL encrypted (never echoed)", async () => {

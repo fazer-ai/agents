@@ -51,6 +51,8 @@ function subscription(over: Record<string, unknown> = {}) {
     hasSecret: true,
     events: ["conversation.created"],
     enabled: true,
+    maxAttempts: 3,
+    retryWindowMinutes: 30,
     createdAt: "2026-08-01T00:00:00.000Z",
     updatedAt: "2026-08-01T00:00:00.000Z",
     ...over,
@@ -164,6 +166,31 @@ describe("WebhookSubscriptionModal", () => {
       ),
     );
   };
+
+  test("the retry window is shown in the stored unit and sent in minutes", async () => {
+    await open();
+    const attempts = screen.getByLabelText(
+      /Maximum attempts|Máximo de tentativas/,
+    ) as HTMLInputElement;
+    const value = screen.getByRole("spinbutton", {
+      name: /Retry for up to|Tentar por até/,
+    }) as HTMLInputElement;
+    const unit = screen.getByLabelText(
+      /Unit of time|Unidade de tempo/,
+    ) as HTMLSelectElement;
+    expect([attempts.value, value.value, unit.value]).toEqual([
+      "3",
+      "30",
+      "minutes",
+    ]);
+    fireEvent.change(unit, { target: { value: "hours" } });
+    // 30 hours is past the day the server takes, so there is nothing to save yet.
+    const button = screen.getByRole("button", { name: /^(Save|Salvar)$/ });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(value, { target: { value: "2" } });
+    const body = await save();
+    expect([body.maxAttempts, body.retryWindowMinutes]).toEqual([3, 120]);
+  });
 
   test("a save that changed nothing does not mention the secret", async () => {
     await open();

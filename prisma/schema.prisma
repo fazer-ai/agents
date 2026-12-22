@@ -2616,6 +2616,15 @@ model WebhookSubscription {
   // one is a `vault:<id>` reference, read at send time. See src/modules/webhooks/outbound/headers.ts.
   headers   Json     @default("[]")
   enabled   Boolean  @default(true)
+  // When the retries of a delivery end, whichever comes first: this many attempts, or this long since
+  // the first one.
+  maxAttempts        Int       @default(8) @map("max_attempts")
+  retryWindowMinutes Int       @default(60) @map("retry_window_minutes")
+  // Consecutive 401/403 answers, and until when they paused the subscription. `authEpoch` moves on
+  // every resume. See src/modules/webhooks/outbound/pause.ts.
+  authRefusals       Int       @default(0) @map("auth_refusals")
+  authEpoch          Int       @default(0) @map("auth_epoch")
+  pausedUntil        DateTime? @map("paused_until")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -2635,6 +2644,8 @@ model OutboundWebhookDelivery {
   status         WebhookDeliveryStatus @default(PENDING)
   attempts       Int                   @default(0)
   nextAttemptAt  DateTime?             @map("next_attempt_at")
+  // When the first request of the current run went out; a requeue clears it.
+  firstAttemptAt DateTime?             @map("first_attempt_at")
   deliveredAt    DateTime?             @map("delivered_at")
   lastError      String?               @map("last_error")
   // Set when the delivery went out UNSIGNED although a secret was configured (issue #724): a

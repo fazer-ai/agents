@@ -5,6 +5,7 @@ import { assertUsableCount, badQueryParam } from "@/lib/query-param";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { emitDeliveryRequeued } from "@/modules/flowlog/webhook";
+import { pausedUntilNow, resumeSubscription } from "./pause";
 
 // THE DELIVERY LEDGER AS A SUPPORTED SURFACE: the operator's side of the table whose worker side is
 // `worker.ts`, so nobody has to read `outbound_webhook_deliveries` directly: the table is not a
@@ -22,6 +23,9 @@ export interface WebhookDeliveryDto {
   // subscription sits at PENDING and is never picked up. Without this field a requeue into a
   // disabled subscription looks exactly like a requeue that did nothing.
   subscriptionEnabled: boolean;
+  // Until when the subscription is paused after its credential was refused; null when it is not. The
+  // same reason as above: a delivery of a paused subscription waits at PENDING.
+  subscriptionPausedUntil: string | null;
   event: string;
   status: string;
   attempts: number;
@@ -68,7 +72,7 @@ const SELECT = {
   unsignedReason: true,
   createdAt: true,
   updatedAt: true,
-  subscription: { select: { enabled: true } },
+  subscription: { select: { enabled: true, pausedUntil: true } },
 } as const;
 
 type DeliveryRow = Prisma.OutboundWebhookDeliveryGetPayload<{
@@ -98,6 +102,8 @@ function toDto(r: DeliveryRow): WebhookDeliveryDto {
     id: String(r.id),
     subscriptionId: String(r.subscriptionId),
     subscriptionEnabled: r.subscription.enabled,
+    subscriptionPausedUntil:
+      pausedUntilNow(r.subscription.pausedUntil)?.toISOString() ?? null,
     event: r.event,
     status: r.status,
     attempts: r.attempts,
@@ -204,9 +210,9 @@ export async function getWebhookDelivery(
 
 // PUT A DEAD DELIVERY BACK IN THE WORKER'S QUEUE.
 //
-// `attempts` goes back to 0: `finalizeFailure` gives up at `attempts + 1 >= MAX_ATTEMPTS`, so a row
-// requeued with its count would die again on the first post. `lastError` is kept, as on any row
-// retrying at PENDING; the count it died at is in the log line emitted here.
+// `attempts` and `firstAttemptAt` start over, or the retry limits would kill the row again on its first
+// post, and a pause of the subscription ends. `lastError` is kept, as on any row retrying at PENDING;
+// the count it died at is in the log line emitted here.
 // DEAD is the ONLY requeueable status, guarded in the update's own `where`: a SENDING row has a POST
 // in flight, and a DELIVERED one would re-send data the receiver already took.
 // The audit row is written HERE, inside the lock, so its `before` is the state this call acted on.
@@ -219,6 +225,12 @@ export async function requeueWebhookDelivery(
     // `FOR UPDATE` is the design, not an optimisation: another operator and the WORKER both
     // write this row, and without the lock the status refused on and the count logged could be
     // stale by the time they are said. RLS is active here, so a foreign id selects nothing (404).
+    // The subscription's row first, in the order deleting it takes them: the resume below writes it.
+    await db.$queryRaw`
+      SELECT 1 FROM webhook_subscriptions
+      WHERE id = (SELECT subscription_id FROM outbound_webhook_deliveries WHERE id = ${id})
+      FOR UPDATE
+    `;
     const locked = await db.$queryRaw<
       Array<{ status: string; attempts: number }>
     >`
@@ -241,9 +253,19 @@ export async function requeueWebhookDelivery(
         { status: current.status },
         "status",
       );
-    const updated = await db.outboundWebhookDelivery.update({
+    const requeued = await db.outboundWebhookDelivery.update({
       where: { id },
-      data: { status: "PENDING", attempts: 0, nextAttemptAt: null },
+      data: {
+        status: "PENDING",
+        attempts: 0,
+        nextAttemptAt: null,
+        firstAttemptAt: null,
+      },
+      select: { subscriptionId: true },
+    });
+    await resumeSubscription(db, requeued.subscriptionId);
+    const updated = await db.outboundWebhookDelivery.findUniqueOrThrow({
+      where: { id },
       select: SELECT,
     });
     await auditMutation(db, ctx, {

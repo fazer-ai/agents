@@ -47,6 +47,10 @@ import { LANGFUSE_SAMPLE_RATE_RANGE } from "@/modules/tenant-settings/service";
 import { hasReservedFieldName } from "@/modules/tool-definitions/normalize";
 import { MODEL_RESPONSE_CHAR_RANGE } from "@/modules/tool-definitions/response-template";
 import { OUTBOUND_DELIVERY_STATUSES } from "@/modules/webhooks/outbound/deliveries";
+import {
+  WEBHOOK_ATTEMPTS_RANGE,
+  WEBHOOK_RETRY_WINDOW_MINUTES_RANGE,
+} from "@/modules/webhooks/outbound/limits";
 import { hasScope, type VerifiedToken } from "./oauth/tokens";
 import {
   type ProactiveWriteArgs,
@@ -307,6 +311,7 @@ import {
   webhookCreate,
   webhookDelete,
   webhookDeliveryRequeue,
+  webhookResume,
   webhookTest,
   webhookUpdate,
 } from "./write-webhooks";
@@ -1098,7 +1103,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_list",
       {
         description:
-          "List the tenant's outbound webhook subscriptions (id, url, events, enabled, secretRef as a vault NAME). The signing secret itself is never returned.",
+          "List the tenant's outbound webhook subscriptions (id, url, events, enabled, secretRef as a vault NAME, maxAttempts, retryWindowMinutes, pausedUntil). The signing secret itself is never returned.",
         inputSchema: {},
       },
       async (_args, eff) => writeContent(await webhookList(eff)),
@@ -1122,7 +1127,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_delivery_list",
       {
         description:
-          "List outbound webhook DELIVERIES (id, subscriptionId, subscriptionEnabled, event, status, attempts, nextAttemptAt, deliveredAt, lastError), newest first. status=DEAD is the dead-letter view: what the worker gave up on. The payload is never returned. Keyset paginated via cursor; limit max 200. Requeue a dead one with webhook_delivery_requeue.",
+          "List outbound webhook DELIVERIES (id, subscriptionId, subscriptionEnabled, subscriptionPausedUntil, event, status, attempts, nextAttemptAt, deliveredAt, lastError), newest first. status=DEAD is the dead-letter view: what the worker gave up on. The payload is never returned. Keyset paginated via cursor; limit max 200. Requeue a dead one with webhook_delivery_requeue.",
         inputSchema: {
           // NOTE: derived from the module's vocabulary, never hand-listed — the enum on the model
           // also carries FAILED, which only the inbound side writes, and a hand copy is how a
@@ -2711,19 +2716,35 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       )
       .optional();
 
+    const webhookRetryArgs = {
+      max_attempts: z
+        .number()
+        .int()
+        .min(WEBHOOK_ATTEMPTS_RANGE.min)
+        .max(WEBHOOK_ATTEMPTS_RANGE.max)
+        .optional(),
+      retry_window_minutes: z
+        .number()
+        .int()
+        .min(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.min)
+        .max(WEBHOOK_RETRY_WINDOW_MINUTES_RANGE.max)
+        .optional(),
+    };
+
     registerTenantTool(
       server,
       principal,
       "webhook_create",
       {
         description:
-          "Register an outbound webhook subscription to an EXTERNAL url for the given events (see webhook_events_list). secret_ref is a vault entry NAME holding the HMAC signing secret (resolved server-side). headers: sent on every delivery, each { name, value } or { name, secret_ref } (vault NAME, value never returned). Previews and creates NOTHING unless dry_run is false.",
+          "Register an outbound webhook subscription to an EXTERNAL url for the given events (see webhook_events_list). secret_ref is a vault entry NAME holding the HMAC signing secret (resolved server-side). headers: sent on every delivery, each { name, value } or { name, secret_ref } (vault NAME, value never returned). Retries end at max_attempts (default 8) or retry_window_minutes from the first attempt (default 60). Previews and creates NOTHING unless dry_run is false.",
         inputSchema: {
           url: z.string(),
           events: z.array(z.string()),
           secret_ref: z.string().nullable().optional(),
           headers: webhookHeadersArg,
           enabled: z.boolean().optional(),
+          ...webhookRetryArgs,
           dry_run: z.boolean().optional(),
         },
       },
@@ -2734,6 +2755,8 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           secret_ref?: string | null;
           headers?: WebhookHeaderArg[];
           enabled?: boolean;
+          max_attempts?: number;
+          retry_window_minutes?: number;
           dry_run?: boolean;
         },
         eff,
@@ -2746,7 +2769,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_update",
       {
         description:
-          "Update an outbound webhook subscription. secret_ref is a vault entry NAME (null clears it). headers replaces the whole list ([] clears it). Previews a diff and applies NOTHING unless dry_run is false.",
+          "Update an outbound webhook subscription. secret_ref is a vault entry NAME (null clears it). headers replaces the whole list ([] clears it). A new url, secret_ref or headers also ends a pause (webhook_resume). Previews a diff and applies NOTHING unless dry_run is false.",
         inputSchema: {
           webhook_id: z.string(),
           url: z.string().optional(),
@@ -2754,6 +2777,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           secret_ref: z.string().nullable().optional(),
           headers: webhookHeadersArg,
           enabled: z.boolean().optional(),
+          ...webhookRetryArgs,
           dry_run: z.boolean().optional(),
         },
       },
@@ -2765,6 +2789,8 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           secret_ref?: string | null;
           headers?: WebhookHeaderArg[];
           enabled?: boolean;
+          max_attempts?: number;
+          retry_window_minutes?: number;
           dry_run?: boolean;
         },
         eff,
@@ -2790,10 +2816,26 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     registerTenantTool(
       server,
       principal,
+      "webhook_resume",
+      {
+        description:
+          "End the pause (pausedUntil) a webhook subscription enters when its receiver keeps answering 401 or 403: the waiting deliveries go out. Previews and changes NOTHING unless dry_run is false.",
+        inputSchema: {
+          webhook_id: z.string(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: { webhook_id: string; dry_run?: boolean }, eff) =>
+        writeContent(await webhookResume(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
       "webhook_delivery_requeue",
       {
         description:
-          "Put a DEAD outbound webhook delivery back in the worker queue: status returns to PENDING and attempts resets to 0, so the full retry ladder runs again. Only DEAD is accepted — any other status is refused, naming it. Previews the row and changes NOTHING unless dry_run is false.",
+          "Put a DEAD outbound webhook delivery back in the worker queue: status returns to PENDING and attempts resets to 0, so the full retry ladder runs again. Also ends a pause of the subscription. Only DEAD is accepted — any other status is refused, naming it. Previews the row and changes NOTHING unless dry_run is false.",
         inputSchema: {
           delivery_id: z.string(),
           dry_run: z.boolean().optional(),

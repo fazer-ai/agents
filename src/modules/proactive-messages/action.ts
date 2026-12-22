@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { sensitiveFailureCause } from "@/graph/tools/sensitive";
 import { AppError } from "@/lib/errors";
+import { readRetryAfter, transientStatus } from "@/lib/http-retry";
 import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
@@ -258,6 +259,8 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
               DETAIL_MAX,
             ),
         sensitive,
+        // For any method: a tool that changes data must be idempotent to have retry on, and it gets the
+        // tap's `Idempotency-Key` to make that possible.
         transient: transientStatus(result.status),
         retryAfterMs: readRetryAfter(retryAfter, Date.now()),
         revision,
@@ -287,13 +290,6 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   }
 };
 
-// The statuses a later call may answer otherwise: a timeout the provider reports, too many calls, and
-// the provider's own trouble. For any method: a tool that changes data must be idempotent to have
-// retry on, and it gets the tap's `Idempotency-Key` to make that possible.
-export function transientStatus(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
-}
-
 const DRAIN_POLL_MS = 250;
 function abortOnDrain(stop: AbortController): { end: () => void } {
   let watching = true;
@@ -311,18 +307,6 @@ function abortOnDrain(stop: AbortController): { end: () => void } {
       watching = false;
     },
   };
-}
-
-// `Retry-After` as a wait from `nowMs`: whole seconds, or an HTTP date. Null when absent or unreadable.
-export function readRetryAfter(
-  value: string | null,
-  nowMs: number,
-): number | null {
-  const v = value?.trim() ?? "";
-  if (v === "") return null;
-  if (/^\d+$/.test(v)) return Number(v) * 1000;
-  const at = Date.parse(v);
-  return Number.isNaN(at) ? null : Math.max(0, at - nowMs);
 }
 
 function off(toolName: string, sensitive: boolean): ActionRun {

@@ -80,6 +80,9 @@ mock.module("@/modules/webhooks/outbound/subscriptions", () => ({
   deleteWebhookSubscription: watch((ctx: TenantContext, id: bigint) =>
     realSubs.deleteWebhookSubscription(ctx, id, app),
   ),
+  resumeWebhookSubscription: watch((ctx: TenantContext, id: bigint) =>
+    realSubs.resumeWebhookSubscription(ctx, id, app),
+  ),
   listWebhookSubscriptions: (ctx: TenantContext) =>
     realSubs.listWebhookSubscriptions(ctx, app),
 }));
@@ -270,6 +273,32 @@ describe.skipIf(!dbUp)("the webhook transports name who wrote", () => {
     }
     expect(got[1]?.before).toMatchObject({ enabled: true });
     expect(got[1]?.after).toMatchObject({ enabled: false });
+  });
+
+  test("resuming a paused subscription from the console ends the pause and leaves a row", async () => {
+    const row = await (su as PrismaClient).webhookSubscription.create({
+      data: {
+        tenantId,
+        url: outboundUrl("/rest-resume"),
+        events: ["conversation.created"],
+        authRefusals: 5,
+        pausedUntil: new Date(Date.now() + 600_000),
+      },
+    });
+    await clearAudit();
+    const res = await server.handle(
+      req(`/webhooks/subscriptions/${row.id}/resume`, { method: "POST" }),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      subscription: { id: String(row.id), pausedUntil: null },
+    });
+    const [audit] = await rows();
+    expect(audit).toMatchObject({
+      action: "webhook.resume",
+      target: `webhook:${row.id}`,
+      actorType: "user",
+    });
   });
 
   test("requeueing a dead delivery from the console leaves a row", async () => {

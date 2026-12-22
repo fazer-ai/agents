@@ -200,6 +200,7 @@ describe.skipIf(!dbUp)("MCP delivery tools (DB)", () => {
       expect(r.data.preview).toEqual({
         status: "PENDING",
         attempts: 0,
+        subscriptionPausedUntil: null,
         willBeClaimed: true,
       });
     }

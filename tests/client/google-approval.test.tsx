@@ -210,7 +210,6 @@ test.each(["request", "answer"])(
 
 test.each([
   ["changed", "The test event was changed"],
-  ["gone", "Google did not find the test event"],
   ["unproven", "We could not check the test event"],
 ])(
   "a second request stopped because the event is %s says why",
@@ -223,6 +222,45 @@ test.each([
     await eventLink();
   },
 );
+
+for (const when of ["asking", "answering"])
+  test(`an event Google does not find is not said to be in the calendar: ${when}`, async () => {
+    const gone = { status: "failed", reason: "gone" };
+    const posts = serve({
+      request: { status: "not_asked", event: EVENT },
+      ...(when === "asking" ? { change: gone } : { answer: gone }),
+    });
+    await openQuestion();
+    if (when === "answering") fireEvent.click(await button("Always allow"));
+    await waitFor(() =>
+      expect(text()).toContain("Google did not find the test event"),
+    );
+    expect(posts.at(-1)?.path).toBe(when === "asking" ? "/changes" : "/answer");
+    expect(text().includes(EVENT.title)).toBe(false);
+    expect(screen.queryByRole("link", { name: /test event/ })).toBeNull();
+  });
+
+test("an event Google does not find leaves the earlier ones on screen", async () => {
+  const over: Parameters<typeof serve>[0] = {
+    request: { status: "not_asked", event: EVENT },
+    change: { status: "failed", reason: "changed" },
+  };
+  serve(over);
+  await openQuestion();
+  await eventLink();
+  over.request = {
+    status: "not_asked",
+    event: { ...EVENT, title: "second one", handle: "ev-10" },
+  };
+  over.change = { status: "failed", reason: "gone" };
+  fireEvent.click(await button("Approve bookings"));
+  fireEvent.click(await button("Open Google's request"));
+  await waitFor(() =>
+    expect(text()).toContain("Google did not find the test event"),
+  );
+  expect(text()).toContain(EVENT.title);
+  expect(text().includes("second one")).toBe(false);
+});
 
 test("not allowing sends only that", async () => {
   const posts = serve({ answer: { status: "denied" } });
@@ -296,7 +334,7 @@ const ON_RECORD = {
 const names = () =>
   screen.getAllByRole("button").map((b) => b.textContent ?? "");
 
-test.each(["approved", "unconfirmed"])(
+test.each(["approved", "unconfirmed", "expiring"])(
   "while the permission stands (%s) only a person who removed it is sent to approve again",
   async (state) => {
     const posts = serve({ tool: { state, ...ON_RECORD } });
@@ -310,7 +348,7 @@ test.each(["approved", "unconfirmed"])(
   },
 );
 
-test.each(["expiring", "expired", "refused"])(
+test.each(["expired", "refused"])(
   "a permission %s offers to approve again",
   async (state) => {
     serve({ tool: { state, ...ON_RECORD, refusedAt: "2027-02-01T12:00:00Z" } });

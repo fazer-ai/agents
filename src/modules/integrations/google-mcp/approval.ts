@@ -3,6 +3,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { getGlobalBranding } from "@/api/features/branding/branding.service";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
+import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
 import { OutboundTimeoutError } from "@/lib/outbound";
@@ -130,7 +131,7 @@ export interface GoogleApprovalFailed {
     | "unproven"
     | "answer_refused"
     | "refused";
-  // Google's own words.
+  // Google's own words. Absent when it gave no usable answer: that cause goes to the log.
   detail?: string;
   // The event Google may have created, when its answer got lost.
   event?: GoogleTestEvent;
@@ -393,13 +394,24 @@ function didNotRun(f: GoogleMcpFailure): boolean {
   return true;
 }
 
+// What a failure tells the person beyond its reason. Without an answer from Google the message is this
+// app's own technical text, which is for whoever reads the log.
+function words(f: GoogleMcpFailure): Pick<GoogleApprovalFailed, "detail"> {
+  if (didNotRun(f)) return { detail: f.message };
+  logger.warn(
+    { kind: f.kind, httpStatus: f.httpStatus, cause: f.message },
+    "google approval: no usable answer from Google",
+  );
+  return {};
+}
+
 function failed(f: GoogleMcpFailure): GoogleApprovalFailed {
   if (f.kind === "admin_blocked")
     return { status: "failed", reason: "admin_blocked", detail: f.message };
   return {
     status: "failed",
     reason: didNotRun(f) ? "refused" : "unknown",
-    detail: f.message,
+    ...words(f),
   };
 }
 
@@ -504,7 +516,7 @@ async function untouched(
   }
   if (isNotFound(cur)) return { status: "failed", reason: "gone" };
   if (cur.kind === "admin_blocked") return failed(cur);
-  return { status: "failed", reason: "unproven", detail: cur.message };
+  return { status: "failed", reason: "unproven", ...words(cur) };
 }
 
 function isFilled(v: unknown): boolean {

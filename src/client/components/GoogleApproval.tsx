@@ -70,7 +70,7 @@ type Step =
   // `title`: of the event the answer creates.
   | { kind: "approve"; q: Question; title: string }
   // The second request, about the event the first one left.
-  | { kind: "approveChange"; q: Question };
+  | { kind: "approveChange"; q: Question; ev: TestEvent };
 
 function titleOf(step: Extract<Step, { q: Question }>): string | null {
   return step.kind === "approve" ? step.title : null;
@@ -123,7 +123,9 @@ function isUnapproved(tool: ToolStatus): boolean {
 }
 
 function isStanding(tool: ToolStatus): boolean {
-  return ["approved", "unconfirmed", "outlasted"].includes(tool.state);
+  return ["approved", "unconfirmed", "expiring", "outlasted"].includes(
+    tool.state,
+  );
 }
 
 // Whether a call that failed may still have run on the server. A refusal comes with the server's own
@@ -362,7 +364,14 @@ export function GoogleApproval({
     );
 
   const keep = (ev: TestEvent) =>
-    setLeft((all) => [...all, { ...ev, key: all.length }]);
+    setLeft((all) => [...all, { ...ev, key: (all.at(-1)?.key ?? 0) + 1 }]);
+
+  // The second request failed. An event Google does not find is not there to open or delete.
+  function changeFailed(r: Failed, ev: TestEvent) {
+    setFailure(r);
+    if (r.reason === "gone")
+      setLeft((all) => all.filter((e) => e.handle !== ev.handle));
+  }
 
   // The answer of the server never came, and it may have reached Google. `title` is the event's, when
   // the call was the one that creates it.
@@ -387,8 +396,8 @@ export function GoogleApproval({
       .catch((error: unknown) => ({ data: null, error }));
     if (error) return lost(error, null);
     const r = data?.result;
-    if (r?.status === "question") setStep({ kind: "approveChange", q: r });
-    if (r?.status === "failed") setFailure(r);
+    if (r?.status === "question") setStep({ kind: "approveChange", q: r, ev });
+    if (r?.status === "failed") changeFailed(r, ev);
     // With moving on record and only booking to approve, not asking about it is what we expect.
     if (r?.status === "not_asked" && !movingOnly)
       setNotAsked((tools) => [...tools, "update_event"]);
@@ -424,23 +433,23 @@ export function GoogleApproval({
       }
     });
 
-  // `title`: of the event the answer creates, null when it moves one.
   const answer = (
-    q: Question,
+    from: Extract<Step, { q: Question }>,
     choice: "always" | "deny",
-    title: string | null,
   ) =>
     run(choice, async () => {
-      const changing = title === null;
+      const { q } = from;
+      const changing = from.kind === "approveChange";
       const { data, error } = await approvalApi(entryId)
         .answer.post({ envelope: q.envelope, choice })
         .catch((error: unknown) => ({ data: null, error }));
       setStep({ kind: "idle" });
-      if (error && choice === "always") return lost(error, title);
+      if (error && choice === "always") return lost(error, titleOf(from));
       if (error) throw error;
       const r = data?.result;
       if (r?.status === "failed") {
-        setFailure(r);
+        if (changing) changeFailed(r, from.ev);
+        else setFailure(r);
         if (r.event) keep(r.event);
       }
       if (r?.status === "denied")
@@ -696,7 +705,7 @@ export function GoogleApproval({
               variant="secondary"
               loading={busy === "deny"}
               disabled={busy !== null}
-              onClick={() => void answer(step.q, "deny", titleOf(step))}
+              onClick={() => void answer(step, "deny")}
             >
               {t("vault.googleApproval.deny", "Don't allow")}
             </Button>
@@ -704,7 +713,7 @@ export function GoogleApproval({
               size="sm"
               loading={busy === "always"}
               disabled={busy !== null}
-              onClick={() => void answer(step.q, "always", titleOf(step))}
+              onClick={() => void answer(step, "always")}
             >
               {t("vault.googleApproval.always", "Always allow")}
             </Button>

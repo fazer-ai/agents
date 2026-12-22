@@ -11,6 +11,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
+import logger from "@/api/lib/logger";
 import type { TenantContext } from "@/lib/tenancy";
 import {
   answerGoogleApproval,
@@ -672,7 +673,6 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     const unknown = (title: string): GoogleApprovalFailed => ({
       status: "failed",
       reason: "unknown",
-      detail: expect.any(String),
       event: { title, link: null, account: CLINIC.email, handle: null },
     });
 
@@ -692,6 +692,27 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
         expect(await state()).toBe("none");
       },
     );
+
+    test("keeps the technical cause in the log, off the screen", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => {});
+      try {
+        const ev = await approve();
+        google.state.dropCallTo = "get_event";
+        const read = await askChange(ev);
+        google.state.dropCallTo = "create_event";
+        const created = await ask();
+        const told = JSON.stringify([read, created]);
+        const logged = JSON.stringify(warn.mock.calls);
+        expect([read, created]).toMatchObject([
+          { reason: "unproven" },
+          { reason: "unknown" },
+        ]);
+        expect(told).not.toContain("could not reach Google");
+        expect(logged.match(/could not reach Google/g)).toHaveLength(2);
+      } finally {
+        warn.mockRestore();
+      }
+    });
 
     test("to a creation Google did not ask about gives the title too", async () => {
       google.state.policy = "open";

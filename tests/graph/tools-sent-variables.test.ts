@@ -386,6 +386,50 @@ describe("a value the request drops", () => {
     expect([other.sent.length, minted]).toEqual([1, 1]);
   });
 
+  // The base may hold a query of its own, so the "?" of the tool's URL starts nothing.
+  test("a query value the credential's base URL brings back is sent", async () => {
+    const def = {
+      enabled: true,
+      method: "GET",
+      urlTemplate: "/payments/{{order_id}}?ref=chat",
+      headers: {},
+      query: { ref: "{{conversation_ref}}" },
+      body: kv(),
+      inputSchema: { order_id: { type: "string", required: true } },
+    };
+    const call = (credentialBaseUrl: string) => {
+      const built = build(
+        { ...def, credentialBaseUrl, conversationRefIntegrationId: 1n },
+        { conversationRef: async () => ({ ok: true as const, ref: "cr_x" }) },
+      );
+      return built.tool.invoke({ order_id: "7" }).then(() => built.sent[0]);
+    };
+    expect(await call(`${URL_BASE}?route=`)).toContain("ref=cr_x");
+    expect(await call(URL_BASE)).not.toContain("cr_x");
+    // Neither the save nor the look-up sees the base, so both keep the value.
+    expect(sendsConversationRef(def)).toBe(true);
+    expect(fetchBackToolProblem(def, "order_id")).toContain("conversation_ref");
+  });
+
+  test("a fixed field named like the credential reads no message", async () => {
+    const { tool, sent } = build(
+      {
+        method: "POST",
+        urlTemplate: `${URL_BASE}/{{proactive.id}}`,
+        headers: { "x-key": "{{secret}}" },
+        inputSchema: { secret: fixed("{{proactive.source}}") },
+        body: kv(),
+        credentialRef: "vault:1",
+      },
+      {
+        resolveCredential: async () => "k",
+        proactiveData: newestWith({ id: 2 }, { id: 1, source: "email" }),
+      },
+    );
+    await tool.invoke({});
+    expect(sent[0]?.split("\n")[0]).toBe(`${URL_BASE}/2`);
+  });
+
   test("no key of a query is taken for a name the URL does not know", () => {
     for (const key of ["__placeholder__", "__unknown_a__", "__unknown_b__"]) {
       expect(

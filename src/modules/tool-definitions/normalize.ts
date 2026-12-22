@@ -251,8 +251,8 @@ export function renderedVariableNames(shapes: {
 // nothing reads. A name found only there must not choose a message, ask for one or mint a reference.
 //
 // Given a call's values, the answer is that call's. Without them it is every name some call may carry:
-// a part whose fate depends on the values counts, and so does every fixed field of a relative URL,
-// since the credential's base URL in front of it may read one.
+// a part whose fate depends on the values counts. Of a relative URL so do every fixed field and every
+// query value: the credential's base URL in front of it may read one, or change what the `?` starts.
 export function sentVariableNames(
   shapes: Parameters<typeof renderedVariableNames>[0],
   call?: CallValues,
@@ -263,7 +263,11 @@ export function sentVariableNames(
     typeof shapes.inputSchema === "object" && shapes.inputSchema !== null
       ? { ...shapes.inputSchema }
       : {};
-  const inUrl = urlQueryKeys(urlTemplate, schema, call);
+  const baseUnseen =
+    typeof urlTemplate === "string" && urlTemplate.startsWith("/");
+  const inUrl = baseUnseen
+    ? new Set<string>()
+    : urlQueryKeys(urlTemplate, schema, call);
   const given = Object.entries(
     typeof shapes.query === "object" && shapes.query !== null
       ? shapes.query
@@ -286,10 +290,9 @@ export function sentVariableNames(
   // the query of a method with no body and no query of its own.
   const mode = isPlainObject(shapes.body) ? shapes.body.mode : undefined;
   const byField = mode !== "raw" && mode !== "kv";
-  const baseUnseen =
-    typeof urlTemplate === "string" && urlTemplate.startsWith("/");
   const fields = Object.entries(schema).filter(([name]) => {
-    if (names.has(name) || baseUnseen) return true;
+    // A field named like the credential is never read by its name: the credential is.
+    if (baseUnseen || (names.has(name) && !isSecretName(name))) return true;
     if (!byField) return false;
     return sendsBody(method) || (given.length === 0 && !inUrl.has(name));
   });

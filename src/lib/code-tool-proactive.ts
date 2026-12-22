@@ -26,14 +26,22 @@ export async function proactiveReadsOf(code: string): Promise<ProactiveReads> {
   return collect(program);
 }
 
-// What a name stands for where it is read: the `context` argument, its `proactive` object, or neither.
-type Meaning = "context" | "bag" | "other";
+// What a name stands for: the `context` argument, its `proactive` object, or neither. Only a name given a
+// value in ONE place is followed. One written again holds different things at different points, which its
+// source does not tell, so the object stored in it is reported, and so is a `proactive` read through a name
+// that held the context (`lost`).
+type Meaning = "context" | "bag" | "lost" | "other";
+
+interface Binding {
+  meaning: Meaning;
+  writes: number;
+}
 
 interface Scope {
-  names: Map<string, Meaning>;
+  names: Map<string, Binding>;
   parent: Scope | null;
-  // Where a `var` lands.
-  isFunction: boolean;
+  // Where a `var` lands: a function's body.
+  holdsVars: boolean;
 }
 
 const FUNCTIONS = new Set([
@@ -46,7 +54,6 @@ const BLOCKS = new Set([
   "ForStatement",
   "ForInStatement",
   "ForOfStatement",
-  "SwitchStatement",
   "CatchClause",
   "ClassDeclaration",
   "ClassExpression",
@@ -58,8 +65,8 @@ const KEYED = new Set(["Property", "MethodDefinition", "PropertyDefinition"]);
 function collect(program: AcornNode): ProactiveReads {
   const wrapper = (program.body as AcornNode[])[0]?.expression as AcornNode;
   const scopes = declareNames(program);
-  // The argument the sandbox hands over, set after the declarations: a `var context` is the same variable.
-  scopes.get(wrapper)?.names.set("context", "context");
+  const given = scopes.get(wrapper)?.names.get("context");
+  if (given) given.meaning = given.writes > 1 ? "lost" : "context";
   const fields = new Set<string>();
   let unnamed: ProactiveReads["unnamed"] = null;
   const noteUnnamed = (node: AcornNode) => {
@@ -67,12 +74,19 @@ function collect(program: AcornNode): ProactiveReads {
     unnamed ??= { line: Math.max((loc?.start.line ?? 2) - 1, 1) };
   };
 
+  // The context handed on whole (an argument, a thrown value) is read under names the source does not tie to
+  // it, so a `proactive` read off anything else may be its own, and is reported.
+  let handedOn = false;
+  let elsewhere: AcornNode | null = null;
+  const loseSight = (node: AcornNode, meaning: Meaning): void => {
+    if (meaning === "bag") noteUnnamed(node);
+    else if (meaning !== "other") handedOn = true;
+  };
+
   const meaningOf = (raw: AcornNode, scope: Scope): Meaning => {
     const n = unwrap(raw);
     if (n.type === "Identifier") {
-      return (
-        scopeOf(n.name as string, scope)?.names.get(n.name as string) ?? "other"
-      );
+      return bindingOf(n.name as string, scope)?.meaning ?? "other";
     }
     return n.type === "MemberExpression" &&
       keyOf(n) === "proactive" &&
@@ -87,16 +101,16 @@ function collect(program: AcornNode): ProactiveReads {
     const target =
       raw.type === "AssignmentPattern" ? (raw.left as AcornNode) : raw;
     if (target.type === "Identifier") {
-      const name = target.name as string;
-      const names = scopeOf(name, scope)?.names;
-      if (names?.get(name) !== "other") return;
-      names.set(name, meaning);
+      const binding = bindingOf(target.name as string, scope);
+      if (binding?.meaning !== "other") return;
+      if (binding.writes > 1 && meaning === "bag") return;
+      binding.meaning = binding.writes > 1 ? "lost" : meaning;
       moved = true;
-    } else if (target.type === "ObjectPattern" && meaning === "context") {
+    } else if (target.type === "ObjectPattern" && meaning !== "bag") {
       for (const prop of target.properties as AcornNode[]) {
         if (prop.type === "RestElement") {
-          alias(prop.argument as AcornNode, "context", scope);
-        } else if (keyOf(prop) === "proactive") {
+          alias(prop.argument as AcornNode, meaning, scope);
+        } else if (keyOf(prop) === "proactive" && meaning === "context") {
           alias(prop.value as AcornNode, "bag", scope);
         }
       }
@@ -105,9 +119,11 @@ function collect(program: AcornNode): ProactiveReads {
   const aliases = (node: AcornNode, outer: Scope): void => {
     const scope = scopes.get(node) ?? outer;
     const pair = assignmentOf(node);
-    if (pair) {
-      const meaning = meaningOf(pair.source, scope);
-      if (meaning !== "other") alias(pair.target, meaning, scope);
+    const meaning = pair ? meaningOf(pair.source, scope) : "other";
+    if (pair && meaning !== "other") {
+      // A default is one of two values the name may hold.
+      if (node.type !== "AssignmentPattern") alias(pair.target, meaning, scope);
+      else if (meaning !== "bag") alias(pair.target, "lost", scope);
     }
     for (const child of childNodes(node)) aliases(child, scope);
   };
@@ -125,7 +141,10 @@ function collect(program: AcornNode): ProactiveReads {
     meaning: Meaning,
     scope: Scope,
   ): void => {
-    if (node.type === "Identifier") return;
+    if (node.type === "Identifier") {
+      if (meaningOf(node, scope) === "other") loseSight(node, meaning);
+      return;
+    }
     if (node.type === "AssignmentPattern") {
       readPattern(node.left as AcornNode, meaning, scope);
       readAssignment(node, scope);
@@ -141,6 +160,10 @@ function collect(program: AcornNode): ProactiveReads {
         if (meaning === "bag") {
           if (key === null) noteUnnamed(prop);
           else fields.add(key);
+        } else if (meaning === "lost" && key === "proactive") {
+          noteUnnamed(prop);
+        } else if (meaning === "other" && key === "proactive") {
+          elsewhere ??= prop;
         }
         readPattern(
           prop.value as AcornNode,
@@ -149,11 +172,11 @@ function collect(program: AcornNode): ProactiveReads {
         );
       }
     } else if (node.type === "ArrayPattern" || node.type === "RestElement") {
-      if (meaning === "bag") noteUnnamed(node);
+      loseSight(node, meaning);
       for (const child of childNodes(node)) readPattern(child, "other", scope);
     } else {
-      // An assignment to a member: storing the object there loses sight of it.
-      if (meaning === "bag") noteUnnamed(node);
+      // An assignment to a member of something else.
+      loseSight(node, meaning);
       read(node, scope);
     }
   };
@@ -161,8 +184,8 @@ function collect(program: AcornNode): ProactiveReads {
     const { target, source } = assignmentOf(node) as Assignment;
     const meaning = meaningOf(source, scope);
     readPattern(target, meaning, scope);
-    if (meaning === "bag") readFallbacks(source, scope);
-    else read(source, scope);
+    if (meaning === "other") read(source, scope);
+    else readFallbacks(source, scope);
   };
   // What stands behind the object in `context.proactive ?? other`.
   const readFallbacks = (node: AcornNode, scope: Scope): void => {
@@ -183,8 +206,19 @@ function collect(program: AcornNode): ProactiveReads {
       read(node.body as AcornNode, scope);
       return;
     }
-    if (assignmentOf(node)) {
+    if (node.type === "ExpressionStatement") {
+      const expression = node.expression as AcornNode;
+      if (assignmentOf(expression)) readAssignment(expression, scope);
+      else read(expression, scope);
+      return;
+    }
+    const pair = assignmentOf(node);
+    if (pair) {
       readAssignment(node, scope);
+      // An assignment inside an expression also hands its value on.
+      if (node.type === "AssignmentExpression") {
+        loseSight(node, meaningOf(pair.source, scope));
+      }
       return;
     }
     if (node.type === "VariableDeclarator") {
@@ -203,16 +237,22 @@ function collect(program: AcornNode): ProactiveReads {
         if (key === null) noteUnnamed(node);
         else fields.add(key);
         readFallbacks(object, scope);
-      } else if (meaningOf(node, scope) === "bag") {
+      } else if (
+        meaningOf(node, scope) === "bag" ||
+        (meaningOf(object, scope) === "lost" && keyOf(node) === "proactive")
+      ) {
         noteUnnamed(node);
+      } else if (meaningOf(object, scope) !== "other" && keyOf(node) !== null) {
+        readFallbacks(object, scope);
       } else {
+        if (keyOf(node) === "proactive") elsewhere ??= node;
         read(object, scope);
       }
       if (node.computed === true) read(node.property as AcornNode, scope);
       return;
     }
     if (node.type === "Identifier") {
-      if (meaningOf(node, scope) === "bag") noteUnnamed(node);
+      loseSight(node, meaningOf(node, scope));
       return;
     }
     if (KEYED.has(node.type)) {
@@ -223,6 +263,7 @@ function collect(program: AcornNode): ProactiveReads {
     for (const child of childNodes(node)) read(child, scope);
   };
   read(program, root);
+  if (handedOn && elsewhere) noteUnnamed(elsewhere);
   return { fields: [...fields], unnamed };
 }
 
@@ -245,59 +286,153 @@ function assignmentOf(node: AcornNode): Assignment | null {
   return null;
 }
 
-function scopeOf(name: string, from: Scope): Scope | null {
+function bindingOf(name: string, from: Scope): Binding | null {
   for (let s: Scope | null = from; s; s = s.parent) {
-    if (s.names.has(name)) return s;
+    const found = s.names.get(name);
+    if (found) return found;
   }
   return null;
 }
 
-// Every declared name in the scope the language gives it, so an argument or an inner name that repeats an
-// outer one is not taken for it.
+// The names a pattern binds or writes. A member it assigns to is no name.
+function namesIn(pattern: AcornNode): string[] {
+  switch (pattern.type) {
+    case "Identifier":
+      return [pattern.name as string];
+    case "AssignmentPattern":
+      return namesIn(pattern.left as AcornNode);
+    case "Property":
+      return namesIn(pattern.value as AcornNode);
+    case "ObjectPattern":
+    case "ArrayPattern":
+    case "RestElement":
+      return childNodes(pattern).flatMap(namesIn);
+    default:
+      return [];
+  }
+}
+
+// Every declared name in the scope the language gives it, with how many places give it a value.
 function declareNames(program: AcornNode): Map<AcornNode, Scope> {
   const scopes = new Map<AcornNode, Scope>();
-  const declare = (pattern: AcornNode, scope: Scope): void => {
-    if (pattern.type === "Identifier") {
-      scope.names.set(pattern.name as string, "other");
-    } else if (pattern.type === "AssignmentPattern") {
-      declare(pattern.left as AcornNode, scope);
-    } else if (pattern.type === "Property") {
-      declare(pattern.value as AcornNode, scope);
-    } else {
-      for (const child of childNodes(pattern)) declare(child, scope);
+  const argumentsOf = new Map<Scope, Scope>();
+  const open = (parent: Scope | null, holdsVars = false): Scope => ({
+    names: new Map(),
+    parent,
+    holdsVars,
+  });
+  const declare = (pattern: AcornNode, scope: Scope, writes: number): void => {
+    for (const name of namesIn(pattern)) {
+      if (!scope.names.has(name)) {
+        scope.names.set(name, { meaning: "other", writes });
+      }
     }
   };
-  const walk = (node: AcornNode, outer: Scope | null): void => {
+  const walk = (node: AcornNode, outer: Scope): void => {
     let scope = outer;
-    const isFunction = FUNCTIONS.has(node.type) || node.type === "Program";
-    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration")
-      if (node.id && outer) declare(node.id as AcornNode, outer);
-    if (isFunction || BLOCKS.has(node.type)) {
-      scope = { names: new Map(), parent: outer, isFunction };
+    if (FUNCTIONS.has(node.type)) {
+      if (node.id) {
+        const own = node.type === "FunctionDeclaration" ? outer : open(outer);
+        declare(node.id as AcornNode, own, 1);
+        scope = own;
+      }
+      // The arguments and their defaults do not see what the body declares.
+      scope = open(node.type === "FunctionDeclaration" ? outer : scope);
+      scopes.set(node, scope);
+      for (const p of node.params as AcornNode[]) declare(p, scope, 1);
+      for (const p of node.params as AcornNode[]) walk(p, scope);
+      const body = node.body as AcornNode;
+      if (body.type !== "BlockStatement") {
+        walk(body, scope);
+        return;
+      }
+      const inner = open(scope, true);
+      scopes.set(body, inner);
+      argumentsOf.set(inner, scope);
+      for (const child of childNodes(body)) walk(child, inner);
+      return;
+    }
+    if (node.type === "SwitchStatement") {
+      // The value switched on is read outside the scope the cases share.
+      walk(node.discriminant as AcornNode, outer);
+      const cases = open(outer);
+      for (const c of node.cases as AcornNode[]) {
+        scopes.set(c, cases);
+        for (const child of childNodes(c)) walk(child, cases);
+      }
+      return;
+    }
+    if (node.type === "ClassDeclaration") {
+      declare(node.id as AcornNode, outer, 1);
+    }
+    if (BLOCKS.has(node.type)) {
+      scope = open(outer, node.type === "StaticBlock");
       scopes.set(node, scope);
     }
-    const here = scope as Scope;
-    if (node.type === "FunctionExpression" || node.type === "ClassExpression")
-      if (node.id) declare(node.id as AcornNode, here);
-    if (FUNCTIONS.has(node.type)) {
-      for (const p of node.params as AcornNode[]) declare(p, here);
+    if (node.type === "ClassExpression" && node.id) {
+      declare(node.id as AcornNode, scope, 1);
     }
     if (node.type === "CatchClause" && node.param) {
-      declare(node.param as AcornNode, here);
+      declare(node.param as AcornNode, scope, 1);
     }
     if (node.type === "VariableDeclaration") {
-      let target = here;
-      if (node.kind === "var") {
-        while (!target.isFunction && target.parent) target = target.parent;
-      }
       for (const d of node.declarations as AcornNode[]) {
-        declare(d.id as AcornNode, target);
+        const id = d.id as AcornNode;
+        if (node.kind !== "var") {
+          declare(id, scope, 0);
+          continue;
+        }
+        let target = scope;
+        while (!target.holdsVars && target.parent) target = target.parent;
+        for (const name of namesIn(id)) {
+          // A `var` that repeats an argument of its function is that argument.
+          if (argumentsOf.get(target)?.names.has(name)) continue;
+          if (!target.names.has(name)) {
+            target.names.set(name, { meaning: "other", writes: 0 });
+          }
+        }
       }
     }
-    for (const child of childNodes(node)) walk(child, here);
+    for (const child of childNodes(node)) walk(child, scope);
   };
-  walk(program, null);
+  const root = open(null, true);
+  scopes.set(program, root);
+  for (const child of childNodes(program)) walk(child, root);
+
+  const count = (node: AcornNode, outer: Scope): void => {
+    const scope = scopes.get(node) ?? outer;
+    for (const name of writtenBy(node)) {
+      const binding = bindingOf(name, scope);
+      if (binding) binding.writes++;
+    }
+    for (const child of childNodes(node)) count(child, scope);
+  };
+  count(program, root);
   return scopes;
+}
+
+// The names a node gives a value to, besides the ones a declaration already counts (an argument, a caught
+// error, a function, a class).
+function writtenBy(node: AcornNode): string[] {
+  switch (node.type) {
+    case "VariableDeclarator":
+      return node.init ? namesIn(node.id as AcornNode) : [];
+    case "AssignmentExpression":
+      return namesIn(node.left as AcornNode);
+    case "UpdateExpression":
+      return namesIn(node.argument as AcornNode);
+    case "ForInStatement":
+    case "ForOfStatement": {
+      const left = node.left as AcornNode;
+      return left.type === "VariableDeclaration"
+        ? (left.declarations as AcornNode[]).flatMap((d) =>
+            namesIn(d.id as AcornNode),
+          )
+        : namesIn(left);
+    }
+    default:
+      return [];
+  }
 }
 
 // `context.proactive ?? {}` and an optional chain are the same read.

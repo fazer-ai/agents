@@ -1015,6 +1015,16 @@ export function buildHttpTool(
       400,
     );
   }
+  // A credential serves many tools, so its base URL takes no message's data.
+  if (
+    isRelative &&
+    [...placeholderNames(def.credentialBaseUrl ?? "")].some(isProactiveName)
+  ) {
+    throw new AppError(
+      `tool ${def.name}: the base URL of a credential cannot use {{proactive.<field>}}`,
+      400,
+    );
+  }
   const effectiveTemplate = isRelative
     ? `${def.credentialBaseUrl}${urlTemplate}`
     : urlTemplate;

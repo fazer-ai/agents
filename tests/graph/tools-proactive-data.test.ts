@@ -74,6 +74,16 @@ describe("an HTTP tool that uses the data of a proactive message", () => {
     );
     await h.tool.invoke({});
     expect(h.sent.map((r) => r.url)).toEqual([`https://${PUBLIC}/orders`]);
+    // And one that builds its address on it is refused as a whole.
+    expect(() =>
+      harness(
+        {
+          urlTemplate: "/orders",
+          credentialBaseUrl: `https://${PUBLIC}/{{proactive.id}}`,
+        },
+        { id: 1 },
+      ),
+    ).toThrow("base URL of a credential");
   });
 
   test("renders it everywhere a variable goes, and alone in a row it keeps its type", async () => {

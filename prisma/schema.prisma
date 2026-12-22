@@ -193,7 +193,6 @@ model Tenant {
   appointments                  Appointment[]
   googleMcpCallCounts           GoogleMcpCallCount[]
   googleToolApprovals           GoogleToolApproval[]
-  googleApprovalEvents          GoogleApprovalEvent[]
   externalUsers                 ExternalUser[]
   detachedThreads               DetachedThread[]
   clientThreadMessages          ClientThreadMessage[]
@@ -2174,10 +2173,9 @@ model VaultEntry {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  tenant               Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  googleMcpCallCounts  GoogleMcpCallCount[]
-  googleToolApprovals  GoogleToolApproval[]
-  googleApprovalEvents GoogleApprovalEvent[]
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  googleMcpCallCounts GoogleMcpCallCount[]
+  googleToolApprovals GoogleToolApproval[]
 
   @@unique([tenantId, name, kind])
   @@map("vault_entries")
@@ -2818,37 +2816,6 @@ model GoogleToolApproval {
 
   @@unique([tenantId, vaultEntryId, tool, oauthClientId, accountKey])
   @@map("google_tool_approvals")
-}
-
-// The test event an approval creates in Google, from before the call that may create it until it is
-// known to be gone. `eventId` is NULL while Google's answer is unknown: `code`, which the event's
-// title carries, finds it then.
-model GoogleApprovalEvent {
-  id            BigInt    @id @default(autoincrement())
-  tenantId      BigInt    @map("tenant_id")
-  vaultEntryId  BigInt    @map("vault_entry_id")
-  code          String
-  title         String
-  calendarId    String    @map("calendar_id")
-  eventId       String?   @map("event_id")
-  startsAt      DateTime  @map("starts_at")
-  googleSubject String?   @map("google_subject")
-  googleAccount String?   @map("google_account")
-  oauthClientId String    @map("oauth_client_id")
-  // The tool the call approves and who clicked, set when it carries an "always allow": an event
-  // found later by its code proves that answer reached Google.
-  approvesTool  String?   @map("approves_tool")
-  clickedAt     DateTime? @map("clicked_at")
-  // Google held a call of that tool after the click: it goes with the approval if that is recovered.
-  refusedAt     DateTime? @map("refused_at")
-  createdBy     BigInt?   @map("created_by")
-  createdAt     DateTime  @default(now()) @map("created_at")
-
-  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  vaultEntry VaultEntry @relation(fields: [vaultEntryId], references: [id], onDelete: Cascade)
-
-  @@unique([tenantId, vaultEntryId, code])
-  @@map("google_approval_events")
 }
 
 // ──────────────────────────────────────────────────── scheduler ──

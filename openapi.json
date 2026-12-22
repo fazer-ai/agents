@@ -6186,10 +6186,10 @@
           },
           {
             "properties": {
-              "eventId": {
+              "event": {
                 "anyOf": [
                   {
-                    "type": "string"
+                    "$ref": "#/components/schemas/GoogleTestEvent"
                   },
                   {
                     "type": "null"
@@ -6204,23 +6204,13 @@
               }
             },
             "required": [
-              "eventId",
+              "event",
               "status"
             ],
             "type": "object"
           },
           {
             "properties": {
-              "eventId": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "status": {
                 "enum": [
                   "denied"
@@ -6229,7 +6219,6 @@
               }
             },
             "required": [
-              "eventId",
               "status"
             ],
             "type": "object"
@@ -6241,13 +6230,16 @@
           "detail": {
             "type": "string"
           },
+          "event": {
+            "$ref": "#/components/schemas/GoogleTestEvent"
+          },
           "reason": {
             "enum": [
               "admin_blocked",
               "answer_refused",
               "changed",
-              "checking",
               "expired",
+              "gone",
               "no_always",
               "refused",
               "unknown",
@@ -6319,15 +6311,8 @@
           },
           {
             "properties": {
-              "eventId": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+              "event": {
+                "$ref": "#/components/schemas/GoogleTestEvent"
               },
               "status": {
                 "enum": [
@@ -6337,25 +6322,7 @@
               }
             },
             "required": [
-              "eventId",
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "eventId": {
-                "type": "string"
-              },
-              "status": {
-                "enum": [
-                  "recovered"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "eventId",
+              "event",
               "status"
             ],
             "type": "object"
@@ -6375,34 +6342,6 @@
               "status": {
                 "enum": [
                   "not_asked"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "status": {
-                "enum": [
-                  "recovered"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "status": {
-                "enum": [
-                  "removed"
                 ],
                 "type": "string"
               }
@@ -6475,50 +6414,49 @@
         ],
         "type": "object"
       },
-      "GoogleRemovalAnswerResult": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/GoogleApprovalFailed"
-          },
-          {
-            "properties": {
-              "status": {
-                "enum": [
-                  "removed"
-                ],
+      "GoogleTestEvent": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
                 "type": "string"
+              },
+              {
+                "type": "null"
               }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "GoogleRemovalRequestResult": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/GoogleApprovalFailed"
+            ]
           },
-          {
-            "$ref": "#/components/schemas/GoogleApprovalQuestion"
-          },
-          {
-            "properties": {
-              "status": {
-                "enum": [
-                  "removed"
-                ],
+          "handle": {
+            "anyOf": [
+              {
                 "type": "string"
+              },
+              {
+                "type": "null"
               }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
+            ]
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
           }
-        ]
+        },
+        "required": [
+          "account",
+          "handle",
+          "link",
+          "title"
+        ],
+        "type": "object"
       },
       "GroundingClaim": {
         "properties": {
@@ -42957,7 +42895,7 @@
           "Resources"
         ],
         "summary": "Google approval status",
-        "description": "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the test events that approval left in Google Calendar.",
+        "description": "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each.",
         "parameters": [
           {
             "name": "id",
@@ -42991,47 +42929,6 @@
                     },
                     "connection": {
                       "type": "string"
-                    },
-                    "events": {
-                      "items": {
-                        "properties": {
-                          "account": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
-                          },
-                          "created": {
-                            "type": "boolean"
-                          },
-                          "id": {
-                            "type": "string"
-                          },
-                          "reachable": {
-                            "type": "boolean"
-                          },
-                          "startsAt": {
-                            "type": "string"
-                          },
-                          "title": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "account",
-                          "created",
-                          "id",
-                          "reachable",
-                          "startsAt",
-                          "title"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
                     },
                     "instance": {
                       "properties": {
@@ -43120,7 +43017,6 @@
                   "required": [
                     "account",
                     "connection",
-                    "events",
                     "instance",
                     "tools"
                   ],
@@ -43333,7 +43229,7 @@
           "Resources"
         ],
         "summary": "Answer Google's approval question",
-        "description": "Sends Google the choice a person made on its question. Signed-in session only.",
+        "description": "Sends Google the permission a person gave on its question, or records that they refused it. Signed-in session only.",
         "security": [
           {
             "sessionCookie": []
@@ -43485,7 +43381,7 @@
         "operationId": "postV1VaultByIdOauthGoogleApprovalAnswer"
       }
     },
-    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/changes": {
+    "/v1/vault/{id}/oauth/google/approval/changes": {
       "post": {
         "tags": [
           "Resources"
@@ -43508,15 +43404,6 @@
             }
           },
           {
-            "name": "eventId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Test event record id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
             "$ref": "#/components/parameters/TenantId"
           }
         ],
@@ -43527,9 +43414,16 @@
               "schema": {
                 "type": "object",
                 "required": [
+                  "event",
                   "language"
                 ],
                 "properties": {
+                  "event": {
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "`handle` of the test event the booking request left.",
+                    "type": "string"
+                  },
                   "language": {
                     "type": "string",
                     "enum": [
@@ -43544,9 +43438,16 @@
               "schema": {
                 "type": "object",
                 "required": [
+                  "event",
                   "language"
                 ],
                 "properties": {
+                  "event": {
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "`handle` of the test event the booking request left.",
+                    "type": "string"
+                  },
                   "language": {
                     "type": "string",
                     "enum": [
@@ -43561,9 +43462,16 @@
               "schema": {
                 "type": "object",
                 "required": [
+                  "event",
                   "language"
                 ],
                 "properties": {
+                  "event": {
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "`handle` of the test event the booking request left.",
+                    "type": "string"
+                  },
                   "language": {
                     "type": "string",
                     "enum": [
@@ -43634,395 +43542,7 @@
             "$ref": "#/components/responses/Unprocessable"
           }
         },
-        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdChanges"
-      }
-    },
-    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/removal": {
-      "post": {
-        "tags": [
-          "Resources"
-        ],
-        "summary": "Open Google's delete question",
-        "description": "Asks Google to delete a test event an approval left behind and returns its question for a person to answer, or tells that the event is already gone. Signed-in session only.",
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Vault entry id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "eventId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Test event record id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/TenantId"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "language"
-                ],
-                "properties": {
-                  "language": {
-                    "type": "string",
-                    "enum": [
-                      "pt-BR",
-                      "en"
-                    ]
-                  }
-                }
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "language"
-                ],
-                "properties": {
-                  "language": {
-                    "type": "string",
-                    "enum": [
-                      "pt-BR",
-                      "en"
-                    ]
-                  }
-                }
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "language"
-                ],
-                "properties": {
-                  "language": {
-                    "type": "string",
-                    "enum": [
-                      "pt-BR",
-                      "en"
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "instance": {
-                      "properties": {
-                        "instanceId": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "version": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "instanceId",
-                        "name",
-                        "version"
-                      ],
-                      "type": "object"
-                    },
-                    "result": {
-                      "$ref": "#/components/schemas/GoogleRemovalRequestResult"
-                    }
-                  },
-                  "required": [
-                    "instance",
-                    "result"
-                  ],
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "422": {
-            "$ref": "#/components/responses/Unprocessable"
-          }
-        },
-        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdRemoval"
-      }
-    },
-    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/removal/answer": {
-      "post": {
-        "tags": [
-          "Resources"
-        ],
-        "summary": "Delete an approval test event",
-        "description": "Sends Google the delete a person confirmed, for that test event alone. Signed-in session only.",
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Vault entry id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "eventId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Test event record id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/TenantId"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "envelope"
-                ],
-                "properties": {
-                  "envelope": {
-                    "description": "The question's envelope, exactly as it was returned.",
-                    "type": "string"
-                  }
-                }
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "envelope"
-                ],
-                "properties": {
-                  "envelope": {
-                    "description": "The question's envelope, exactly as it was returned.",
-                    "type": "string"
-                  }
-                }
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "envelope"
-                ],
-                "properties": {
-                  "envelope": {
-                    "description": "The question's envelope, exactly as it was returned.",
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "instance": {
-                      "properties": {
-                        "instanceId": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "version": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "instanceId",
-                        "name",
-                        "version"
-                      ],
-                      "type": "object"
-                    },
-                    "result": {
-                      "$ref": "#/components/schemas/GoogleRemovalAnswerResult"
-                    }
-                  },
-                  "required": [
-                    "instance",
-                    "result"
-                  ],
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "422": {
-            "$ref": "#/components/responses/Unprocessable"
-          }
-        },
-        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdRemovalAnswer"
-      }
-    },
-    "/v1/vault/{id}/oauth/google/approval/events/{eventId}/dismiss": {
-      "post": {
-        "tags": [
-          "Resources"
-        ],
-        "summary": "Forget an approval test event",
-        "description": "Drops the record of a test event a person already deleted in Google. Google is not asked. Signed-in session only.",
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Vault entry id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "eventId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "description": "Test event record id (BigInt serialized as a decimal string).",
-              "type": "string"
-            }
-          },
-          {
-            "$ref": "#/components/parameters/TenantId"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "instance": {
-                      "properties": {
-                        "instanceId": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "version": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "instanceId",
-                        "name",
-                        "version"
-                      ],
-                      "type": "object"
-                    },
-                    "ok": {
-                      "enum": [
-                        true
-                      ],
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "instance",
-                    "ok"
-                  ],
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        },
-        "operationId": "postV1VaultByIdOauthGoogleApprovalEventsByEventIdDismiss"
+        "operationId": "postV1VaultByIdOauthGoogleApprovalChanges"
       }
     },
     "/v1/vault/{id}/oauth/google/disconnect": {

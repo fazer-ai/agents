@@ -39,10 +39,11 @@ const CHANGE = {
   title: "Allow fazer.ai agents to use update_event for this event?",
   envelope: "env-change",
 };
-const REMOVAL = {
-  ...QUESTION,
-  title: "Allow fazer.ai agents to use delete_event?",
-  envelope: "env-remove",
+const EVENT = {
+  title: "[CANCELLED] Permission test (ABCDE)",
+  link: "https://www.google.com/calendar/event?eid=e9",
+  account: "a@example.com",
+  handle: "ev-9",
 };
 
 let broken = false;
@@ -50,7 +51,6 @@ let failedLoads = 0;
 function serve(
   over: {
     tool?: object;
-    events?: object[];
     request?: object;
     answer?: object;
     change?: object;
@@ -99,20 +99,15 @@ function serve(
             ...(over.changeTool ?? over.tool),
           },
         ],
-        events: over.events ?? [],
       });
     }
     posts.push({ path, body: JSON.parse(String(init?.body ?? "{}")) });
     if (path === "/request") return json({ result: over.request ?? QUESTION });
     if (path === "/answer")
       return json({
-        result: over.answer ?? { status: "approved", eventId: "9" },
+        result: over.answer ?? { status: "approved", event: EVENT },
       });
-    if (path.endsWith("/changes"))
-      return json({ result: over.change ?? CHANGE });
-    if (path.endsWith("/removal")) return json({ result: REMOVAL });
-    if (path.endsWith("/removal/answer"))
-      return json({ result: { status: "removed" } });
+    if (path === "/changes") return json({ result: over.change ?? CHANGE });
     return json({ ok: true });
   }) as unknown as typeof fetch;
   return posts;
@@ -150,30 +145,69 @@ test("the question waits for a click, offers two answers and tells the real reac
   expect(names).toEqual(["Don't allow", "Always allow"]);
 });
 
-test("allowing asks about moving and cancelling, then about deleting, and each one waits", async () => {
+const eventLink = () =>
+  screen.findByRole("link", { name: /Open the test event/ });
+
+test("allowing asks about moving and cancelling, each waits, and the end tells where the event is", async () => {
   const posts = serve();
   await openQuestion();
   fireEvent.click(await button("Always allow"));
   await waitFor(() => expect(text()).toContain("Second request"));
   expect(posts.slice(1)).toEqual([
     { path: "/answer", body: { envelope: "env-approve", choice: "always" } },
-    { path: "/events/9/changes", body: { language: "en" } },
+    { path: "/changes", body: { event: "ev-9", language: "en" } },
   ]);
   expect(text()).toContain("move, cancel and change events on any calendar");
+  expect(text().includes(EVENT.title)).toBe(false);
   fireEvent.click(await button("Always allow"));
-  await button("Delete");
+  expect((await eventLink()).getAttribute("href")).toBe(EVENT.link);
+  expect(text()).toContain(`“${EVENT.title}” stayed in the calendar`);
+  expect(text()).toContain("signed in to Google as a@example.com");
+  expect(text().split(EVENT.title).length).toBe(2);
   expect(posts.slice(3)).toEqual([
     { path: "/answer", body: { envelope: "env-change", choice: "always" } },
-    { path: "/events/9/removal", body: { language: "en" } },
   ]);
-  fireEvent.click(await button("Delete"));
-  await waitFor(() =>
-    expect(posts.at(-1)).toEqual({
-      path: "/events/9/removal/answer",
-      body: { envelope: "env-remove" },
-    }),
-  );
+  expect(names().some((n) => /delete/i.test(n))).toBe(false);
 });
+
+test.each(["request", "answer"])(
+  "when Google does not answer the %s, the title is there to look for",
+  async (when) => {
+    const posts = serve({
+      [when]: {
+        status: "failed",
+        reason: "unknown",
+        event: { ...EVENT, link: null, handle: null },
+      },
+    });
+    await openQuestion();
+    if (when === "answer") fireEvent.click(await button("Always allow"));
+    await waitFor(() =>
+      expect(text()).toContain("we do not know whether it went through"),
+    );
+    expect(text()).toContain(`“${EVENT.title}” may have been created`);
+    expect(text()).toContain("signed in to Google as a@example.com");
+    expect(screen.queryByRole("link", { name: /test event/ })).toBeNull();
+    await button("Approve bookings");
+    expect(posts.some((p) => p.path === "/changes")).toBe(false);
+  },
+);
+
+test.each([
+  ["changed", "The test event was changed"],
+  ["gone", "Google did not find the test event"],
+  ["unproven", "We could not check the test event"],
+])(
+  "a second request stopped because the event is %s says why",
+  async (reason, why) => {
+    serve({ change: { status: "failed", reason } });
+    await openQuestion();
+    fireEvent.click(await button("Always allow"));
+    await waitFor(() => expect(text()).toContain(why));
+    expect(text()).toContain("moving and cancelling was not approved");
+    await eventLink();
+  },
+);
 
 test("not allowing sends only that", async () => {
   const posts = serve({ answer: { status: "denied" } });
@@ -194,29 +228,6 @@ test("without a permanent choice from Google there is no button to allow", async
   );
   expect(screen.queryByRole("button", { name: "Always allow" }) === null).toBe(
     true,
-  );
-});
-
-test("a left event of another account can only be dismissed", async () => {
-  const posts = serve({
-    events: [
-      {
-        id: "3",
-        title: "[CANCELLED] test (ABCDE)",
-        account: "old@example.com",
-        reachable: false,
-        created: true,
-        startsAt: "2027-01-01T00:00:00Z",
-      },
-    ],
-  });
-  mount();
-  const del = (await button("Delete test event")) as HTMLButtonElement;
-  expect(del.disabled).toBe(true);
-  expect(text()).toContain("old@example.com");
-  fireEvent.click(await button("I already deleted it in Google"));
-  await waitFor(() =>
-    expect(posts.map((p) => p.path)).toEqual(["/events/3/dismiss"]),
   );
 });
 
@@ -294,32 +305,63 @@ test.each(["expiring", "expired", "refused"])(
   },
 );
 
-test("denying the second request says so and still asks to delete the event", async () => {
+test("denying the second request says so and still tells where the event is", async () => {
   const posts = serve({
-    request: { status: "not_asked", eventId: "9" },
-    answer: { status: "denied", eventId: "9" },
+    request: { status: "not_asked", event: EVENT },
+    answer: { status: "denied" },
   });
   await openQuestion();
   fireEvent.click(await button("Don't allow"));
-  await button("Delete");
+  await eventLink();
   expect(text()).toContain("Moving and cancelling was not approved");
-  expect(text().includes("Google did not ask for approval")).toBe(false);
-  expect(posts.map((p) => p.path)).toEqual([
-    "/request",
-    "/events/9/changes",
-    "/answer",
-    "/events/9/removal",
-  ]);
+  expect(posts.map((p) => p.path)).toEqual(["/request", "/changes", "/answer"]);
 });
 
-test("when Google asks neither, it says so and goes on to delete", async () => {
+test("when Google asks neither, it says so for this calendar and claims no permission", async () => {
   serve({
-    request: { status: "not_asked", eventId: "9" },
+    request: { status: "not_asked", event: EVENT },
     change: { status: "not_asked" },
   });
   await openQuestion();
-  await button("Delete");
-  expect(text()).toContain("Google did not ask for approval");
+  await eventLink();
+  expect(text()).toContain(
+    "Google did not ask for approval on this calendar (Booking · Moving and cancelling), so no approval was recorded.",
+  );
+  expect(text()).toContain("If Google already has a permission saved");
+  await screen.findByRole("link", { name: /Open Google's permissions/ });
+  expect(text()).toContain("No approval on record");
+});
+
+test("with booking on record, not asking about it goes without saying", async () => {
+  serve({
+    tool: { state: "approved", ...ON_RECORD },
+    changeTool: { state: "none" },
+    request: { status: "not_asked", event: EVENT },
+    change: { status: "not_asked" },
+  });
+  mount();
+  fireEvent.click(await button("Approve what is missing"));
+  fireEvent.click(await button("Open Google's request"));
+  await eventLink();
+  expect(text()).toContain("on this calendar (Moving and cancelling), so");
+});
+
+test("two attempts leave two events, both told", async () => {
+  serve({
+    request: { status: "not_asked", event: { ...EVENT, handle: null } },
+  });
+  await openQuestion();
+  await eventLink();
+  serve({
+    request: {
+      status: "not_asked",
+      event: { ...EVENT, title: "second (FGHJK)", handle: null },
+    },
+  });
+  fireEvent.click(await button("Approve bookings"));
+  fireEvent.click(await button("Open Google's request"));
+  await waitFor(() => expect(text()).toContain("second (FGHJK)"));
+  expect(text()).toContain(EVENT.title);
 });
 
 test("with booking approved alone the button is about what is missing", async () => {
@@ -340,12 +382,12 @@ test("two permissions in the same state are told once", async () => {
   expect(text().split("No approval on record").length).toBe(2);
 });
 
-test("a booking approved here is not followed by word that Google asked nothing", async () => {
+test("booking approved and nothing asked about moving is told only for moving", async () => {
   serve({ change: { status: "not_asked" } });
   await openQuestion();
   fireEvent.click(await button("Always allow"));
-  await button("Delete");
-  expect(text().includes("Google did not ask for approval")).toBe(false);
+  await eventLink();
+  expect(text()).toContain("on this calendar (Moving and cancelling), so");
 });
 
 const HELD = { state: "held", refusedAt: "2027-01-10T12:00:00Z" };
@@ -370,4 +412,31 @@ test("moving refused and booking approved asks for what is missing", async () =>
   mount();
   await button("Approve what is missing");
   expect(screen.queryByRole("button", { name: /I removed the/ })).toBeNull();
+});
+
+test("a permission not confirmed yet is read again once the first minute is over", async () => {
+  const realTimeout = globalThis.setTimeout;
+  const waits: (() => void)[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms !== 61_000) return realTimeout(fn, ms);
+    waits.push(fn);
+    return 0;
+  }) as unknown as typeof setTimeout;
+  try {
+    const both = (state: string) => ({
+      tool: { state, ...ON_RECORD },
+      changeTool: { state, ...ON_RECORD },
+    });
+    serve(both("unconfirmed"));
+    mount();
+    await screen.findByText(/Approved just now/);
+    expect(waits.length).toBe(1);
+    serve(both("refused"));
+    waits[0]?.();
+    await button("Approve again");
+    expect(text().includes("Approved just now")).toBe(false);
+    expect(waits.length).toBe(1);
+  } finally {
+    globalThis.setTimeout = realTimeout;
+  }
 });

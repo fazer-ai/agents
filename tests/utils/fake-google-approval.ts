@@ -1,7 +1,7 @@
 // A stand-in for Google's Calendar MCP server with its approval questions, in the shape measured on
 // the real one: `v1` with form elicitation answers `input_required` with an opaque `requestState`
 // bound to the exact arguments, `v1self` refuses with -32021, and a saved "always allow" lets both
-// through. Deleting always asks, and an update asks only when it changes something.
+// through. An update asks only when it changes something, and `updated` moves with every change.
 
 const V1 = (await Bun.file(
   "tests/fixtures/google-mcp/calendar-v1-tools-list.json",
@@ -28,6 +28,8 @@ export interface FakeEvent {
   args: Record<string, unknown>;
   start: { dateTime: string };
   end: { dateTime: string };
+  htmlLink: string;
+  updated: string;
   // What a person can add to it in Google.
   [field: string]: unknown;
 }
@@ -56,22 +58,28 @@ export function fakeGoogleApproval() {
     refuseRequest: null as (() => Response) | null,
     // The next call that matches never reaches Google's tool either.
     dropCallTo: null as string | null,
+    // What happens while Google works on the next answer.
+    whileAnswering: null as (() => Promise<void>) | null,
     // Questions Google no longer remembers.
     forgetStates: false,
     calendarHidden: false,
     // Reading one event is held for approval too.
     holdReads: false,
-    // list_events puts one event on each page, after this many unrelated ones.
-    unrelated: 0,
-    // list_events answers something that is not a list.
-    brokenList: false,
-    // The email that "primary" stands for.
-    primary: "",
-    // Calendars the account cannot read anymore.
-    hidden: new Set<string>(),
+    // What Google answers to a creation it ran, when it is not the event.
+    createdAs: null as unknown,
   };
   const pending = new Map<string, string>();
   let seq = 0;
+  let changes = 0;
+  const changed = () =>
+    new Date(Date.UTC(2027, 0, 10, 15, 40, ++changes))
+      .toISOString()
+      .replace(".000Z", "Z");
+  // A person changes every event by hand. Google leaves `updated` alone only for the reminders.
+  const edit = (fields: Record<string, unknown>, updates = true) => {
+    for (const e of state.events.values())
+      Object.assign(e, fields, updates ? { updated: changed() } : {});
+  };
 
   const rpc = (body: object, status = 200) =>
     new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }), {
@@ -92,16 +100,7 @@ export function fakeGoogleApproval() {
   const ok = (structuredContent: unknown) =>
     rpc({ result: { resultType: "complete", structuredContent } });
 
-  const run = (tool: string, sent: Record<string, unknown>) => {
-    const args =
-      sent.calendarId === "primary"
-        ? { ...sent, calendarId: state.primary }
-        : sent;
-    if (
-      (state.calendarHidden && tool !== "create_event") ||
-      state.hidden.has(String(args.calendarId))
-    )
-      return isError("The requested calendar could not be found.");
+  const run = (tool: string, args: Record<string, unknown>) => {
     if (tool === "create_event") {
       const id = `ev${++seq}`;
       state.events.set(id, {
@@ -112,44 +111,21 @@ export function fakeGoogleApproval() {
         start: { dateTime: String(args.startTime) },
         end: { dateTime: String(args.endTime) },
         availability: args.availability,
+        htmlLink: `https://www.google.com/calendar/event?eid=${id}`,
+        updated: changed(),
       });
-      return ok({ id, summary: args.summary });
-    }
-    if (tool === "list_events") {
-      const events = [...state.events.values()].filter(
-        (e) => e.calendarId === args.calendarId,
-      );
-      if (state.brokenList) return ok("not a list");
-      if (state.unrelated > 0) {
-        const all = [
-          ...Array.from({ length: state.unrelated }, (_, i) => ({
-            id: `other${i}`,
-            summary: "Consulta",
-          })),
-          ...events,
-        ];
-        const at = Number(args.pageToken ?? 0);
-        return ok({
-          events: all.slice(at, at + 1),
-          ...(at + 1 < all.length ? { nextPageToken: String(at + 1) } : {}),
-        });
-      }
-      // Google leaves `events` out of an empty list.
-      return ok(events.length > 0 ? { events } : {});
+      return ok(state.createdAs ?? state.events.get(id));
     }
     const id = String(args.eventId);
     const ev = state.events.get(id);
-    if (!ev || ev.calendarId !== args.calendarId)
+    if (!ev || state.calendarHidden || ev.calendarId !== args.calendarId)
       return isError("The event could not be found or has been deleted.");
     if (tool === "get_event") return ok(ev);
     if (tool === "update_event") {
       if (args.startTime) ev.start = { dateTime: String(args.startTime) };
       if (args.endTime) ev.end = { dateTime: String(args.endTime) };
+      ev.updated = changed();
       return ok(ev);
-    }
-    if (tool === "delete_event") {
-      state.events.delete(id);
-      return ok({});
     }
     throw new Error(`the fake does not know ${tool}`);
   };
@@ -181,26 +157,29 @@ export function fakeGoogleApproval() {
       state.dropCallTo = null;
       throw new Error("connection reset");
     }
+    if (choice && state.whileAnswering) {
+      const meanwhile = state.whileAnswering;
+      state.whileAnswering = null;
+      await meanwhile();
+    }
     const answered = (r: Response) => {
       if (state.loseAnswerTo !== tool) return r;
       state.loseAnswerTo = null;
       throw new Error("connection reset");
     };
 
-    const deleting = tool === "delete_event";
     // An update that changes nothing is let through without a question, as measured.
     const at = state.events.get(String(args.eventId))?.start.dateTime ?? "";
     const moves =
       tool === "update_event" &&
       Date.parse(String(args.startTime)) !== Date.parse(at);
-    const writes = deleting || tool === "create_event" || moves;
+    const writes = tool === "create_event" || moves;
     if (writes && state.policy === "block")
       return isError(
         "Action could not be completed. Your administrator has blocked third-party agents from performing this action.",
         "AdminPolicyBlock",
       );
     const asks =
-      deleting ||
       (tool === "get_event" && state.holdReads) ||
       (writes && state.policy !== "open" && !state.allowed.has(tool));
     if (!asks) return answered(run(tool, args));
@@ -228,11 +207,6 @@ export function fakeGoogleApproval() {
       pending.get(requestState) === JSON.stringify({ tool, args })
     ) {
       pending.delete(requestState);
-      if (choice === "DENY_ONCE")
-        return isError(
-          "Action canceled. The user declined the confirmation request.",
-          "UserDeniedAction",
-        );
       if (choice === "ALLOW_TOOL_ALWAYS") state.allowed.add(tool);
       return answered(run(tool, args));
     }
@@ -258,7 +232,7 @@ export function fakeGoogleApproval() {
                     type: "string",
                     title: `Allow fazer.ai agents to use ${tool}${moves ? " for this event" : ""}?`,
                     enum:
-                      deleting || state.policy === "once_only"
+                      state.policy === "once_only"
                         ? ["ALLOW_ONCE", "DENY_ONCE"]
                         : moves
                           ? [
@@ -278,5 +252,5 @@ export function fakeGoogleApproval() {
     });
   }) as unknown as typeof fetch;
 
-  return { state, fetchImpl, rpc, isError };
+  return { state, edit, fetchImpl, rpc, isError };
 }

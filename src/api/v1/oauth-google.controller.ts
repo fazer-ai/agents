@@ -20,12 +20,9 @@ import {
 import { roleInTenant } from "@/lib/tenancy/membership";
 import {
   answerGoogleApproval,
-  answerGoogleEventRemoval,
-  dismissGoogleApprovalEvent,
   readGoogleApprovalStatus,
   requestGoogleApproval,
   requestGoogleChangeApproval,
-  requestGoogleEventRemoval,
 } from "@/modules/integrations/google-mcp/approval";
 import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
 import { readGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
@@ -65,25 +62,12 @@ import { replaceVaultSecret, vaultRefWhere } from "@/modules/vault/service";
 // translate('errors.googleOAuthWrongKind', 'This credential is not a Google OAuth credential')
 // translate('errors.googleApprovalInvalid', 'This approval request is not valid. Open a new one.')
 // translate('errors.googleApprovalAccountChanged', 'The connected Google account changed. Open a new request.')
-// translate('errors.googleApprovalWrongAccount', 'This event is in another Google account. Connect that account to delete it.')
-// translate('errors.googleApprovalAlreadyAnswered', 'This request was already answered.')
-// translate('errors.googleApprovalEventNotFound', 'This test event is no longer on record.')
 
 const USAGE_DAYS = 7;
 
 const idParams = t.Object({
   id: t.String({
     description: "Vault entry id (BigInt serialized as a decimal string).",
-  }),
-});
-
-const eventParams = t.Object({
-  id: t.String({
-    description: "Vault entry id (BigInt serialized as a decimal string).",
-  }),
-  eventId: t.String({
-    description:
-      "Test event record id (BigInt serialized as a decimal string).",
   }),
 });
 
@@ -273,7 +257,7 @@ export const oauthGoogleVaultController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Google approval status",
-        "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the test events that approval left in Google Calendar.",
+        "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each.",
       ),
       params: idParams,
       response: errors(400, 401, 403, 404),
@@ -334,7 +318,7 @@ export const oauthGoogleVaultController = new Elysia({
       detail: {
         ...doc(
           "Answer Google's approval question",
-          "Sends Google the choice a person made on its question. Signed-in session only.",
+          "Sends Google the permission a person gave on its question, or records that they refused it. Signed-in session only.",
         ),
         ...SESSION_ONLY,
       },
@@ -350,7 +334,7 @@ export const oauthGoogleVaultController = new Elysia({
     },
   )
   .post(
-    "/:id/oauth/google/approval/events/:eventId/changes",
+    "/:id/oauth/google/approval/changes",
     async ({ tenantContext, params, body }) => {
       const ctx = ctxOrThrow(tenantContext);
       requireSession(ctx);
@@ -358,12 +342,7 @@ export const oauthGoogleVaultController = new Elysia({
       await loadGoogleCredential(ctx, id);
       return {
         instance: instanceIdentity,
-        result: await requestGoogleChangeApproval(
-          ctx,
-          id,
-          requireDbId(params.eventId),
-          body,
-        ),
+        result: await requestGoogleChangeApproval(ctx, id, body),
       };
     },
     {
@@ -375,98 +354,16 @@ export const oauthGoogleVaultController = new Elysia({
         ),
         ...SESSION_ONLY,
       },
-      params: eventParams,
+      params: idParams,
       body: t.Object({
+        event: t.String({
+          minLength: 1,
+          maxLength: 8192,
+          description: "`handle` of the test event the booking request left.",
+        }),
         language: consoleLanguage,
       }),
       response: errors(400, 401, 403, 404, 409, 422),
-    },
-  )
-  .post(
-    "/:id/oauth/google/approval/events/:eventId/removal",
-    async ({ tenantContext, params, body }) => {
-      const ctx = ctxOrThrow(tenantContext);
-      requireSession(ctx);
-      const id = requireDbId(params.id);
-      await loadGoogleCredential(ctx, id);
-      return {
-        instance: instanceIdentity,
-        result: await requestGoogleEventRemoval(
-          ctx,
-          id,
-          requireDbId(params.eventId),
-          body,
-        ),
-      };
-    },
-    {
-      requireRole: "TENANT_ADMIN",
-      detail: {
-        ...doc(
-          "Open Google's delete question",
-          "Asks Google to delete a test event an approval left behind and returns its question for a person to answer, or tells that the event is already gone. Signed-in session only.",
-        ),
-        ...SESSION_ONLY,
-      },
-      params: eventParams,
-      body: t.Object({
-        language: consoleLanguage,
-      }),
-      response: errors(400, 401, 403, 404, 409, 422),
-    },
-  )
-  .post(
-    "/:id/oauth/google/approval/events/:eventId/removal/answer",
-    async ({ tenantContext, params, body }) => {
-      const ctx = ctxOrThrow(tenantContext);
-      requireSession(ctx);
-      const id = requireDbId(params.id);
-      await loadGoogleCredential(ctx, id);
-      return {
-        instance: instanceIdentity,
-        result: await answerGoogleEventRemoval(
-          ctx,
-          id,
-          requireDbId(params.eventId),
-          body,
-        ),
-      };
-    },
-    {
-      requireRole: "TENANT_ADMIN",
-      detail: {
-        ...doc(
-          "Delete an approval test event",
-          "Sends Google the delete a person confirmed, for that test event alone. Signed-in session only.",
-        ),
-        ...SESSION_ONLY,
-      },
-      params: eventParams,
-      body: t.Object({ envelope: envelopeField }),
-      response: errors(400, 401, 403, 404, 409, 422),
-    },
-  )
-  .post(
-    "/:id/oauth/google/approval/events/:eventId/dismiss",
-    async ({ tenantContext, params }) => {
-      const ctx = ctxOrThrow(tenantContext);
-      requireSession(ctx);
-      const id = requireDbId(params.id);
-      await loadGoogleCredential(ctx, id);
-      await dismissGoogleApprovalEvent(ctx, id, requireDbId(params.eventId));
-      return { instance: instanceIdentity, ok: true as const };
-    },
-    {
-      requireRole: "TENANT_ADMIN",
-      detail: {
-        ...doc(
-          "Forget an approval test event",
-          "Drops the record of a test event a person already deleted in Google. Google is not asked. Signed-in session only.",
-        ),
-        ...SESSION_ONLY,
-      },
-      params: eventParams,
-      response: errors(400, 401, 403, 404),
     },
   )
   // Disconnect: best-effort revoke the refresh token, then drop the tokens (keep clientId/secret).

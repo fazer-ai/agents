@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
 import {
   type AnswerLimits,
@@ -148,27 +148,6 @@ export async function recordGoogleMcpUsage(
   }
 }
 
-// A Calendar write proven later to have worked at `at`, when its own answer got lost. No call is
-// counted: the one that made it already was.
-export async function noteWriteWorked(
-  db: Pick<ScopedDb, "googleMcpCallCount">,
-  tenantId: bigint,
-  vaultEntryId: bigint,
-  at: Date,
-): Promise<void> {
-  const key = { tenantId, vaultEntryId, day: utcDay(at) };
-  const row = await db.googleMcpCallCount.findUnique({
-    where: { tenantId_vaultEntryId_day: key },
-    select: { writeOkAt: true },
-  });
-  if (row?.writeOkAt && row.writeOkAt >= at) return;
-  await db.googleMcpCallCount.upsert({
-    where: { tenantId_vaultEntryId_day: key },
-    create: { ...key, calls: 0, failures: 0, writeOkAt: at },
-    update: { writeOkAt: at },
-  });
-}
-
 export interface GoogleMcpUsageDay {
   day: string;
   calls: number;
@@ -217,7 +196,13 @@ export interface GoogleCredentialIssue {
 }
 
 // How far back a refusal still counts as the credential's current state.
-export const PROBLEM_WINDOW_DAYS = 7;
+const PROBLEM_WINDOW_DAYS = 7;
+
+export function problemWindowStart(now: Date): Date {
+  return new Date(
+    utcDay(now).getTime() - (PROBLEM_WINDOW_DAYS - 1) * 86_400_000,
+  );
+}
 
 const ACCESS_PROBLEMS = new Set<string>([
   "token_refused",
@@ -255,9 +240,7 @@ export async function readGoogleCredentialIssues(
   now: Date = new Date(),
 ): Promise<GoogleCredentialIssue[]> {
   if (vaultEntryIds.length === 0) return [];
-  const from = new Date(
-    utcDay(now).getTime() - (PROBLEM_WINDOW_DAYS - 1) * 86_400_000,
-  );
+  const from = problemWindowStart(now);
   const rows = await db.googleMcpCallCount.findMany({
     where: {
       tenantId,

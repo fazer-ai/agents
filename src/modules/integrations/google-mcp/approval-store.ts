@@ -129,7 +129,6 @@ const SELECT = {
 } as const;
 
 type Db = Pick<ScopedDb, "googleToolApproval">;
-type AnswerDb = Pick<ScopedDb, "googleToolApproval" | "googleApprovalEvent">;
 
 // The row that stands for `who`, preferring the one that names the same id over one matched by
 // email alone.
@@ -166,8 +165,7 @@ export async function readApprovals(
   return out;
 }
 
-// Records the click. What Google answered before it belongs to the permission it replaces, and what
-// it answered since, which a recovered click can be older than, still speaks for this one.
+// Records the click. What Google answered before it belongs to the permission it replaces.
 export async function saveApproval(
   db: Db,
   tenantId: bigint,
@@ -176,11 +174,8 @@ export async function saveApproval(
   who: GoogleGrantee,
   approvedAt: Date,
   approvedBy: bigint | null,
-  // A refusal heard while nobody knew yet that the click had worked.
-  refusedAt: Date | null = null,
 ): Promise<void> {
   const current = (await readApprovals(db, vaultEntryId, who)).get(tool);
-  const since = (d?: Date | null) => (d && d >= approvedAt ? d : null);
   const data = {
     accountKey: accountKey(who),
     googleSubject: who.sub,
@@ -188,8 +183,8 @@ export async function saveApproval(
     oauthClientId: who.clientId,
     approvedAt,
     approvedBy,
-    lastRefusedAt: since(current?.lastRefusedAt) ?? since(refusedAt),
-    lastOkAt: since(current?.lastOkAt),
+    lastRefusedAt: null,
+    lastOkAt: null,
   };
   if (current) {
     await db.googleToolApproval.update({ where: { id: current.id }, data });
@@ -220,11 +215,10 @@ export interface AnswerLimits {
 }
 
 // What Google answered an unattended call of `tool`. An approval on record is told every refusal, and
-// every answer that took it to pass. With none, a click whose answer got lost is told the same, and
-// a refusal is kept on a row of its own for the screen, unless it was only about the guest: the
-// booking itself is then made without them.
+// every answer that took it to pass. With none, a refusal is kept on a row of its own for the screen,
+// unless it was only about the guest: the booking itself is then made without them.
 export async function noteToolAnswer(
-  db: AnswerDb,
+  db: Db,
   tenantId: bigint,
   vaultEntryId: bigint,
   tool: string,
@@ -234,22 +228,13 @@ export async function noteToolAnswer(
   limits: AnswerLimits = {},
 ): Promise<void> {
   if (answer === "ok" && limits.unchanged) return;
-  const aboutApproval = answer === "refused" || limits.guest !== "dropped";
   const data = answer === "ok" ? { lastOkAt: now } : { lastRefusedAt: now };
   const row = (await readApprovals(db, vaultEntryId, who)).get(tool);
   if (row?.approvedAt) {
-    if (aboutApproval)
+    if (answer === "refused" || limits.guest !== "dropped")
       await db.googleToolApproval.update({ where: { id: row.id }, data });
     return;
   }
-  if (aboutApproval)
-    await notePendingClick(
-      db,
-      vaultEntryId,
-      tool,
-      who,
-      answer === "refused" ? now : null,
-    );
   if (answer === "refused" && limits.guest === "asked") return;
   if (row) {
     await db.googleToolApproval.update({ where: { id: row.id }, data });
@@ -269,25 +254,4 @@ export async function noteToolAnswer(
     skipDuplicates: true,
   });
   await db.googleToolApproval.updateMany({ where: key, data });
-}
-
-async function notePendingClick(
-  db: AnswerDb,
-  vaultEntryId: bigint,
-  tool: string,
-  who: GoogleGrantee,
-  refusedAt: Date | null,
-): Promise<void> {
-  const pending = await db.googleApprovalEvent.findMany({
-    where: { vaultEntryId, approvesTool: tool, oauthClientId: who.clientId },
-    select: { id: true, googleSubject: true, googleAccount: true },
-  });
-  const ids = pending
-    .filter((p) => sameGoogleAccount(accountOf(p), who))
-    .map((p) => p.id);
-  if (ids.length > 0)
-    await db.googleApprovalEvent.updateMany({
-      where: { id: { in: ids } },
-      data: { refusedAt },
-    });
 }

@@ -24,7 +24,7 @@ function connected(scopes: string[], tools: object[] = []) {
     const body = url.endsWith("/status")
       ? { connected: true, email: "a@example.com", scopes }
       : url.endsWith("/approval")
-        ? { tools, events: [] }
+        ? { tools }
         : { days: [] };
     return new Response(JSON.stringify(body), {
       status: 200,

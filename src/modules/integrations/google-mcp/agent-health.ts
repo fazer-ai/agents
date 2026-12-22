@@ -14,6 +14,7 @@ import {
 } from "./approval-store";
 import {
   type GoogleCredentialProblem,
+  problemWindowStart,
   readGoogleCredentialIssues,
 } from "./usage";
 
@@ -66,7 +67,12 @@ async function readApprovalProblems(
   }
   const approvals = await readApprovals(db, entry.id, granteeOf(cred));
   return (Object.keys(TOOLS_NEEDING) as ApprovableTool[]).flatMap((tool) => {
-    const row = approvals.get(tool);
+    const kept = approvals.get(tool);
+    // An old refusal with no call since stops counting, as the credential's own does (usage.ts).
+    const row =
+      kept?.lastRefusedAt && kept.lastRefusedAt < problemWindowStart(now)
+        ? { ...kept, lastRefusedAt: null }
+        : kept;
     const state = approvalState(row, now);
     // With nothing approved, the write warning of the credential already tells the refusal.
     if (

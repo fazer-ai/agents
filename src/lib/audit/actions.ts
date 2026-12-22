@@ -60,7 +60,7 @@ export const AUDIT_ACTIONS = [
   "experiment.update",
   "google_approval.deny",
   "google_approval.grant",
-  "google_approval_event.remove",
+  "google_approval.not_asked",
   "inbox.bind",
   "inbox.bind_voice",
   "inbox.observe",

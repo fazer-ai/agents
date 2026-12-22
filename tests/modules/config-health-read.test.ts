@@ -1503,6 +1503,19 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
     ]);
   });
 
+  test("a refusal with no call for a week stops counting, and the date speaks again", async () => {
+    await approval({ daysAgo: 20, refusedDaysAgo: 6 });
+    expect((await approvalIssues()).map((i) => i.googleProblem)).toEqual([
+      "approval_refused",
+    ]);
+    await approval({ daysAgo: 20, refusedDaysAgo: 8 });
+    expect(await approvalIssues()).toEqual([]);
+    await approval({ daysAgo: 80, refusedDaysAgo: 8 });
+    expect((await approvalIssues()).map((i) => i.googleProblem)).toEqual([
+      "approval_expiring",
+    ]);
+  });
+
   test("another account's approval, or an agent that does not book, raises nothing", async () => {
     await approval({ daysAgo: 95, account: "b@example.com" });
     expect(await approvalIssues()).toEqual([]);

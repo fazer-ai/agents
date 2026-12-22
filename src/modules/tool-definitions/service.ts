@@ -520,7 +520,21 @@ function assertRuntimeNames(
     );
   }
   if (integrationId !== null) return;
-  if (!sentVariableNames(shapes).has("conversation_ref")) return;
+  // Read normalized, as the call reads them: a field added now can turn a stored `{name}` into a token.
+  const { shapes: normalized } = normalizeToolShapes({
+    urlTemplate:
+      typeof shapes.urlTemplate === "string" ? shapes.urlTemplate : undefined,
+    headers: shapes.headers,
+    query: shapes.query,
+    body: shapes.body,
+    inputSchema: shapes.inputSchema,
+  });
+  if (
+    !sentVariableNames({ ...normalized, method: shapes.method }).has(
+      "conversation_ref",
+    )
+  )
+    return;
   throw new AppError(
     "this tool sends {{conversation_ref}}, so it has to name the generic webhook integration the reference is for (conversationRefIntegrationId)",
     400,

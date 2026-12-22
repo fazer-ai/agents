@@ -85,6 +85,15 @@ describe("the names a tool's request carries", () => {
       ["n1", "n2"],
     ],
     [
+      "a URL key that is a fixed field with a variable inside",
+      {
+        urlTemplate: `${URL_BASE}?{{k}}=1`,
+        query: { a: "{{n2}}" },
+        inputSchema: { k: fixed("{{n1}}a") },
+      },
+      ["n1", "n2"],
+    ],
+    [
       "a URL key the model writes, over a value kept from a fixed field",
       {
         urlTemplate: `${URL_BASE}?{{f}}=1`,
@@ -262,6 +271,110 @@ describe("a value the request drops", () => {
     );
   });
 
+  // An optional field of the model over an older row: what the call supplies decides which one goes.
+  test("a row the model replaces on this call chooses no message", async () => {
+    const def: Partial<HttpToolDef> = {
+      method: "POST",
+      urlTemplate: `${URL_BASE}/{{proactive.id}}`,
+      inputSchema: { note: { type: "string" } },
+      body: kv(["note", "{{proactive.note}}"], ["note", "{{note}}"]),
+    };
+    const { tool, sent } = build(def, {
+      proactiveData: newestWith({ id: 2 }, { id: 1, note: "older" }),
+    });
+    await tool.invoke({ note: "mine" });
+    await tool.invoke({});
+    expect(sent.map((s) => s.split("\n").toSpliced(1, 1))).toEqual([
+      [`${URL_BASE}/2`, '{"note":"mine"}'],
+      [`${URL_BASE}/1`, '{"note":"older"}'],
+    ]);
+  });
+
+  test("a query key the model writes on this call chooses no message", async () => {
+    const def: Partial<HttpToolDef> = {
+      urlTemplate: `${URL_BASE}/{{proactive.id}}?{{key}}=1`,
+      inputSchema: { key: { type: "string", required: true } },
+      query: { source: "{{proactive.source}}" },
+    };
+    const { tool, sent } = build(def, {
+      proactiveData: newestWith({ id: 2 }, { id: 1, source: "email" }),
+    });
+    await tool.invoke({ key: "source" });
+    await tool.invoke({ key: "other" });
+    expect(sent.map((s) => s.split("\n")[0])).toEqual([
+      `${URL_BASE}/2?source=1`,
+      `${URL_BASE}/1?other=1&source=email`,
+    ]);
+  });
+
+  // An older row may declare a field with the reference's name. The value sent is still the minted one.
+  test("a field named like the reference decides nothing", async () => {
+    const old: Partial<HttpToolDef> = {
+      inputSchema: { conversation_ref: { type: "string" } },
+      conversationRefIntegrationId: 1n,
+    };
+    const conversationRef = async () => ({ ok: true as const, ref: "cr_x" });
+    const key = build(
+      {
+        ...old,
+        urlTemplate: `${URL_BASE}?{{conversation_ref}}=1`,
+        query: { source: "{{proactive.source}}" },
+      },
+      { conversationRef, proactiveData: newestWith({ source: "email" }) },
+    );
+    await key.tool.invoke({ conversation_ref: "source" });
+    expect(key.sent[0]?.split("\n")[0]).toBe(`${URL_BASE}?cr_x=1&source=email`);
+    const row = build(
+      {
+        ...old,
+        method: "POST",
+        body: kv(["ref", "{{proactive.id}}"], ["ref", "{{conversation_ref}}"]),
+      },
+      { conversationRef },
+    );
+    await row.tool.invoke({});
+    expect(row.sent[0]?.split("\n")[2]).toBe('{"ref":"cr_x"}');
+  });
+
+  test("a field only the credential's base URL reads is sent", async () => {
+    const def: Partial<HttpToolDef> = {
+      urlTemplate: "/status",
+      inputSchema: { job: fixed("{{conversation_ref}}") },
+      body: kv(),
+      credentialBaseUrl: `${URL_BASE}/{{job}}`,
+      conversationRefIntegrationId: 1n,
+    };
+    let minted = 0;
+    const conversationRef = async () => {
+      minted++;
+      return { ok: true as const, ref: "cr_x" };
+    };
+    const { tool, sent } = build(def, { conversationRef });
+    await tool.invoke({});
+    expect(sent[0]?.split("\n")[0]).toBe(`${URL_BASE}/cr_x/status`);
+    // The save cannot see that base, so it asks for the integration.
+    expect(sendsConversationRef(def)).toBe(true);
+    // With a base that reads nothing, the call itself mints nothing.
+    const other = build(
+      { ...def, credentialBaseUrl: URL_BASE },
+      { conversationRef },
+    );
+    await other.tool.invoke({});
+    expect([other.sent.length, minted]).toEqual([1, 1]);
+  });
+
+  test("no key of a query is taken for a name the URL does not know", () => {
+    for (const key of ["__placeholder__", "__unknown_a__", "__unknown_b__"]) {
+      expect(
+        sentVariableNames({
+          method: "GET",
+          urlTemplate: `${URL_BASE}?{{k}}=1`,
+          query: { [key]: "{{proactive.id}}" },
+        }),
+      ).toContain("proactive.id");
+    }
+  });
+
   const lookup = {
     enabled: true,
     method: "GET",
@@ -317,6 +430,30 @@ describe("a value the request drops", () => {
       "proactive.source",
     );
     await run(`${URL_BASE}/{{proactive.id}}?source=chat`);
+    // Nor one of a row the typed value replaces.
+    const typed = (args: Record<string, unknown>) =>
+      runToolTest(
+        { tenantId: 1n } as never,
+        {
+          definition: {
+            name: "t",
+            method: "POST",
+            urlTemplate: `${URL_BASE}/{{proactive.id}}`,
+            inputSchema: { note: { type: "string" } },
+            body: kv(["note", "{{proactive.note}}"], ["note", "{{note}}"]),
+            allowedHosts: [HOST],
+          },
+          args,
+          context: { "proactive.id": "2" },
+        } as never,
+        {} as never,
+        {
+          fetchImpl: (async () =>
+            new Response("{}")) as unknown as typeof fetch,
+        } as never,
+      );
+    await typed({ note: "mine" });
+    await expect(typed({})).rejects.toThrow("proactive.note");
     // Nor refuses one that kept a body with the reference.
     await runToolTest(
       { tenantId: 1n } as never,

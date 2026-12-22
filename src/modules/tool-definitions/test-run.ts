@@ -172,7 +172,10 @@ export async function runToolTest(
     body: d.body,
     inputSchema: d.inputSchema,
   });
-  const sent = sentVariableNames({ ...shapes, method });
+  const sent = sentVariableNames(
+    { ...shapes, method },
+    { input: input.args ?? {}, context: input.context ?? {} },
+  );
   if (sent.has(CONVERSATION_REF_VAR)) {
     throw new AppError(
       "this tool sends {{conversation_ref}}, which only exists inside a conversation: a test run has none to hand. Try it from a test conversation instead.",

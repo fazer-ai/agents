@@ -775,7 +775,11 @@ export async function toolCreate(
       // would store.
       await assertToolConversationRefResolvable(
         ctx,
-        { ...toolShapesOf(input), ...norm.shapes },
+        {
+          ...toolShapesOf(input),
+          ...norm.shapes,
+          method: input.method ?? DEFAULT_HTTP_METHOD,
+        },
         parsed.conversationRefIntegrationId,
         base,
       );
@@ -916,9 +920,10 @@ export async function toolUpdate(
         afterProj.name = parsed.name;
       }
       // NOTE: the effective pair for `{{conversation_ref}}`, under the same condition the apply
-      // judges it: only when the patch names a template or the integration.
+      // judges it: only when the patch names a template, the method or the integration.
       if (
         parsed.conversationRefIntegrationId !== undefined ||
+        parsed.method !== undefined ||
         parsed.urlTemplate !== undefined ||
         parsed.headers !== undefined ||
         parsed.query !== undefined ||
@@ -927,7 +932,11 @@ export async function toolUpdate(
       ) {
         await assertToolConversationRefResolvable(
           ctx,
-          { ...toolShapesOf(current), ...norm.shapes },
+          {
+            ...toolShapesOf(current),
+            ...norm.shapes,
+            method: parsed.method ?? current.method,
+          },
           parsed.conversationRefIntegrationId !== undefined
             ? parsed.conversationRefIntegrationId
             : current.conversationRefIntegrationId,

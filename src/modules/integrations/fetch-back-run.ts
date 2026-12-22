@@ -10,7 +10,7 @@ import {
   CONTEXT_VAR_NAMES,
   HTTP_TOOL_ONLY_VAR_NAMES,
   normalizeToolShapes,
-  renderedVariableNames,
+  sentVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import { isProactiveName } from "@/modules/tool-definitions/proactive-placeholder";
 import {
@@ -71,7 +71,7 @@ export function fetchBackToolProblem(
     inputSchema: tool.inputSchema as Record<string, unknown>,
   }).shapes;
   const conversational = [
-    ...renderedVariableNames({ ...shapes, method: tool.method }),
+    ...sentVariableNames({ ...shapes, method: tool.method }),
   ].filter((n) => CONVERSATION_VARS.has(n) || isProactiveName(n));
   if (conversational.length) {
     return `names a tool that renders ${conversational.map((n) => `{{${n}}}`).join(", ")}, which only exists inside a conversation`;

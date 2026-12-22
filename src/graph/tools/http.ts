@@ -3,6 +3,7 @@ import type {
   ToolRunnableConfig,
 } from "@langchain/core/tools";
 import { z } from "zod";
+import logger from "@/api/lib/logger";
 import config, { type InternalTarget } from "@/config";
 import { DEFAULT_TIMEZONE, partsInTimezone } from "@/graph/time";
 import { acted } from "@/graph/tools/call-scope";
@@ -29,7 +30,7 @@ import {
 } from "@/modules/tool-definitions/appointment";
 import {
   normalizeToolShapes,
-  renderedVariableNames,
+  sentVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
   hasProactiveToken,
@@ -970,24 +971,16 @@ export function buildHttpTool(
   const method = def.method.toUpperCase();
   const isBodyMethod =
     method === "POST" || method === "PUT" || method === "PATCH";
-  // The data fields this tool sends. A declared field of the same name is no field at all: the value is
-  // the message's, and the model neither sees nor supplies it.
-  const proactiveNames = new Set(
-    [...renderedVariableNames({ ...shapes, method })].filter(isProactiveName),
-  );
-  const proactiveFields = [...proactiveNames].map(
-    (n) => proactiveFieldOf(n) as string,
-  );
+  // A declared field with the name of a message's data is no field at all: the value is the message's,
+  // and the model neither sees nor supplies it.
   const fields = parseFields(shapes.inputSchema).filter(
-    (f) => !proactiveNames.has(f.name),
+    (f) => !isProactiveName(f.name),
   );
   const doFetch = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_HTTP_TOOL_TIMEOUT_MS;
   const maxChars =
     deps.maxResponseChars ?? effectiveMaxResponseChars(def.maxResponseChars);
   const expectedStatuses = normalizeExpectedStatuses(def.expectedStatuses);
-  const usesConversationRef =
-    renderedVariableNames(shapes).has(CONVERSATION_REF_VAR);
 
   // Schema = the AI-filled fields. When an ack is configured, the model MUST write the holding message
   // itself (__wait_message is required, not optional): the operator's ackMessage is only a TONE example,
@@ -1047,6 +1040,17 @@ export function buildHttpTool(
     // and the ref has to correlate by then. Every refusal here sends nothing, and says why in the
     // words the model can pass on.
     let context = baseContext;
+    // Asked of THIS call, over the URL it goes to: a part the call drops chooses no message and mints
+    // no reference.
+    const sentNames = sentVariableNames(
+      { ...shapes, urlTemplate: effectiveTemplate, method },
+      { input: rawInput, context: baseContext },
+    );
+    const usesConversationRef = sentNames.has(CONVERSATION_REF_VAR);
+    const proactiveNames = new Set([...sentNames].filter(isProactiveName));
+    const proactiveFields = [...proactiveNames].map(
+      (n) => proactiveFieldOf(n) as string,
+    );
     const refused = (why: string): string => {
       sentNothing(true);
       return `Could not call the tool (${why}).`;
@@ -1087,9 +1091,20 @@ export function buildHttpTool(
     // 0b. `{{proactive.<field>}}`, read before anything is sent, for the same reasons.
     let proactiveData: Record<string, unknown> = {};
     if (proactiveNames.size > 0) {
-      const read = deps.proactiveData
-        ? await deps.proactiveData(proactiveFields)
-        : null;
+      let read: Record<string, unknown> | null;
+      try {
+        read = deps.proactiveData
+          ? await deps.proactiveData(proactiveFields)
+          : null;
+      } catch (err) {
+        // The reason stays in the server log, as in a code tool: a database driver's message can carry
+        // the query, a host or a role, and a throw here would hand it to the model.
+        logger.warn({ err, tool: def.name }, "HTTP tool proactive read failed");
+        sentNothing(true);
+        return toolFailure(
+          "Could not call the tool (the proactive message could not be read). Nothing was sent.",
+        );
+      }
       if (!read) return refused(noProactiveMessage(proactiveFields));
       proactiveData = read;
       context = { ...context };

@@ -65,7 +65,7 @@ import {
   CONTEXT_VAR_NAMES,
   HTTP_TOOL_ONLY_VAR_NAMES,
   normalizeToolShapes,
-  renderedVariableNames,
+  sentVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
   isProactiveFieldName,
@@ -161,6 +161,7 @@ export function sendsConversationRef(
     headers?: unknown;
     body?: unknown;
     inputSchema?: unknown;
+    method?: unknown;
   } | null,
 ): boolean {
   if (!payload) return false;
@@ -171,7 +172,9 @@ export function sendsConversationRef(
     body: payload.body,
     inputSchema: payload.inputSchema,
   });
-  return renderedVariableNames(shapes).has("conversation_ref");
+  return sentVariableNames({ ...shapes, method: payload.method }).has(
+    "conversation_ref",
+  );
 }
 
 // Whether the server would refuse this template, in the server's own words, or null when it would
@@ -265,9 +268,9 @@ export function contextNamesReferencedBy(
       : {},
   );
   // The runtime's own scan, method included, so the dialog asks for what the run requires.
-  return [
-    ...renderedVariableNames({ ...shapes, method: payload?.method }),
-  ].filter((name) => NATIVE_VAR_NAMES.has(name) || isProactiveName(name));
+  return [...sentVariableNames({ ...shapes, method: payload?.method })].filter(
+    (name) => NATIVE_VAR_NAMES.has(name) || isProactiveName(name),
+  );
 }
 // `secretNames` is what the selected credential answers to: `secret` for a single-value one, one
 // `secret.<field>` per field of a `multi_field` one, nothing without a credential.

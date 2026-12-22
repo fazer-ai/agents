@@ -89,9 +89,9 @@ describe("contextNamesReferencedBy", () => {
         urlTemplate: `https://${HOST}/v1/x`,
         query: { c: "{conversation_id}" },
         headers: { "x-inbox": "{{inbox_id}}" },
-        body: { mode: "raw", raw: '{"who": "{contact_name}"}' },
-        // NOTE: a legacy fixed field is a template too.
-        inputSchema: { who: { source: "fixed", value: "{contact_phone}" } },
+        body: { mode: "raw", raw: '{"who": "{contact_name}", "tel": "{tel}"}' },
+        // NOTE: a fixed field the request uses is a template too.
+        inputSchema: { tel: { source: "fixed", value: "{contact_phone}" } },
       }).sort(),
     ).toEqual(["contact_name", "contact_phone", "conversation_id", "inbox_id"]);
   });

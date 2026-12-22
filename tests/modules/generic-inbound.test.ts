@@ -17,7 +17,7 @@ import {
 } from "@/modules/integrations/service";
 import { GENERIC_TEXT_MAX_CHARS } from "@/modules/integrations/types";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
-import { toolCreate } from "@/modules/mcp/write-agents";
+import { toolCreate, toolUpdate } from "@/modules/mcp/write-agents";
 import {
   integrationCreate,
   integrationUpdate,
@@ -700,6 +700,84 @@ describe.skipIf(!dbUp)("GENERIC inbound end to end", () => {
         appDb,
       ),
     ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  test("a body the method does not send asks for no instance, on the save and on its MCP preview", async () => {
+    const kept = await createToolDefinition(
+      ctx(),
+      refTool("consulta", { method: "GET" }) as never,
+      appDb,
+    );
+    const body = refTool("x").body;
+    const created = (method: string) =>
+      toolCreate(
+        principal(),
+        {
+          name: `previa_${method.toLowerCase()}`,
+          label: "Prévia",
+          method,
+          url_template: "https://jobs.example.com/schedule",
+          allowed_hosts: ["jobs.example.com"],
+          body,
+        } as never,
+        { base: appDb },
+      );
+    expect((await created("GET")).ok).toBe(true);
+    expect((await created("POST")).ok).toBe(false);
+    await updateToolDefinition(
+      ctx(),
+      BigInt(kept.id),
+      { headers: { "x-a": "1" } } as never,
+      appDb,
+    );
+    // The method alone starts sending that body, so the same question is asked then.
+    await expect(
+      updateToolDefinition(
+        ctx(),
+        BigInt(kept.id),
+        { method: "POST" } as never,
+        appDb,
+      ),
+    ).rejects.toMatchObject({ field: "conversationRefIntegrationId" });
+    const updated = (method: string) =>
+      toolUpdate(principal(), { tool_id: kept.id, method } as never, {
+        base: appDb,
+      });
+    expect((await updated("PUT")).ok).toBe(false);
+    expect((await updated("DELETE")).ok).toBe(true);
+  });
+
+  test("a field that turns a stored {name} into a token asks for the instance, on the save and on its MCP preview", async () => {
+    const kept = await createToolDefinition(
+      ctx(),
+      refTool("consulta_chave", {
+        method: "GET",
+        urlTemplate: "https://example.com/{ref}",
+        body: { mode: "kv", rows: [] },
+      }) as never,
+      appDb,
+    );
+    const ref = {
+      type: "string",
+      source: "fixed",
+      value: "{{conversation_ref}}",
+    };
+    await expect(
+      updateToolDefinition(
+        ctx(),
+        BigInt(kept.id),
+        { inputSchema: { ref } } as never,
+        appDb,
+      ),
+    ).rejects.toMatchObject({ field: "conversationRefIntegrationId" });
+    const preview = (name: string) =>
+      toolUpdate(
+        principal(),
+        { tool_id: kept.id, input_schema: { [name]: ref } } as never,
+        { base: appDb },
+      );
+    expect((await preview("ref")).ok).toBe(false);
+    expect((await preview("other")).ok).toBe(true);
   });
 
   // NOTE: The integration previews read the same refusals as the write.

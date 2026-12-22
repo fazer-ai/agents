@@ -1017,7 +1017,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
       eventId: "evt-src",
       provider: "feegow",
       calendarId: null,
-      startISO: new Date(Date.now() + 3_600_000).toISOString(),
+      startISO: "2099-06-22T13:00:00Z",
     });
     const s = stubClient();
     let seen = "";
@@ -1053,6 +1053,9 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
 
     expect(seen).toContain("event_id=evt-src");
     expect(seen).toContain("booking_system=feegow");
+    // A start in UTC states no local hour, so the model reads it in the agent's timezone.
+    expect(seen).toContain("starting at 2099-06-22T10:00:00-03:00");
+    expect(seen).not.toContain("T13:00:00");
   });
 
   // The control, and the reason the ref is conditional: a Google booking is identified by its
@@ -1529,8 +1532,13 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
 
     expect(s.sent.map(([c]) => c)).toEqual([CONV_ID]);
     const prompt = prompts.join("\n");
-    expect(prompt).toContain(liveStart);
+    // Google answers in the calendar's zone, UTC here, and the model reads the agent's.
+    const local = (iso: string) =>
+      new Date(Date.parse(iso) - 3 * 3_600_000).toISOString().slice(0, 19);
+    expect(prompt).toContain(`starting at ${local(liveStart)}-03:00`);
+    expect(prompt).not.toContain(liveStart);
     expect(prompt).not.toContain(snapshot);
+    expect(prompt).not.toContain(local(snapshot));
   });
 });
 

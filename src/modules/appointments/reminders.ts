@@ -12,6 +12,7 @@ import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   loadAppointmentContext,
+  localStart,
   parseStartMs,
 } from "@/modules/appointments/context";
 import {
@@ -772,6 +773,26 @@ export async function appointmentReminderHandler(
   // ran before a network call long enough for the reset to land inside it.
   if (await retired()) return { outcome: "done" };
 
+  const nudgeStartingAt = (start: string): AgentNudge =>
+    reminderNudge({
+      isLast,
+      askConfirmation,
+      offsetHours:
+        typeof p.offsetHours === "number" ? p.offsetHours : undefined,
+      calendarLabel:
+        typeof p.calendarLabel === "string" ? p.calendarLabel : null,
+      canOperate: credentialRef !== null,
+      provider,
+      summary,
+      startISO: start,
+      // NOTE: The clock HERE, not the armed offset: only the send time knows how far it actually is.
+      now: new Date(nowMs()),
+      eventId,
+      calendarId,
+      sensitive: p.sensitive === true,
+    });
+  // The same value the start check just used, for the reason its header gives.
+  const start = authoritativeReminderStart(live, startISO);
   const outcome = await runAgentNudge({
     signal: ctx?.signal,
     runKey: `job:${job.id}`,
@@ -786,24 +807,8 @@ export async function appointmentReminderHandler(
     stillWanted: async ({ strict }) =>
       !(await (strict ? retiredStrict() : retired())) &&
       !reminderAlreadyStarted(live, startISO, nowMs()),
-    nudge: reminderNudge({
-      isLast,
-      askConfirmation,
-      offsetHours:
-        typeof p.offsetHours === "number" ? p.offsetHours : undefined,
-      calendarLabel:
-        typeof p.calendarLabel === "string" ? p.calendarLabel : null,
-      canOperate: credentialRef !== null,
-      provider,
-      summary,
-      // NOTE: The same value the start check just used, for the reason its header gives.
-      startISO: authoritativeReminderStart(live, startISO),
-      // NOTE: The clock HERE, not the armed offset: only the send time knows how far it actually is.
-      now: new Date(nowMs()),
-      eventId,
-      calendarId,
-      sensitive: p.sensitive === true,
-    }),
+    nudge: nudgeStartingAt(start),
+    nudgeIn: (timezone) => nudgeStartingAt(localStart(start, timezone)),
     base,
     deps,
   });

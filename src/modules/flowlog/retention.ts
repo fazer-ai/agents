@@ -372,21 +372,26 @@ export async function ensureFlowlogSweep(
 }
 
 // A content retention period was just set: the sweep has to exist, and a tenant created since the boot
-// has none yet. One already waiting or running is left as it is: every save of the form comes through
-// here, and re-arming would put its run off. Best-effort, after the write commits, since the next boot
+// has none yet, or has one waiting for its daily run, which is brought forward. One running, or due
+// sooner than this would arm it, is left as it is: every save of the form comes through here, and
+// re-arming would put its run off. Best-effort, after the write commits, since the next boot
 // arms it too.
 export async function armContentRetention(
   tenantId: bigint,
   base: PrismaClient = basePrisma,
 ): Promise<void> {
+  const job = sweepJob(tenantId);
   await enqueueJobUnlessClaimed({
-    ...sweepJob(tenantId),
+    ...job,
     stillWanted: async (db) =>
       (await db.schedulerJob.count({
         where: {
           tenantId,
           kind: "FLOWLOG_SWEEP",
-          status: { in: ["PENDING", "CLAIMED"] },
+          OR: [
+            { status: "CLAIMED" },
+            { status: "PENDING", runAt: { lte: job.runAt } },
+          ],
         },
       })) === 0,
     base,

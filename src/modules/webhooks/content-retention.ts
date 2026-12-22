@@ -73,12 +73,17 @@ export const outboundContentLeft = (now: Date): Prisma.Sql =>
 // A reason that is already one of the codes `publicFailureReason` answers with.
 const PUBLIC_REASON = "^([a-z_]+|channel_error:[0-9]{1,7}|missing_field: .*)$";
 
+// A dispatch whose inbound delivery is still to finish keeps what it holds: the run that recovers it
+// reads the send record to know whether the message went out.
 const dispatchExpired = (now: Date) => Prisma.sql`
       FROM integration_instances i
       JOIN proactive_dispatches p ON p.integration_instance_id = i.id
      WHERE i.content_retention_days IS NOT NULL
        AND ${olderThan(Prisma.sql`p.created_at`, Prisma.sql`i.content_retention_days`, now)}
        AND ${windowOver(now)}
+       AND NOT EXISTS (
+             SELECT 1 FROM inbound_deliveries d
+              WHERE d.id = p.inbound_delivery_id AND d.status NOT IN ('PROCESSED', 'FAILED'))
        AND (p.record_secret IS NOT NULL
          OR p.reason !~ ${PUBLIC_REASON}
          OR EXISTS (

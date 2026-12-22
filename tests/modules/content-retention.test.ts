@@ -241,6 +241,27 @@ describe.skipIf(!dbUp)("content retention", () => {
     expect(await payloadOf(longGone)).toEqual({});
   });
 
+  test("a dispatch whose delivery is still to be run again keeps its send record, and gives it up once finished", async () => {
+    const i = await integration(1);
+    const row = await inbound(i.id, 40, { status: "PROCESSING" });
+    const d = await dispatchOf(row, 40, {
+      status: "sending",
+      recordSecret: "enc",
+      answerUntil: daysAgo(10),
+    });
+    const record = async () =>
+      (await suDb.proactiveDispatch.findUniqueOrThrow({ where: { id: d.id } }))
+        .recordSecret;
+    await sweep();
+    expect(await record()).toBe("enc");
+    await suDb.inboundDelivery.update({
+      where: { id: row.id },
+      data: { status: "PROCESSED" },
+    });
+    await sweep();
+    expect(await record()).toBeNull();
+  });
+
   test("what a dispatch and its taps left is cleared, a late write included", async () => {
     const i = await integration(7);
     const d = await dispatchOf(await inbound(i.id, 15), 15, {
@@ -454,6 +475,21 @@ describe.skipIf(!dbUp)("content retention", () => {
       where: { tenantId, kind: "FLOWLOG_SWEEP" },
     });
     expect(waiting.runAt).toEqual(soon);
+    // The daily run of a workspace that was already sweeping is brought forward.
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "FLOWLOG_SWEEP" },
+      data: { runAt: daysAhead(1) },
+    });
+    await updateIntegrationInstance(
+      ctx,
+      id,
+      { contentRetentionDays: 7 },
+      appDb,
+    );
+    const forward = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId, kind: "FLOWLOG_SWEEP" },
+    });
+    expect(forward.runAt.getTime()).toBeLessThan(Date.now() + 3_600_000);
     const off = await updateIntegrationInstance(
       ctx,
       id,
@@ -499,5 +535,8 @@ describe("what leaves the platform about a failure", () => {
       "131026 at 2026-12-22 14:30",
     );
     expect(maskPhones("2026-12-22 5511998765432")).toBe("2026-12-22 ••••5432");
+    expect(maskPhones("(#131026) 5511998765432 failed")).toBe(
+      "(#131026) ••••5432 failed",
+    );
   });
 });

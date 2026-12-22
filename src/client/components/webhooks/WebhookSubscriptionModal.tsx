@@ -149,6 +149,12 @@ export function WebhookSubscriptionModal({
     ? JSON.stringify(sentHeaders) !==
       JSON.stringify(headersBody(rowsFromHeaders(editing.headers)))
     : true;
+  // Sent only when it moved: a form opened before someone else turned the retention off would turn it
+  // back on, and the next sweep clears for good what they chose to keep.
+  const retentionDays = contentRetentionDays(retention);
+  const retentionChanged = editing
+    ? retention !== contentRetentionField(editing.contentRetentionDays)
+    : true;
   const maxAttempts = Number(attempts);
   const retryWindowMinutes =
     Number(retryWindow.value) * (retryWindow.unit === "hours" ? 60 : 1);
@@ -158,7 +164,7 @@ export function WebhookSubscriptionModal({
     enabled,
     maxAttempts,
     retryWindowMinutes,
-    contentRetentionDays: contentRetentionDays(retention),
+    ...(retentionChanged ? { contentRetentionDays: retentionDays } : {}),
     ...(secretRefChanged ? { secretRef: sentSecretRef } : {}),
     ...(headersChanged ? { headers: sentHeaders } : {}),
   };
@@ -195,7 +201,7 @@ export function WebhookSubscriptionModal({
               enabled,
               maxAttempts,
               retryWindowMinutes,
-              contentRetentionDays: current.contentRetentionDays,
+              contentRetentionDays: retentionDays,
             })
           ).error;
       if (apiError) {
@@ -245,7 +251,7 @@ export function WebhookSubscriptionModal({
     maxAttempts !== (editing?.maxAttempts ?? WEBHOOK_ATTEMPTS_DEFAULT) ||
     retryWindowMinutes !==
       (editing?.retryWindowMinutes ?? WEBHOOK_RETRY_WINDOW_MINUTES_DEFAULT) ||
-    retention !== contentRetentionField(editing?.contentRetentionDays) ||
+    (editing ? retentionChanged : retention !== null) ||
     (editing ? headersChanged : sentHeaders.length > 0);
 
   return (
@@ -450,10 +456,7 @@ export function WebhookSubscriptionModal({
               "contentRetention.webhookHelp",
               "A delivery still waiting to go out is never cleared, and what your endpoint received is not affected.",
             )}
-            error={refusal.at(
-              "contentRetentionDays",
-              current.contentRetentionDays,
-            )}
+            error={refusal.at("contentRetentionDays", retentionDays)}
             disabled={loading}
           />
         </RangeHolds>

@@ -838,6 +838,7 @@ export function IntegrationEditModal({
   // Active sub-tab for the Google Calendar config (calendars allowlist vs appointment reminders).
   const [calTab, setCalTab] = useState<"calendars" | "reminders">("calendars");
   const formBaseline = useRef("");
+  const loadedRetention = useRef<ContentRetentionValue>(null);
   const loadedConfig = useRef<Record<string, unknown>>({});
 
   // Fetches the calendars a google_oauth credential can access, so the operator picks from real
@@ -995,6 +996,7 @@ export function IntegrationEditModal({
           inboundSecretRef: inst.inboundSecretRef ?? "",
           contentRetention: contentRetentionField(inst.contentRetentionDays),
         };
+        loadedRetention.current = next.contentRetention;
         setForm(next);
         setInboundUrl(inst.inboundUrl);
         setRouteTokenStatus(inst.routeTokenStatus);
@@ -1047,9 +1049,16 @@ export function IntegrationEditModal({
     setSaving(true);
     try {
       if (editId) {
+        // The retention goes only when it moved: a form opened before someone else turned it off would
+        // turn it back on, and the next sweep clears for good what they chose to keep.
+        const { contentRetentionDays: retention, ...rest } = sent;
         const { data, error: err } = await api.api.v1.integrations
           .instances({ id: editId })
-          .patch(sent);
+          .patch(
+            retention === contentRetentionDays(loadedRetention.current)
+              ? rest
+              : sent,
+          );
         if (err || !data) throw err ?? new Error("no data");
         refusal.clear();
         showToast(t("integrations.saved", "Integration saved."), "success");

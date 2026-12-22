@@ -1053,7 +1053,8 @@ async function finish(
       data: {
         status,
         reason,
-        ...(opts?.keepRecord ? {} : { recordSecret: null }),
+        // A window nobody can answer in would only hold the data back from the content retention.
+        ...(opts?.keepRecord ? {} : { recordSecret: null, answerUntil: null }),
       },
     });
     if (moved.count === 0) return;
@@ -1145,7 +1146,12 @@ export async function observeProactiveDelivery(p: {
         const reason = clipText(p.externalError ?? "failed", 500);
         const moved = await db.proactiveDispatch.updateMany({
           where: { id: row.id, status: row.status },
-          data: { status: "failed", reason, recordSecret: null },
+          data: {
+            status: "failed",
+            reason,
+            recordSecret: null,
+            answerUntil: null,
+          },
         });
         if (moved.count > 0 && row.status !== "failed")
           await emitProactiveFailed(db, p.tenantId, {

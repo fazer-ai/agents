@@ -13,11 +13,3 @@ ALTER TABLE "webhook_subscriptions"
 -- When the sweep cleared the row's payload. NULL while the row still has it.
 ALTER TABLE "inbound_deliveries" ADD COLUMN "content_cleared_at" TIMESTAMP(3);
 ALTER TABLE "outbound_webhook_deliveries" ADD COLUMN "content_cleared_at" TIMESTAMP(3);
-
--- What the sweep walks: the rows of one integration or subscription that still have their content.
-CREATE INDEX "inbound_deliveries_uncleared_idx"
-  ON "inbound_deliveries" ("integration_instance_id", "received_at")
-  WHERE "content_cleared_at" IS NULL;
-CREATE INDEX "outbound_webhook_deliveries_uncleared_idx"
-  ON "outbound_webhook_deliveries" ("subscription_id", "created_at")
-  WHERE "content_cleared_at" IS NULL;

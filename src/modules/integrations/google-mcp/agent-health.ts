@@ -9,6 +9,7 @@ import {
   type ApprovableTool,
   approvalExpiry,
   approvalState,
+  granteeOf,
   readApprovals,
 } from "./approval-store";
 import {
@@ -58,10 +59,7 @@ async function readApprovalProblems(
     // NOTE: An unreadable credential is its own issue in config health; here it has no account.
     return [];
   }
-  const approvals = await readApprovals(db, entry.id, {
-    sub: cred.sub?.trim() || null,
-    email: cred.email?.trim().toLowerCase() || null,
-  });
+  const approvals = await readApprovals(db, entry.id, granteeOf(cred));
   return (Object.keys(TOOLS_NEEDING) as ApprovableTool[]).flatMap((tool) => {
     const row = approvals.get(tool);
     const state = approvalState(row, now);

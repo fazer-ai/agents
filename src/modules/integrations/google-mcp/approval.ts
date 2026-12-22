@@ -20,7 +20,8 @@ import {
   accountOf,
   approvalExpiry,
   approvalState,
-  type GoogleAccountRef,
+  type GoogleGrantee,
+  granteeOf,
   readApprovals,
   sameGoogleAccount,
   saveApproval,
@@ -45,6 +46,8 @@ const TIMEOUT_MS = 20_000;
 const ENVELOPE_TTL_MS = 10 * 60_000;
 // How long a call whose answer was lost may still be creating its event.
 const IN_FLIGHT_MS = 2 * 60_000;
+// Pages of 250 events within twenty minutes of one calendar.
+const SEARCH_PAGES = 10;
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
 export type ConsoleLanguage = "pt-BR" | "en";
@@ -56,6 +59,7 @@ export interface GoogleApprovalDeps {
     accessToken: string;
     email: string | null;
     sub: string | null;
+    clientId: string;
   }>;
   now?: () => Date;
   brandName?: () => Promise<string | null>;
@@ -97,8 +101,8 @@ export interface GoogleApprovalFailed {
   // "admin_blocked": a Workspace admin policy blocks the action. "no_always": Google offers no
   // permanent permission for it. "expired": the question is no longer valid. "checking": an earlier
   // answer was lost and its event may still appear. "unknown": Google did not answer, so nobody
-  // knows whether it ran. "unproven": Google does not find the event, on a calendar it does not
-  // show. "changed": the event no longer looks like the test one. "refused": anything else.
+  // knows whether it ran. "unproven": Google shows the connected account neither the event nor its
+  // absence. "changed": the event no longer looks like the test one. "refused": anything else.
   reason:
     | "admin_blocked"
     | "no_always"
@@ -114,6 +118,8 @@ export interface GoogleApprovalFailed {
 
 export type GoogleApprovalRequestResult =
   | GoogleApprovalQuestion
+  // An earlier "always allow" whose answer was lost had reached Google: it is on record now.
+  | { status: "recovered"; eventId: string }
   // Google booked without asking: the calendar needs no approval, or one already stands.
   | { status: "not_asked"; eventId: string | null }
   | GoogleApprovalFailed;
@@ -141,6 +147,7 @@ interface Envelope {
   userId: string;
   sub: string | null;
   email: string | null;
+  clientId: string;
   args: Record<string, unknown>;
   requestState: string;
   choices: string[];
@@ -209,7 +216,7 @@ interface Call {
   entryId: bigint;
   base: PrismaClient;
   deps: GoogleApprovalDeps;
-  access: { accessToken: string; account: GoogleAccountRef };
+  access: { accessToken: string; who: GoogleGrantee };
   language: ConsoleLanguage;
 }
 
@@ -231,7 +238,7 @@ async function openCall(
     language,
     access: {
       accessToken: got.accessToken,
-      account: { sub: got.sub, email: got.email },
+      who: { sub: got.sub, email: got.email, clientId: got.clientId },
     },
   };
 }
@@ -309,6 +316,7 @@ function question(
     | "userId"
     | "sub"
     | "email"
+    | "clientId"
     | "requestState"
     | "choices"
     | "language"
@@ -322,7 +330,7 @@ function question(
     entryId: String(c.entryId),
     tenantId: String(c.ctx.tenantId),
     userId: String(c.ctx.userId),
-    ...c.access.account,
+    ...c.access.who,
     requestState: prompt.requestState,
     choices: prompt.choices,
     language: c.language,
@@ -352,6 +360,7 @@ type EventRow = {
   startsAt: Date;
   googleSubject: string | null;
   googleAccount: string | null;
+  oauthClientId: string;
   approvesTool: string | null;
   createdBy: bigint | null;
   createdAt: Date;
@@ -366,6 +375,7 @@ const EVENT_SELECT = {
   startsAt: true,
   googleSubject: true,
   googleAccount: true,
+  oauthClientId: true,
   approvesTool: true,
   createdBy: true,
   createdAt: true,
@@ -376,7 +386,7 @@ async function trackEvent(
   ev: { code: string; title: string; calendarId: string; startsAt: Date },
   approvesTool: string | null,
 ): Promise<bigint> {
-  const { account } = c.access;
+  const { who } = c.access;
   try {
     return await runScopedOn(c.base, c.ctx, async (db) => {
       const row = await db.googleApprovalEvent.create({
@@ -384,8 +394,9 @@ async function trackEvent(
           tenantId: tenantOf(c.ctx),
           vaultEntryId: c.entryId,
           ...ev,
-          googleSubject: account.sub,
-          googleAccount: account.email,
+          googleSubject: who.sub,
+          googleAccount: who.email,
+          oauthClientId: who.clientId,
           approvesTool,
           createdBy: c.ctx.userId,
           createdAt: clock(c),
@@ -415,21 +426,75 @@ async function grantOn(
   db: ScopedDb,
   c: Call,
   tool: string,
-  account: GoogleAccountRef,
+  who: GoogleGrantee,
   at: Date,
   by: bigint | null,
+  recovered: boolean,
 ): Promise<void> {
-  await saveApproval(db, tenantOf(c.ctx), c.entryId, tool, account, at, by);
+  await saveApproval(db, tenantOf(c.ctx), c.entryId, tool, who, at, by);
   await auditMutation(db, c.ctx, {
     action: "google_approval.grant",
     target: formatVaultRef(c.entryId),
     after: {
       tool,
       choice: "always",
-      account: account.email,
+      account: who.email,
       approvedAt: at.toISOString(),
+      // Who clicked. On a recovered approval the actor of this row is only who found it.
+      approvedBy: by === null ? null : String(by),
+      ...(recovered ? { recovered } : {}),
     },
   });
+}
+
+// Reads every page of the event's own minutes. An answer that is not a list, or one that never
+// ends, is no proof that the event is not there.
+async function findByCode(
+  c: Call,
+  row: EventRow,
+): Promise<{ id: string } | GoogleApprovalFailed | null> {
+  let pageToken: string | null = null;
+  for (let page = 0; page < SEARCH_PAGES; page++) {
+    const res = await callGoogle(c, "list_events", {
+      calendarId: row.calendarId,
+      startTime: new Date(row.startsAt.getTime() - 60_000).toISOString(),
+      endTime: new Date(row.startsAt.getTime() + 20 * 60_000).toISOString(),
+      pageSize: 250,
+      ...(pageToken ? { pageToken } : {}),
+    });
+    if (!res.ok) return failed(res);
+    const list = eventList(res.data);
+    if (!list) return { status: "failed", reason: "unknown" };
+    for (const e of list.events) {
+      const o = e as { id?: unknown; summary?: unknown } | null;
+      if (
+        typeof o?.id === "string" &&
+        typeof o.summary === "string" &&
+        o.summary.includes(`(${row.code})`)
+      )
+        return { id: o.id };
+    }
+    pageToken = list.nextPageToken;
+    if (!pageToken) return null;
+  }
+  return { status: "failed", reason: "unknown" };
+}
+
+// Google leaves `events` out of an empty list, so its absence is an empty page only in an object.
+function eventList(
+  data: unknown,
+): { events: unknown[]; nextPageToken: string | null } | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const { events = [], nextPageToken } = data as {
+    events?: unknown;
+    nextPageToken?: unknown;
+  };
+  if (!Array.isArray(events)) return null;
+  return {
+    events,
+    nextPageToken:
+      typeof nextPageToken === "string" && nextPageToken ? nextPageToken : null,
+  };
 }
 
 // An event whose creation got no answer, looked up by the code in its title. Found means the call
@@ -440,24 +505,8 @@ async function settle(
 ): Promise<
   { found: string } | { gone: true } | { failure: GoogleApprovalFailed }
 > {
-  const res = await callGoogle(c, "list_events", {
-    calendarId: row.calendarId,
-    startTime: new Date(row.startsAt.getTime() - 60_000).toISOString(),
-    endTime: new Date(row.startsAt.getTime() + 20 * 60_000).toISOString(),
-    pageSize: 250,
-  });
-  if (!res.ok) return { failure: failed(res) };
-  const events = (res.data as { events?: unknown } | null)?.events ?? [];
-  if (!Array.isArray(events))
-    return { failure: { status: "failed", reason: "unknown" } };
-  const hit = events.find((e): e is { id: string } => {
-    const o = e as { id?: unknown; summary?: unknown } | null;
-    return (
-      typeof o?.id === "string" &&
-      typeof o.summary === "string" &&
-      o.summary.includes(`(${row.code})`)
-    );
-  });
+  const hit = await findByCode(c, row);
+  if (hit && "status" in hit) return { failure: hit };
   if (hit) {
     await runScopedOn(c.base, c.ctx, async (db) => {
       const { count } = await db.googleApprovalEvent.updateMany({
@@ -465,8 +514,8 @@ async function settle(
         data: { eventId: hit.id },
       });
       if (count === 0 || !row.approvesTool) return;
-      const account = accountOf(row);
-      const current = (await readApprovals(db, c.entryId, account)).get(
+      const who = { ...accountOf(row), clientId: row.oauthClientId };
+      const current = (await readApprovals(db, c.entryId, who)).get(
         row.approvesTool,
       );
       if (current && current.approvedAt >= row.createdAt) return;
@@ -474,9 +523,10 @@ async function settle(
         db,
         c,
         row.approvesTool,
-        account,
+        who,
         row.createdAt,
         row.createdBy,
+        true,
       );
     });
     return { found: hit.id };
@@ -495,13 +545,10 @@ export async function readGoogleApprovalStatus(
   now: Date = new Date(),
 ): Promise<GoogleApprovalStatus> {
   const connected = !!(cred.accessToken && cred.refreshToken);
-  const account: GoogleAccountRef = {
-    sub: cred.sub?.trim() || null,
-    email: cred.email?.trim().toLowerCase() || null,
-  };
+  const who = granteeOf(cred);
   return runScopedOn(base, ctx, async (db) => {
     const approvals = connected
-      ? await readApprovals(db, entryId, account)
+      ? await readApprovals(db, entryId, who)
       : new Map();
     const events = await db.googleApprovalEvent.findMany({
       where: { vaultEntryId: entryId },
@@ -527,7 +574,7 @@ export async function readGoogleApprovalStatus(
         id: String(e.id),
         title: e.title,
         account: e.googleAccount,
-        reachable: connected && sameGoogleAccount(accountOf(e), account),
+        reachable: connected && sameGoogleAccount(accountOf(e), who),
         created: e.eventId !== null,
         startsAt: e.startsAt.toISOString(),
       })),
@@ -553,9 +600,15 @@ export async function requestGoogleApproval(
     }),
   );
   for (const row of pending) {
-    if (!sameGoogleAccount(accountOf(row), c.access.account)) continue;
+    if (!sameGoogleAccount(accountOf(row), c.access.who)) continue;
     const r = await settle(c, row);
     if ("failure" in r) return r.failure;
+    // The lost answer had worked, so asking again would only book a second event.
+    if ("found" in r)
+      return {
+        status: row.approvesTool ? "recovered" : "not_asked",
+        eventId: String(row.id),
+      };
   }
 
   const brand =
@@ -619,12 +672,18 @@ async function openAnswer(
 ): Promise<{ c: Call; e: Envelope; expired: boolean }> {
   const e = openEnvelope(envelope, kind, ctx, entryId);
   const c = await openCall(ctx, entryId, e.language, base, deps);
-  if (!sameGoogleAccount({ sub: e.sub, email: e.email }, c.access.account))
+  if (!sameGoogleAccount({ sub: e.sub, email: e.email }, c.access.who))
     throw new ConflictError(
       "the connected Google account changed",
       "errors.googleApprovalAccountChanged",
     );
-  return { c, e, expired: e.exp <= clock(c).getTime() };
+  // Google ties its question to the OAuth client that opened it.
+  return {
+    c,
+    e,
+    expired:
+      e.exp <= clock(c).getTime() || e.clientId !== c.access.who.clientId,
+  };
 }
 
 const EXPIRED: GoogleApprovalFailed = { status: "failed", reason: "expired" };
@@ -661,7 +720,7 @@ export async function answerGoogleApproval(
         after: {
           tool: e.tool,
           choice: "deny",
-          account: c.access.account.email,
+          account: c.access.who.email,
         },
       }),
     );
@@ -700,9 +759,10 @@ export async function answerGoogleApproval(
         db,
         c,
         e.tool,
-        c.access.account,
+        c.access.who,
         clickedAt,
         ctx.userId ?? null,
+        false,
       );
     });
     return { status: "approved", eventId: String(rowId) };
@@ -749,6 +809,42 @@ async function clearEvent(
   });
 }
 
+// Whether `eventId` is still the test event, asked of Google right before each step that leads to its
+// deletion: somebody may have turned it into a real one by hand. Nothing is deleted on a doubt.
+async function checkEvent(
+  c: Call,
+  row: EventRow,
+  eventId: string,
+): Promise<"ours" | { status: "removed" } | GoogleApprovalFailed> {
+  const { calendarId } = row;
+  const cur = await callGoogle(c, "get_event", { calendarId, eventId });
+  if (cur.ok) {
+    const summary = (cur.data as { summary?: unknown } | null)?.summary;
+    return typeof summary === "string" && summary.includes(`(${row.code})`)
+      ? "ours"
+      : { status: "failed", reason: "changed" };
+  }
+  // Google can hold even a read for approval, and then nobody has seen what the event is now.
+  if (cur.kind === "approval_required")
+    return { status: "failed", reason: "unproven", detail: cur.message };
+  if (!isNotFound(cur)) return failed(cur);
+  // Google words a deleted event and a calendar it does not show the same way, so the calendar is
+  // read before the event is taken as gone.
+  const seen = await callGoogle(c, "list_events", {
+    calendarId,
+    startTime: row.startsAt.toISOString(),
+    endTime: new Date(row.startsAt.getTime() + 60_000).toISOString(),
+    pageSize: 1,
+  });
+  if (!seen.ok)
+    return isNotFound(seen)
+      ? { status: "failed", reason: "unproven", detail: seen.message }
+      : failed(seen);
+  if (!eventList(seen.data)) return { status: "failed", reason: "unknown" };
+  await clearEvent(c, row, "already_gone");
+  return { status: "removed" };
+}
+
 // Opens Google's question for deleting a test event, or finds out it is already gone.
 export async function requestGoogleEventRemoval(
   ctx: TenantContext,
@@ -760,7 +856,7 @@ export async function requestGoogleEventRemoval(
 ): Promise<GoogleRemovalRequestResult> {
   const row = await loadEvent({ ctx, entryId, base }, eventRowId);
   const c = await openCall(ctx, entryId, opts.language, base, deps);
-  if (!sameGoogleAccount(accountOf(row), c.access.account))
+  if (!sameGoogleAccount(accountOf(row), c.access.who))
     throw new ConflictError(
       "the event is in another Google account",
       "errors.googleApprovalWrongAccount",
@@ -773,30 +869,8 @@ export async function requestGoogleEventRemoval(
     eventId = r.found;
   }
   const { calendarId } = row;
-  const cur = await callGoogle(c, "get_event", { calendarId, eventId });
-  if (cur.ok) {
-    // The person may have reused it by hand: only the event with our code is offered for deletion.
-    const summary = (cur.data as { summary?: unknown } | null)?.summary;
-    if (typeof summary !== "string" || !summary.includes(`(${row.code})`))
-      return { status: "failed", reason: "changed" };
-  } else if (isNotFound(cur)) {
-    // Google words a deleted event and a calendar it does not show the same way, so the calendar
-    // is read before the event is taken as gone.
-    const seen = await callGoogle(c, "list_events", {
-      calendarId,
-      startTime: row.startsAt.toISOString(),
-      endTime: new Date(row.startsAt.getTime() + 60_000).toISOString(),
-      pageSize: 1,
-    });
-    if (!seen.ok)
-      return isNotFound(seen)
-        ? { status: "failed", reason: "unproven", detail: seen.message }
-        : failed(seen);
-    await clearEvent(c, row, "already_gone");
-    return { status: "removed" };
-  } else if (cur.kind !== "approval_required") {
-    return failed(cur);
-  }
+  const seen = await checkEvent(c, row, eventId);
+  if (seen !== "ours") return seen;
   const args = { calendarId, eventId, notificationLevel: "NONE" };
   const res = await callGoogle(c, "delete_event", args, {});
   if (res.ok) {
@@ -832,6 +906,8 @@ export async function answerGoogleEventRemoval(
   if (expired) return EXPIRED;
   if (e.eventRowId !== String(eventRowId)) throw invalidEnvelope();
   const row = await loadEvent(c, eventRowId);
+  const seen = await checkEvent(c, row, String(e.args.eventId));
+  if (seen !== "ours") return seen;
   const res = await callGoogle(c, e.tool, e.args, {
     answer: { requestState: e.requestState, choice: "ALLOW_ONCE" },
   });

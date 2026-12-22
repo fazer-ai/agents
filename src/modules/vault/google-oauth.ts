@@ -342,6 +342,7 @@ export async function ensureFreshGoogleAccess(
   accessToken: string;
   email: string | null;
   sub: string | null;
+  clientId: string;
 }> {
   const ref = `vault:${entryId}`;
   const cred = await runScopedOn(base, ctx, async (db) => {
@@ -377,7 +378,12 @@ export async function ensureFreshGoogleAccess(
   const sub = cred.sub?.trim() ? cred.sub.trim() : null;
   // Still fresh: nothing to do.
   if (cred.expiresAt && cred.expiresAt > Date.now() + REFRESH_BUFFER_MS) {
-    return { accessToken: cred.accessToken, email, sub };
+    return {
+      accessToken: cred.accessToken,
+      email,
+      sub,
+      clientId: cred.clientId,
+    };
   }
 
   // Refresh (network, OUTSIDE any tx).
@@ -409,7 +415,12 @@ export async function ensureFreshGoogleAccess(
   // scopes the grant changed upstream). A renewed access token on its own is bookkeeping.
   await persistRefreshedOAuthSecret(ctx, entryId, refreshed, base);
 
-  return { accessToken: refreshed.accessToken as string, email, sub };
+  return {
+    accessToken: refreshed.accessToken as string,
+    email,
+    sub,
+    clientId: cred.clientId,
+  };
 }
 
 // ── callback HTML (CSP-safe) ──

@@ -1434,7 +1434,11 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
     await suDb.vaultEntry.update({
       where: { id: vaultEntryId },
       data: {
-        secret: encryptJson({ refreshToken: "r", email: "a@example.com" }),
+        secret: encryptJson({
+          clientId: "c",
+          refreshToken: "r",
+          email: "a@example.com",
+        }),
       },
     });
     await suDb.agentToolSelection.updateMany({
@@ -1449,6 +1453,7 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
         vaultEntryId,
         tool: "create_event",
         accountKey: `email:${email}`,
+        oauthClientId: "c",
         googleAccount: email,
         approvedAt: ago(over.daysAgo),
         ...(over.refusedDaysAgo !== undefined

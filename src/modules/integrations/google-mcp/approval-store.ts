@@ -35,6 +35,23 @@ export function sameGoogleAccount(
   return a.email !== null && a.email === b.email;
 }
 
+// Whose permission it is at Google: saved per account and OAuth client.
+export interface GoogleGrantee extends GoogleAccountRef {
+  clientId: string;
+}
+
+export function granteeOf(cred: {
+  sub?: string | null;
+  email?: string | null;
+  clientId?: string;
+}): GoogleGrantee {
+  return {
+    sub: cred.sub?.trim() || null,
+    email: cred.email?.trim().toLowerCase() || null,
+    clientId: cred.clientId?.trim() ?? "",
+  };
+}
+
 export function accountKey(a: GoogleAccountRef): string {
   return a.sub ? `sub:${a.sub}` : `email:${a.email ?? ""}`;
 }
@@ -93,6 +110,7 @@ export interface ToolApproval extends ApprovalTimes {
   tool: string;
   googleSubject: string | null;
   googleAccount: string | null;
+  oauthClientId: string;
 }
 
 const SELECT = {
@@ -101,6 +119,7 @@ const SELECT = {
   tool: true,
   googleSubject: true,
   googleAccount: true,
+  oauthClientId: true,
   approvedAt: true,
   lastRefusedAt: true,
   lastOkAt: true,
@@ -108,15 +127,15 @@ const SELECT = {
 
 type Db = Pick<ScopedDb, "googleToolApproval">;
 
-// The row that stands for `account`, preferring the one that names the same id over one matched by
+// The row that stands for `who`, preferring the one that names the same id over one matched by
 // email alone.
-function pick(
-  rows: ToolApproval[],
-  account: GoogleAccountRef,
-): ToolApproval | null {
-  const mine = rows.filter((r) => sameGoogleAccount(accountOf(r), account));
+function pick(rows: ToolApproval[], who: GoogleGrantee): ToolApproval | null {
+  const mine = rows.filter(
+    (r) =>
+      r.oauthClientId === who.clientId && sameGoogleAccount(accountOf(r), who),
+  );
   return (
-    mine.find((r) => account.sub !== null && r.googleSubject === account.sub) ??
+    mine.find((r) => who.sub !== null && r.googleSubject === who.sub) ??
     mine[0] ??
     null
   );
@@ -125,7 +144,7 @@ function pick(
 export async function readApprovals(
   db: Db,
   vaultEntryId: bigint,
-  account: GoogleAccountRef,
+  who: GoogleGrantee,
 ): Promise<Map<string, ToolApproval>> {
   const rows = await db.googleToolApproval.findMany({
     where: { vaultEntryId },
@@ -136,7 +155,7 @@ export async function readApprovals(
   for (const tool of new Set(rows.map((r) => r.tool))) {
     const row = pick(
       rows.filter((r) => r.tool === tool),
-      account,
+      who,
     );
     if (row) out.set(tool, row);
   }
@@ -149,15 +168,16 @@ export async function saveApproval(
   tenantId: bigint,
   vaultEntryId: bigint,
   tool: string,
-  account: GoogleAccountRef,
+  who: GoogleGrantee,
   approvedAt: Date,
   approvedBy: bigint | null,
 ): Promise<void> {
-  const current = (await readApprovals(db, vaultEntryId, account)).get(tool);
+  const current = (await readApprovals(db, vaultEntryId, who)).get(tool);
   const data = {
-    accountKey: accountKey(account),
-    googleSubject: account.sub,
-    googleAccount: account.email,
+    accountKey: accountKey(who),
+    googleSubject: who.sub,
+    googleAccount: who.email,
+    oauthClientId: who.clientId,
     approvedAt,
     approvedBy,
     lastRefusedAt: null,
@@ -169,10 +189,11 @@ export async function saveApproval(
   }
   await db.googleToolApproval.upsert({
     where: {
-      tenantId_vaultEntryId_tool_accountKey: {
+      tenantId_vaultEntryId_tool_oauthClientId_accountKey: {
         tenantId,
         vaultEntryId,
         tool,
+        oauthClientId: who.clientId,
         accountKey: data.accountKey,
       },
     },
@@ -186,11 +207,11 @@ export async function noteToolAnswer(
   db: Db,
   vaultEntryId: bigint,
   tool: string,
-  account: GoogleAccountRef,
+  who: GoogleGrantee,
   answer: "ok" | "refused",
   now: Date,
 ): Promise<void> {
-  const row = (await readApprovals(db, vaultEntryId, account)).get(tool);
+  const row = (await readApprovals(db, vaultEntryId, who)).get(tool);
   if (!row) return;
   await db.googleToolApproval.update({
     where: { id: row.id },

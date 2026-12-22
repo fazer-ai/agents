@@ -5818,7 +5818,7 @@
         "no_always": "Google did not offer a permanent permission for this account. The administrator may require a person to approve every booking, and the agent cannot wait for that.",
         "refused": "Google refused the request. The connection test above shows whether something is wrong with the credential.",
         "unknown": "Google did not answer, so we do not know whether it went through. Try again in a moment.",
-        "unproven": "Google does not show this calendar to the connected account, so we cannot tell whether the event is still there. Check it in Google Calendar."
+        "unproven": "Google did not let the connected account read this event, so we cannot tell whether it is still there or was changed. Check it in Google Calendar."
       },
       "intro": "On a calendar shared with someone, Google may refuse the agent's bookings until a person approves them. On a Google Workspace account, the administrator's policy for AI agents also decides.",
       "lastStep": "Last step: delete the test event. This answer covers only this event.",
@@ -5829,6 +5829,7 @@
       "open": "Open Google's request",
       "openPermissions": "Open Google's permissions",
       "reach": "“Always allow” covers the whole booking tool: the agent can book on any calendar of this account and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
+      "recovered": "An earlier “Always allow” had reached Google. It is on record now.",
       "removed": "The test event is gone.",
       "start": "Approve bookings",
       "state": {

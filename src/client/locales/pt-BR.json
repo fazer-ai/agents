@@ -6043,7 +6043,7 @@
         "no_always": "O Google não ofereceu uma permissão permanente para esta conta. O administrador pode exigir que uma pessoa aprove cada agendamento, e o agente não tem como esperar por isso.",
         "refused": "O Google recusou o pedido. O teste de conexão, logo acima, mostra se há algo errado com a credencial.",
         "unknown": "O Google não respondeu, então não sabemos se a ação foi concluída. Tente de novo daqui a pouco.",
-        "unproven": "O Google não mostra esta agenda para a conta conectada, então não dá para saber se o evento ainda está lá. Confira no Google Agenda."
+        "unproven": "O Google não deixou a conta conectada ler este evento, então não dá para saber se ele ainda está lá ou se foi alterado. Confira no Google Agenda."
       },
       "intro": "Numa agenda compartilhada com alguém, o Google pode recusar os agendamentos do agente até uma pessoa aprovar. Em conta Google Workspace, a política do administrador para agentes de IA também decide.",
       "lastStep": "Último passo: apagar o evento de teste. Esta resposta vale só para este evento.",
@@ -6054,6 +6054,7 @@
       "open": "Abrir pedido do Google",
       "openPermissions": "Abrir as permissões no Google",
       "reach": "“Sempre permitir” vale para a ferramenta de agendar inteira: o agente pode agendar em qualquer agenda desta conta e convidar qualquer pessoa sem o Google perguntar de novo. Vence em 90 dias. O “permitir uma vez” do Google não aparece porque só valeria para este evento de teste.",
+      "recovered": "Um “Sempre permitir” anterior tinha chegado ao Google. Ele foi registrado agora.",
       "removed": "O evento de teste não está mais na agenda.",
       "start": "Aprovar agendamentos",
       "state": {

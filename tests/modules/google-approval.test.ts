@@ -124,6 +124,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
   let account: { sub: string | null; email: string } = CLINIC;
   let now = new Date("2027-01-10T15:40:00Z");
   let brand: string | null = null;
+  let clientId = "c";
 
   const ctx = (userId = 7n): TenantContext => ({
     tenantId,
@@ -133,7 +134,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
   const deps = (): GoogleApprovalDeps => ({
     fetchImpl: google.fetchImpl,
     assertSafe: async () => {},
-    resolveAccess: async () => ({ accessToken: "tok", ...account }),
+    resolveAccess: async () => ({ accessToken: "tok", clientId, ...account }),
     now: () => now,
     brandName: async () => brand,
   });
@@ -166,7 +167,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       ctx(),
       entryId,
       {
-        clientId: "c",
+        clientId,
         clientSecret: "s",
         accessToken: "a",
         refreshToken: "r",
@@ -206,7 +207,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
           tenantId,
           name: "agenda",
           kind: "google_oauth",
-          secret: encryptJson({}),
+          secret: encryptJson({ clientId: "c" }),
         },
       })
     ).id;
@@ -215,6 +216,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     google = fakeGoogleApproval();
     account = CLINIC;
     brand = null;
+    clientId = "c";
     now = new Date("2027-01-10T15:40:00Z");
     await suDb.googleToolApproval.deleteMany({ where: { tenantId } });
     await suDb.googleApprovalEvent.deleteMany({ where: { tenantId } });
@@ -434,6 +436,50 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       expect(await audit()).toEqual(["google_approval.grant"]);
     });
 
+    test("a new request brings back the lost one instead of booking a second event", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      later(5 * 60_000);
+      const r = await requestGoogleApproval(
+        ctx(8n),
+        entryId,
+        { calendarId: "agenda", language: "pt-BR" },
+        appDb,
+        deps(),
+      );
+      expect(r).toMatchObject({ status: "recovered" });
+      expect(google.state.events.size).toBe(1);
+      expect(await state()).toBe("approved");
+      // The administrator who found it is the actor, and the one who clicked is named.
+      const [log] = await suDb.auditLog.findMany({
+        where: { tenantId, action: "google_approval.grant" },
+      });
+      expect(log).toMatchObject({
+        actorId: 8n,
+        after: { approvedBy: "7", recovered: true },
+      });
+      const [row] = await suDb.googleToolApproval.findMany({
+        where: { tenantId },
+      });
+      expect(row?.approvedBy).toBe(7n);
+    });
+
+    test("is searched to the last page, and an unreadable list proves nothing", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      later(5 * 60_000);
+      google.state.brokenList = true;
+      expect(await ask()).toMatchObject({ reason: "unknown" });
+      google.state.brokenList = false;
+      google.state.unrelated = 30;
+      expect(await ask()).toMatchObject({ reason: "unknown" });
+      expect((await status()).events).toHaveLength(1);
+      google.state.unrelated = 3;
+      expect((await ask()).status).toBe("recovered");
+    });
+
     test("holds a new request while the event may still appear, then lets go", async () => {
       const q = await question();
       google.state.dropCallTo = "create_event";
@@ -515,6 +561,36 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       );
     });
 
+    test("that Google will not let us read is not offered for deletion", async () => {
+      const id = await approve();
+      google.state.holdReads = true;
+      expect(await askRemoval(id)).toMatchObject({
+        status: "failed",
+        reason: "unproven",
+      });
+      expect(google.state.calls.some((c) => c.tool === "delete_event")).toBe(
+        false,
+      );
+    });
+
+    test("turned into a real one with the question open is not deleted", async () => {
+      const id = await approve();
+      const r = await askRemoval(id);
+      if (r.status !== "question") throw new Error(r.status);
+      for (const e of google.state.events.values()) e.summary = "Consulta";
+      expect(
+        await answerGoogleEventRemoval(
+          ctx(),
+          entryId,
+          BigInt(id),
+          { envelope: r.envelope },
+          appDb,
+          deps(),
+        ),
+      ).toEqual({ status: "failed", reason: "changed" });
+      expect(google.state.events.size).toBe(1);
+    });
+
     test("is dismissed by hand without asking Google", async () => {
       const id = await approve();
       const calls = google.state.calls.length;
@@ -545,6 +621,29 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
         state: "approved",
         approvedAt: "2027-01-10T15:40:00.000Z",
       });
+    });
+
+    test("another OAuth client of the same account has no approval either", async () => {
+      const id = await approve();
+      const q = await askRemoval(id);
+      if (q.status !== "question") throw new Error(q.status);
+      clientId = "c2";
+      const s = await status();
+      expect(s.tools[0]?.state).toBe("none");
+      // The event is the account's, so it can still be deleted, through a question of this client.
+      expect(s.events[0]?.reachable).toBe(true);
+      expect(
+        await answerGoogleEventRemoval(
+          ctx(),
+          entryId,
+          BigInt(id),
+          { envelope: q.envelope },
+          appDb,
+          deps(),
+        ),
+      ).toEqual({ status: "failed", reason: "expired" });
+      clientId = "c";
+      expect(await state()).toBe("approved");
     });
 
     test("between the question and the answer refuses the answer", async () => {

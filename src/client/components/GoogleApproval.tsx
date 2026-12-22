@@ -36,7 +36,7 @@ const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
 // t('vault.googleApproval.failed.expired', 'This request is no longer valid. Nothing was approved with it. Open a new one.')
 // t('vault.googleApproval.failed.checking', 'An earlier answer to Google got lost, and we are still checking whether it went through. Try again in two minutes.')
 // t('vault.googleApproval.failed.unknown', 'Google did not answer, so we do not know whether it went through. Try again in a moment.')
-// t('vault.googleApproval.failed.unproven', 'Google does not show this calendar to the connected account, so we cannot tell whether the event is still there. Check it in Google Calendar.')
+// t('vault.googleApproval.failed.unproven', 'Google did not let the connected account read this event, so we cannot tell whether it is still there or was changed. Check it in Google Calendar.')
 // t('vault.googleApproval.failed.changed', 'The title of this event was changed in Google Calendar, so it is not deleted from here. If it is still a test, delete it there.')
 // t('vault.googleApproval.failed.refused', 'Google refused the request. The connection test above shows whether something is wrong with the credential.')
 const FAILED_KEYS: Record<Failed["reason"], string> = {
@@ -288,6 +288,16 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         setNotAsked(true);
         setStep({ kind: "idle" });
         if (r.eventId) await askRemoval(r.eventId);
+      } else if (r?.status === "recovered") {
+        setStep({ kind: "idle" });
+        showToast(
+          t(
+            "vault.googleApproval.recovered",
+            "An earlier “Always allow” had reached Google. It is on record now.",
+          ),
+          "success",
+        );
+        await askRemoval(r.eventId);
       }
     });
 

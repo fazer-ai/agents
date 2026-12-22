@@ -51,6 +51,12 @@ export function fakeGoogleApproval() {
     // Questions Google no longer remembers.
     forgetStates: false,
     calendarHidden: false,
+    // Reading one event is held for approval too.
+    holdReads: false,
+    // list_events puts one event on each page, after this many unrelated ones.
+    unrelated: 0,
+    // list_events answers something that is not a list.
+    brokenList: false,
   };
   const pending = new Map<string, string>();
   let seq = 0;
@@ -91,6 +97,21 @@ export function fakeGoogleApproval() {
       const events = [...state.events.values()].filter(
         (e) => e.calendarId === args.calendarId,
       );
+      if (state.brokenList) return ok("not a list");
+      if (state.unrelated > 0) {
+        const all = [
+          ...Array.from({ length: state.unrelated }, (_, i) => ({
+            id: `other${i}`,
+            summary: "Consulta",
+          })),
+          ...events,
+        ];
+        const at = Number(args.pageToken ?? 0);
+        return ok({
+          events: all.slice(at, at + 1),
+          ...(at + 1 < all.length ? { nextPageToken: String(at + 1) } : {}),
+        });
+      }
       // Google leaves `events` out of an empty list.
       return ok(events.length > 0 ? { events } : {});
     }
@@ -141,6 +162,7 @@ export function fakeGoogleApproval() {
       );
     const asks =
       deleting ||
+      (tool === "get_event" && state.holdReads) ||
       (writes && state.policy !== "open" && !state.allowed.has(tool));
     if (!asks) return answered(run(tool, args));
     if (!(capabilities as { elicitation?: unknown }).elicitation)
@@ -181,7 +203,7 @@ export function fakeGoogleApproval() {
             method: "elicitation/create",
             params: {
               mode: "form",
-              message: `**${args.summary ?? args.eventId}**`,
+              message: `**${args.summary ?? state.events.get(String(args.eventId))?.summary ?? args.eventId}**`,
               requestedSchema: {
                 type: "object",
                 required: ["approval_choice"],

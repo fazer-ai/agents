@@ -6388,6 +6388,24 @@
             "status"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "eventId": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "recovered"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "eventId",
+            "status"
+          ],
+          "type": "object"
         }
       ]
     },

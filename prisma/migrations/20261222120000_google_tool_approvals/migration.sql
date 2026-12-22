@@ -8,6 +8,7 @@ CREATE TABLE "google_tool_approvals" (
     "vault_entry_id" BIGINT NOT NULL,
     "tool" TEXT NOT NULL,
     "account_key" TEXT NOT NULL,
+    "oauth_client_id" TEXT NOT NULL,
     "google_subject" TEXT,
     "google_account" TEXT,
     "approved_at" TIMESTAMP(3) NOT NULL,
@@ -19,7 +20,7 @@ CREATE TABLE "google_tool_approvals" (
     CONSTRAINT "google_tool_approvals_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "google_tool_approvals_tenant_id_vault_entry_id_tool_account_key" ON "google_tool_approvals"("tenant_id", "vault_entry_id", "tool", "account_key");
+CREATE UNIQUE INDEX "google_tool_approvals_tenant_id_vault_entry_id_tool_oauth_c_key" ON "google_tool_approvals"("tenant_id", "vault_entry_id", "tool", "oauth_client_id", "account_key");
 ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -50,6 +51,7 @@ CREATE TABLE "google_approval_events" (
     "starts_at" TIMESTAMP(3) NOT NULL,
     "google_subject" TEXT,
     "google_account" TEXT,
+    "oauth_client_id" TEXT NOT NULL,
     "approves_tool" TEXT,
     "created_by" BIGINT,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

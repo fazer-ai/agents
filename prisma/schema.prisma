@@ -2801,6 +2801,8 @@ model GoogleToolApproval {
   // Which account answered: `sub:<id>`, or `email:<address>` for a credential connected before the
   // id was kept.
   accountKey    String    @map("account_key")
+  // Google saves the permission per OAuth client too, and a credential can change its client.
+  oauthClientId String    @map("oauth_client_id")
   googleSubject String?   @map("google_subject")
   googleAccount String?   @map("google_account")
   approvedAt    DateTime  @map("approved_at")
@@ -2813,7 +2815,7 @@ model GoogleToolApproval {
   tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   vaultEntry VaultEntry @relation(fields: [vaultEntryId], references: [id], onDelete: Cascade)
 
-  @@unique([tenantId, vaultEntryId, tool, accountKey])
+  @@unique([tenantId, vaultEntryId, tool, oauthClientId, accountKey])
   @@map("google_tool_approvals")
 }
 
@@ -2831,6 +2833,7 @@ model GoogleApprovalEvent {
   startsAt      DateTime @map("starts_at")
   googleSubject String?  @map("google_subject")
   googleAccount String?  @map("google_account")
+  oauthClientId String   @map("oauth_client_id")
   // The tool the call approves and who clicked, set when it carries an "always allow": an event
   // found later by its code proves that answer reached Google.
   approvesTool  String?  @map("approves_tool")

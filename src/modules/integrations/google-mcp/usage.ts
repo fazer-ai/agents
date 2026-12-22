@@ -1,9 +1,15 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
+import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import type { GoogleOAuthCredential } from "@/modules/vault/google-oauth";
 import { readVaultRefId } from "@/modules/vault/service";
-import { type GoogleAccountRef, noteToolAnswer } from "./approval-store";
+import {
+  type GoogleAccountRef,
+  granteeOf,
+  noteToolAnswer,
+} from "./approval-store";
 import type { GoogleMcpCallRecord } from "./client";
 
 // What this deployment asked of Google's MCP servers with each google_oauth credential, per UTC
@@ -94,7 +100,7 @@ export async function recordGoogleMcpUsage(
       // reference to another tenant's credential from being counted here.
       const own = await db.vaultEntry.findFirst({
         where: { id: vaultEntryId },
-        select: { id: true },
+        select: { id: true, secret: true },
       });
       if (!own) return;
       await db.googleMcpCallCount.upsert({
@@ -131,7 +137,11 @@ export async function recordGoogleMcpUsage(
           db,
           vaultEntryId,
           tool,
-          event.account,
+          {
+            ...event.account,
+            clientId: granteeOf(decryptJson<GoogleOAuthCredential>(own.secret))
+              .clientId,
+          },
           outcome === "ok" ? "ok" : "refused",
           now,
         );

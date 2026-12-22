@@ -486,15 +486,12 @@ async function grantOn(
   });
 }
 
-// The calendar as Google names it now: a primary calendar's id is the account's email, so a rename
-// of the account changes it while the record keeps the old one.
-function calendarOf(c: Call, row: EventRow): string {
-  const { sub, email } = c.access.who;
-  return sub &&
-    sub === row.googleSubject &&
-    email &&
-    row.calendarId.toLowerCase() === row.googleAccount
-    ? email
+// A primary calendar's id is the account's email, and a rename of the account can hand that address
+// to another calendar, before or after the credential reconnects. The event was made by the account
+// connected now, so its primary calendar goes by the name that always means that one.
+function calendarOf(row: EventRow): string {
+  return row.calendarId.toLowerCase() === row.googleAccount
+    ? "primary"
     : row.calendarId;
 }
 
@@ -503,8 +500,29 @@ function instant(v: unknown): number {
   return typeof at === "string" ? Date.parse(at) : Number.NaN;
 }
 
-// The event exactly as this file created it. Anything a person could have added (a new title or
-// time, a guest, a place, a note) makes it theirs, and it is not deleted from here.
+// Every other field of Google's event that a person can fill. This file fills none of them, and a
+// recurring event answers with its first occurrence's time, so only these tell a series.
+const PERSONS_FIELDS = [
+  "description",
+  "location",
+  "attendees",
+  "attachments",
+  "recurrence",
+  "recurringEventId",
+  "originalStartTime",
+  "conferenceData",
+  "conferenceUrl",
+  "colorId",
+  "label",
+  "taskId",
+] as const;
+
+function isFilled(v: unknown): boolean {
+  return v && typeof v === "object" ? Object.keys(v).length > 0 : !!v;
+}
+
+// The event exactly as this file created it. Anything a person changed makes it theirs, and it is
+// not deleted from here.
 function isTestEvent(data: unknown, row: EventRow): boolean {
   if (!data || typeof data !== "object") return false;
   const e = data as Record<string, unknown>;
@@ -513,9 +531,9 @@ function isTestEvent(data: unknown, row: EventRow): boolean {
     e.summary === row.title &&
     instant(e.start) === from &&
     instant(e.end) === from + EVENT_MS &&
-    !(Array.isArray(e.attendees) && e.attendees.length > 0) &&
-    !e.description &&
-    !e.location
+    (e.availability ?? "AVAILABILITY_FREE") === "AVAILABILITY_FREE" &&
+    (e.eventType ?? "DEFAULT") === "DEFAULT" &&
+    !PERSONS_FIELDS.some((k) => isFilled(e[k]))
   );
 }
 
@@ -529,7 +547,7 @@ async function findByCode(
   let pageToken: string | null = null;
   for (let page = 0; page < SEARCH_PAGES; page++) {
     const res = await callGoogle(c, "list_events", {
-      calendarId: calendarOf(c, row),
+      calendarId: calendarOf(row),
       startTime: new Date(row.startsAt.getTime() - 60_000).toISOString(),
       endTime: new Date(row.startsAt.getTime() + 20 * 60_000).toISOString(),
       pageSize: 250,
@@ -674,7 +692,9 @@ export async function requestGoogleApproval(
 ): Promise<GoogleApprovalRequestResult> {
   const c = await openCall(ctx, entryId, opts.language, base, deps);
   if (!sameConnection(opts.connection, c.access.who)) throw accountChanged();
-  // An answer that got lost is settled first, so a second try never piles up a second event.
+  // An answer that got lost is settled first, so a second try never piles up a second event. Only
+  // what can still be on its way to this calendar holds the request back: an event that is out of
+  // reach or was edited stays listed for its own cleanup.
   const pending = await runScopedOn(base, ctx, (db) =>
     db.googleApprovalEvent.findMany({
       where: { vaultEntryId: entryId, eventId: null },
@@ -686,11 +706,20 @@ export async function requestGoogleApproval(
     // listed, and is settled from there.
     if (
       row.oauthClientId !== c.access.who.clientId ||
-      !sameGoogleAccount(accountOf(row), c.access.who)
+      !sameGoogleAccount(accountOf(row), c.access.who) ||
+      (!row.approvesTool && row.calendarId !== opts.calendarId)
     )
       continue;
     const r = await settle(c, row);
-    if ("failure" in r) return r.failure;
+    if ("failure" in r) {
+      const { reason } = r.failure;
+      if (
+        row.calendarId === opts.calendarId &&
+        (reason === "checking" || reason === "unknown")
+      )
+        return r.failure;
+      continue;
+    }
     // The lost answer had worked, so asking again would only book a second event.
     if ("found" in r)
       return {
@@ -895,7 +924,7 @@ async function checkEvent(
   row: EventRow,
   eventId: string,
 ): Promise<"ours" | { status: "removed" } | GoogleApprovalFailed> {
-  const calendarId = calendarOf(c, row);
+  const calendarId = calendarOf(row);
   const cur = await callGoogle(c, "get_event", { calendarId, eventId });
   if (cur.ok)
     return isTestEvent(cur.data, row)
@@ -945,7 +974,7 @@ export async function requestGoogleEventRemoval(
     if ("gone" in r) return { status: "removed" };
     eventId = r.found;
   }
-  const calendarId = calendarOf(c, row);
+  const calendarId = calendarOf(row);
   const seen = await checkEvent(c, row, eventId);
   if (seen !== "ours") return seen;
   const args = { calendarId, eventId, notificationLevel: "NONE" };

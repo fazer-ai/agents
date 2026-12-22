@@ -224,6 +224,13 @@ test("a refresh that fails keeps the open question, and a first load that fails 
   await button("Always allow");
   await waitFor(() => expect(failedLoads).toBeGreaterThan(0));
   expect(text()).toContain("Always allow");
+  await waitFor(() => expect(text()).toContain("the last refresh failed"));
+  broken = false;
+  fireEvent.click(await button("Retry"));
+  await waitFor(() =>
+    expect(text().includes("the last refresh failed")).toBe(false),
+  );
+  broken = true;
   cleanup();
   mount();
   const retry = await button("Retry");
@@ -231,3 +238,34 @@ test("a refresh that fails keeps the open question, and a first load that fails 
   fireEvent.click(retry);
   await button("Approve bookings");
 });
+
+const ON_RECORD = {
+  approvedAt: "2027-01-01T12:00:00Z",
+  expiresAt: "2027-04-01T12:00:00Z",
+};
+const names = () =>
+  screen.getAllByRole("button").map((b) => b.textContent ?? "");
+
+test.each(["approved", "unconfirmed"])(
+  "while the permission stands (%s) only a person who removed it is sent to approve again",
+  async (state) => {
+    const posts = serve({ tool: { state, ...ON_RECORD } });
+    mount();
+    const again = await button(/^I removed the permission in Google/);
+    expect(names()).toEqual([again.textContent ?? ""]);
+    fireEvent.click(again);
+    fireEvent.click(await button("Open Google's request"));
+    await button("Always allow");
+    expect(posts.map((p) => p.path)).toEqual(["/request"]);
+  },
+);
+
+test.each(["expiring", "expired", "refused"])(
+  "a permission %s offers to approve again",
+  async (state) => {
+    serve({ tool: { state, ...ON_RECORD, refusedAt: "2027-02-01T12:00:00Z" } });
+    mount();
+    await button("Approve again");
+    expect(names()).toEqual(["Approve again"]);
+  },
+);

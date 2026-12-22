@@ -541,12 +541,44 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       const [ev] = [...google.state.events.values()];
       if (!ev) throw new Error("no event");
       google.state.events.set("copy", { ...ev, id: "copy" });
-      expect(await ask()).toEqual({ status: "failed", reason: "changed" });
+      google.state.allowed.clear();
+      expect((await ask()).status).toBe("question");
       google.state.events.delete("copy");
       ev.summary = `Consulta ${ev.summary}`;
-      expect(await ask()).toEqual({ status: "failed", reason: "changed" });
+      expect((await ask()).status).toBe("question");
       expect((await status()).events).toHaveLength(1);
       expect(await state()).toBe("none");
+    });
+
+    test("out of reach on another calendar does not hold a new request", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      google.state.allowed.clear();
+      google.state.hidden.add("agenda");
+      calendarId = "sala";
+      expect((await ask()).status).toBe("question");
+      expect((await status()).events).toHaveLength(1);
+    });
+
+    test("still on its way to one calendar holds only that one", async () => {
+      const q = await question();
+      google.state.dropCallTo = "create_event";
+      await answer(q.envelope);
+      expect(await ask()).toEqual({ status: "failed", reason: "checking" });
+      calendarId = "sala";
+      expect((await ask()).status).toBe("question");
+    });
+
+    test("that approved nothing is left alone by a request for another calendar", async () => {
+      google.state.policy = "open";
+      google.state.loseAnswerTo = "create_event";
+      await ask();
+      google.state.policy = "ask";
+      google.state.calls.length = 0;
+      calendarId = "sala";
+      expect((await ask()).status).toBe("question");
+      expect(google.state.calls.map((c) => c.tool)).toEqual(["create_event"]);
     });
 
     test("keeps what the agent heard after the click", async () => {
@@ -665,6 +697,11 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       ["another time", { start: { dateTime: "2027-02-01T12:00:00Z" } }],
       ["a longer slot", { end: { dateTime: "2027-01-09T16:00:00Z" } }],
       ["a note", { description: "Retorno" }],
+      ["a repetition", { recurrence: ["RRULE:FREQ=WEEKLY"] }],
+      ["a place in a series", { recurringEventId: "serie" }],
+      ["an attachment", { attachments: [{ fileUrl: "https://x.test" }] }],
+      ["a video room", { conferenceUrl: "https://meet.example.com/a" }],
+      ["its time held", { availability: "AVAILABILITY_BUSY" }],
     ])("with %s is somebody's, even under the same title", async (_n, edit) => {
       const id = await approve();
       const r = await askRemoval(id);
@@ -687,14 +724,22 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       expect(google.state.events.size).toBe(1);
     });
 
-    test("is followed when the account of its primary calendar is renamed", async () => {
-      calendarId = CLINIC.email;
-      const id = await approve();
-      account = { ...CLINIC, email: "novo@example.com" };
-      for (const e of google.state.events.values())
-        e.calendarId = "novo@example.com";
-      expect((await askRemoval(id)).status).toBe("question");
-    });
+    // Before the credential reconnects it still has the old address, which can be somebody else's.
+    test.each([
+      ["reconnected", { email: "novo@example.com" }],
+      ["not reconnected", {}],
+    ])(
+      "is followed when the account of its primary calendar is renamed, %s",
+      async (_n, now) => {
+        calendarId = CLINIC.email;
+        const id = await approve();
+        google.state.primary = "novo@example.com";
+        account = { ...CLINIC, ...now };
+        for (const e of google.state.events.values())
+          e.calendarId = "novo@example.com";
+        expect((await askRemoval(id)).status).toBe("question");
+      },
+    );
 
     test("somebody turned into a real one is never offered for deletion", async () => {
       const id = await approve();

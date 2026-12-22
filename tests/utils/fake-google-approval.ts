@@ -28,8 +28,8 @@ export interface FakeEvent {
   args: Record<string, unknown>;
   start: { dateTime: string };
   end: { dateTime: string };
-  attendees?: { email: string }[];
-  description?: string;
+  // What a person can add to it in Google.
+  [field: string]: unknown;
 }
 
 export interface FakeCall {
@@ -62,6 +62,10 @@ export function fakeGoogleApproval() {
     unrelated: 0,
     // list_events answers something that is not a list.
     brokenList: false,
+    // The email that "primary" stands for.
+    primary: "",
+    // Calendars the account cannot read anymore.
+    hidden: new Set<string>(),
   };
   const pending = new Map<string, string>();
   let seq = 0;
@@ -85,8 +89,15 @@ export function fakeGoogleApproval() {
   const ok = (structuredContent: unknown) =>
     rpc({ result: { resultType: "complete", structuredContent } });
 
-  const run = (tool: string, args: Record<string, unknown>) => {
-    if (state.calendarHidden && tool !== "create_event")
+  const run = (tool: string, sent: Record<string, unknown>) => {
+    const args =
+      sent.calendarId === "primary"
+        ? { ...sent, calendarId: state.primary }
+        : sent;
+    if (
+      (state.calendarHidden && tool !== "create_event") ||
+      state.hidden.has(String(args.calendarId))
+    )
       return isError("The requested calendar could not be found.");
     if (tool === "create_event") {
       const id = `ev${++seq}`;

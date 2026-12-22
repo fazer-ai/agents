@@ -367,6 +367,11 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         </Button>
       </div>
     ) : null;
+  // While a permission stands, Google does not ask again and a request only books the test event. It
+  // stays within reach for who removed the permission in Google, which no answer tells us.
+  const standing = status.tools.every(
+    (tool) => tool.state === "approved" || tool.state === "unconfirmed",
+  );
   const listed = status.events.filter(
     (e) => !(step.kind === "remove" && step.eventId === e.id),
   );
@@ -377,7 +382,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         <p className="text-text-primary text-sm font-medium">
           {t("vault.googleApproval.title", "Permission to book")}
         </p>
-        {step.kind === "idle" && (
+        {step.kind === "idle" && !standing && (
           <Button
             size="sm"
             variant="secondary"
@@ -385,7 +390,9 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
             disabled={busy !== null}
             onClick={() => void start()}
           >
-            {t("vault.googleApproval.start", "Approve bookings")}
+            {status.tools.some((tool) => tool.approvedAt)
+              ? t("vault.googleApproval.startAgain", "Approve again")
+              : t("vault.googleApproval.start", "Approve bookings")}
           </Button>
         )}
       </div>
@@ -397,9 +404,40 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
       </p>
 
       <div className="flex flex-col gap-2" aria-live="polite">
+        {loadFailed && (
+          <Notice tone="warn">
+            <span>
+              {t(
+                "vault.googleApproval.stale",
+                "This may be out of date: the last refresh failed.",
+              )}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="self-start"
+              onClick={() => void load()}
+            >
+              {t("common.retry", "Retry")}
+            </Button>
+          </Notice>
+        )}
         {status.tools.map((tool) => (
           <ToolState key={tool.tool} tool={tool} />
         ))}
+        {step.kind === "idle" && standing && (
+          <button
+            type="button"
+            className="text-text-muted hover:text-text-primary self-start text-xs underline underline-offset-2 disabled:opacity-50"
+            disabled={busy !== null}
+            onClick={() => void start()}
+          >
+            {t(
+              "vault.googleApproval.startRemoved",
+              "I removed the permission in Google, approve again",
+            )}
+          </button>
+        )}
         {notAsked && (
           <Notice tone="info">
             {t(
@@ -440,7 +478,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
             label={t("vault.googleApproval.calendar", "Calendar")}
             description={t(
               "vault.googleApproval.calendarHint",
-              "The next step books a harmless test event here (yesterday, marked as cancelled, no guests). If Google does not ask for approval, it is created right away. The last step deletes it.",
+              "Pick the calendar the agent uses. The next step books a test event on it (yesterday, marked as cancelled, no guests), right away if Google does not ask for approval. The last step deletes it.",
             )}
           >
             <Select

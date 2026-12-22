@@ -690,6 +690,28 @@ describe.skipIf(!dbUp)(
       expect(row?.googleAccount).toBeNull();
     });
 
+    test("a list says it may be missing a booking when Google's answer about it cannot be used", async () => {
+      const h = harness(751n);
+      const { id } = await book(h);
+      h.fake.refuse = (tool) =>
+        tool === "get_event"
+          ? { answer: { id: "some-other-event", summary: "Outra" } }
+          : null;
+      const wrongId = (await h
+        .tool("calendar_list_events")
+        .invoke({})) as string;
+      h.fake.refuse = (tool) => (tool === "get_event" ? { answer: {} } : null);
+      const noEvent = (await h
+        .tool("calendar_list_events")
+        .invoke({})) as string;
+      const row = await rowOf(String(id));
+      expect({
+        wrongId: wrongId.includes("could not be checked"),
+        noEvent: noEvent.includes("could not be checked"),
+        standing: row?.cancelledAt === null,
+      }).toEqual({ wrongId: true, noEvent: true, standing: true });
+    });
+
     // What the previous release closed while the start was ahead: a /reset (event standing) or a
     // cancel (event deleted). Seeded the way the ownership migration leaves it: owned, closed,
     // marked, and naming no credential or account.
@@ -1022,6 +1044,59 @@ describe.skipIf(!dbUp)(
       expect([s.standing, s.marked]).toEqual([false, true]);
     });
 
+    // An account with limited access to a shared calendar sees a private event with its details
+    // hidden: the id and the times, no title.
+    test("an event whose title is hidden settles nothing: the mark stays, and the account that sees it reopens the record", async () => {
+      const run = async (contact: bigint, summary: string | null) => {
+        const h = harness(contact);
+        const ev = await closedBefore(h, contact, { summary });
+        const seen = h.fake.events.find((e) => e.id === ev.id);
+        if (!seen) throw new Error("no event");
+        h.fake.refuse = (tool, args) =>
+          tool === "get_event" && args.eventId === ev.id
+            ? {
+                answer: {
+                  id: ev.id,
+                  status: "confirmed",
+                  visibility: "private",
+                  start: seen.start,
+                  end: seen.end,
+                },
+              }
+            : null;
+        const listed = (await h
+          .tool("calendar_list_events")
+          .invoke({})) as string;
+        const hidden = await state(ev.id);
+        h.fake.refuse = () => null;
+        await h.tool("calendar_list_events").invoke({});
+        return {
+          warned: listed.includes("could not be checked"),
+          standing: hidden.standing,
+          marked: hidden.marked,
+          reopenedAfter: (await state(ev.id)).standing,
+        };
+      };
+      expect({
+        titled: await run(752n, "Consulta"),
+        untitled: await run(753n, null),
+      }).toEqual({
+        titled: {
+          warned: true,
+          standing: false,
+          marked: true,
+          reopenedAfter: true,
+        },
+        // Once seen, the title is one this record never had: it may be someone else's booking.
+        untitled: {
+          warned: true,
+          standing: false,
+          marked: true,
+          reopenedAfter: false,
+        },
+      });
+    });
+
     test("with no credential a call by id says not connected, never that the booking is someone else's", async () => {
       const h = harness(729n);
       const ev = h.fake.addEvent({
@@ -1141,6 +1216,52 @@ describe.skipIf(!dbUp)(
           }).toEqual({ asked: [ev.id], standing: false, marked: true });
         });
       }
+
+      test("one that names no account takes the one that reads it, so another account under the credential cannot cancel it", async () => {
+        const h = harness(754n);
+        const ev = await closedBefore(h, 754n);
+        const other = h.fake.addEvent({
+          id: `unbound-754-${process.pid}`,
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+        await conflict(h, 754n, other.id, {
+          credentialRef: null,
+          googleAccount: null,
+        });
+        await h
+          .tool("calendar_confirm_appointment")
+          .invoke({ eventId: ev.id })
+          .catch(() => undefined);
+        const bound = await state(other.id);
+        // The credential is reconnected to an account that does not see the event.
+        h.fake.events.splice(0, h.fake.events.length);
+        const out = await h
+          .tool(
+            "calendar_cancel_event",
+            {},
+            {
+              resolveGoogleAccess: async () => ({
+                token: "tok_live",
+                account: "outra@example.com",
+                subject: null,
+              }),
+            },
+          )
+          .invoke({ eventId: other.id })
+          .then(String, (e: unknown) => String(e));
+        expect({
+          credentialRef: bound.credentialRef,
+          googleAccount: bound.googleAccount,
+          saidCancelled: out.includes("cancelled"),
+          standing: (await state(other.id)).standing,
+        }).toEqual({
+          credentialRef: "vault:1",
+          googleAccount: "clinica@example.com",
+          saidCancelled: false,
+          standing: true,
+        });
+      });
 
       test("another system's booking holds the start even when it shares the id of a Google one that moved away", async () => {
         const h = harness(748n);

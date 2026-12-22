@@ -836,7 +836,8 @@ function bareTitle(summary: string): string {
 // by what that release also wrote on the record: the start, and the title when it kept one. An
 // event the staff moved, renamed or reused for someone else fails it and stays closed.
 // An event whose start cannot be read says nothing either way: `unreadable`, and the record keeps
-// its mark for a later read.
+// its mark for a later read. The same goes for a title that did not come: an account with limited
+// access to a shared calendar sees a private event with its details hidden.
 function stillAsBooked(
   ev: Record<string, unknown>,
   row: LegacyClosedAppointment,
@@ -844,6 +845,10 @@ function stillAsBooked(
   const start = timePoint(ev.start, "UTC");
   if (start === null) return "unreadable";
   if (start !== row.startAt.getTime()) return "changed";
+  const hidden =
+    ev.visibility === "private" || ev.visibility === "confidential";
+  if (typeof ev.summary !== "string" && (row.summary !== null || hidden))
+    return "unreadable";
   const title = typeof ev.summary === "string" ? ev.summary : "";
   // NOTE: The cancel mark on the title is enough here, busy or not: reopening is the one direction
   // that must not guess.
@@ -887,6 +892,7 @@ async function holdingStart(
         if (!res.ok) return isNotFound(res) ? "holds" : "unread";
         const ev = eventOf(res.data, o.externalId);
         if (!ev) return "unread";
+        await adoptCredential(ctx, access.caller, o);
         if (ev.status === "cancelled" || cancelledHere(ev)) return "elsewhere";
         const start = timePoint(ev.start, "UTC");
         if (start === null) return "unread";
@@ -1217,6 +1223,7 @@ function buildListEventsTool(
         .slice(0, MAX_LIST_READS)
         .map(({ r }) => r);
       let live: Array<Record<string, unknown> | null>;
+      let unusable = false;
       try {
         live = await mapPool(rows, READ_CONCURRENCY, async (r) => {
           const res = await gcal(sel, ctx, token, "get_event", {
@@ -1226,6 +1233,8 @@ function buildListEventsTool(
           if (res.ok) {
             const ev = eventOf(res.data, r.externalId);
             if (ev) await adoptCredential(ctx, caller, r);
+            // NOTE: Another event, or none, in the answer: the list has to say one is missing.
+            else unusable = true;
             if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
               return ev;
           } else if (!isNotFound(res)) {
@@ -1274,7 +1283,7 @@ function buildListEventsTool(
           : []),
         // NOTE: Earlier bookings still to be checked against Google: an empty or short list is not
         // proof the customer has nothing booked.
-        ...(legacyPending
+        ...(legacyPending || unusable
           ? [
               "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
             ]

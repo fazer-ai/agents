@@ -429,11 +429,15 @@ export async function legacyConflicts(
   allowedCalendars: string[],
   base: PrismaClient = basePrisma,
 ): Promise<{
-  readable: Array<{
-    id: bigint;
-    externalId: string;
-    calendarId: string | null;
-  }>;
+  readable: Array<
+    {
+      id: bigint;
+      calendarId: string | null;
+    } & Pick<
+      OwnedAppointment,
+      "externalId" | "credentialRef" | "googleAccount" | "googleSubject"
+    >
+  >;
   othersHold: boolean;
 }> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
@@ -469,7 +473,14 @@ export async function legacyConflicts(
           },
         ],
       },
-      select: { id: true, externalId: true, calendarId: true },
+      select: {
+        id: true,
+        externalId: true,
+        calendarId: true,
+        credentialRef: true,
+        googleAccount: true,
+        googleSubject: true,
+      },
       take: 10,
     });
     const all = await db.appointment.count({ where: conflicting });

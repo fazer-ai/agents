@@ -480,6 +480,7 @@
     "userMovedConcurrently": "This account was being changed by somebody else; try again",
     "userNotFound": "User not found",
     "vaultBaseUrlNotApplicable": "The \"{{kind}}\" credential type does not use a base URL. The types that do are: {{kinds}}.",
+    "vaultBaseUrlProactive": "The base URL of a credential cannot use proactive.<field>. Write it in the URL of the tool.",
     "vaultBaseUrlRequired": "This credential type requires a base URL.",
     "vaultFieldCount": "A multi-field credential holds from 1 to {{max}} fields.",
     "vaultFieldIllFormed": "The \"{{field}}\" field holds an invalid character (an unpaired UTF-16 surrogate) that cannot be sent to the provider. Type or paste the value again and save.",

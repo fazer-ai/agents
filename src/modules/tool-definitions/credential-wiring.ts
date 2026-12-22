@@ -116,7 +116,10 @@ function alwaysNonEmpty(
 ): boolean {
   if (template.replace(PLACEHOLDER, "") !== "") return true;
   if (ackArg && namesIn(template).has(WAIT_MESSAGE_ARG)) return true;
-  for (const name of namesIn(template)) if (alwaysFilled.has(name)) return true;
+  // A call whose message carries no value for a `proactive.*` name sends nothing at all.
+  for (const name of namesIn(template)) {
+    if (alwaysFilled.has(name) || isProactiveName(name)) return true;
+  }
   // ABOVE the recursion guard, not inside the loop below it: a prototype name resolves to a
   // stringified Object member at ANY depth, so a fixed value of `{{toString}}` is non-empty when it
   // is followed as well as when it is read directly.

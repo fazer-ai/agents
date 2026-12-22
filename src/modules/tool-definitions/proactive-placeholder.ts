@@ -13,7 +13,9 @@ const FIELD_SOURCE = "[^\\s{}](?:[^{}\\r\\n]{0,198}[^\\s{}])?";
 export const PROACTIVE_NAME_SOURCE = `proactive\\.${FIELD_SOURCE}`;
 
 const FIELD_RE = new RegExp(`^${FIELD_SOURCE}$`);
-const ANY_TOKEN = /\{\{\s*(proactive\.[^{}]*)\}\}/g;
+// Any token of the family, closed or cut short by a brace. Bounded, so a text of openings that never
+// close is read once.
+const ANY_TOKEN = /\{\{\s*(proactive\.[^{}]{0,400})(\}\})?/g;
 
 export function isProactiveFieldName(field: string): boolean {
   return FIELD_RE.test(field);
@@ -37,9 +39,14 @@ export function proactiveToken(field: string): string {
 export function malformedProactiveToken(text: string): string | null {
   for (const m of text.matchAll(ANY_TOKEN)) {
     const field = (m[1] as string).trimEnd().slice(PROACTIVE_PREFIX.length);
-    if (!isProactiveFieldName(field)) return m[0];
+    if (!m[2] || !isProactiveFieldName(field)) return m[0];
   }
   return null;
+}
+
+// Whether a text that takes no message's data tries to read it.
+export function hasProactiveToken(text: string): boolean {
+  return text.search(ANY_TOKEN) !== -1;
 }
 
 // The named fields as the data holds them, or null when one is not carried: absent, null or blank text.

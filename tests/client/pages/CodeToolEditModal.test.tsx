@@ -217,6 +217,14 @@ test("an invalid body warns but leaves Save enabled", async () => {
   expect(save?.hasAttribute("disabled")).toBe(false);
 });
 
+test("a body with two problems shows both", async () => {
+  render(<Harness />);
+  fireEvent.click(screen.getByText("open"));
+  setCode("console.log(context.proactive[input.key]);");
+  await screen.findByText(/never returns/, {}, { timeout: 2000 });
+  expect(screen.queryAllByText(/Line 1: name the field/).length).toBe(1);
+});
+
 // Escape is how a suggestion is dismissed, and it is also how this dialog closes. Radix hears the
 // press first (capture phase on `document`), so without the claim in escapeClaim.ts the key that
 // puts the popup away would also ask whether to throw the body out.
@@ -434,6 +442,7 @@ test("a save the server warned about says so in the toast, not only under the fi
           tool: codeTool(),
           warnings: [
             { kind: "syntax", line: 1, column: 17, message: "expecting name" },
+            { kind: "proactiveRead", line: 2 },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -453,8 +462,8 @@ test("a save the server warned about says so in the toast, not only under the fi
     fireEvent.click(screen.getByText("Save").closest("button") as HTMLElement);
     await waitFor(() =>
       expect(
-        screen.queryAllByText(/Line 1, column 17/).length > 0 &&
-          screen.queryAllByText(/saved/i).length > 0,
+        screen.queryAllByText(/Line 1, column 17.*Line 2: name the field/)
+          .length > 0 && screen.queryAllByText(/saved/i).length > 0,
       ).toBe(true),
     );
   } finally {

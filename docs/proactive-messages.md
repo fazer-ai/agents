@@ -92,7 +92,7 @@ The record puts the data in front of the model, which can copy it wrong. A tool 
 - **Code tools** receive only the fields the body names, read off its syntax tree (`src/lib/code-tool-proactive.ts`), destructuring included, and so is a name that receives `context` or `context.proactive` in one place only. A name written again is not followed. A read that names no field (`context.proactive[key]`, or through a name not followed) is a warning on save, and a body with only such reads fails when it is called.
 - **A fixed action** reads the data of the message whose button was clicked, never the latest one's.
 - **A test run** has no message, so the console asks for each value, and REST takes them in `context` as `proactive.<field>`.
-- A tool that uses it cannot be the look-up of a webhook ([`docs/integrations.md`](integrations.md)), which runs outside a conversation. The headers of an MCP connection and the base URL of a credential do not take it.
+- A tool that uses it cannot be the look-up of a webhook ([`docs/integrations.md`](integrations.md)), which runs outside a conversation. The headers of an MCP connection and the base URL of a credential do not take it: the credential refuses it when it is saved.
 
 ## A tap on an option
 

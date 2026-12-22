@@ -32,6 +32,7 @@ import {
   renderedVariableNames,
 } from "@/modules/tool-definitions/normalize";
 import {
+  hasProactiveToken,
   isProactiveName,
   noProactiveMessage,
   type ProactiveDataReader,
@@ -1015,16 +1016,10 @@ export function buildHttpTool(
       400,
     );
   }
-  // A credential serves many tools, so its base URL takes no message's data.
-  if (
-    isRelative &&
-    [...placeholderNames(def.credentialBaseUrl ?? "")].some(isProactiveName)
-  ) {
-    throw new AppError(
-      `tool ${def.name}: the base URL of a credential cannot use {{proactive.<field>}}`,
-      400,
-    );
-  }
+  // A credential serves many tools, so its base URL takes no message's data. The save refuses it, and a
+  // row from before that refuses its own calls: a throw here would take every tool of the agent down.
+  const baseNeedsMessage =
+    isRelative && hasProactiveToken(def.credentialBaseUrl ?? "");
   const effectiveTemplate = isRelative
     ? `${def.credentialBaseUrl}${urlTemplate}`
     : urlTemplate;
@@ -1056,6 +1051,11 @@ export function buildHttpTool(
       sentNothing(true);
       return `Could not call the tool (${why}).`;
     };
+    if (baseNeedsMessage) {
+      return refused(
+        "the base URL of its credential cannot use {{proactive.<field>}}",
+      );
+    }
     if (usesConversationRef) {
       if (def.conversationRefIntegrationId == null) {
         return refused(

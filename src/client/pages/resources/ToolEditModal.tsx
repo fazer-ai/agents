@@ -245,6 +245,7 @@ export function templatePreviewFor(args: {
 // Exported and pure so the agreement is a test.
 export function contextNamesReferencedBy(
   payload: {
+    method?: unknown;
     urlTemplate?: unknown;
     query?: unknown;
     headers?: unknown;
@@ -263,48 +264,10 @@ export function contextNamesReferencedBy(
         }
       : {},
   );
-  const found = new Set<string>();
-  const scan = (node: unknown): void => {
-    if (typeof node !== "string") return;
-    for (const m of node.matchAll(new RegExp(TOOL_TOKEN_SOURCE, "g"))) {
-      const name = m[1] as string;
-      if (NATIVE_VAR_NAMES.has(name) || isProactiveName(name)) found.add(name);
-    }
-  };
-  // NOTE: only the strings the runtime interpolates, paired site for site with
-  // `graph/tools/http.ts` (a test checks the pairing). A generic deep walk would also find tokens
-  // in a field's DESCRIPTION and in NESTED header or query values, which `buildHttpTool` never
-  // interpolates, and ask the operator for a value nothing uses.
-  scan(shapes.urlTemplate);
-  for (const bag of [shapes.headers, shapes.query]) {
-    if (!bag || typeof bag !== "object" || Array.isArray(bag)) continue;
-    // Top level only, and `String(v)` because that is what the runtime does with a non-string.
-    for (const v of Object.values(bag)) scan(typeof v === "string" ? v : null);
-  }
-  const body = shapes.body;
-  if (body && typeof body === "object" && !Array.isArray(body)) {
-    const bag = body as Record<string, unknown>;
-    if (bag.mode === "raw") scan(bag.raw);
-    if (bag.mode === "kv" && Array.isArray(bag.rows)) {
-      for (const row of bag.rows) {
-        if (row && typeof row === "object") {
-          scan((row as Record<string, unknown>).value);
-        }
-      }
-    }
-  }
-  // A legacy FIXED field's value is a template the runtime resolves (`fixedValues`); every other
-  // key of a field declaration — type, description, enum — is metadata it never reads as one.
-  const schema = shapes.inputSchema;
-  if (schema && typeof schema === "object" && !Array.isArray(schema)) {
-    for (const field of Object.values(schema as Record<string, unknown>)) {
-      if (field && typeof field === "object" && !Array.isArray(field)) {
-        const f = field as Record<string, unknown>;
-        if (f.source === "fixed") scan(f.value);
-      }
-    }
-  }
-  return [...found];
+  // The runtime's own scan, method included, so the dialog asks for what the run requires.
+  return [
+    ...renderedVariableNames({ ...shapes, method: payload?.method }),
+  ].filter((name) => NATIVE_VAR_NAMES.has(name) || isProactiveName(name));
 }
 // `secretNames` is what the selected credential answers to: `secret` for a single-value one, one
 // `secret.<field>` per field of a `multi_field` one, nothing without a credential.

@@ -137,6 +137,12 @@ export function importWarningMessage(
         'Tool "{{name}}" asks for the HTTP method {{method}}, which is not one this platform sends, so the tool was not imported. The rest of the agent was.',
         p,
       );
+    case "httpToolProactiveUnusable":
+      return t(
+        "editor.importWarning.httpToolProactiveUnusable",
+        'Tool "{{name}}" uses proactive.<field> in a way this platform cannot read, so the tool was not imported. The rest of the agent was.',
+        p,
+      );
     case "httpToolSecretUnusable":
       return t(
         "editor.importWarning.httpToolSecretUnusable",

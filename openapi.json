@@ -6400,6 +6400,7 @@
               "httpToolConversationRefNotFound",
               "httpToolCredNotFound",
               "httpToolMethodUnsupported",
+              "httpToolProactiveUnusable",
               "httpToolRenamed",
               "httpToolReused",
               "httpToolReusedNotSensitive",

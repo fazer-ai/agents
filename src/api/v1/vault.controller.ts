@@ -29,6 +29,7 @@ import {
 // translate('errors.credentialKindUnusableOutbound', 'The "{{kind}}" credential type is read inside this product and is never sent to another service, so it cannot authenticate a request. Pick a different credential.')
 // translate('errors.emptyVaultSecret', 'A vault secret must not be empty.')
 // translate('errors.invalidSecretType', 'That secret type is not valid.')
+// translate('errors.vaultBaseUrlProactive', 'The base URL of a credential cannot use proactive.<field>. Write it in the URL of the tool.')
 // translate('errors.invalidVaultBaseUrl', 'Base URL must be a valid http(s) URL')
 // translate('errors.invalidVaultName', 'Name must be 1 to 128 characters')
 // translate('errors.invalidVaultParamName', 'Param name contains invalid characters')

@@ -30,7 +30,8 @@ export async function proactiveReadsOf(code: string): Promise<ProactiveReads> {
 // value in ONE place is followed. One written again holds different things at different points, which its
 // source does not tell, so the object stored in it is reported, and so is a `proactive` read through a name
 // that held the context (`lost`).
-type Meaning = "context" | "bag" | "lost" | "other";
+// `input` is told apart from the rest because it is never the context: its own `proactive` is an argument.
+type Meaning = "context" | "bag" | "lost" | "input" | "other";
 
 interface Binding {
   meaning: Meaning;
@@ -67,6 +68,8 @@ function collect(program: AcornNode): ProactiveReads {
   const scopes = declareNames(program);
   const given = scopes.get(wrapper)?.names.get("context");
   if (given) given.meaning = given.writes > 1 ? "lost" : "context";
+  const args = scopes.get(wrapper)?.names.get("input");
+  if (args?.writes === 1) args.meaning = "input";
   const fields = new Set<string>();
   let unnamed: ProactiveReads["unnamed"] = null;
   const noteUnnamed = (node: AcornNode) => {
@@ -80,7 +83,7 @@ function collect(program: AcornNode): ProactiveReads {
   let elsewhere: AcornNode | null = null;
   const loseSight = (node: AcornNode, meaning: Meaning): void => {
     if (meaning === "bag") noteUnnamed(node);
-    else if (meaning !== "other") handedOn = true;
+    else if (meaning === "context" || meaning === "lost") handedOn = true;
   };
 
   const meaningOf = (raw: AcornNode, scope: Scope): Meaning => {
@@ -103,7 +106,9 @@ function collect(program: AcornNode): ProactiveReads {
     if (target.type === "Identifier") {
       const binding = bindingOf(target.name as string, scope);
       if (binding?.meaning !== "other") return;
-      if (binding.writes > 1 && meaning === "bag") return;
+      if (binding.writes > 1 && (meaning === "bag" || meaning === "input")) {
+        return;
+      }
       binding.meaning = binding.writes > 1 ? "lost" : meaning;
       moved = true;
     } else if (target.type === "ObjectPattern" && meaning !== "bag") {
@@ -123,7 +128,9 @@ function collect(program: AcornNode): ProactiveReads {
     if (pair && meaning !== "other") {
       // A default is one of two values the name may hold.
       if (node.type !== "AssignmentPattern") alias(pair.target, meaning, scope);
-      else if (meaning !== "bag") alias(pair.target, "lost", scope);
+      else if (meaning === "context" || meaning === "lost") {
+        alias(pair.target, "lost", scope);
+      }
     }
     for (const child of childNodes(node)) aliases(child, scope);
   };
@@ -142,7 +149,8 @@ function collect(program: AcornNode): ProactiveReads {
     scope: Scope,
   ): void => {
     if (node.type === "Identifier") {
-      if (meaningOf(node, scope) === "other") loseSight(node, meaning);
+      const holds = meaningOf(node, scope);
+      if (holds === "other" || holds === "input") loseSight(node, meaning);
       return;
     }
     if (node.type === "AssignmentPattern") {

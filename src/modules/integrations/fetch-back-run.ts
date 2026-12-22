@@ -52,6 +52,7 @@ const TOOL_SELECT = {
 export function fetchBackToolProblem(
   tool: {
     enabled: boolean;
+    method: string;
     urlTemplate: string;
     headers: unknown;
     query: unknown;
@@ -69,9 +70,9 @@ export function fetchBackToolProblem(
     body: tool.body as Record<string, unknown>,
     inputSchema: tool.inputSchema as Record<string, unknown>,
   }).shapes;
-  const conversational = [...renderedVariableNames(shapes)].filter(
-    (n) => CONVERSATION_VARS.has(n) || isProactiveName(n),
-  );
+  const conversational = [
+    ...renderedVariableNames({ ...shapes, method: tool.method }),
+  ].filter((n) => CONVERSATION_VARS.has(n) || isProactiveName(n));
   if (conversational.length) {
     return `names a tool that renders ${conversational.map((n) => `{{${n}}}`).join(", ")}, which only exists inside a conversation`;
   }

@@ -89,6 +89,9 @@ describe("proactiveReadsOf", () => {
     ["return 'context.proactive.a';", []],
     ["const c = context; return c.contact.name + input.proactive.a;", []],
     ["return JSON.stringify(context) + 'proactive';", []],
+    // The arguments' own `proactive`, next to the context used whole.
+    ["return { ...context, flag: input.proactive };", []],
+    ["const { proactive } = input; return [context, proactive.a];", []],
     ["return { proactive: 1 }.proactive;", []],
   ])("%s", async (code, fields) => {
     expect(await proactiveReadsOf(code)).toEqual({ fields, unnamed: null });
@@ -123,6 +126,7 @@ describe("proactiveReadsOf", () => {
     ["let c = context; c = input; return c.proactive.a;", []],
     ["let c = context; c = input; const { proactive } = c; return 1;", []],
     ["return ((c = context) => c.proactive.a)();", []],
+    ["input = context; return input.proactive.a;", []],
     ["var context = input; return context.proactive.a;", []],
     // The context handed on whole, and read under another name.
     ["const f = (c) => c.proactive.a; return f(context);", []],

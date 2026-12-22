@@ -35,6 +35,7 @@ export const IMPORT_WARNING_CODES = [
   "httpToolConversationRefNotFound",
   "httpToolCredNotFound",
   "httpToolMethodUnsupported",
+  "httpToolProactiveUnusable",
   "httpToolRenamed",
   "httpToolReused",
   "httpToolReusedNotSensitive",

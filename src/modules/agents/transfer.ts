@@ -121,6 +121,7 @@ import {
   storableResponseTemplate,
 } from "@/modules/tool-definitions/response-template";
 import {
+  assertProactiveNames,
   assertSecretPlaceholdersFit,
   type HttpToolMethod,
   readHttpMethod,
@@ -2627,6 +2628,18 @@ async function createMissingComponents(
     ) {
       warnings.push({
         code: "httpToolUrlTemplateUnusable",
+        params: { name: tdef.name },
+        target: { kind: "tool", name: tdef.name },
+      });
+      continue;
+    }
+    // A `proactive.*` name the write refuses: the token would go out as literal text.
+    try {
+      assertProactiveNames(shapes);
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      warnings.push({
+        code: "httpToolProactiveUnusable",
         params: { name: tdef.name },
         target: { kind: "tool", name: tdef.name },
       });

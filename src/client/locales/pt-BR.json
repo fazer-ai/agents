@@ -2837,6 +2837,7 @@
       "httpToolConversationRefNotFound": "A ferramenta \"{{tool}}\" entrega a referência da conversa ao webhook genérico \"{{integration}}\", que não foi encontrado aqui, então ela vai recusar a execução até um ser escolhido.",
       "httpToolCredNotFound": "A credencial \"{{credential}}\" da ferramenta \"{{tool}}\" não foi encontrada aqui, então ficou em branco.",
       "httpToolMethodUnsupported": "A ferramenta \"{{name}}\" pede o método HTTP {{method}}, que não é um dos que a plataforma envia, então ela não foi importada. O resto do agente foi.",
+      "httpToolProactiveUnusable": "A ferramenta \"{{name}}\" usa proactive.<campo> de um jeito que a plataforma não lê, então ela não foi importada. O resto do agente foi.",
       "httpToolRenamed": "A ferramenta \"{{name}}\" tem o nome de uma ferramenta nativa, então foi importada como \"{{renamed}}\"; um prompt que a cite pelo nome precisa acompanhar.",
       "httpToolReused": "A ferramenta \"{{name}}\" já existia e foi reaproveitada; confira se está certa.",
       "httpToolReusedNotSensitive": "A ferramenta \"{{name}}\" veio marcada como sensível no pacote, mas a que foi reaproveitada aqui não está, então os argumentos e o resultado dela podem ser registrados quando os valores das ferramentas são gravados no log ou o Langfuse recebe o conteúdo. Ligue Dados sensíveis nessa ferramenta se eles devem ficar de fora.",

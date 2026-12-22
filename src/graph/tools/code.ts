@@ -98,7 +98,13 @@ export async function runCodeToolDefinition(
   if (reads.unnamed && reads.fields.length === 0) {
     const reason = `line ${reads.unnamed.line} reads context.proactive without naming a field`;
     return {
-      outcome: { kind: "unavailable", reason },
+      outcome: {
+        kind: "error",
+        name: "Error",
+        message: reason,
+        logs: [],
+        ms: 0,
+      },
       text: `${def.name} failed: ${reason}. This is the tool's own code, which its author has to fix. ${WITHOUT_IT}`,
       failed: true,
     };

@@ -480,6 +480,7 @@
     "userMovedConcurrently": "Esta conta estava sendo alterada por outra pessoa; tente de novo",
     "userNotFound": "Usuário não encontrado",
     "vaultBaseUrlNotApplicable": "O tipo de credencial \"{{kind}}\" não usa URL base. Os tipos que usam são: {{kinds}}.",
+    "vaultBaseUrlProactive": "A URL base de uma credencial não aceita proactive.<campo>. Escreva esse marcador na URL da ferramenta.",
     "vaultBaseUrlRequired": "Este tipo de credencial exige uma URL base.",
     "vaultFieldCount": "Uma credencial de vários campos tem de 1 a {{max}} campos.",
     "vaultFieldIllFormed": "O campo \"{{field}}\" tem um caractere inválido (um surrogate UTF-16 sem par), que não pode ser enviado ao fornecedor. Digite ou cole o valor de novo e salve.",

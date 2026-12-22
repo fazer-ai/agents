@@ -74,16 +74,18 @@ describe("an HTTP tool that uses the data of a proactive message", () => {
     );
     await h.tool.invoke({});
     expect(h.sent.map((r) => r.url)).toEqual([`https://${PUBLIC}/orders`]);
-    // And one that builds its address on it is refused as a whole.
-    expect(() =>
-      harness(
-        {
-          urlTemplate: "/orders",
-          credentialBaseUrl: `https://${PUBLIC}/{{proactive.id}}`,
-        },
-        { id: 1 },
-      ),
-    ).toThrow("base URL of a credential");
+    // One that builds its address on it refuses its own calls, and the agent keeps its other tools.
+    const relative = harness(
+      {
+        urlTemplate: "/orders",
+        credentialBaseUrl: `https://${PUBLIC}/{{proactive.id}}`,
+      },
+      { id: 1 },
+    );
+    expect(String(await relative.tool.invoke({}))).toContain(
+      "base URL of its credential",
+    );
+    expect(relative.sent).toEqual([]);
   });
 
   test("renders it everywhere a variable goes, and alone in a row it keeps its type", async () => {
@@ -201,6 +203,8 @@ describe("a code tool that uses the data of a proactive message", () => {
     );
     expect(r.failed).toBe(true);
     expect(r.text).toContain("line 1 reads context.proactive without naming");
+    // Not the sandbox being down, which a tapped button's action would try again.
+    expect(r.outcome.kind).toBe("error");
   });
 });
 
@@ -285,6 +289,20 @@ describe("the readers around the tool", () => {
     expect(
       String(problem(`https://${PUBLIC}/pay/{{payment_id}}`)),
     ).not.toContain("conversation");
+    // The body a GET keeps from before is never sent.
+    const body = { mode: "raw", raw: "{{proactive.id}}" };
+    const withBody = (method: string) =>
+      fetchBackToolProblem(
+        {
+          ...tool,
+          urlTemplate: `https://${PUBLIC}/{{payment_id}}`,
+          method,
+          body,
+        } as never,
+        "payment_id",
+      );
+    expect(withBody("GET")).toBeNull();
+    expect(withBody("POST")).toContain("{{proactive.id}}");
   });
 
   test("a URL that carries it still builds a request, so an unwired credential is reported", () => {
@@ -300,8 +318,29 @@ describe("the readers around the tool", () => {
     expect(warn(`https://${PUBLIC}/1`)).toBeTruthy();
   });
 
+  test("a query value from the message always takes the place of the credential's", () => {
+    const warn = (value: string) =>
+      unusedCredentialWarning(
+        { kind: "query", paramName: "api_key", baseUrl: null },
+        "GET",
+        {
+          urlTemplate: `https://${PUBLIC}/x`,
+          headers: {},
+          query: { api_key: value },
+          inputSchema: {},
+        },
+      );
+    expect(warn("{{proactive.id}}")).toBeTruthy();
+    expect(warn("{{proactive.id}}")).toEqual(warn("fixed"));
+  });
+
   test("a token that names no field is caught, a good one is not", () => {
-    for (const bad of ["{{proactive.}}", "a {{ proactive. }}"])
+    for (const bad of [
+      "{{proactive.}}",
+      "a {{ proactive. }}",
+      "{{proactive.order{id}}}",
+      "{{proactive.id",
+    ])
       expect(malformedProactiveToken(bad)).not.toBeNull();
     for (const ok of [
       "{{proactive.id}}",

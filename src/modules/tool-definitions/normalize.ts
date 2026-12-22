@@ -5,7 +5,7 @@
 // converts them. Called at every write edge, at tool build time (so older rows self-heal) and by the
 // editor. Pure and dependency-free: safe to import from the client bundle.
 
-import { PLACEHOLDER_NAME_SOURCE } from "./secret-placeholder";
+import { isSecretName, PLACEHOLDER_NAME_SOURCE } from "./secret-placeholder";
 
 export interface ToolShapePatch {
   urlTemplate?: string;
@@ -252,8 +252,12 @@ export function sentVariableNames(
   shapes: Parameters<typeof renderedVariableNames>[0],
 ): Set<string> {
   const { urlTemplate, headers, method } = shapes;
-  const inUrl = urlQueryKeys(urlTemplate);
-  const schema = isPlainObject(shapes.inputSchema) ? shapes.inputSchema : {};
+  // An older row may hold the fields as an array, which the runtime reads by its entries.
+  const schema: Record<string, unknown> =
+    typeof shapes.inputSchema === "object" && shapes.inputSchema !== null
+      ? { ...shapes.inputSchema }
+      : {};
+  const inUrl = urlQueryKeys(urlTemplate, schema);
   const given = Object.entries(
     typeof shapes.query === "object" && shapes.query !== null
       ? shapes.query
@@ -289,13 +293,27 @@ export function sentVariableNames(
   return names;
 }
 
-// The query keys a URL template writes out. A key holding a placeholder is known only on the call, so
-// it stands under a name no tool uses and takes nothing out.
-function urlQueryKeys(urlTemplate: unknown): Set<string> {
+// The query keys a URL template writes out. A key naming a fixed field is that field's
+// value. Any other placeholder is known only on the call, so it stands under a name no tool uses and
+// takes nothing out.
+function urlQueryKeys(
+  urlTemplate: unknown,
+  schema: Record<string, unknown>,
+): Set<string> {
   if (typeof urlTemplate !== "string") return new Set();
   try {
     const url = new URL(
-      urlTemplate.replace(DOUBLE_BRACE, "__placeholder__"),
+      urlTemplate.replace(DOUBLE_BRACE, (_token, name: string) => {
+        const field =
+          Object.hasOwn(schema, name) && !isSecretName(name)
+            ? schema[name]
+            : undefined;
+        return isPlainObject(field) &&
+          field.source === "fixed" &&
+          typeof field.value === "string"
+          ? encodeURIComponent(field.value)
+          : "__placeholder__";
+      }),
       "http://base.invalid",
     );
     return new Set(url.searchParams.keys());
@@ -305,7 +323,7 @@ function urlQueryKeys(urlTemplate: unknown): Set<string> {
 }
 
 // The rows of a kv body that reach it: of two with one key, the later writes over the earlier. A row
-// that is only a field of the model may write nothing, so it replaces no other.
+// that is only a field the model may leave out can write nothing, so it replaces no other.
 function keptRows(rows: unknown[], schema: Record<string, unknown>): unknown[] {
   const written = new Set<string>();
   return rows
@@ -316,14 +334,18 @@ function keptRows(rows: unknown[], schema: Record<string, unknown>): unknown[] {
       if (!key || written.has(key)) return false;
       const value = typeof row.value === "string" ? row.value : "";
       const lone = value.match(LONE_DOUBLE_BRACE)?.[1];
-      const field =
-        lone !== undefined && Object.hasOwn(schema, lone)
-          ? schema[lone]
-          : undefined;
-      if (!isPlainObject(field) || field.source === "fixed") written.add(key);
+      if (lone === undefined || !mayBeLeftOut(schema, lone)) written.add(key);
       return true;
     })
     .toReversed();
+}
+
+// Whether a call can come without this field: one the model fills and the schema does not require. An
+// entry that is not an object counts, since the runtime reads it as a field with no settings.
+function mayBeLeftOut(schema: Record<string, unknown>, name: string): boolean {
+  if (!Object.hasOwn(schema, name)) return false;
+  const field = schema[name];
+  return !isPlainObject(field) || (field.source !== "fixed" && !field.required);
 }
 
 function sendsBody(method: unknown): boolean {

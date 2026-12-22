@@ -67,9 +67,62 @@ describe("the names a tool's request carries", () => {
       ["n1", "n2"],
     ],
     [
+      "a URL key that is a fixed field",
+      {
+        urlTemplate: `${URL_BASE}?{{k}}=1`,
+        query: { "a&b": "{{n1}}", b: "{{n2}}" },
+        inputSchema: { k: fixed("a&b") },
+      },
+      ["n2"],
+    ],
+    [
+      "a URL key that is a fixed field holding a variable",
+      {
+        urlTemplate: `${URL_BASE}?{{k}}=1`,
+        query: { a: "{{n2}}" },
+        inputSchema: { k: fixed("{{n1}}") },
+      },
+      ["n1", "n2"],
+    ],
+    [
+      "a URL key the model writes, over a value kept from a fixed field",
+      {
+        urlTemplate: `${URL_BASE}?{{f}}=1`,
+        query: { a: "{{n1}}" },
+        inputSchema: { f: { type: "string", source: "ai", value: "a" } },
+      },
+      ["n1"],
+    ],
+    [
+      "the fields of an older row that holds them as an array",
+      {
+        method: "POST",
+        inputSchema: [fixed("{{n1}}")] as unknown as HttpToolDef["inputSchema"],
+      },
+      ["n1"],
+    ],
+    [
       "a body kept by a GET",
       { body: kv(["a", "{{n1}}"]), headers: { "x-a": "{{n2}}" } },
       ["n2"],
+    ],
+    [
+      "a body row a required field of the model replaces",
+      {
+        method: "POST",
+        inputSchema: { f: { type: "string", required: true } },
+        body: kv(["a", "{{n1}}"], ["a", "{{f}}"], ["b", "{{n2}}"]),
+      },
+      ["n2"],
+    ],
+    [
+      "a body row a field with no settings, left out by the model, does not replace",
+      {
+        method: "POST",
+        inputSchema: { note: null } as unknown as HttpToolDef["inputSchema"],
+        body: kv(["a", "{{n1}}"], ["a", "{{note}}"]),
+      },
+      ["n1"],
     ],
     [
       "a raw body kept by a DELETE",
@@ -148,7 +201,7 @@ describe("the names a tool's request carries", () => {
   ])("%s", async (_name, over, names) => {
     const context = { n1: "first-value", n2: "second-value" };
     const { tool, sent } = build(over, { context });
-    await tool.invoke({});
+    await tool.invoke({ f: "x" });
     expect(
       Object.entries(context)
         .filter(([, v]) => sent[0]?.includes(v))
@@ -161,6 +214,22 @@ describe("the names a tool's request carries", () => {
     });
     expect(Object.keys(context).filter((n) => read.has(n))).toEqual(names);
   });
+});
+
+test("a URL key that is the credential takes out no query of a field with its name", async () => {
+  const def = {
+    urlTemplate: `${URL_BASE}?{{secret}}=1`,
+    query: { a: "{{n1}}" },
+    inputSchema: { secret: fixed("a") },
+    credentialRef: "vault:1",
+  };
+  const { tool, sent } = build(def, {
+    context: { n1: "first-value" },
+    resolveCredential: async () => "k",
+  });
+  await tool.invoke({});
+  expect(sent[0]).toContain("a=first-value");
+  expect(sentVariableNames({ ...def, method: "GET" })).toContain("n1");
 });
 
 describe("a value the request drops", () => {

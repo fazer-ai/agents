@@ -48,6 +48,7 @@ const ENVELOPE_TTL_MS = 10 * 60_000;
 const IN_FLIGHT_MS = 2 * 60_000;
 // Pages of 250 events within twenty minutes of one calendar.
 const SEARCH_PAGES = 10;
+const EVENT_MS = 15 * 60_000;
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
 export type ConsoleLanguage = "pt-BR" | "en";
@@ -66,6 +67,11 @@ export interface GoogleApprovalDeps {
 }
 
 export interface GoogleApprovalStatus {
+  // The connected account, as the screen names it.
+  account: string | null;
+  // Which account and OAuth client this answer is about, opaque: a request sends it back, so a
+  // person never approves for an account that replaced the one they were shown.
+  connection: string;
   tools: {
     tool: ApprovableTool;
     state: ApprovalState;
@@ -92,6 +98,8 @@ export interface GoogleApprovalQuestion {
   status: "question";
   title: string;
   message: string;
+  // The account the answer is for.
+  account: string | null;
   envelope: string;
   expiresAt: string;
 }
@@ -102,7 +110,7 @@ export interface GoogleApprovalFailed {
   // permanent permission for it. "expired": the question is no longer valid. "checking": an earlier
   // answer was lost and its event may still appear. "unknown": Google did not answer, so nobody
   // knows whether it ran. "unproven": Google shows the connected account neither the event nor its
-  // absence. "changed": the event no longer looks like the test one. "refused": anything else.
+  // absence. "changed": the event is not the test one as it was created. "refused": anything else.
   reason:
     | "admin_blocked"
     | "no_always"
@@ -126,7 +134,8 @@ export type GoogleApprovalRequestResult =
 
 export type GoogleApprovalAnswerResult =
   | { status: "approved"; eventId: string | null }
-  | { status: "denied" }
+  // Google may have booked it anyway, when another permission took effect in between.
+  | { status: "denied"; eventId: string | null }
   | GoogleApprovalFailed;
 
 export type GoogleRemovalRequestResult =
@@ -192,6 +201,23 @@ function openEnvelope(
   )
     throw invalidEnvelope();
   return e;
+}
+
+function accountChanged(): ConflictError {
+  return new ConflictError(
+    "the connected Google account changed",
+    "errors.googleApprovalAccountChanged",
+  );
+}
+
+function sameConnection(blob: string, who: GoogleGrantee): boolean {
+  let shown: GoogleGrantee;
+  try {
+    shown = decryptJson<GoogleGrantee>(blob);
+  } catch {
+    throw invalidEnvelope();
+  }
+  return shown?.clientId === who.clientId && sameGoogleAccount(shown, who);
 }
 
 function newCode(): string {
@@ -269,7 +295,8 @@ function callGoogle(
     args,
     token: c.access.accessToken,
     endpoint: person ? "v1" : "v1self",
-    language: c.language === "pt-BR" ? "pt-BR" : "en-US",
+    // Only what a person reads is asked in their language: the rest is told apart by its text.
+    language: person && c.language === "pt-BR" ? "pt-BR" : "en-US",
     timeoutMs: TIMEOUT_MS,
     ...(person ? { person } : {}),
     ...(c.deps.fetchImpl ? { fetchImpl: c.deps.fetchImpl } : {}),
@@ -340,6 +367,7 @@ function question(
     status: "question",
     title: prompt.title,
     message: prompt.message,
+    account: c.access.who.email,
     envelope: encryptJson(envelope),
     expiresAt: new Date(exp).toISOString(),
   };
@@ -416,6 +444,17 @@ async function trackEvent(
   }
 }
 
+async function nameEvent(
+  c: Call,
+  id: bigint,
+  eventId: string | null,
+): Promise<void> {
+  if (!eventId) return;
+  await runScopedOn(c.base, c.ctx, (db) =>
+    db.googleApprovalEvent.updateMany({ where: { id }, data: { eventId } }),
+  );
+}
+
 function dropEvent(c: Call, id: bigint): Promise<unknown> {
   return runScopedOn(c.base, c.ctx, (db) =>
     db.googleApprovalEvent.deleteMany({ where: { id } }),
@@ -447,16 +486,50 @@ async function grantOn(
   });
 }
 
+// The calendar as Google names it now: a primary calendar's id is the account's email, so a rename
+// of the account changes it while the record keeps the old one.
+function calendarOf(c: Call, row: EventRow): string {
+  const { sub, email } = c.access.who;
+  return sub &&
+    sub === row.googleSubject &&
+    email &&
+    row.calendarId.toLowerCase() === row.googleAccount
+    ? email
+    : row.calendarId;
+}
+
+function instant(v: unknown): number {
+  const at = (v as { dateTime?: unknown } | null | undefined)?.dateTime;
+  return typeof at === "string" ? Date.parse(at) : Number.NaN;
+}
+
+// The event exactly as this file created it. Anything a person could have added (a new title or
+// time, a guest, a place, a note) makes it theirs, and it is not deleted from here.
+function isTestEvent(data: unknown, row: EventRow): boolean {
+  if (!data || typeof data !== "object") return false;
+  const e = data as Record<string, unknown>;
+  const from = row.startsAt.getTime();
+  return (
+    e.summary === row.title &&
+    instant(e.start) === from &&
+    instant(e.end) === from + EVENT_MS &&
+    !(Array.isArray(e.attendees) && e.attendees.length > 0) &&
+    !e.description &&
+    !e.location
+  );
+}
+
 // Reads every page of the event's own minutes. An answer that is not a list, or one that never
 // ends, is no proof that the event is not there.
 async function findByCode(
   c: Call,
   row: EventRow,
 ): Promise<{ id: string } | GoogleApprovalFailed | null> {
+  const hits: { id: string; ours: boolean }[] = [];
   let pageToken: string | null = null;
   for (let page = 0; page < SEARCH_PAGES; page++) {
     const res = await callGoogle(c, "list_events", {
-      calendarId: row.calendarId,
+      calendarId: calendarOf(c, row),
       startTime: new Date(row.startsAt.getTime() - 60_000).toISOString(),
       endTime: new Date(row.startsAt.getTime() + 20 * 60_000).toISOString(),
       pageSize: 250,
@@ -472,10 +545,16 @@ async function findByCode(
         typeof o.summary === "string" &&
         o.summary.includes(`(${row.code})`)
       )
-        return { id: o.id };
+        hits.push({ id: o.id, ours: isTestEvent(o, row) });
     }
     pageToken = list.nextPageToken;
-    if (!pageToken) return null;
+    if (pageToken) continue;
+    if (hits.length === 0) return null;
+    // A copy, or the event after somebody edited it: neither can be taken for the original.
+    const [hit] = hits;
+    return hit?.ours && hits.length === 1
+      ? { id: hit.id }
+      : { status: "failed", reason: "changed" };
   }
   return { status: "failed", reason: "unknown" };
 }
@@ -556,6 +635,8 @@ export async function readGoogleApprovalStatus(
       select: EVENT_SELECT,
     });
     return {
+      account: who.email,
+      connection: encryptJson(who),
       tools: APPROVABLE_TOOLS.map((tool) => {
         const row = approvals.get(tool);
         const state = approvalState(row, now);
@@ -587,11 +668,12 @@ export async function readGoogleApprovalStatus(
 export async function requestGoogleApproval(
   ctx: TenantContext,
   entryId: bigint,
-  opts: { calendarId: string; language: ConsoleLanguage },
+  opts: { connection: string; calendarId: string; language: ConsoleLanguage },
   base: PrismaClient = basePrisma,
   deps: GoogleApprovalDeps = {},
 ): Promise<GoogleApprovalRequestResult> {
   const c = await openCall(ctx, entryId, opts.language, base, deps);
+  if (!sameConnection(opts.connection, c.access.who)) throw accountChanged();
   // An answer that got lost is settled first, so a second try never piles up a second event.
   const pending = await runScopedOn(base, ctx, (db) =>
     db.googleApprovalEvent.findMany({
@@ -600,7 +682,13 @@ export async function requestGoogleApproval(
     }),
   );
   for (const row of pending) {
-    if (!sameGoogleAccount(accountOf(row), c.access.who)) continue;
+    // An answer sent through another OAuth client approved nothing for this one. Its event stays
+    // listed, and is settled from there.
+    if (
+      row.oauthClientId !== c.access.who.clientId ||
+      !sameGoogleAccount(accountOf(row), c.access.who)
+    )
+      continue;
     const r = await settle(c, row);
     if ("failure" in r) return r.failure;
     // The lost answer had worked, so asking again would only book a second event.
@@ -624,7 +712,7 @@ export async function requestGoogleApproval(
     calendarId: opts.calendarId,
     summary: title,
     startTime: startsAt.toISOString().replace(".000Z", "+00:00"),
-    endTime: new Date(startsAt.getTime() + 15 * 60_000)
+    endTime: new Date(startsAt.getTime() + EVENT_MS)
       .toISOString()
       .replace(".000Z", "+00:00"),
     availability: "AVAILABILITY_FREE",
@@ -634,14 +722,7 @@ export async function requestGoogleApproval(
   const rowId = await trackEvent(c, ev, null);
   const res = await callGoogle(c, "create_event", args, {}, { ok: true });
   if (res.ok) {
-    const eventId = createdId(res);
-    if (eventId)
-      await runScopedOn(base, ctx, (db) =>
-        db.googleApprovalEvent.updateMany({
-          where: { id: rowId },
-          data: { eventId },
-        }),
-      );
+    await nameEvent(c, rowId, createdId(res));
     return { status: "not_asked", eventId: String(rowId) };
   }
   if (didNotRun(res)) await dropEvent(c, rowId);
@@ -673,10 +754,7 @@ async function openAnswer(
   const e = openEnvelope(envelope, kind, ctx, entryId);
   const c = await openCall(ctx, entryId, e.language, base, deps);
   if (!sameGoogleAccount({ sub: e.sub, email: e.email }, c.access.who))
-    throw new ConflictError(
-      "the connected Google account changed",
-      "errors.googleApprovalAccountChanged",
-    );
+    throw accountChanged();
   // Google ties its question to the OAuth client that opened it.
   return {
     c,
@@ -709,10 +787,26 @@ export async function answerGoogleApproval(
     answer: { requestState: e.requestState, choice },
   });
 
+  if (!e.code || !e.title || !e.startsAt) throw invalidEnvelope();
+  const ev = {
+    code: e.code,
+    title: e.title,
+    calendarId: String(e.args.calendarId),
+    startsAt: new Date(e.startsAt),
+  };
+
   if (opts.choice === "deny") {
-    // Whatever Google answers, nothing was approved: a question left open there lapses by itself.
-    if (e.choices.includes("DENY_ONCE"))
-      await callGoogle(c, e.tool, e.args, answer("DENY_ONCE"));
+    let eventId: string | null = null;
+    if (e.choices.includes("DENY_ONCE")) {
+      // The answer repeats the booking call, and Google runs it without looking at the answer when
+      // another permission took effect since the question opened: the event is tracked all the same.
+      const rowId = await trackEvent(c, ev, null);
+      const res = await callGoogle(c, e.tool, e.args, answer("DENY_ONCE"));
+      if (res.ok) {
+        await nameEvent(c, rowId, createdId(res));
+        eventId = String(rowId);
+      } else if (didNotRun(res)) await dropEvent(c, rowId);
+    }
     await runScopedOn(base, ctx, (db) =>
       auditMutation(db, ctx, {
         action: "google_approval.deny",
@@ -724,27 +818,12 @@ export async function answerGoogleApproval(
         },
       }),
     );
-    return { status: "denied" };
+    return { status: "denied", eventId };
   }
 
-  if (
-    !e.choices.includes("ALLOW_TOOL_ALWAYS") ||
-    !e.code ||
-    !e.title ||
-    !e.startsAt
-  )
-    throw invalidEnvelope();
+  if (!e.choices.includes("ALLOW_TOOL_ALWAYS")) throw invalidEnvelope();
   const clickedAt = clock(c);
-  const rowId = await trackEvent(
-    c,
-    {
-      code: e.code,
-      title: e.title,
-      calendarId: String(e.args.calendarId),
-      startsAt: new Date(e.startsAt),
-    },
-    e.tool,
-  );
+  const rowId = await trackEvent(c, ev, e.tool);
   const res = await callGoogle(c, e.tool, e.args, answer("ALLOW_TOOL_ALWAYS"), {
     ok: true,
   });
@@ -816,14 +895,12 @@ async function checkEvent(
   row: EventRow,
   eventId: string,
 ): Promise<"ours" | { status: "removed" } | GoogleApprovalFailed> {
-  const { calendarId } = row;
+  const calendarId = calendarOf(c, row);
   const cur = await callGoogle(c, "get_event", { calendarId, eventId });
-  if (cur.ok) {
-    const summary = (cur.data as { summary?: unknown } | null)?.summary;
-    return typeof summary === "string" && summary.includes(`(${row.code})`)
+  if (cur.ok)
+    return isTestEvent(cur.data, row)
       ? "ours"
       : { status: "failed", reason: "changed" };
-  }
   // Google can hold even a read for approval, and then nobody has seen what the event is now.
   if (cur.kind === "approval_required")
     return { status: "failed", reason: "unproven", detail: cur.message };
@@ -868,7 +945,7 @@ export async function requestGoogleEventRemoval(
     if ("gone" in r) return { status: "removed" };
     eventId = r.found;
   }
-  const { calendarId } = row;
+  const calendarId = calendarOf(c, row);
   const seen = await checkEvent(c, row, eventId);
   if (seen !== "ours") return seen;
   const args = { calendarId, eventId, notificationLevel: "NONE" };

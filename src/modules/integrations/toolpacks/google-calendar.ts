@@ -516,6 +516,7 @@ async function gcal(
             account: {
               sub: caller.googleSubject ?? null,
               email: caller.googleAccount,
+              clientId: caller.oauthClientId ?? "",
             },
           }
         : {}),
@@ -552,6 +553,7 @@ async function resolveAccess(
         credentialRef,
         googleAccount: got?.account ?? null,
         googleSubject: got?.subject ?? null,
+        oauthClientId: got?.clientId ?? null,
       },
     };
   }

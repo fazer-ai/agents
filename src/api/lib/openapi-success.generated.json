@@ -6175,6 +6175,16 @@
         },
         {
           "properties": {
+            "eventId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "status": {
               "enum": [
                 "denied"
@@ -6183,6 +6193,7 @@
             }
           },
           "required": [
+            "eventId",
             "status"
           ],
           "type": "object"
@@ -6222,6 +6233,16 @@
     },
     "GoogleApprovalQuestion": {
       "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "envelope": {
           "type": "string"
         },
@@ -6242,6 +6263,7 @@
         }
       },
       "required": [
+        "account",
         "envelope",
         "expiresAt",
         "message",
@@ -6273,6 +6295,24 @@
             "status": {
               "enum": [
                 "not_asked"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "eventId",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "eventId": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "recovered"
               ],
               "type": "string"
             }
@@ -6385,24 +6425,6 @@
             }
           },
           "required": [
-            "status"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "eventId": {
-              "type": "string"
-            },
-            "status": {
-              "enum": [
-                "recovered"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "eventId",
             "status"
           ],
           "type": "object"
@@ -22516,6 +22538,19 @@
     "GET /v1/vault/{id}/oauth/google/approval": {
       "200": {
         "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connection": {
+            "type": "string"
+          },
           "events": {
             "items": {
               "properties": {
@@ -22640,6 +22675,8 @@
           }
         },
         "required": [
+          "account",
+          "connection",
           "events",
           "instance",
           "tools"

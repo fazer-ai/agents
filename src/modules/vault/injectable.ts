@@ -104,6 +104,7 @@ export async function resolveGoogleCredentialAccess(
   token: string;
   account: string | null;
   subject: string | null;
+  clientId: string;
 } | null> {
   const entry = await retryWhileTransactionNeverStarted(
     () =>
@@ -115,10 +116,10 @@ export async function resolveGoogleCredentialAccess(
   if (entry?.kind !== "google_oauth") return null;
   const id = readVaultRefId(ref);
   if (id === null) return null;
-  const { accessToken, email, sub } = await ensureFreshGoogleAccess(
+  const { accessToken, email, sub, clientId } = await ensureFreshGoogleAccess(
     sysCtx(tenantId),
     id,
     base,
   );
-  return { token: accessToken, account: email, subject: sub };
+  return { token: accessToken, account: email, subject: sub, clientId };
 }

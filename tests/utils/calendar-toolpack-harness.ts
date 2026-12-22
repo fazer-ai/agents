@@ -127,7 +127,7 @@ export function calendarHarness(opts: {
     if (!rest.resolveGoogleAccess) {
       built.resolveGoogleAccess = async (ref) => {
         const token = await built.resolveCredential(ref);
-        return token ? { token, account, subject } : null;
+        return token ? { token, account, subject, clientId: "client" } : null;
       };
     }
     return built;

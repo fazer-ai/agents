@@ -48,6 +48,8 @@ export interface ToolpackCtx {
     token: string;
     account: string | null;
     subject?: string | null;
+    // The OAuth client the token was issued to, which Google's saved approvals belong to.
+    clientId?: string;
   } | null>;
   // The contact's own address, for the one pack that writes to an address instead of into the
   // conversation. A column rather than one of the attribute bags, so `contactDbId` cannot answer

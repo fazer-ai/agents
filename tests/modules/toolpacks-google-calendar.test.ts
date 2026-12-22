@@ -2293,7 +2293,11 @@ describe.skipIf(!dbUp)(
         "update_event",
       ]);
       expect(changes.map((u) => u.account)).toEqual(
-        changes.map(() => ({ sub: "sub-1", email: "clinica@example.com" })),
+        changes.map(() => ({
+          sub: "sub-1",
+          email: "clinica@example.com",
+          clientId: "client",
+        })),
       );
     });
 
@@ -3235,8 +3239,14 @@ describe.skipIf(!dbUp)("the Google account behind a credential", () => {
         token: "fresh-token",
         account: "clinica@example.com",
         subject: "1074",
+        clientId: "cid",
       },
-      noEmail: { token: "fresh-token", account: null, subject: null },
+      noEmail: {
+        token: "fresh-token",
+        account: null,
+        subject: null,
+        clientId: "cid",
+      },
       apiKey: null,
       missing: null,
     });

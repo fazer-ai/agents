@@ -125,6 +125,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
   let now = new Date("2027-01-10T15:40:00Z");
   let brand: string | null = null;
   let clientId = "c";
+  let calendarId = "agenda";
 
   const ctx = (userId = 7n): TenantContext => ({
     tenantId,
@@ -138,11 +139,11 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     now: () => now,
     brandName: async () => brand,
   });
-  const ask = (language: "pt-BR" | "en" = "pt-BR") =>
+  const ask = async (language: "pt-BR" | "en" = "pt-BR") =>
     requestGoogleApproval(
       ctx(),
       entryId,
-      { calendarId: "agenda", language },
+      { connection: (await status()).connection, calendarId, language },
       appDb,
       deps(),
     );
@@ -217,6 +218,7 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     account = CLINIC;
     brand = null;
     clientId = "c";
+    calendarId = "agenda";
     now = new Date("2027-01-10T15:40:00Z");
     await suDb.googleToolApproval.deleteMany({ where: { tenantId } });
     await suDb.googleApprovalEvent.deleteMany({ where: { tenantId } });
@@ -242,6 +244,8 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     expect(google.state.events.size).toBe(0);
     expect(google.state.calls.map((c) => c.choice)).toEqual([null]);
     expect(await status()).toEqual({
+      account: CLINIC.email,
+      connection: expect.any(String),
       tools: [
         {
           tool: "create_event",
@@ -322,12 +326,55 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
 
   test("not allowing sends Google the refusal, approves nothing and is audited", async () => {
     const r = await answer((await question()).envelope, "deny");
-    expect(r).toEqual({ status: "denied" });
+    expect(r).toEqual({ status: "denied", eventId: null });
     expect(google.state.calls.at(-1)?.choice).toBe("DENY_ONCE");
     expect(google.state.events.size).toBe(0);
     expect(await state()).toBe("none");
     expect((await status()).events).toEqual([]);
     expect(await audit()).toEqual(["google_approval.deny"]);
+  });
+
+  test("a refusal Google overran, because another answer had allowed it, leaves the event tracked", async () => {
+    const first = await question();
+    const second = await question();
+    await answer(first.envelope);
+    const r = await answer(second.envelope, "deny");
+    if (r.status !== "denied" || !r.eventId) throw new Error(r.status);
+    expect(google.state.events.size).toBe(2);
+    expect((await status()).events.map((e) => e.id)).toContain(r.eventId);
+    expect((await askRemoval(r.eventId)).status).toBe("question");
+  });
+
+  test("a request opened on a screen that shows another account calls nobody", async () => {
+    const { connection } = await status();
+    const go = () =>
+      requestGoogleApproval(
+        ctx(),
+        entryId,
+        { connection, calendarId, language: "en" },
+        appDb,
+        deps(),
+      );
+    account = OTHER;
+    await expect(go()).rejects.toMatchObject({ statusCode: 409 });
+    account = CLINIC;
+    clientId = "c2";
+    await expect(go()).rejects.toMatchObject({ statusCode: 409 });
+    expect(google.state.calls).toEqual([]);
+  });
+
+  test("only the question is asked in the console's language", async () => {
+    const id = await approve();
+    google.state.events.clear();
+    await askRemoval(id);
+    expect(
+      google.state.calls.map((c) => [c.tool, c.language?.slice(0, 2)]),
+    ).toEqual([
+      ["create_event", "pt"],
+      ["create_event", "pt"],
+      ["get_event", "en"],
+      ["list_events", "en"],
+    ]);
   });
 
   test("a question answered too late sends nothing", async () => {
@@ -444,7 +491,11 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       const r = await requestGoogleApproval(
         ctx(8n),
         entryId,
-        { calendarId: "agenda", language: "pt-BR" },
+        {
+          connection: (await status()).connection,
+          calendarId,
+          language: "pt-BR",
+        },
         appDb,
         deps(),
       );
@@ -463,6 +514,66 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
         where: { tenantId },
       });
       expect(row?.approvedBy).toBe(7n);
+    });
+
+    test("sent through another OAuth client does not stand for this one", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      later(5 * 60_000);
+      clientId = "c2";
+      google.state.allowed.clear();
+      expect((await ask()).status).toBe("question");
+      expect(await state()).toBe("none");
+      // The left event is still listed, and settling it credits the client that asked.
+      const [left] = (await status()).events;
+      expect((await askRemoval(String(left?.id))).status).toBe("question");
+      expect(await state()).toBe("none");
+      clientId = "c";
+      expect(await state()).toBe("approved");
+    });
+
+    test("is not settled by a copy or by an edited event", async () => {
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      later(5 * 60_000);
+      const [ev] = [...google.state.events.values()];
+      if (!ev) throw new Error("no event");
+      google.state.events.set("copy", { ...ev, id: "copy" });
+      expect(await ask()).toEqual({ status: "failed", reason: "changed" });
+      google.state.events.delete("copy");
+      ev.summary = `Consulta ${ev.summary}`;
+      expect(await ask()).toEqual({ status: "failed", reason: "changed" });
+      expect((await status()).events).toHaveLength(1);
+      expect(await state()).toBe("none");
+    });
+
+    test("keeps what the agent heard after the click", async () => {
+      await approve();
+      google.state.allowed.clear();
+      later(DAY);
+      const q = await question();
+      google.state.loseAnswerTo = "create_event";
+      await answer(q.envelope);
+      later(5 * 60_000);
+      await recordGoogleMcpUsage(
+        tenantId,
+        `vault:${entryId}`,
+        {
+          record: {
+            product: "calendar",
+            endpoint: "v1self",
+            tool: "create_event",
+            outcome: "approval_required",
+          },
+          account: { ...CLINIC, clientId },
+        },
+        appDb,
+        now,
+      );
+      expect((await ask()).status).toBe("recovered");
+      expect(await state()).toBe("refused");
     });
 
     test("is searched to the last page, and an unreadable list proves nothing", async () => {
@@ -547,6 +658,42 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
         reason: "unproven",
       });
       expect((await status()).events).toHaveLength(1);
+    });
+
+    test.each([
+      ["a guest", { attendees: [{ email: "ana@example.com" }] }],
+      ["another time", { start: { dateTime: "2027-02-01T12:00:00Z" } }],
+      ["a longer slot", { end: { dateTime: "2027-01-09T16:00:00Z" } }],
+      ["a note", { description: "Retorno" }],
+    ])("with %s is somebody's, even under the same title", async (_n, edit) => {
+      const id = await approve();
+      const r = await askRemoval(id);
+      if (r.status !== "question") throw new Error(r.status);
+      for (const e of google.state.events.values()) Object.assign(e, edit);
+      expect(await askRemoval(id)).toEqual({
+        status: "failed",
+        reason: "changed",
+      });
+      expect(
+        await answerGoogleEventRemoval(
+          ctx(),
+          entryId,
+          BigInt(id),
+          { envelope: r.envelope },
+          appDb,
+          deps(),
+        ),
+      ).toEqual({ status: "failed", reason: "changed" });
+      expect(google.state.events.size).toBe(1);
+    });
+
+    test("is followed when the account of its primary calendar is renamed", async () => {
+      calendarId = CLINIC.email;
+      const id = await approve();
+      account = { ...CLINIC, email: "novo@example.com" };
+      for (const e of google.state.events.values())
+        e.calendarId = "novo@example.com";
+      expect((await askRemoval(id)).status).toBe("question");
     });
 
     test("somebody turned into a real one is never offered for deletion", async () => {
@@ -672,13 +819,14 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       who = CLINIC,
       endpoint: "v1self" | "v1" = "v1self",
       tool = "create_event",
+      client = "c",
     ) =>
       recordGoogleMcpUsage(
         tenantId,
         `vault:${entryId}`,
         {
           record: { product: "calendar", endpoint, tool, outcome },
-          account: who,
+          account: { ...who, clientId: client },
         },
         appDb,
         now,
@@ -721,6 +869,14 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
       await agentCall("approval_required", OTHER);
       await agentCall("approval_required", CLINIC, "v1");
       await agentCall("approval_required", CLINIC, "v1self", "update_event");
+      // A call already on its way with another OAuth client's token.
+      await agentCall(
+        "approval_required",
+        CLINIC,
+        "v1self",
+        "create_event",
+        "c0",
+      );
       expect(await state()).toBe("approved");
     });
   });

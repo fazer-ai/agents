@@ -3,7 +3,7 @@ import type { UserRole } from "@/../generated/prisma/client";
 import { authPlugin } from "@/api/lib/auth";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
-import { doc, errors, htmlResponse } from "@/api/lib/openapi";
+import { doc, errors, htmlResponse, SESSION_ONLY } from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
 import { requireSession } from "@/api/lib/step-up";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -292,19 +292,28 @@ export const oauthGoogleVaultController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Open Google's approval question",
-        "Asks Google for its approval question for booking on a calendar and returns it for a person to answer. Signed-in session only. When Google has nothing to ask, the test event it booked is returned instead.",
-      ),
+      detail: {
+        ...doc(
+          "Open Google's approval question",
+          "Asks Google for its approval question for booking on a calendar and returns it for a person to answer. Signed-in session only. When Google has nothing to ask, the test event it booked is returned instead.",
+        ),
+        ...SESSION_ONLY,
+      },
       params: idParams,
       body: t.Object({
+        connection: t.String({
+          minLength: 1,
+          maxLength: 8192,
+          description:
+            "`connection` of the approval status the person was shown. Refused when another account or OAuth client is connected by now.",
+        }),
         calendarId: t.String({
           minLength: 1,
           description: "Calendar to ask about.",
         }),
         language: consoleLanguage,
       }),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 409, 422),
     },
   )
   .post(
@@ -321,10 +330,13 @@ export const oauthGoogleVaultController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Answer Google's approval question",
-        "Sends Google the choice a person made on its question. Signed-in session only.",
-      ),
+      detail: {
+        ...doc(
+          "Answer Google's approval question",
+          "Sends Google the choice a person made on its question. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
       params: idParams,
       body: t.Object({
         envelope: envelopeField,
@@ -355,10 +367,13 @@ export const oauthGoogleVaultController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Open Google's delete question",
-        "Asks Google to delete a test event an approval left behind and returns its question for a person to answer, or tells that the event is already gone. Signed-in session only.",
-      ),
+      detail: {
+        ...doc(
+          "Open Google's delete question",
+          "Asks Google to delete a test event an approval left behind and returns its question for a person to answer, or tells that the event is already gone. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
       params: eventParams,
       body: t.Object({
         language: consoleLanguage,
@@ -385,10 +400,13 @@ export const oauthGoogleVaultController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Delete an approval test event",
-        "Sends Google the delete a person confirmed, for that test event alone. Signed-in session only.",
-      ),
+      detail: {
+        ...doc(
+          "Delete an approval test event",
+          "Sends Google the delete a person confirmed, for that test event alone. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
       params: eventParams,
       body: t.Object({ envelope: envelopeField }),
       response: errors(400, 401, 403, 404, 409, 422),
@@ -406,10 +424,13 @@ export const oauthGoogleVaultController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Forget an approval test event",
-        "Drops the record of a test event a person already deleted in Google. Google is not asked. Signed-in session only.",
-      ),
+      detail: {
+        ...doc(
+          "Forget an approval test event",
+          "Drops the record of a test event a person already deleted in Google. Google is not asked. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
       params: eventParams,
       response: errors(400, 401, 403, 404),
     },

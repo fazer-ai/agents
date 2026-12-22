@@ -1,15 +1,9 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
-import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import type { GoogleOAuthCredential } from "@/modules/vault/google-oauth";
 import { readVaultRefId } from "@/modules/vault/service";
-import {
-  type GoogleAccountRef,
-  granteeOf,
-  noteToolAnswer,
-} from "./approval-store";
+import { type GoogleGrantee, noteToolAnswer } from "./approval-store";
 import type { GoogleMcpCallRecord } from "./client";
 
 // What this deployment asked of Google's MCP servers with each google_oauth credential, per UTC
@@ -35,8 +29,9 @@ export interface GoogleMcpUsageEvent {
   record: GoogleMcpCallRecord;
   // Set on a Calendar write: whether Google accepted it, or why it did not.
   write?: { ok: true } | { ok: false; cause: GoogleWriteBlockCause };
-  // The Google account a Calendar change went out as, which is whose approval its answer speaks for.
-  account?: GoogleAccountRef;
+  // The Google account and OAuth client a Calendar change went out as, from the same read of the
+  // credential as its bearer: that is whose approval the answer speaks for.
+  account?: GoogleGrantee;
 }
 
 // What a call says about the credential's access: Google ran the tool (an answer, a tool error, or
@@ -100,7 +95,7 @@ export async function recordGoogleMcpUsage(
       // reference to another tenant's credential from being counted here.
       const own = await db.vaultEntry.findFirst({
         where: { id: vaultEntryId },
-        select: { id: true, secret: true },
+        select: { id: true },
       });
       if (!own) return;
       await db.googleMcpCallCount.upsert({
@@ -137,11 +132,7 @@ export async function recordGoogleMcpUsage(
           db,
           vaultEntryId,
           tool,
-          {
-            ...event.account,
-            clientId: granteeOf(decryptJson<GoogleOAuthCredential>(own.secret))
-              .clientId,
-          },
+          event.account,
           outcome === "ok" ? "ok" : "refused",
           now,
         );

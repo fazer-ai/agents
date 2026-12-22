@@ -194,6 +194,8 @@ export interface CalendarCaller {
   credentialRef: string | null;
   googleAccount: string | null;
   googleSubject?: string | null;
+  // The OAuth client the bearer was issued to. Ownership never looks at it.
+  oauthClientId?: string | null;
 }
 
 const OWNED_SELECT = {

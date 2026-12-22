@@ -86,7 +86,7 @@ let entryId = 0n;
 let key = "";
 
 const ROUTES: [string, string, object][] = [
-  ["request", "request", { calendarId: "c", language: "en" }],
+  ["request", "request", { connection: "x", calendarId: "c", language: "en" }],
   ["answer", "answer", { envelope: "e", choice: "always" }],
   ["removal", "events/1/removal", { language: "en" }],
   ["removal-answer", "events/1/removal/answer", { envelope: "e" }],

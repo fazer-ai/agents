@@ -37,7 +37,7 @@ const GOOGLE_PERMISSIONS_URL = "https://studio.workspace.google.com/settings";
 // t('vault.googleApproval.failed.checking', 'An earlier answer to Google got lost, and we are still checking whether it went through. Try again in two minutes.')
 // t('vault.googleApproval.failed.unknown', 'Google did not answer, so we do not know whether it went through. Try again in a moment.')
 // t('vault.googleApproval.failed.unproven', 'Google did not let the connected account read this event, so we cannot tell whether it is still there or was changed. Check it in Google Calendar.')
-// t('vault.googleApproval.failed.changed', 'The title of this event was changed in Google Calendar, so it is not deleted from here. If it is still a test, delete it there.')
+// t('vault.googleApproval.failed.changed', 'This event was changed in Google Calendar after it was created, so it is not deleted from here. If it is still a test, delete it there.')
 // t('vault.googleApproval.failed.refused', 'Google refused the request. The connection test above shows whether something is wrong with the credential.')
 const FAILED_KEYS: Record<Failed["reason"], string> = {
   admin_blocked: "vault.googleApproval.failed.admin_blocked",
@@ -190,6 +190,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [status, setStatus] = useState<Status | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const [calendars, setCalendars] = useState<Calendars>([]);
   const [calendarId, setCalendarId] = useState("");
@@ -200,13 +201,13 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
     ? ("pt-BR" as const)
     : ("en" as const);
 
+  // A refresh that fails keeps what is on screen: the open question and the events left behind.
   const load = useCallback(async () => {
-    try {
-      const { data } = await approvalApi(entryId).get();
-      setStatus(data ?? null);
-    } catch {
-      setStatus(null);
-    }
+    const { data } = await approvalApi(entryId)
+      .get()
+      .catch(() => ({ data: null }));
+    if (data) setStatus(data);
+    setLoadFailed(!data);
   }, [entryId]);
 
   useEffect(() => {
@@ -275,6 +276,7 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
     run("open", async () => {
       setFailure(null);
       const { data, error } = await approvalApi(entryId).request.post({
+        connection: status?.connection ?? "",
         calendarId,
         language,
       });
@@ -311,11 +313,13 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
       if (error) throw error;
       const r = data?.result;
       if (r?.status === "failed") setFailure(r);
-      if (r?.status === "denied")
+      if (r?.status === "denied") {
         showToast(
           t("vault.googleApproval.denied", "Nothing was approved."),
           "info",
         );
+        if (r.eventId) await askRemoval(r.eventId);
+      }
       if (r?.status === "approved") {
         showToast(
           t(
@@ -349,7 +353,20 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
         setStep({ kind: "idle" });
     });
 
-  if (!status) return null;
+  if (!status)
+    return loadFailed ? (
+      <div className="border-border flex items-center justify-between gap-3 border-t pt-3">
+        <p className="text-text-secondary text-sm">
+          {t(
+            "vault.googleApproval.loadFailed",
+            "Could not load the permission to book.",
+          )}
+        </p>
+        <Button size="sm" variant="secondary" onClick={() => void load()}>
+          {t("common.retry", "Retry")}
+        </Button>
+      </div>
+    ) : null;
   const listed = status.events.filter(
     (e) => !(step.kind === "remove" && step.eventId === e.id),
   );
@@ -408,11 +425,22 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
 
       {step.kind === "pick" && (
         <div className="flex flex-col gap-2">
+          {status.account && (
+            <p className="text-text-secondary text-xs">
+              {t(
+                "vault.googleApproval.forAccount",
+                "Google account: {{account}}",
+                {
+                  account: status.account,
+                },
+              )}
+            </p>
+          )}
           <FormField
             label={t("vault.googleApproval.calendar", "Calendar")}
             description={t(
               "vault.googleApproval.calendarHint",
-              "Pick the calendar the agent books on. If you approve, Google creates a test event there, yesterday, already marked as cancelled, with no guests and taking up no time. The last step deletes it.",
+              "The next step books a harmless test event here (yesterday, marked as cancelled, no guests). If Google does not ask for approval, it is created right away. The last step deletes it.",
             )}
           >
             <Select
@@ -452,7 +480,8 @@ export function GoogleApproval({ entryId }: { entryId: string }) {
           <p className="text-text-secondary text-xs">
             {t(
               "vault.googleApproval.reach",
-              "“Always allow” covers the whole booking tool: the agent can book on any calendar of this account and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
+              "“Always allow” covers the whole booking tool: the agent can book on any calendar of {{account}} and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
+              { account: step.q.account ?? "?" },
             )}
           </p>
           <div className="flex justify-end gap-2">

@@ -162,7 +162,8 @@ export async function readApprovals(
   return out;
 }
 
-// Records the click. The earlier refusals and answers belong to the permission it replaces.
+// Records the click. What Google answered before it belongs to the permission it replaces, and what
+// it answered since, which a recovered click can be older than, still speaks for this one.
 export async function saveApproval(
   db: Db,
   tenantId: bigint,
@@ -173,6 +174,7 @@ export async function saveApproval(
   approvedBy: bigint | null,
 ): Promise<void> {
   const current = (await readApprovals(db, vaultEntryId, who)).get(tool);
+  const since = (d?: Date | null) => (d && d >= approvedAt ? d : null);
   const data = {
     accountKey: accountKey(who),
     googleSubject: who.sub,
@@ -180,8 +182,8 @@ export async function saveApproval(
     oauthClientId: who.clientId,
     approvedAt,
     approvedBy,
-    lastRefusedAt: null,
-    lastOkAt: null,
+    lastRefusedAt: since(current?.lastRefusedAt),
+    lastOkAt: since(current?.lastOkAt),
   };
   if (current) {
     await db.googleToolApproval.update({ where: { id: current.id }, data });

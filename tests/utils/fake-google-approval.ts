@@ -26,6 +26,10 @@ export interface FakeEvent {
   calendarId: string;
   summary: string;
   args: Record<string, unknown>;
+  start: { dateTime: string };
+  end: { dateTime: string };
+  attendees?: { email: string }[];
+  description?: string;
 }
 
 export interface FakeCall {
@@ -34,6 +38,7 @@ export interface FakeCall {
   args: Record<string, unknown>;
   capabilities: object;
   choice: string | null;
+  language: string | null;
 }
 
 export function fakeGoogleApproval() {
@@ -90,6 +95,8 @@ export function fakeGoogleApproval() {
         calendarId: String(args.calendarId),
         summary: String(args.summary),
         args,
+        start: { dateTime: String(args.startTime) },
+        end: { dateTime: String(args.endTime) },
       });
       return ok({ id, summary: args.summary });
     }
@@ -117,9 +124,9 @@ export function fakeGoogleApproval() {
     }
     const id = String(args.eventId);
     const ev = state.events.get(id);
-    if (!ev)
+    if (!ev || ev.calendarId !== args.calendarId)
       return isError("The event could not be found or has been deleted.");
-    if (tool === "get_event") return ok({ id, summary: ev.summary });
+    if (tool === "get_event") return ok(ev);
     if (tool === "delete_event") {
       state.events.delete(id);
       return ok({});
@@ -139,7 +146,14 @@ export function fakeGoogleApproval() {
     const choice =
       body.params.inputResponses?.approval_choice?.content?.approval_choice ??
       null;
-    state.calls.push({ endpoint, tool, args, capabilities, choice });
+    state.calls.push({
+      endpoint,
+      tool,
+      args,
+      capabilities,
+      choice,
+      language: new Headers(init?.headers).get("accept-language"),
+    });
     for (const k of Object.keys(args))
       if (!ARGS.get(tool)?.has(k))
         return isError(`unknown argument ${k} for ${tool}`);

@@ -17,7 +17,11 @@ const { GoogleApproval } = await import("@/client/components/GoogleApproval");
 const { ToastProvider } = await import("@/client/components/Toast");
 
 const realFetch = globalThis.fetch;
-afterEach(cleanup);
+afterEach(() => {
+  broken = false;
+  failedLoads = 0;
+  cleanup();
+});
 afterAll(() => {
   globalThis.fetch = realFetch;
 });
@@ -26,6 +30,7 @@ const QUESTION = {
   status: "question",
   title: "Allow fazer.ai agents to use create_event?",
   message: "**test event**",
+  account: "a@example.com",
   envelope: "env-approve",
   expiresAt: "2027-01-01T00:00:00Z",
 };
@@ -35,6 +40,8 @@ const REMOVAL = {
   envelope: "env-remove",
 };
 
+let broken = false;
+let failedLoads = 0;
 function serve(
   over: {
     tool?: object;
@@ -59,8 +66,14 @@ function serve(
         ],
       });
     const path = url.split("/approval")[1] ?? "";
-    if ((init?.method ?? "GET").toUpperCase() === "GET")
+    if ((init?.method ?? "GET").toUpperCase() === "GET") {
+      if (broken) {
+        failedLoads++;
+        return new Response("{}", { status: 500 });
+      }
       return json({
+        account: "a@example.com",
+        connection: "conn-a",
         tools: [
           {
             tool: "create_event",
@@ -73,6 +86,7 @@ function serve(
         ],
         events: over.events ?? [],
       });
+    }
     posts.push({ path, body: JSON.parse(String(init?.body ?? "{}")) });
     if (path === "/request") return json({ result: over.request ?? QUESTION });
     if (path === "/answer")
@@ -108,8 +122,9 @@ test("the question waits for a click, offers two answers and tells the real reac
   expect(posts.map((p) => p.path)).toEqual(["/request"]);
   // The primary calendar is the one suggested.
   expect(posts[0]?.body.calendarId).toBe("b");
+  expect(posts[0]?.body.connection).toBe("conn-a");
   expect(text()).toContain("Allow fazer.ai agents to use create_event?");
-  expect(text()).toContain("any calendar of this account");
+  expect(text()).toContain("any calendar of a@example.com");
   expect(text()).toContain("90 days");
   const names = screen
     .getAllByRole("button")
@@ -197,4 +212,22 @@ test("near the end it explains how to renew and links Google's permissions", asy
     "https://studio.workspace.google.com/settings",
   );
   expect(text()).toContain("4/1/2027");
+});
+
+test("a refresh that fails keeps the open question, and a first load that fails can be retried", async () => {
+  serve();
+  mount();
+  fireEvent.click(await button("Approve bookings"));
+  await button("Open Google's request");
+  broken = true;
+  fireEvent.click(await button("Open Google's request"));
+  await button("Always allow");
+  await waitFor(() => expect(failedLoads).toBeGreaterThan(0));
+  expect(text()).toContain("Always allow");
+  cleanup();
+  mount();
+  const retry = await button("Retry");
+  broken = false;
+  fireEvent.click(retry);
+  await button("Approve bookings");
 });

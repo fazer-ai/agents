@@ -7,8 +7,7 @@ import { resolveSecretInjection } from "@/modules/vault/secret-types";
 // with any number of `{{placeholders}}` naming the conversation variables an HTTP tool header reads
 // (CONTEXT_VAR_NAMES), resolved per tools/call from the turn, never from the model.
 
-export const MCP_HEADERS_DESCRIPTION =
-  "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins.";
+export const MCP_HEADERS_DESCRIPTION = `Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{${CONTEXT_VAR_NAMES.join("}}, {{")}}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins.`;
 
 export const MAX_MCP_HEADERS = 20;
 const MAX_VALUE_CHARS = 2000;

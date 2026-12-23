@@ -32271,7 +32271,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32327,7 +32327,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32383,7 +32383,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32610,7 +32610,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32662,7 +32662,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32714,7 +32714,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",

@@ -5,7 +5,7 @@ import { AppError } from "@/lib/errors";
 import { readRetryAfter, transientStatus } from "@/lib/http-retry";
 import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { clipText } from "@/lib/text";
+import { clipText, makeStorable } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
 import { walkPath } from "@/modules/tool-definitions/json-path";
 import { readResponseTemplate } from "@/modules/tool-definitions/response-template";
@@ -428,7 +428,8 @@ export function actionReplyText(
     const v = walkPath(run.response, reply.field);
     const text =
       typeof v === "string"
-        ? v.trim()
+        ? // A NUL is refused by Postgres, and the tap's outcome could not be written.
+          makeStorable(v).trim()
         : typeof v === "number" && Number.isFinite(v)
           ? String(v)
           : typeof v === "boolean"

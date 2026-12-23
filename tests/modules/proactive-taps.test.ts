@@ -502,6 +502,72 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(conv.state.replies).toEqual([SUCCESS]);
   });
 
+  test("a write that fails right after the tap's row was created does not lose the tap to its redelivery", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    const tap = tapOn(d);
+    let failed = false;
+    const flaky = appDb.$extends({
+      query: {
+        proactiveTap: {
+          update({ args, query }) {
+            if (!failed && args.data.outcome === undefined) {
+              failed = true;
+              throw new Error("the connection is gone");
+            }
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    await handleProactiveTap({ tenantId, ...tap, base: flaky, deps }).catch(
+      () => {},
+    );
+    expect(
+      await handleProactiveTap({ tenantId, ...tap, base: appDb, deps }),
+    ).toBe("consumed");
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+  });
+
+  test("a tap's row the database would not take leaves nothing behind, and the redelivery runs the action", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    const tap = tapOn(d);
+    let failed = false;
+    const flaky = appDb.$extends({
+      query: {
+        proactiveTap: {
+          create({ args, query }) {
+            if (!failed) {
+              failed = true;
+              throw new Error("the connection is gone");
+            }
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    await expect(
+      handleProactiveTap({ tenantId, ...tap, base: flaky, deps }),
+    ).rejects.toThrow("the connection is gone");
+    await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+  });
+
   test("another option of the same dispatch runs its own action", async () => {
     const cancel = {
       ...actionOption(),
@@ -583,6 +649,13 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     );
     expect(String(record?.content)).toContain('Opção tocada: "Remarcar"');
     expect(String(record?.content)).toContain("name: Ana");
+    // It ran nothing, so it holds no claim on the option.
+    expect(
+      await suDb.proactiveTap.findFirstOrThrow({
+        where: { dispatchId: d.dispatchId },
+        select: { runKey: true, outcome: true },
+      }),
+    ).toEqual({ runKey: null, outcome: "agent" });
   });
 
   test("a tap after the answer window is an ordinary message", async () => {
@@ -711,6 +784,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     return {
       replies: conv.state.replies,
       detail: listed?.detail ?? null,
+      outcome: listed?.outcome,
       record: String(record?.content),
     };
   }
@@ -766,6 +840,23 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(padded.replies).toEqual([SUCCESS]);
     expect(padded.detail).toStartWith("[A1");
     expect(padded.record).toContain("[A1");
+  });
+
+  test("a NUL in the reply field does not leave the tap running", async () => {
+    const tool = await httpTool("campo_nul", {});
+    const got = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({ mensagem: "Confirmada\u0000" }),
+      "mensagem",
+    );
+    expect(got.replies).toEqual(["Confirmada"]);
+    expect(got.outcome).toBe("succeeded");
+    const onlyNul = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({ mensagem: "\u0000" }),
+      "mensagem",
+    );
+    expect(onlyNul.replies).toEqual([SUCCESS]);
   });
 
   test("a tool without a template hands over its answer on one line, cut to 500 characters, past the model's own limit too", async () => {

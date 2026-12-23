@@ -559,6 +559,8 @@ function channelFor(
 export async function runProactiveDispatch(p: {
   tenantId: bigint;
   dispatchId: bigint;
+  // The inbound delivery that runs it. Its payload holds the data a tap or a tool reads later.
+  deliveryId: bigint;
   phone: string;
   data: Record<string, unknown>;
   base?: PrismaClient;
@@ -574,7 +576,9 @@ export async function runProactiveDispatch(p: {
   const claimed = await scoped((db) =>
     db.proactiveDispatch.updateMany({
       where: { id: p.dispatchId, status: "queued" },
-      data: { status: "sending" },
+      // NOTE: the link again, in the same write as the claim: a stop between the two writes of
+      // `queueDelivery` leaves it null, and the send would go out with no data behind it.
+      data: { status: "sending", inboundDeliveryId: p.deliveryId },
     }),
   );
   if (claimed.count === 0) {

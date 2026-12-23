@@ -1211,6 +1211,29 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     ).toBe(false);
   });
 
+  test("a dispatch whose link to its inbound delivery was never written gets it with the send", async () => {
+    cw = fakeChatwoot();
+    const r = await post(
+      event("ev-unlinked", { to: { phone: "+5521999990041" } }),
+    );
+    // What a stop between saving the delivery and linking it leaves.
+    await suDb.proactiveDispatch.updateMany({
+      where: { tenantId, eventId: "ev-unlinked" },
+      data: { inboundDeliveryId: null },
+    });
+    await processInboundDelivery({
+      deliveryId: r.deliveryId as bigint,
+      tenantId,
+      base: appDb,
+      deps: { proactive: dispatchDeps() },
+    });
+    expect(cw.state.sent).toHaveLength(1);
+    expect(await dispatchOf("ev-unlinked")).toMatchObject({
+      status: "sent",
+      inboundDeliveryId: r.deliveryId as bigint,
+    });
+  });
+
   test("a run that finds the dispatch already claimed sends nothing, and the dispatch ends failed", async () => {
     cw = fakeChatwoot();
     const row = await suDb.proactiveDispatch.create({
@@ -1226,6 +1249,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     const status = await runProactiveDispatch({
       tenantId,
       dispatchId: row.id,
+      deliveryId: 1n,
       phone: "+5521999990008",
       data: { patient: "Ana", time: "14:30" },
       base: appDb,
@@ -1506,6 +1530,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
         await runProactiveDispatch({
           tenantId,
           dispatchId: d.id,
+          deliveryId: d.inboundDeliveryId as bigint,
           phone,
           data: { patient: "Ana", time: "14:30" },
           base: appDb,
@@ -2083,6 +2108,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     await runProactiveDispatch({
       tenantId,
       dispatchId: row.id,
+      deliveryId: 1n,
       phone,
       data,
       base: appDb,

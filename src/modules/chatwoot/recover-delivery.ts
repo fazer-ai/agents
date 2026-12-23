@@ -26,6 +26,8 @@ import {
   type ReplyIdentity,
 } from "@/modules/debounce/watermark";
 import { writeFlowEvent } from "@/modules/flowlog/service";
+import { chatwootTapOfListed } from "@/modules/proactive-messages/chatwoot-channel";
+import { owesFixedAction } from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
   enqueueJob,
@@ -38,6 +40,7 @@ import {
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
+import type { ChatwootClient } from "./client";
 import {
   decideUnconfirmedRow,
   decisionLockKey,
@@ -480,6 +483,8 @@ async function runRecovery(params: {
   let caughtUp: ReturnType<typeof parseChatwootMessages> = [];
   let live: ReturnType<typeof parseLiveConversation> = null;
   let liveRaw: unknown = null;
+  // A fixed action still owed to a tap the customer has written past: it runs, and no turn does.
+  let owedTap = false;
   let canHandOverByRoute = false;
   let reconciled: Awaited<ReturnType<typeof reconcileMirrorFromLive>> | null =
     null;
@@ -604,6 +609,21 @@ async function runRecovery(params: {
           caughtUp,
         )
       : [];
+    // NOTE: a tap on a proactive message's fixed action is owed whatever the customer wrote after it:
+    // its action and its text are fixed, and no newer turn carries them. Asked before the refusals
+    // below. From here the replay runs no turn, so the rules about answering a message do not hold it.
+    if (recent.length > 0 && isPassed(recent, messageId)) {
+      owedTap = await passedTapIsOwed({
+        tenantId: params.tenantId,
+        instanceId,
+        conversationId,
+        message: findRawMessage(raw, messageId),
+        client,
+        now: params.now,
+        base,
+      });
+      if (owedTap) replayPosts = false;
+    }
   } catch (e) {
     // NOTE: the mirror's reconcile runs inside this block too, so a database with no free connection
     // lands here. That is not the account: it is waited out like a busy conversation, without
@@ -1309,7 +1329,7 @@ async function runRecovery(params: {
       receiptBindingGeneration: row.bindingGeneration,
       // NOTE: what that pass owed. The row is the only witness that no turn was going to run on it,
       // and without this the re-execution decides from ownership as it stands now.
-      owesMemoryOnly: row.owesMemoryOnly === true,
+      owesMemoryOnly: row.owesMemoryOnly === true || owedTap,
       // And its settlement scope, passed as the row holds it rather than coerced: `undefined` is
       // "the row does not say", which is a different instruction from `false`, and collapsing the
       // two would hand the widest scope to every row an older build wrote.
@@ -1559,6 +1579,52 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+// Whether the conversation moved past this message: the customer wrote again, or the newest page no
+// longer reaches back to it.
+function isPassed(
+  recent: ReturnType<typeof parseChatwootMessages>,
+  messageId: number,
+): boolean {
+  return (
+    recent.every((m) => m.id > messageId) ||
+    maxIncomingId(recent, messageId) > messageId
+  );
+}
+
+// Whether the stranded message is a tap whose fixed action still has to run. A later tap on the same
+// template is the customer's last word, so the messages after this one are read for it; a full read
+// cannot say there is none.
+async function passedTapIsOwed(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  message: Record<string, unknown> | null;
+  client: Pick<ChatwootClient, "getMessages">;
+  now: Date;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const tap = p.message ? chatwootTapOfListed(p.message) : null;
+  if (tap === null) return false;
+  const owed = await owesFixedAction({
+    tenantId: p.tenantId,
+    conversation: {
+      chatwootInstanceId: p.instanceId,
+      chatwootConversationId: p.conversationId,
+    },
+    tap,
+    base: p.base,
+    now: p.now,
+  });
+  if (!owed) return false;
+  const later = rawMessages(
+    await p.client.getMessages(p.conversationId, { after: tap.messageId }),
+  );
+  if (later.length >= CATCH_UP_PAGE) return false;
+  return !later.some(
+    (m) => chatwootTapOfListed(m)?.inReplyTo === tap.inReplyTo,
+  );
+}
+
 // The raw page item for one message id. Raw on purpose: `parseChatwootMessages` returns the shape
 // the RENDERER wants (transcriptions, attachment types, reply ids) and drops the sender object and
 // the attachment records, which is precisely what a body has to carry.
@@ -1566,15 +1632,16 @@ function findRawMessage(
   raw: unknown,
   id: number,
 ): Record<string, unknown> | null {
+  return rawMessages(raw).find((m) => m.id === id) ?? null;
+}
+
+function rawMessages(raw: unknown): Record<string, unknown>[] {
   const list: unknown[] = Array.isArray(raw)
     ? raw
     : isRecord(raw) && Array.isArray(raw.payload)
       ? raw.payload
       : [];
-  for (const item of list) {
-    if (isRecord(item) && item.id === id) return item;
-  }
-  return null;
+  return list.filter(isRecord);
 }
 
 // ── The job ──────────────────────────────────────────────────────────────────────────────────────

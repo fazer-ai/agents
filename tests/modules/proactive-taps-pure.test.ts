@@ -3,7 +3,10 @@ import { ingestedMessages, ingestThreadMessageId } from "@/graph/ingest";
 import { isProactiveRecord } from "@/graph/markers";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { actionReplyText } from "@/modules/proactive-messages/action";
-import { chatwootTapOf } from "@/modules/proactive-messages/chatwoot-channel";
+import {
+  chatwootTapOf,
+  chatwootTapOfListed,
+} from "@/modules/proactive-messages/chatwoot-channel";
 import {
   optionForTap,
   type ProactiveOption,
@@ -97,6 +100,29 @@ describe("reading a tap off the Chatwoot event", () => {
           },
         }).message ?? null,
       ),
+    ).toBeNull();
+  });
+
+  test("read off the message list: the customer's own tap, and nothing else that carries the marker", () => {
+    const item = {
+      id: 901,
+      message_type: 0,
+      private: false,
+      content_attributes: {
+        in_reply_to: 800,
+        button_reply: { type: "template_button", id: "Sim", title: "Sim" },
+      },
+    };
+    expect(chatwootTapOfListed(item)).toEqual({
+      messageId: 901,
+      inReplyTo: 800,
+      buttonId: "Sim",
+      title: "Sim",
+    });
+    expect(chatwootTapOfListed({ ...item, private: true })).toBeNull();
+    expect(chatwootTapOfListed({ ...item, message_type: 1 })).toBeNull();
+    expect(
+      chatwootTapOfListed({ ...item, content_attributes: null }),
     ).toBeNull();
   });
 });

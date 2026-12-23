@@ -9,6 +9,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { chatwootConversationActions } from "@/modules/proactive-messages/chatwoot-channel";
 import type { TapDeps } from "@/modules/proactive-messages/tap";
@@ -117,7 +118,7 @@ function fakeChatwoot(live: { heldByPerson?: boolean } = {}) {
   };
 }
 
-async function seedDispatch(answerUntil: Date) {
+async function seedDispatch(answerUntil: Date, toolId = "1") {
   const n = ++seq;
   const convId = 44_000 + n;
   const templateMessageId = 440_000 + n * 10;
@@ -142,7 +143,7 @@ async function seedDispatch(answerUntil: Date) {
           text: "Confirmar",
           behavior: {
             type: "action",
-            tool: { kind: "http", id: "1" },
+            tool: { kind: "http", id: toolId },
             args: { id: "{{data.appointment_id}}" },
             handoffTeamId: 3,
             labels: [],
@@ -167,7 +168,7 @@ async function seedDispatch(answerUntil: Date) {
       status: "PROCESSED",
     },
   });
-  await suDb.proactiveDispatch.create({
+  const dispatch = await suDb.proactiveDispatch.create({
     data: {
       tenantId,
       integrationInstanceId: integrationId,
@@ -183,7 +184,7 @@ async function seedDispatch(answerUntil: Date) {
       answerUntil,
     },
   });
-  return { convId, templateMessageId };
+  return { convId, templateMessageId, dispatchId: dispatch.id };
 }
 
 // The customer's message through the webhook, tapped or typed, with the conversation held by the bot
@@ -363,6 +364,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       "proactive_message_definitions",
       "inbound_deliveries",
       "integration_instances",
+      "tool_definitions",
       "agent_threads",
       "conversations",
       "contacts",
@@ -601,4 +603,271 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       }),
     ).rejects.toThrow();
   });
+
+  // A tap whose delivery died with the process, recovered once the conversation moved on. The tool is a
+  // real definition, so what ran is counted at the provider.
+  async function recoverTap(p: {
+    text?: string;
+    // What the customer sent after the tap, oldest first: a tap on this button, or typed text.
+    later: Array<{ tap?: string; text?: string; otherTemplate?: boolean }>;
+    // Our own messages after the tap: enough of them push it off the newest page.
+    outgoing?: number;
+    resetAfter?: boolean;
+    alreadyTapped?: boolean;
+    typed?: boolean;
+    // The conversation's row names no pairing, so nothing says which thread its words belong to.
+    unpaired?: boolean;
+    emptyNewestPage?: boolean;
+    // Runs when the recovery reads what came after the tap, before it replays anything.
+    onLaterRead?: (dispatchId: bigint) => Promise<unknown>;
+  }) {
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: `confirmar_rec_${++seq}`,
+        label: "Confirmar",
+        method: "GET",
+        urlTemplate: "https://8.8.8.8/confirm",
+        allowedHosts: ["8.8.8.8"],
+        query: { id: "{{id}}" },
+        inputSchema: { id: { type: "number", required: true } },
+      },
+    });
+    const d = await seedDispatch(open(), String(tool.id));
+    const tapId = 460_000 + ++seq * 1000;
+    const button = p.text ?? "Confirmar";
+    const incoming = (
+      id: number,
+      content: string,
+      tapOn: number | null = null,
+    ) => ({
+      id,
+      content,
+      message_type: 0,
+      private: false,
+      inbox_id: INBOX,
+      created_at: Math.floor(Date.now() / 1000) - 600,
+      sender: { id: 31, name: "Ana", type: "contact" },
+      attachments: [],
+      content_attributes:
+        tapOn === null
+          ? {}
+          : {
+              in_reply_to: tapOn,
+              button_reply: {
+                type: "template_button",
+                id: content,
+                title: content,
+              },
+            },
+    });
+    const stranded = incoming(
+      tapId,
+      button,
+      p.typed ? null : d.templateMessageId,
+    );
+    const after = [
+      ...p.later.map((m, i) =>
+        incoming(
+          tapId + 1 + i,
+          m.tap ?? m.text ?? "",
+          m.tap ? d.templateMessageId + (m.otherTemplate ? 5 : 0) : null,
+        ),
+      ),
+      ...Array.from({ length: p.outgoing ?? 0 }, (_, i) => ({
+        ...incoming(tapId + 100 + i, "aviso"),
+        message_type: 1,
+        sender: { id: OUR_BOT, name: "bot", type: "agent_bot" },
+      })),
+    ];
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: d.convId,
+        inboxId: inboxDbId,
+        contactInboxId: p.unpaired ? null : 46_000 + d.convId,
+        status: "pending",
+        threadId: `${tenantId}:${instanceId}:${d.convId}`,
+        lastEventAt: new Date(),
+        ...(p.resetAfter ? { resetAtMessageId: tapId + 1 } : {}),
+      },
+    });
+    if (p.alreadyTapped)
+      await suDb.proactiveTap.create({
+        data: {
+          tenantId,
+          dispatchId: d.dispatchId,
+          chatwootInstanceId: instanceId,
+          chatwootMessageId: tapId,
+          optionIndex: 0,
+          optionText: "Confirmar",
+          behavior: "action",
+          outcome: "succeeded",
+          runKey: `${d.dispatchId}:Confirmar`,
+        },
+      });
+    const row = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `tap-rec-${process.pid}-${tapId}`,
+        event: "message_created",
+        status: "DEAD",
+        receivedAt: new Date(Date.now() - 600_000),
+        claimedAt: new Date(Date.now() - 600_000),
+        conversationId: d.convId,
+        inboundMessageId: tapId,
+        routeAgentBotId: OUR_BOT,
+        routeObserved: false,
+      },
+      select: { id: true },
+    });
+    const chatwoot = fakeChatwoot();
+    const all = [stranded, ...after];
+    const makeClient = (async () => ({
+      ...(await (chatwoot.makeClient as () => Promise<object>)()),
+      getConversation: async (id: number) => ({
+        id,
+        status: "pending",
+        inbox_id: INBOX,
+        last_activity_at: Math.floor(Date.now() / 1000) - 600,
+        meta: { assignee: null, sender: { id: 31, name: "Ana" } },
+      }),
+      getMessages: async (
+        _id: number,
+        o?: { before?: number; after?: number },
+      ) => {
+        if (o?.after !== undefined) await p.onLaterRead?.(d.dispatchId);
+        return {
+          payload:
+            o?.before !== undefined
+              ? all.filter((m) => m.id < (o.before as number)).slice(-20)
+              : o?.after !== undefined
+                ? all.filter((m) => m.id > (o.after as number)).slice(0, 100)
+                : p.emptyNewestPage
+                  ? []
+                  : all.slice(-20),
+        };
+      },
+    })) as never;
+    let modelsAsked = 0;
+    const urls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      return Response.json({ ok: true });
+    }) as unknown as typeof fetch;
+    const recover = () =>
+      recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: row.id,
+        base: appDb,
+        deps: {
+          makeClient,
+          makeModel: () => {
+            modelsAsked += 1;
+            return new RecordingModel({});
+          },
+          sleep: async () => {},
+        },
+      });
+    try {
+      const outcome = await recover();
+      const again = await recover();
+      const status = (
+        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: row.id },
+        })
+      ).status;
+      return {
+        outcome,
+        again,
+        status,
+        urls,
+        modelsAsked,
+        sent: chatwoot.state.sent,
+      };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  test.each([
+    ["typed something after it", { later: [{ text: "obrigado" }] }],
+    [
+      "is more than a page behind",
+      { later: [{ text: "obrigado" }], outgoing: 30 },
+    ],
+    [
+      "tapped a button of another message after it",
+      { later: [{ tap: "Confirmar", otherTemplate: true }] },
+    ],
+  ])(
+    "a stranded tap still runs its action, once and with no model, when the customer %s",
+    async (_n, p) => {
+      const r = await recoverTap(p);
+      expect(r.outcome).toBe("recovered");
+      expect(r.status).toBe("PROCESSED");
+      expect(r.again).toBe("superseded");
+      expect(r.urls).toEqual(["https://8.8.8.8/confirm?id=77"]);
+      expect(r.sent).toEqual([SUCCESS]);
+      expect(r.modelsAsked).toBe(0);
+    },
+  );
+
+  test("a stranded tap that is still the newest message runs its action even where no thread can be named", async () => {
+    const r = await recoverTap({ later: [], unpaired: true });
+    expect(r.urls).toHaveLength(1);
+    expect(r.sent).toEqual([SUCCESS]);
+  });
+
+  test("a newest page that came back empty is read again later, and the tap does not run on it", async () => {
+    const r = await recoverTap({
+      later: [{ text: "oi" }],
+      emptyNewestPage: true,
+    });
+    expect(r.outcome).toBe("unreachable");
+    expect(r.urls).toEqual([]);
+  });
+
+  test("a tap that stops being one between the question and the replay starts no model turn", async () => {
+    const r = await recoverTap({
+      later: [{ text: "oi" }],
+      onLaterRead: (dispatchId) =>
+        suDb.proactiveDispatch.update({
+          where: { id: dispatchId },
+          data: { answerUntil: new Date(0) },
+        }),
+    });
+    expect(r.urls).toEqual([]);
+    expect(r.sent).toEqual([]);
+    expect(r.modelsAsked).toBe(0);
+  });
+
+  test.each([
+    ["a later tap on the same message", { later: [{ tap: "Remarcar" }] }],
+    [
+      "a later tap on the same message, more than a page back",
+      { later: [{ tap: "Remarcar" }, { text: "ok" }], outgoing: 30 },
+    ],
+    ["a /reset after it", { later: [{ text: "oi" }], resetAfter: true }],
+    ["its own row", { later: [{ text: "oi" }], alreadyTapped: true }],
+    [
+      "an option left to the agent",
+      { text: "Remarcar", later: [{ text: "oi" }] },
+    ],
+    ["a hundred messages behind", { later: [{ text: "oi" }], outgoing: 100 }],
+    ["typed, not tapped", { later: [{ text: "oi" }], typed: true }],
+  ])(
+    "a stranded message the customer wrote past stays given up: %s",
+    async (_n, p) => {
+      const r = await recoverTap(p);
+      expect(r.outcome).toBe("unrecoverable");
+      expect(r.status).toBe("DEAD");
+      expect(r.urls).toEqual([]);
+      expect(r.sent).toEqual([]);
+      expect(r.modelsAsked).toBe(0);
+    },
+  );
 });

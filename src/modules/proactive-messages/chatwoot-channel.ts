@@ -11,7 +11,11 @@ import {
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
-import { parseLiveConversation } from "@/modules/chatwoot/normalize";
+import {
+  buttonReplyOf,
+  messageTypeOf,
+  parseLiveConversation,
+} from "@/modules/chatwoot/normalize";
 import type { NormalizedChatwootMessage } from "@/modules/chatwoot/types";
 import { findLandedMessage } from "@/modules/split/service";
 import {
@@ -64,6 +68,26 @@ export function chatwootTapOf(
     buttonId: button.id,
     title: button.title,
   };
+}
+
+// The same tap, read off a message as the REST list returns it (the recovery's only source), or null.
+export function chatwootTapOfListed(
+  item: Record<string, unknown>,
+): ProactiveTapSignal | null {
+  const ca = plainObject(item.content_attributes);
+  return chatwootTapOf({
+    id: typeof item.id === "number" ? item.id : null,
+    messageType: messageTypeOf(item.message_type),
+    private: item.private === true,
+    inReplyTo: typeof ca.in_reply_to === "number" ? ca.in_reply_to : null,
+    buttonReply: buttonReplyOf(ca.button_reply),
+  });
+}
+
+function plainObject(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
 }
 
 export interface ChatwootChannelDeps extends LoadChatwootClientDeps {

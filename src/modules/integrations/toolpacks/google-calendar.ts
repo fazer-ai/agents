@@ -2445,6 +2445,7 @@ function buildCreateEventTool(
       };
       let invitedEmail = invite.email;
       let inviteNotSent = invite.notSent;
+      let dropped: ReturnType<typeof guestRefusal> = null;
       let res: GoogleMcpResult | null = null;
       const attempt = await openCreateAttempt(
         {
@@ -2471,13 +2472,17 @@ function buildCreateEventTool(
               caller,
             )
           : await gcal(sel, ctx, token, "create_event", args, "write", caller);
-        // NOTE: Google asks for a person's approval to invite (an external guest, under the
+        // Google asks for a person's approval to invite (an external guest, under the
         // Workspace agent policy), or an administrator blocks it, and the whole create is refused.
         // The slot is what the customer asked for, so it is booked once more without the guest, and
         // the reply says no invite went out. One retry, never a loop: a refusal without a guest is
         // the policy blocking writes at all.
-        const refusal = invite.email ? guestRefusal(res) : null;
-        if (refusal) {
+        dropped = invite.email ? guestRefusal(res) : null;
+        if (dropped) {
+          // Before the request: its answer can be lost too, and its event has no guest either way.
+          invitedEmail = null;
+          inviteNotSent =
+            dropped === "policy" ? INVITE_BLOCKED : INVITE_NEEDS_APPROVAL;
           res = await gcal(
             sel,
             ctx,
@@ -2487,25 +2492,6 @@ function buildCreateEventTool(
             "without_guest",
             caller,
           );
-          if (res.ok) {
-            invitedEmail = null;
-            inviteNotSent =
-              refusal === "policy" ? INVITE_BLOCKED : INVITE_NEEDS_APPROVAL;
-            ctx.onSideEffectError?.({
-              tool: "calendar_create_event",
-              phase:
-                refusal === "policy"
-                  ? "invite_blocked_by_admin"
-                  : "invite_needs_approval",
-              detail: { calendarId },
-              err: new Error(
-                refusal === "policy"
-                  ? "A Workspace administrator's policy blocks inviting this guest; booked without the invite"
-                  : "Google requires approval to invite this guest; booked without the invite",
-              ),
-              level: "info",
-            });
-          }
         }
       } catch (err) {
         logger.warn({ err }, "gcal: create event request failed");
@@ -2538,6 +2524,22 @@ function buildCreateEventTool(
           return toolFailure(CREATE_UNSURE);
         }
       }
+      // Reported once the appointment stands, whether its answer came or it was found.
+      if (dropped)
+        ctx.onSideEffectError?.({
+          tool: "calendar_create_event",
+          phase:
+            dropped === "policy"
+              ? "invite_blocked_by_admin"
+              : "invite_needs_approval",
+          detail: { calendarId },
+          err: new Error(
+            dropped === "policy"
+              ? "A Workspace administrator's policy blocks inviting this guest; booked without the invite"
+              : "Google requires approval to invite this guest; booked without the invite",
+          ),
+          level: "info",
+        });
       const eventId = data.id as string;
       // NOTE: room creation is usually synchronous, but Google may answer with it still pending;
       // one cheap re-read closes that gap (no polling: if it is STILL pending, the reply simply

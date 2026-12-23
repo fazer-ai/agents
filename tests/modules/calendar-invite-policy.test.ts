@@ -29,6 +29,43 @@ describe.skipIf(!s.dbUp)(
       expect(String(out.inviteNotSent)).toContain("administrator");
     });
 
+    test("when the answer to the retry without the guest is lost too, no invite is promised and the operator still hears why", async () => {
+      const seen: unknown[] = [];
+      for (const [i, refusal] of (["admin", "approval"] as const).entries()) {
+        const h = s.harness(BigInt(20 + i));
+        h.fake.refuse = (tool, args): FakeRefusal | null =>
+          tool !== "create_event"
+            ? null
+            : guestly(tool, args)
+              ? refusal
+              : "lost";
+        const phases: string[] = [];
+        const out = JSON.parse(
+          said(
+            await h
+              .tool("calendar_create_event", config, {
+                onSideEffectError: (r) => void phases.push(r.phase),
+              })
+              .invoke({
+                summary: "Consulta",
+                start: at("10:00", `2099-08-0${3 + i}`),
+                end: at("11:00", `2099-08-0${3 + i}`),
+              }),
+          ),
+        ) as Record<string, unknown>;
+        seen.push([
+          typeof out.id,
+          out.invitedEmail,
+          typeof out.inviteNotSent,
+          phases,
+        ]);
+      }
+      expect(seen).toEqual([
+        ["string", undefined, "string", ["invite_blocked_by_admin"]],
+        ["string", undefined, "string", ["invite_needs_approval"]],
+      ]);
+    });
+
     test("an invite whose answer was lost is never repeated without the guest", async () => {
       const h = s.harness(2n);
       h.fake.refuse = (tool, args): FakeRefusal | null =>

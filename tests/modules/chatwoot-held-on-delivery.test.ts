@@ -263,6 +263,17 @@ describe.skipIf(!dbUp)(
       expect(cw.writes).toEqual([]);
     });
 
+    test("another vendor's bot has it and the mirror still names ours: our agent does not answer", async () => {
+      hold(bot(BOT_A));
+      await write([BOT_A]);
+      await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+      cw.move(conv, { assigneeType: "AgentBot", assigneeId: FOREIGN_BOT });
+      await write([BOT_A]);
+      expect((await row()).assigneeId).toBe(BOT_A);
+      expect(await flushes()).toHaveLength(0);
+      expect(cw.writes).toEqual([]);
+    });
+
     test("off, and somebody opened it before the write: it stays as they left it", async () => {
       await off(agentA);
       hold(bot(BOT_A));

@@ -116,19 +116,6 @@ export function heldMoves(
   };
 }
 
-export async function countHeldMoves(
-  db: ScopedDb,
-  inbox: { id: bigint; chatwootInstanceId: bigint },
-  responder: InboxResponder | null,
-): Promise<{ count: number; goesTo: "team" | "agent" }> {
-  const { where, goesTo } = heldMoves(
-    inbox.id,
-    await ourBotIds(db, inbox.chatwootInstanceId),
-    responder,
-  );
-  return { count: await db.conversation.count({ where }), goesTo };
-}
-
 interface HeldInbox {
   id: bigint;
   agentId: bigint | null;
@@ -171,37 +158,6 @@ export async function inboxesHeldByAgent(
       })),
     );
   return { bound, former };
-}
-
-// What switching this agent off, or deleting it, gives away: to the team in the inboxes it answers, and
-// to whoever answers now in the ones it answered before. `underway` is a pass already armed over any of
-// them, so the number is on its way down by itself.
-export async function countHeldByAgent(
-  db: ScopedDb,
-  agentId: bigint,
-): Promise<{ team: number; agent: number; underway: boolean }> {
-  const { bound, former } = await inboxesHeldByAgent(db, agentId);
-  const total = { team: 0, agent: 0 };
-  for (const inbox of bound)
-    total.team += (await countHeldMoves(db, inbox, null)).count;
-  for (const inbox of former) {
-    const { count, goesTo } = await countHeldMoves(
-      db,
-      inbox,
-      await inboxResponder(db, inbox),
-    );
-    total[goesTo] += count;
-  }
-  const armed = await db.schedulerJob.count({
-    where: {
-      kind: "HELD_CONVERSATIONS",
-      dedupeKey: {
-        in: [...bound, ...former].map((i) => heldConversationsKey(i.id)),
-      },
-      status: { in: ["PENDING", "CLAIMED"] },
-    },
-  });
-  return { ...total, underway: armed > 0 };
 }
 
 export function heldConversationsKey(inboxId: bigint): string {

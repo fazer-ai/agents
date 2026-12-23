@@ -107,6 +107,10 @@ export type ReengageOutcome =
 
 export interface ReengageResult {
   outcome: ReengageOutcome;
+  // Of `over-ceiling` and `not-authorized`, what a delivery refused the same way does with the
+  // conversation: "team" opens it, "stays" is the operator's setting not to, "retry" is a gate that
+  // could not answer. Nothing is done here, because an operator is looking at the button.
+  refusal?: "team" | "stays" | "retry";
 }
 
 // Scoped read: resolve the conversation + its inbox's agent config (DB only; network is the turn).
@@ -454,7 +458,11 @@ export async function reengageConversation(
       tenantId,
     );
   }
-  if (ceiling?.state === "over") return { outcome: "over-ceiling" };
+  if (ceiling?.state === "over")
+    return {
+      outcome: "over-ceiling",
+      refusal: ceiling.cfg.handoffEnabled ? "team" : "stays",
+    };
 
   // The contact-authorization gate (docs/contact-auth.md) applies because this runs the model and
   // sends: the operator's click is not the authorization, and the tail may be unanswered precisely
@@ -478,7 +486,16 @@ export async function reengageConversation(
       },
       contactAuthFlowEvent(auth),
     );
-    if (auth.outcome !== "allowed") return { outcome: "not-authorized" };
+    if (auth.outcome !== "allowed")
+      return {
+        outcome: "not-authorized",
+        refusal:
+          auth.outcome === "error"
+            ? "retry"
+            : authCfg.handoffEnabled
+              ? "team"
+              : "stays",
+      };
     // The facts the endpoint volunteered about this contact, for the prompt of the turn below: this
     // path re-asks the gate for the same reason it re-reads the mirror, so the answer is current.
     authContext = auth.context ?? null;

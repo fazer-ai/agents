@@ -5,6 +5,7 @@ import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
+import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
@@ -14,7 +15,7 @@ import {
   inboxResponder,
   ourBotIds,
 } from "./held";
-import { releaseHeldConversation } from "./held-release";
+import { agentCannotAnswer, releaseHeldConversation } from "./held-release";
 import { reengageConversation } from "./reengage";
 
 // The background pass over ONE inbox after its agent was switched off, replaced, removed or deleted
@@ -39,8 +40,14 @@ const ANSWER_DELAY_MS = 30_000;
 // The mirror's clock is Chatwoot's, and the change's is ours.
 const CLOCK_SLACK_MS = 5_000;
 
+// `actorType`: the audit rows these moves write are the system's, not an unnamed person's.
 function sysCtx(tenantId: bigint): TenantContext {
-  return { tenantId, userId: null, role: "TENANT_ADMIN" };
+  return {
+    tenantId,
+    userId: null,
+    role: "TENANT_ADMIN",
+    actorType: "system",
+  };
 }
 
 type PassPayload = {
@@ -120,12 +127,23 @@ export async function heldConversationsHandler(
     throw new Error(
       `${p.gaveUp} conversation(s) could not be moved or answered after ${MAX_PASSES} passes`,
     );
+  let unfinished = p.unfinished ?? 0;
   if (p.cursor === undefined && inbox.instance.retiredBotIds.length > 0)
-    await settleInboxBot(tenantId, inbox, state.bots, base, deps);
+    try {
+      await settleInboxBot(tenantId, inbox, state.bots, base, deps);
+    } catch (err) {
+      // The conversations do not wait for it. An inbox Chatwoot no longer has has no bot to settle.
+      if (!(err instanceof ChatwootApiError && err.status === 404))
+        unfinished += 1;
+      logger.warn(
+        "held conversations: could not settle the bot of the inbox (inbox=%s): %s",
+        String(inboxId),
+        err instanceof Error ? err.message : String(err),
+      );
+    }
 
   const { where } = heldMoves(inboxId, state.bots, responder);
   const deadline = now().getTime() + RUN_BUDGET_MS;
-  let unfinished = p.unfinished ?? 0;
   let cursor = p.cursor;
   let moved = 0;
   let ended = false;
@@ -351,13 +369,29 @@ async function answerCaught(a: {
       (conv.lastInboundMessageId ?? 0) > conv.lastHandledMessageId;
     if (!owed) continue;
     try {
-      const { outcome } = await reengageConversation(
-        sysCtx(tenantId),
+      const { outcome, refusal } = (await agentCannotAnswer(
+        tenantId,
         conv.id,
-        a.deps,
         base,
-      );
-      if (outcome === "busy" || outcome === "thread-busy") unfinished += 1;
+      ))
+        ? { outcome: "agent-unavailable", refusal: "team" }
+        : await reengageConversation(sysCtx(tenantId), conv.id, a.deps, base);
+      // As the bot: a customer wrote and got no answer, so the team is told.
+      if (refusal === "team")
+        await releaseHeldConversation({
+          tenantId,
+          conversationDbId: conv.id,
+          base,
+          makeClient: a.deps.makeClient,
+          announceAs: responder.botId,
+          refused: true,
+        });
+      if (
+        outcome === "busy" ||
+        outcome === "thread-busy" ||
+        refusal === "retry"
+      )
+        unfinished += 1;
     } catch (err) {
       unfinished += 1;
       logger.warn(

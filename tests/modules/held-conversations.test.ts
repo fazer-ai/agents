@@ -14,6 +14,7 @@ import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { TenantContext } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
+import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { bindInbox } from "@/modules/chatwoot/management";
 import { heldConversationsKey } from "@/modules/conversations/held";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
@@ -67,6 +68,8 @@ const FOREIGN_BOT = 3199;
 
 let turns = 0;
 let modelDown = false;
+// What the new agent's contact gate answers.
+let auth = { status: 200, authorized: true };
 const model = {
   invoke: async () => {
     turns += 1;
@@ -148,6 +151,7 @@ describe.skipIf(!dbUp)(
     beforeEach(async () => {
       cw = heldChatwoot();
       turns = 0;
+      auth = { status: 200, authorized: true };
       modelDown = false;
       await suDb.schedulerJob.deleteMany({ where: { tenantId } });
       await suDb.conversation.deleteMany({ where: { tenantId } });
@@ -267,6 +271,10 @@ describe.skipIf(!dbUp)(
       makeModel: () => model,
       makeClient: cw.makeClient as never,
       checkpointer: new MemorySaver(),
+      contactAuthFetch: (async () =>
+        new Response(JSON.stringify({ authorized: auth.authorized }), {
+          status: auth.status,
+        })) as unknown as typeof fetch,
     });
     const customerWrote = (id: number, messageId: number) =>
       cw.messages.set(id, [
@@ -543,15 +551,186 @@ describe.skipIf(!dbUp)(
       expect(sends().map((w) => w.id)).toEqual([caught]);
     });
 
-    test("one that Chatwoot no longer has does not hide the one that never moves", async () => {
+    test("one that Chatwoot no longer has is no progress, and is not counted again", async () => {
       const gone = await held(bot(BOT_A));
       const broken = await held(bot(BOT_A));
       await off();
-      cw.gone.add(gone);
+      cw.failing.add(gone);
       cw.failing.add(broken);
       await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      cw.failing.delete(gone);
+      cw.gone.add(gone);
       await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
       expect((await jobOf(inboxId))?.attempts).toBe(2);
+      expect((await previewAgentStop(ctx, agentA, appDb)).count).toBe(1);
+    });
+
+    // A message the change caught, for an agent that refuses it: what a delivery refused the same way
+    // does with the conversation.
+    const settingsOf = (contactAuth: Record<string, unknown>) =>
+      suDb.agent.update({
+        where: { id: agentB },
+        data: {
+          settings: {
+            contactAuth: {
+              enabled: true,
+              // An address, so the SSRF guard has no name to resolve.
+              url: "https://203.0.113.9:9443/check",
+              ...contactAuth,
+            },
+          },
+        },
+      });
+    async function caughtNow(messageId: number) {
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId: 70_000 + messageId,
+          name: "Cliente",
+          phone: `+5511988${messageId}000`,
+        },
+      });
+      const id = await held(bot(BOT_A), {
+        extra: {
+          lastInboundMessageId: messageId,
+          lastInboundAt: new Date(),
+          contactId: contact.id,
+        },
+      });
+      customerWrote(id, messageId);
+      return id;
+    }
+
+    test("the new agent's contact gate refuses: the conversation goes to the team, told by the bot", async () => {
+      const caught = await caughtNow(601);
+      await settingsOf({});
+      auth = { status: 200, authorized: false };
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.at(caught)).toMatchObject({ status: "open", assigneeId: null });
+      expect(cw.writes.at(-1)).toMatchObject({
+        call: "toggle",
+        as: `BOT-${BOT_B}`,
+      });
+      expect(turns).toBe(0);
+    });
+
+    test("refused by a gate set not to hand over: it stays, as after any refusal", async () => {
+      const caught = await caughtNow(602);
+      await settingsOf({ handoffEnabled: false });
+      auth = { status: 200, authorized: false };
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.at(caught)).toMatchObject({
+        status: "pending",
+        assigneeId: BOT_B,
+      });
+    });
+
+    test("a gate that does not answer is tried again", async () => {
+      const caught = await caughtNow(603);
+      await settingsOf({});
+      auth = { status: 500, authorized: false };
+      await bind(agentB);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      auth = { status: 200, authorized: true };
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual([caught]);
+    });
+
+    test("over the month's ceiling: the conversation goes to the team", async () => {
+      const caught = await caughtNow(604);
+      await suDb.tenant.update({
+        where: { id: tenantId },
+        data: {
+          settings: { spendCeiling: { enabled: true, monthlyInboxUsd: 10 } },
+        },
+      });
+      await suDb.spendCostSnapshot.create({
+        data: {
+          tenantId,
+          source: "inbox",
+          monthStart: new Date(
+            Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
+          ),
+          costUsd: 12,
+          polledAt: new Date(),
+        },
+      });
+      try {
+        await bind(agentB);
+        await runPass(inboxId);
+      } finally {
+        await suDb.spendCostSnapshot.deleteMany({ where: { tenantId } });
+        await suDb.tenant.update({
+          where: { id: tenantId },
+          data: { settings: {} },
+        });
+      }
+      expect(cw.at(caught).status).toBe("open");
+      expect(turns).toBe(0);
+    });
+
+    test("the new agent put in test before the answer: silent, and the conversation goes to the team", async () => {
+      const caught = await caughtNow(605);
+      await bind(agentB);
+      let moved = false;
+      cw.onTransfer(async () => {
+        moved = true;
+        await suDb.agent.update({
+          where: { id: agentB },
+          data: { mode: "test" },
+        });
+      });
+      await runPass(inboxId);
+      expect(moved).toBe(true);
+      expect(turns).toBe(0);
+      expect(cw.at(caught).status).toBe("open");
+    });
+
+    test("Chatwoot cannot say which bot is on the inbox: the conversations are opened anyway", async () => {
+      const mine = await held(bot(BOT_A));
+      await deleteAgent(ctx, agentA, appDb);
+      cw.failInboxRead(new ChatwootApiError(404, "inbox"));
+      await runPass(inboxId);
+      expect(cw.at(mine).status).toBe("open");
+      // Any other failure is work left, not a reason to stop.
+      const late = await held(bot(BOT_A));
+      cw.failInboxRead(new Error("chatwoot is down"));
+      await suDb.schedulerJob.updateMany({
+        where: { tenantId, dedupeKey: heldConversationsKey(inboxId) },
+        data: { status: "PENDING", payload: { inboxId: String(inboxId) } },
+      });
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      expect(cw.at(late).status).toBe("open");
+    });
+
+    test("the audit rows of the pass are the system's", async () => {
+      await held(bot(BOT_A));
+      await off();
+      await runPass(inboxId);
+      const rows = await suDb.auditLog.findMany({
+        where: { tenantId, action: "conversation.handoff" },
+        select: { actorType: true },
+      });
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r) => r.actorType === "system")).toBe(true);
+    });
+
+    test("an agent that cannot run takes nothing, and the number says so", async () => {
+      const mine = await held(bot(BOT_A));
+      await suDb.agent.update({
+        where: { id: agentB },
+        data: { modelConfig: { provider: "openai", model: "gpt-5.4-mini" } },
+      });
+      expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
+        count: 1,
+        goesTo: "team",
+      });
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.at(mine).status).toBe("open");
     });
 
     test("an inbox being left with no agent does not get the bot back from a pass in between", async () => {

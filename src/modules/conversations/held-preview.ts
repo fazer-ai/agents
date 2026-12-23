@@ -6,10 +6,14 @@ import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
 import {
   armHeldByAgent,
-  countHeldByAgent,
-  countHeldMoves,
+  heldConversationsKey,
+  heldMoves,
+  type InboxResponder,
+  inboxesHeldByAgent,
   inboxResponder,
+  ourBotIds,
 } from "./held";
+import { whyNotRunnable } from "./runnable";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
 // the MCP previews all read this. The number comes from the same definition the pass uses (./held.ts),
@@ -25,11 +29,82 @@ export interface HeldPreview {
   underway?: true;
 }
 
+// The count, and where they go: to the agent only if it can run, which is what the move itself asks
+// before handing a conversation over.
+async function countHeldMoves(
+  db: ScopedDb,
+  tenantId: bigint,
+  inbox: { id: bigint; chatwootInstanceId: bigint },
+  responder: InboxResponder | null,
+): Promise<{ count: number; goesTo: "team" | "agent" }> {
+  const { where, goesTo } = heldMoves(
+    inbox.id,
+    await ourBotIds(db, inbox.chatwootInstanceId),
+    responder,
+  );
+  const count = await db.conversation.count({ where });
+  if (goesTo === "team" || responder === null || count === 0)
+    return { count, goesTo };
+  const one = await db.conversation.findFirst({
+    where,
+    select: { chatwootConversationId: true, threadId: true },
+  });
+  const stopped =
+    responder.botId === null ||
+    (one !== null &&
+      (await whyNotRunnable(db, {
+        tenantId,
+        instanceId: inbox.chatwootInstanceId,
+        conversationId: one.chatwootConversationId,
+        agentId: responder.agentId,
+        threadId: one.threadId,
+      })) !== null);
+  return { count, goesTo: stopped ? "team" : "agent" };
+}
+
+// What switching this agent off, or deleting it, gives away: to the team in the inboxes it answers, and
+// to whoever answers now in the ones it answered before. `underway` is a pass already armed over any of
+// them, so the number is on its way down by itself.
+async function countHeldByAgent(
+  db: ScopedDb,
+  tenantId: bigint,
+  agentId: bigint,
+): Promise<{ team: number; agent: number; underway: boolean }> {
+  const { bound, former } = await inboxesHeldByAgent(db, agentId);
+  const total = { team: 0, agent: 0 };
+  for (const inbox of bound)
+    total.team += (await countHeldMoves(db, tenantId, inbox, null)).count;
+  for (const inbox of former) {
+    const { count, goesTo } = await countHeldMoves(
+      db,
+      tenantId,
+      inbox,
+      await inboxResponder(db, inbox),
+    );
+    total[goesTo] += count;
+  }
+  const armed = await db.schedulerJob.count({
+    where: {
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: {
+        in: [...bound, ...former].map((i) => heldConversationsKey(i.id)),
+      },
+      status: { in: ["PENDING", "CLAIMED"] },
+    },
+  });
+  return { ...total, underway: armed > 0 };
+}
+
 async function heldByAgent(
   db: ScopedDb,
+  tenantId: bigint,
   agentId: bigint,
 ): Promise<HeldPreview> {
-  const { team, agent, underway } = await countHeldByAgent(db, agentId);
+  const { team, agent, underway } = await countHeldByAgent(
+    db,
+    tenantId,
+    agentId,
+  );
   return {
     ...(team === 0 && agent > 0
       ? { count: agent, goesTo: "agent" as const }
@@ -55,7 +130,7 @@ export async function previewAgentStop(
     });
     if (!agent)
       throw new NotFoundError("agent not found", "errors.agentNotFound");
-    return heldByAgent(db, agentId);
+    return heldByAgent(db, requireTenant(ctx), agentId);
   });
 }
 
@@ -83,7 +158,7 @@ export async function previewInboxChange(
       throw new NotFoundError("agent not found", "errors.agentNotFound");
     if (inbox.agentId === nextAgentId || inbox.instance.disconnectedAt !== null)
       return { count: 0, goesTo: "none" };
-    return countHeldMoves(db, inbox, next);
+    return countHeldMoves(db, requireTenant(ctx), inbox, next);
   });
 }
 
@@ -107,7 +182,7 @@ export async function releaseStoppedAgent(
         "this agent is on, so its conversations are its own to answer",
         "errors.agentStillOn",
       );
-    const held = await heldByAgent(db, agentId);
+    const held = await heldByAgent(db, requireTenant(ctx), agentId);
     if (held.count > 0) {
       await armHeldByAgent(db, { tenantId, agentId });
       await auditMutation(db, ctx, {

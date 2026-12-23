@@ -4,9 +4,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { modelConfigSchema } from "@/graph/model-config";
-import { createChatModel } from "@/graph/models";
 import { isNudgeOrigin } from "@/graph/nudge-origin";
-import { loadAgentConfig } from "@/graph/prepare";
 import { parseDbId } from "@/lib/db-id";
 import {
   AppError,
@@ -100,6 +98,7 @@ import {
   silenceStartedAt,
   stepDelayMinutes,
 } from "@/modules/followups/settings";
+import { whyNotRunnable } from "./runnable";
 
 // Read projection of the Conversation mirror for the operational UI + (future) fleet. The mirror
 // holds METADATA ONLY — no message bodies — so the heavy PII (conversation content) is never even
@@ -2296,60 +2295,20 @@ export async function requireAnsweringResponder(
       "errors.returnAgentNoBot",
     );
   }
-  // NOTE: and a config that actually builds, asked with the runtime's own loader (`skipExperiment`, so
-  // the probe enrols the thread in no experiment). A 4xx `AppError` or the loader's `null` refuses;
-  // anything else (a credential that fails to decrypt) is rethrown, not read as a blip. The whole
-  // guard is in docs/chatwoot.md ("Nothing to hand back to").
+  // NOTE: and a config that actually builds. The verdict is held, not thrown at once, because the
+  // loader's `null` also covers an agent just switched off or flipped to monitoring; the reason is
+  // chosen after the last reading, in the order the operator can act on: off, then observes, then not
+  // runnable. The whole guard is in docs/chatwoot.md ("Nothing to hand back to").
   if (runnableFor) {
-    const cfg = await runScopedOn(base, ctx, (db) =>
-      loadAgentConfig(
-        db,
-        {
-          tenantId: requireTenant(ctx),
-          instanceId: chatwootInstanceId,
-          conversationId: runnableFor.conversationId,
-          agentId,
-          threadId: runnableFor.threadId,
-        },
-        { skipExperiment: true },
-      ),
-    ).catch((err) => {
-      if (err instanceof AppError && err.statusCode < 500) return null;
-      throw err;
-    });
-    // The model has to build too: any throw from this side-effect-free constructor is
-    // deterministic, so it refuses. The verdict is held, not thrown here, because the loader's `null`
-    // also covers an agent just switched off or flipped to monitoring; the reason is chosen after the
-    // last reading, in the order the operator can act on: off, then observes, then not runnable.
-    let notRunnable: string | null =
-      cfg === null ? "config did not load" : null;
-    if (cfg) {
-      try {
-        createChatModel({
-          provider: cfg.mc.provider,
-          model: cfg.mc.model,
-          apiKey: cfg.apiKey,
-          baseURL: cfg.credentialBaseUrl ?? cfg.mc.baseURL ?? undefined,
-          temperature: cfg.mc.temperature,
-        });
-      } catch (err) {
-        logger.warn(
-          { err },
-          "conversations: the responder's model could not be built before the hand-back",
-        );
-        notRunnable = "the model could not be built";
-      }
-    }
-    // NOTE: a key where the provider needs one, which the constructor does not check for every
-    // provider (the `ChatOpenAI`-based ones accept `apiKey: ""` and fail on the first request). The
-    // rule is `config-health.ts`'s (all but `openai-compatible`), asked of the RESOLVED key.
-    if (
-      cfg !== null &&
-      cfg.mc.provider !== "openai-compatible" &&
-      cfg.apiKey.trim() === ""
-    ) {
-      notRunnable = "the provider needs a key and the agent has none";
-    }
+    const notRunnable = await runScopedOn(base, ctx, (db) =>
+      whyNotRunnable(db, {
+        tenantId: requireTenant(ctx),
+        instanceId: chatwootInstanceId,
+        conversationId: runnableFor.conversationId,
+        agentId,
+        threadId: runnableFor.threadId,
+      }),
+    );
     // A `test` agent not activated here answers nothing either (`isTestSilenced`, through
     // `episodeTestActivatedAt` since a redirect pair's activation can live on the sibling). Asked
     // last, on a fresh read of the agent that also re-asks the switch and the mode, because the

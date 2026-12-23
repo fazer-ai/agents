@@ -19,14 +19,24 @@ import {
   inboxResponder,
   ourBotIds,
 } from "./held";
-import { handoffConversation, returnConversationToAgent } from "./service";
+import {
+  handoffConversation,
+  requireAnsweringResponder,
+  returnConversationToAgent,
+} from "./service";
 
 // Moves ONE conversation a bot of ours is holding for an agent that will not answer it (the rule is in
 // ./held.ts). A person who takes it meanwhile keeps it: Chatwoot is read right before each write, the
 // opening is conditional on `pending`, and a state that moved is read back and decided again.
 
+// `actorType`: the audit rows these moves write are the system's, not an unnamed person's.
 function sysCtx(tenantId: bigint): TenantContext {
-  return { tenantId, userId: null, role: "TENANT_ADMIN" };
+  return {
+    tenantId,
+    userId: null,
+    role: "TENANT_ADMIN",
+    actorType: "system",
+  };
 }
 
 export type HeldOutcome =
@@ -173,16 +183,26 @@ export async function releaseHeldConversation(p: {
   // then tells every member of the inbox. Absent for the background pass, which opens many at once and
   // must not send one notification per conversation to each of them.
   announceAs?: number | null;
+  // The inbox's own agent holds it and will not answer it: it goes to the team all the same.
+  refused?: boolean;
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
   const deps: LoadChatwootClientDeps = p.makeClient
     ? { makeClient: p.makeClient }
     : {};
+  const read = async (): Promise<Held | null> => {
+    const held = await readHeld(tenantId, p.conversationDbId, base);
+    return held !== null &&
+      p.refused &&
+      held.holder.assigneeId === held.responder?.botId
+      ? { ...held, destination: "team" }
+      : held;
+  };
   // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
   // decided again. A second conflict in a row is somebody working on it, and it is theirs.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const held = await readHeld(tenantId, p.conversationDbId, base);
+    const held = await read();
     if (held === null || held.destination === "stays") return "stays";
     let reason =
       held.responder === null
@@ -234,7 +254,7 @@ export async function releaseHeldConversation(p: {
           // The switch and the binding again, next to the write: an agent switched back on, or
           // another one bound, while Chatwoot was being asked.
           stillValid: async () => {
-            const now = await readHeld(tenantId, p.conversationDbId, base);
+            const now = await read();
             return (
               now !== null &&
               now.destination === held.destination &&
@@ -248,13 +268,68 @@ export async function releaseHeldConversation(p: {
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) {
         // Deleted in Chatwoot: there is no conversation to move, now or on a retry.
-        if (await isGone(tenantId, held, err, deps, base)) return "stays";
+        // No event will ever move the mirror either, so it stops saying somebody waits there.
+        if (await isGone(tenantId, held, err, deps, base)) {
+          await runScopedOn(base, ctx, (db) =>
+            db.conversation.updateMany({
+              where: { id: held.id, status: "pending" },
+              data: { status: "resolved" },
+            }),
+          );
+          return "stays";
+        }
         throw err;
       }
       await readBack(tenantId, held, deps, base);
     }
   }
   return "stays";
+}
+
+// Whether the inbox's agent would refuse THIS conversation for a reason that waiting does not change: a
+// model that does not build, or test mode never activated here.
+export async function agentCannotAnswer(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const ctx = sysCtx(tenantId);
+  const conv = await runScopedOn(base, ctx, (db) =>
+    db.conversation.findUniqueOrThrow({
+      where: { id: conversationDbId },
+      select: {
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+        threadId: true,
+        testActivatedAt: true,
+        contactId: true,
+        inbox: { select: { agentId: true, chatwootInboxId: true } },
+      },
+    }),
+  );
+  try {
+    await requireAnsweringResponder(
+      ctx,
+      conv.inbox,
+      conv.chatwootInstanceId,
+      base,
+      {
+        conversationId: conv.chatwootConversationId,
+        threadId: conv.threadId,
+        testActivatedAt: conv.testActivatedAt,
+        contactId: conv.contactId,
+        chatwootInboxId: conv.inbox?.chatwootInboxId ?? null,
+      },
+    );
+    return false;
+  } catch (err) {
+    if (
+      err instanceof ConflictError &&
+      CANNOT_ANSWER.has(err.translationKey ?? "")
+    )
+      return true;
+    throw err;
+  }
 }
 
 function record(

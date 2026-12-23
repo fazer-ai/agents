@@ -25,6 +25,8 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   const failing = new Set<number>();
   // Deleted in Chatwoot, while the mirror still has them.
   const gone = new Set<number>();
+  // Set, the question "which bot is on this inbox" fails with it.
+  let inboxRead: Error | null = null;
   // Runs right after a bot is put on an inbox.
   let onAttach: (() => Promise<void>) | null = null;
   const messages = new Map<number, Array<Record<string, unknown>>>();
@@ -33,6 +35,8 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   let beforeWrite: ((id: number) => void) | null = null;
   // Runs as a conversation is read: something changing while Chatwoot is being asked.
   let onRead: ((id: number) => Promise<void>) | null = null;
+  // Runs right after a conditional hand-over to a bot.
+  let onTransfer: (() => Promise<void>) | null = null;
   let clock = Math.floor(Date.now() / 1000);
   const of = (id: number): HeldConversationState => {
     const c = conversations.get(id);
@@ -72,7 +76,10 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         return { id: 990_000 + writes.length };
       },
       getAccountName: async () => "Fake",
-      inboxAgentBotId: async (inboxId: number) => attached.get(inboxId) ?? null,
+      inboxAgentBotId: async (inboxId: number) => {
+        if (inboxRead) throw inboxRead;
+        return attached.get(inboxId) ?? null;
+      },
       setInboxAgentBot: async (inboxId: number, botId: number | null) => {
         writes.push({ call: "attach", inboxId, botId, token });
         attached.set(inboxId, botId);
@@ -131,6 +138,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
           assigneeType: "AgentBot",
           assigneeId: botId,
         });
+        await onTransfer?.();
         return true;
       },
       assignAgentBot: async (id: number, botId: number) => {
@@ -155,6 +163,12 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     writes,
     failing,
     gone,
+    failInboxRead: (err: Error | null) => {
+      inboxRead = err;
+    },
+    onTransfer: (fn: (() => Promise<void>) | null) => {
+      onTransfer = fn;
+    },
     onAttach: (fn: (() => Promise<void>) | null) => {
       onAttach = fn;
     },

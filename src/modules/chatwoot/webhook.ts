@@ -155,7 +155,7 @@ import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
-import { armHeldConversations } from "@/modules/conversations/held";
+import { armHeldConversations, ourBotIds } from "@/modules/conversations/held";
 import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { retireNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
@@ -1799,6 +1799,17 @@ async function answerHeldConversation(p: {
         heldBy !== null && heldBy === p.routeBotId
       : !responder.enabled || (heldBy !== null && heldBy !== responderBot);
   if (!mustMove) return null;
+  // Another vendor's bot has it by the payload's word. The mirror can still name ours (an assignment
+  // event late or lost), and what it says must not free the conversation for our agent.
+  if (
+    heldBy !== null &&
+    !(
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        ourBotIds(db, p.instanceId),
+      )
+    ).has(heldBy)
+  )
+    return null;
   try {
     await releaseHeldConversation({
       tenantId,

@@ -391,15 +391,7 @@ interface PendingRecord {
   text: string;
   sentAt: string;
   answerUntil: string;
-  refused?: undefined;
 }
-
-// What it owes instead once the channel refused a message whose record was queued: the record that
-// takes that one's place, with no answer window.
-type RefusedRecord = Omit<PendingRecord, "answerUntil" | "refused"> & {
-  answerUntil: null;
-  refused: true;
-};
 
 // Why an agent may not send as the definition's agent on its inbox right now, or null when it may. Read
 // at the start of a dispatch and again right before the send, since a turn wait can be long: a
@@ -754,8 +746,11 @@ async function armPendingRecord(
   dispatchId: bigint,
   arm: typeof armIngest = armIngest,
 ): Promise<void> {
-  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.proactiveDispatch.findUnique({
+  await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    // Held to the end: a refusal waits for it, and then finds a record queued to correct.
+    await db.$queryRaw`
+      SELECT id FROM proactive_dispatches WHERE id = ${dispatchId} FOR UPDATE`;
+    const row = await db.proactiveDispatch.findUnique({
       where: { id: dispatchId },
       select: {
         status: true,
@@ -764,72 +759,62 @@ async function armPendingRecord(
         recordIngestedAt: true,
         chatwootMessageId: true,
       },
-    }),
-  );
-  if (!row?.recordSecret || row.recordIngestedAt) return;
-  const r = decryptJson<PendingRecord | RefusedRecord>(row.recordSecret);
-  const owed =
-    r.refused === true
-      ? row.status === "failed"
-      : SENT_STATUSES.includes(row.status);
-  if (!owed || row.chatwootMessageId === null) return;
-  if (
-    row.recordArmedAt &&
-    Date.now() - row.recordArmedAt.getTime() < RECORD_REARM_AFTER_MS
-  )
-    return;
-  const answerUntil = r.answerUntil === null ? null : new Date(r.answerUntil);
-  await arm({
-    tenantId,
-    // biome-ignore lint/plugin/no-bigint-cast: written from a bigint by this module.
-    instanceId: BigInt(r.instanceId),
-    conversationId: r.conversationId,
-    contactInboxId: r.contactInboxId,
-    graphThreadId: r.graphThreadId,
-    messageId: row.chatwootMessageId,
-    role: "proactive_record",
-    record: {
-      dispatchId: String(dispatchId),
-      answerUntil,
-      ...(r.refused === true ? { refused: true } : {}),
-    },
-    text: r.text,
-    sentAt: new Date(r.sentAt),
-    // biome-ignore lint/plugin/no-bigint-cast: written from a bigint by this module.
-    agentId: BigInt(r.agentId),
-    compactionEnabled: r.compactionEnabled,
-    base,
+    });
+    if (
+      !row?.recordSecret ||
+      row.recordIngestedAt ||
+      row.chatwootMessageId === null ||
+      !SENT_STATUSES.includes(row.status)
+    )
+      return;
+    if (
+      row.recordArmedAt &&
+      Date.now() - row.recordArmedAt.getTime() < RECORD_REARM_AFTER_MS
+    )
+      return;
+    const r = decryptJson<PendingRecord>(row.recordSecret);
+    await arm({
+      tenantId,
+      // biome-ignore lint/plugin/no-bigint-cast: written from a bigint by this module.
+      instanceId: BigInt(r.instanceId),
+      conversationId: r.conversationId,
+      contactInboxId: r.contactInboxId,
+      graphThreadId: r.graphThreadId,
+      messageId: row.chatwootMessageId,
+      role: "proactive_record",
+      record: {
+        dispatchId: String(dispatchId),
+        answerUntil: new Date(r.answerUntil),
+      },
+      text: r.text,
+      sentAt: new Date(r.sentAt),
+      // biome-ignore lint/plugin/no-bigint-cast: written from a bigint by this module.
+      agentId: BigInt(r.agentId),
+      compactionEnabled: r.compactionEnabled,
+      db,
+    });
+    await db.proactiveDispatch.update({
+      where: { id: dispatchId },
+      data: { recordArmedAt: new Date() },
+    });
   });
-  // Refused between the read above and the queueing, when there was no record to replace yet, or its
-  // replacement was queued before this one.
-  const refusedMeanwhile = await runScopedOn(
-    base,
-    sysCtx(tenantId),
-    async (db) => {
-      await db.proactiveDispatch.updateMany({
-        where: { id: dispatchId, recordIngestedAt: null },
-        data: { recordArmedAt: new Date() },
-      });
-      return r.refused !== true && (await oweRefusedRecord(db, dispatchId));
-    },
-  );
-  if (refusedMeanwhile) await armPendingRecord(base, tenantId, dispatchId, arm);
 }
 
-// A message the channel refused after its record was queued or written: the dispatch owes the record
-// that says so, kept and queued like the send record was, in whose place it goes. False when the
-// dispatch did not fail or no record of it was queued.
-async function oweRefusedRecord(
+// A message the channel refused after its record was queued or written: queues the record that says so
+// in that one's place, in the transaction that records the refusal, so neither stands without the
+// other. Nothing to correct when no record of it was queued.
+async function armRefusedRecord(
   db: ScopedDb,
   dispatchId: bigint,
-): Promise<boolean> {
+  arm: typeof armIngest = armIngest,
+): Promise<void> {
   const row = await db.proactiveDispatch.findUnique({
     where: { id: dispatchId },
     select: {
       tenantId: true,
-      status: true,
       chatwootInstanceId: true,
       chatwootConversationId: true,
+      chatwootMessageId: true,
       recordArmedAt: true,
       recordIngestedAt: true,
       sentAt: true,
@@ -841,12 +826,13 @@ async function oweRefusedRecord(
     },
   });
   if (
-    row?.status !== "failed" ||
+    !row ||
     (row.recordArmedAt === null && row.recordIngestedAt === null) ||
     row.chatwootInstanceId === null ||
-    row.chatwootConversationId === null
+    row.chatwootConversationId === null ||
+    row.chatwootMessageId === null
   )
-    return false;
+    return;
   const mirror = await db.conversation.findFirst({
     where: {
       chatwootInstanceId: row.chatwootInstanceId,
@@ -868,10 +854,11 @@ async function oweRefusedRecord(
       { dispatchId: String(dispatchId) },
       "proactive message: a refused send stays in the agent's history as received (no pairing or no agent on the mirror)",
     );
-    return false;
+    return;
   }
-  const owed: RefusedRecord = {
-    instanceId: String(row.chatwootInstanceId),
+  await arm({
+    tenantId: row.tenantId,
+    instanceId: row.chatwootInstanceId,
     conversationId: row.chatwootConversationId,
     contactInboxId: mirror.contactInboxId,
     graphThreadId: contactInboxThreadId(
@@ -879,25 +866,22 @@ async function oweRefusedRecord(
       row.chatwootInstanceId,
       mirror.contactInboxId,
     ),
-    agentId: String(agent.id),
-    compactionEnabled: readMemoryConfig(agent.settings).compaction.enabled,
+    messageId: row.chatwootMessageId,
+    role: "proactive_record",
+    record: {
+      dispatchId: String(dispatchId),
+      answerUntil: null,
+      refused: true,
+    },
     text: renderRefusedRecord({
       name: row.definition?.name ?? row.definitionKey,
       key: row.definitionKey,
     }),
-    sentAt: (row.sentAt ?? row.createdAt).toISOString(),
-    answerUntil: null,
-    refused: true,
-  };
-  await db.proactiveDispatch.update({
-    where: { id: dispatchId },
-    data: {
-      recordSecret: encryptJson(owed),
-      recordArmedAt: null,
-      recordIngestedAt: null,
-    },
+    sentAt: row.sentAt ?? row.createdAt,
+    agentId: agent.id,
+    compactionEnabled: readMemoryConfig(agent.settings).compaction.enabled,
+    db,
   });
-  return true;
 }
 
 async function dispatchClaimed(
@@ -1337,7 +1321,7 @@ export async function observeProactiveDelivery(p: {
             reason,
           });
         else await end(unconfirmed);
-        if (moved.count > 0) await oweRefusedRecord(db, row.id);
+        if (moved.count > 0) await armRefusedRecord(db, row.id, p.arm);
         return row;
       }
       // The report proves the message landed, whether its send is still waiting for an answer or ended

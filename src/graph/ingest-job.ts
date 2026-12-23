@@ -5,12 +5,14 @@ import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { armCompaction } from "@/modules/memory/compact";
 import {
   type ClaimedJob,
   dedupeKeyStartsWith,
   enqueueJob,
+  type JobRowParams,
+  upsertJobRow,
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { getCheckpointer } from "./checkpointer";
@@ -114,6 +116,9 @@ export interface ArmIngestParams {
   completesOnly?: boolean;
   // The dispatch of a `proactive_record` (`IngestMessageParams.record`).
   record?: ProactiveRecordMeta;
+  // The caller's transaction, for an append that has to be queued with what the caller writes. For an
+  // ordinary arm with no late parts.
+  db?: ScopedDb;
   base?: PrismaClient;
 }
 
@@ -264,7 +269,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
         }
       : {}),
   };
-  await enqueueJob({
+  const job: JobRowParams = {
     tenantId: params.tenantId,
     // NOTE: A fallback is a kind of its own and not a deferred append: it is no memory line until it
     // runs, and then it only arms the ordinary append if none exists (`fallbackHandler`).
@@ -286,8 +291,9 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     // the thing that gets logged or serialized whole, and it would carry a contact's own words with it.
     payloadSecret,
     payload,
-    base: params.base,
-  });
+  };
+  if (params.db) await upsertJobRow(params.db, job);
+  else await enqueueJob({ ...job, base: params.base });
   if (!fallback) return;
   // A later arm of a fallback still waiting (a transcription update after the unread marker) carries
   // the newer text: the body is refreshed and the run time is left as it was.
@@ -509,13 +515,8 @@ export async function ingestHandler(
   if (/^\d+$/.test(recordDispatch))
     await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.proactiveDispatch.updateMany({
-        where: {
-          // biome-ignore lint/plugin/no-bigint-cast: digits, checked above.
-          id: BigInt(recordDispatch),
-          recordIngestedAt: null,
-          // A dispatch refused meanwhile owes the record that says so, not this one.
-          status: p.record?.refused === true ? "failed" : { not: "failed" },
-        },
+        // biome-ignore lint/plugin/no-bigint-cast: digits, checked above.
+        where: { id: BigInt(recordDispatch), recordIngestedAt: null },
         data: { recordIngestedAt: new Date(), recordSecret: null },
       }),
     );

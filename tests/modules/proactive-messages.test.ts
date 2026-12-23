@@ -12,7 +12,7 @@ import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestMessageIntoThread } from "@/graph/ingest";
 import { INGEST_ID_WINDOW } from "@/graph/ingest-dedup";
-import { ingestHandler } from "@/graph/ingest-job";
+import { armIngest, ingestHandler } from "@/graph/ingest-job";
 import {
   isProactiveRecord,
   proactiveRecordMessage,
@@ -60,6 +60,7 @@ import { testReception } from "@/modules/webhooks/inbound/test-reception";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
+import { until } from "../utils/poll";
 
 // A proactive message end to end (docs/proactive-messages.md): an external system fires a key and a
 // phone through the GENERIC receptor, and the template goes out on the conversation Chatwoot would
@@ -2416,44 +2417,52 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     },
   );
 
-  test("a refusal whose record could not be queued stays owed, whatever the first record's job does, and the next report queues it", async () => {
+  test("a refusal and the record that says so are written together or not at all", async () => {
     cw = fakeChatwoot();
-    const saver = new MemorySaver();
     await fire(event("ev-ref-owed", { to: { phone: "+5521999990064" } }));
     const row = await dispatchOf("ev-ref-owed");
     const landed = {
       messageId: row.chatwootMessageId as number,
       sendId: row.sendId,
     };
-    const claim = async () => {
-      const [job] = (
-        await claimDueTrafficJobs(50, appDb, new Date(), tenantId)
-      ).filter((j) => j.payload.recordDispatchId === String(row.id));
-      return job;
-    };
-    const first = await claim();
-    await report(landed, "failed", "131026: Undeliverable", async () => {
-      throw new Error("queue down");
+    const jobs = async () =>
+      (
+        await suDb.schedulerJob.findMany({
+          where: { tenantId, kind: "INGEST_MESSAGE" },
+        })
+      )
+        .map((j) => j.payload as Record<string, unknown>)
+        .filter((p) => p.recordDispatchId === String(row.id))
+        .map((p) => p.role);
+    const bound = await suDb.inbox.findMany({
+      where: { tenantId, agentId },
+      select: { id: true },
     });
-    await ingestHandler(first as never, appDb, saver);
-    expect((await dispatchOf("ev-ref-owed")).recordIngestedAt).toBeNull();
-    await suDb.schedulerJob.deleteMany({ where: { id: first?.id } });
-    await report(landed, "failed", "131026: Undeliverable");
-    const second = await claim();
-    expect(second).toBeDefined();
-    await ingestHandler(second as never, appDb, saver);
-    const { messages } = (
-      await buildThreadStateGraph(saver).getState({
-        configurable: { thread_id: second?.payload.graphThreadId as string },
-      })
-    ).values as { messages: BaseMessage[] };
-    expect(messages.map((m) => String(m.content))).toEqual([
-      expect.stringContaining("O cliente não a recebeu"),
-    ]);
-    const after = await dispatchOf("ev-ref-owed");
-    expect(after.recordIngestedAt).not.toBeNull();
-    expect(after.recordSecret).toBeNull();
-    // Written: another report of the same refusal queues nothing.
+    // Queued, and then the transaction it was queued in is lost.
+    await expect(
+      report(landed, "failed", "131026: Undeliverable", async (a) => {
+        await armIngest(a);
+        throw new Error("connection lost");
+      }),
+    ).rejects.toThrow("connection lost");
+    expect((await dispatchOf("ev-ref-owed")).status).toBe("sent");
+    expect(await jobs()).toEqual(["proactive_record"]);
+    // The definition's own agent answers for the record, whatever the inbox is bound to by now.
+    await suDb.inbox.updateMany({
+      where: { tenantId, agentId },
+      data: { agentId: null },
+    });
+    try {
+      await report(landed, "failed", "131026: Undeliverable");
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { id: { in: bound.map((i) => i.id) } },
+        data: { agentId },
+      });
+    }
+    expect((await dispatchOf("ev-ref-owed")).status).toBe("failed");
+    expect(await jobs()).toEqual(["proactive_refused_record"]);
+    // Another report of the same refusal queues nothing more.
     const { armed, arm } = armedLog();
     await report(landed, "failed", "131026: Undeliverable", arm);
     expect(armed).toEqual([]);
@@ -2462,20 +2471,33 @@ describe.skipIf(!dbUp)("proactive messages", () => {
   test("a send refused while its record is being queued is recorded as refused", async () => {
     cw = fakeChatwoot();
     const texts: string[] = [];
+    const record = async (a: { text: string }) => {
+      texts.push(a.text);
+    };
+    let refusal: Promise<unknown> | undefined;
     await fire(event("ev-ref-arming", { to: { phone: "+5521999990057" } }), {
       arm: async (a) => {
-        texts.push(a.text);
-        if (texts.length > 1) return;
         const row = await dispatchOf("ev-ref-arming");
-        await report(
+        refusal = report(
           { messageId: row.chatwootMessageId as number, sendId: null },
           "failed",
           "131026: Undeliverable",
+          record,
         );
+        await until("the refusal to wait for the row", async () => {
+          const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND query ILIKE '%proactive_dispatches%'`;
+          return (w?.n ?? 0n) > 0n;
+        });
+        await record(a);
       },
     });
+    await refusal;
     expect(texts).toHaveLength(2);
     expect(texts[1]).toContain("O cliente não a recebeu");
+    expect((await dispatchOf("ev-ref-arming")).status).toBe("failed");
   });
 
   test("a refusal corrects the history of a send whose definition was deleted, and one a summary took is left alone", async () => {

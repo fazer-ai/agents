@@ -1109,7 +1109,7 @@ export const agentsController = new Elysia({
         "Import agent config",
         "Recreates an agent (disabled) from an exported config, resolving references by name.",
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 409, 422),
       requireRole: "TENANT_ADMIN",
       body: t.Object({
         export: t.Unknown({

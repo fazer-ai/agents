@@ -85,7 +85,7 @@ function toDto(row: TableRow, rowCount: number): DataTableDto {
 
 // The shape of the table and never its description or its options, which are the operator's prose;
 // both are compared, so an edit to either still writes the row. No cell ever reaches the trail.
-function auditProjection(r: TableRow) {
+export function auditProjection(r: TableRow) {
   return {
     name: r.name,
     slug: r.slug,

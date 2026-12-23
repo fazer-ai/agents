@@ -31,6 +31,7 @@ import {
   getDataTable,
   updateDataTable,
 } from "@/modules/data-tables/service";
+import { lockTenantData } from "@/modules/data-tables/store";
 import { dataTableDelete, dataTableQuery } from "@/modules/mcp/data-tables";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { createToolDefinition } from "@/modules/tool-definitions/service";
@@ -477,4 +478,35 @@ describe.skipIf(!dbUp)("a table travelling with its agent", () => {
     expect(codes(kept)).toEqual(["dataTableInvalid"]);
     expect(kept.agent.name).toContain("Atendente");
   });
+
+  test("a table that comes with an agent leaves its audit line, with the rows that came", async () => {
+    const to = await newTenant();
+    await importAgent(to, await packed(true), appDb);
+    const line = await suDb.auditLog.findFirst({
+      where: { tenantId: to.tenantId, action: "data_table.create" },
+    });
+    expect(line?.after).toMatchObject({ slug: "precos", rowCount: 3 });
+    expect(JSON.stringify(line?.after)).not.toContain("Café");
+  });
+
+  test("an import that waits out another write to the tables is busy, not broken", async () => {
+    const exp = await packed(false);
+    const to = await newTenant();
+    const e = await runScopedOn(
+      suDb,
+      to,
+      async (db) => {
+        await lockTenantData(db);
+        return refusal(importAgent(to, exp, appDb));
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
+    expect([e.statusCode, e.translationKey]).toEqual([
+      409,
+      "errors.dataTableBusy",
+    ]);
+    expect(await suDb.agent.count({ where: { tenantId: to.tenantId } })).toBe(
+      0,
+    );
+  }, 30_000);
 });

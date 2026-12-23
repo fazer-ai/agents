@@ -71,6 +71,7 @@ import {
   bundledDataTableSchema,
   importBundledTable,
 } from "@/modules/data-tables/bundle";
+import { orBusy } from "@/modules/data-tables/store";
 import { withoutRemovedDecisionFields } from "@/modules/decisions/config";
 import { parseDocumentStyle } from "@/modules/documents/blocks";
 import { documentToolName } from "@/modules/documents/slug";
@@ -1560,7 +1561,7 @@ export async function importAgent(
   });
   const warnings: ImportWarning[] = [];
 
-  const imported = await runScopedOn(base, ctx, async (db) => {
+  const work = runScopedOn(base, ctx, async (db) => {
     // Recreate bundled business-hours schedules FIRST so the agent's hours / follow-up names resolve
     // below (instead of falling back to a same-name match or being left unset).
     if (components?.businessHours?.length) {
@@ -1814,6 +1815,7 @@ export async function importAgent(
         name && !isVaultIdRef(name) ? (refByName.get(name) ?? null) : null;
       renamed = await createMissingComponents(
         db,
+        ctx,
         tenantId,
         components,
         resolveCredName,
@@ -1983,6 +1985,8 @@ export async function importAgent(
     if (e instanceof DryRunRollback) return e.result;
     throw e;
   });
+  // Creating a table waits for the workspace's other writes to its tables, such as a CSV import.
+  const imported = await (components?.dataTables?.length ? orBusy(work) : work);
   // NOTE: An import can be the moment a tenant first has an inbound surface (every imported
   // integration gets a route token), and the boot arm only reaches tenants that had one then. After
   // the commit and never on a dry run; best-effort, like the arm on `createIntegrationInstance`.
@@ -2474,6 +2478,7 @@ interface RenamedComponents {
 // The bundled tables, each created or matched by its slug. Returns the slugs of the refused ones.
 async function importTables(
   db: ScopedDb,
+  ctx: TenantContext,
   tenantId: bigint,
   tables: BundledDataTable[],
   warnings: ImportWarning[],
@@ -2482,7 +2487,7 @@ async function importTables(
   for (const table of tables) {
     const { name, slug } = table;
     const target = { kind: "dataTable" as const, name: slug };
-    const out = await importBundledTable(db, tenantId, table);
+    const out = await importBundledTable(db, ctx, tenantId, table);
     switch (out.kind) {
       case "reused":
         warnings.push(
@@ -2550,6 +2555,7 @@ async function importTables(
 // re-indexing, surfaced by the editor's live "needs indexing" alert rather than a one-shot warning.
 async function createMissingComponents(
   db: ScopedDb,
+  ctx: TenantContext,
   tenantId: bigint,
   components: ExportedComponents,
   resolveCredName: (name: string | null | undefined) => string | null,
@@ -2563,6 +2569,7 @@ async function createMissingComponents(
   // Before the tool loops, which then move a bundled tool off any name these tables hold.
   const refusedTables = await importTables(
     db,
+    ctx,
     tenantId,
     components.dataTables ?? [],
     warnings,

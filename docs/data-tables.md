@@ -91,7 +91,7 @@ An import never changes a table that is already there:
 - **No such slug:** the table is created. When its name is taken it gets a number. Rows go in all or none: when one does not read or they do not fit, the table is created empty and the warning says why.
 - **One of its three tool names belongs to another tool:** neither the table nor the grant is stored.
 
-None of these fails the import of the agent.
+None of these fails the import of the agent. Creating a table writes the same audit line as the console does, with the rows that came. An import that waits too long for another write to the workspace's tables answers 409, and nothing of it is stored.
 
 ## CSV
 

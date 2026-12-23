@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { Prisma } from "@/../generated/prisma/client";
 import { AppError } from "@/lib/errors";
-import type { ScopedDb } from "@/lib/tenancy";
+import type { ScopedDb, TenantContext } from "@/lib/tenancy";
+import { auditMutation } from "@/modules/audit/service";
 import { toolNamesHeld } from "@/modules/tool-definitions/namespace";
 import {
   type Cell,
@@ -15,6 +16,7 @@ import {
 import { DATA_TABLE_LIMITS } from "./limits";
 import {
   assertTablesFit,
+  auditProjection,
   parseTableDescription,
   parseTableName,
 } from "./service";
@@ -28,6 +30,7 @@ import {
   assertTenantRowsFit,
   insertRows,
   lockTenantData,
+  TABLE_SELECT,
 } from "./store";
 import { columnInputSchema, normalizeColumns } from "./structure";
 
@@ -215,6 +218,7 @@ function trimTo(text: string, max: number): string {
 // stored is answered and never thrown: a table must not take the whole agent down with it.
 export async function importBundledTable(
   db: ScopedDb,
+  ctx: TenantContext,
   tenantId: bigint,
   table: BundledDataTable,
 ): Promise<BundledTableOutcome> {
@@ -264,7 +268,7 @@ export async function importBundledTable(
   });
   const created = await db.dataTable.findFirst({
     where: { slug: table.slug },
-    select: { id: true },
+    select: TABLE_SELECT,
   });
   if (count === 0 || !created) {
     return { kind: "invalid", reason: `another table is called "${stored}".` };
@@ -273,5 +277,13 @@ export async function importBundledTable(
     table.rows && table.rows.length > 0
       ? await fillTable(db, tenantId, created.id, columns, table.rows)
       : null;
+  await auditMutation(db, ctx, {
+    action: "data_table.create",
+    target: `data_table:${created.id}`,
+    after: {
+      ...auditProjection(created),
+      rowCount: rowsRefused === null ? (table.rows?.length ?? 0) : 0,
+    },
+  });
   return { kind: "created", name: stored, rowsRefused };
 }

@@ -436,7 +436,7 @@ describe.skipIf(!dbUp)("the notes waiting behind a note turn", () => {
     await arm(conv, 115);
     const job = await claim(conv);
     await arm(conv, 116);
-    await failingDrain(conv, 1, async () => {
+    await failingDrain(conv, 2, async () => {
       await run(
         job,
         new ScriptedCaptureModel([{ reply: "Primeira resposta." }]),

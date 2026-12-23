@@ -31347,7 +31347,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   }
                 }
@@ -31391,7 +31391,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   }
                 }
@@ -31435,7 +31435,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   }
                 }
@@ -31634,7 +31634,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   },
                   "enabled": {
@@ -31672,7 +31672,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   },
                   "enabled": {
@@ -31710,7 +31710,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   },
                   "enabled": {
@@ -58044,6 +58044,14 @@
                     "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -58109,6 +58117,14 @@
                     "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -58174,6 +58190,14 @@
                     "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}

@@ -71,7 +71,7 @@ export const writeBody = t.Object({
   code: t.Optional(
     t.String({
       description:
-        "The body of `function (input, context) { … }`, in plain JavaScript (ES2023), with no network, imports or async. It `return`s the result, rendered as JSON with the console.log output. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU and 32 MB. A `throw` or a limit is an alerted failure: return a business outcome.",
+        "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
     }),
   ),
   enabled: t.Optional(

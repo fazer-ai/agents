@@ -45,6 +45,11 @@ const BLOCK_KEYS = {
   spaceAfter: "Space below the block, in any type: `none`, `sm`, `md` or `lg`.",
 };
 
+const BLOCKS = t.Array(
+  t.Record(t.String(), t.Unknown(), describedKeys(BLOCK_KEYS)),
+  { description: BLOCKS_DESC },
+);
+
 const FIELDS_DESC =
   'Fields an agent fills when it issues this document: [{"name":"…","label":"…","type":"text"|"number"|"date"|"currency"|"lineItems","required"?,"description"?}]. `name` is lowercase letters, digits and underscores, and may not start with company_, empresa_, doc_ or documento_ (those already resolve to the letterhead or the document itself). A lineItems value is [{"description","quantity","unitPrice"}] and is the only field a lineItems or totals block may point at.';
 
@@ -72,11 +77,7 @@ export const writeBody = t.Object({
   // what a schema does not declare, and a discriminated union of six block types declared field by
   // field would drop every property it does not name, silently, with a 200. Passing the array
   // through intact is what lets the service refuse it with a message that says what to write.
-  blocks: t.Optional(
-    t.Array(t.Record(t.String(), t.Unknown(), describedKeys(BLOCK_KEYS)), {
-      description: BLOCKS_DESC,
-    }),
-  ),
+  blocks: t.Optional(BLOCKS),
   blockText: t.Optional(
     t.Record(t.String(), t.String(), {
       description:
@@ -223,11 +224,7 @@ export const documentTemplatesController = new Elysia({
           }),
         ),
         name: t.Optional(t.String({ description: "Title shown on the page." })),
-        blocks: t.Optional(
-          t.Array(t.Record(t.String(), t.Unknown()), {
-            description: BLOCKS_DESC,
-          }),
-        ),
+        blocks: t.Optional(BLOCKS),
         blockText: t.Optional(
           t.Record(t.String(), t.String(), {
             description:

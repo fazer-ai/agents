@@ -350,7 +350,8 @@ function parsePayload(
   const text = decryptJson<string>(payloadSecret);
   const jobRoleRaw = s("role");
   const tap = jobRoleRaw === TAP_RECORD_JOB_ROLE;
-  const role = tap ? "proactive_record" : jobRoleRaw;
+  const refused = jobRoleRaw === REFUSED_RECORD_JOB_ROLE;
+  const role = tap || refused ? "proactive_record" : jobRoleRaw;
   const conversationId = n("conversationId");
   const contactInboxId = n("contactInboxId");
   const messageId = n("messageId");
@@ -390,6 +391,7 @@ function parsePayload(
             dispatchId: s("recordDispatchId") ?? "",
             answerUntil: answerUntilOf(s("recordAnswerUntil")),
             ...(tap ? { tap: true } : {}),
+            ...(refused ? { refused: true } : {}),
             ...(payload.recordSensitive === true ? { sensitive: true } : {}),
           },
         }
@@ -405,10 +407,14 @@ function parsePayload(
 // `proactive_record` with `tap`.
 const TAP_RECORD_JOB_ROLE = "proactive_tap_record";
 
+// The job role of a refused send's record, its own for the same reason: an earlier worker would write it
+// as the record of a message the customer received.
+const REFUSED_RECORD_JOB_ROLE = "proactive_refused_record";
+
 function jobRole(role: IngestRole, record?: ProactiveRecordMeta): string {
-  return role === "proactive_record" && record?.tap === true
-    ? TAP_RECORD_JOB_ROLE
-    : role;
+  if (role !== "proactive_record") return role;
+  if (record?.tap === true) return TAP_RECORD_JOB_ROLE;
+  return record?.refused === true ? REFUSED_RECORD_JOB_ROLE : role;
 }
 
 function answerUntilOf(raw: string | null): Date | null {

@@ -14,6 +14,7 @@ import { isTestSilenced } from "@/modules/agents/test-mode";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
+import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { proactiveSendMode } from "@/modules/service-window/service";
@@ -154,6 +155,9 @@ export interface ChannelFailure {
   rendered: boolean;
   // The failed message was itself a resend of ours, so it is not resent again.
   wasResend: boolean;
+  // A proactive message's template, which is never sent again as text, whether or not its dispatch
+  // could be read.
+  template: boolean;
   // The key the failed message's reply shares with its other messages, when it carries one: those are
   // the rest of the same reply, not a newer one.
   replyKey: string | null;
@@ -225,6 +229,7 @@ export function channelFailureOf(
     byOperator: m.replyByOperator === true,
     rendered: spoken === null && content !== null,
     wasResend: isReplacement(sendId),
+    template: sendId.startsWith(PROACTIVE_SEND_ID_PREFIX),
     replyKey: replyKeyOf(m.sendId),
   };
 }
@@ -308,11 +313,12 @@ export async function handleChannelFailure(params: {
             params.base,
           ),
         };
-  // What the class asks for: the media text now, a resend after its delay, or nothing for a wall.
+  // What the class asks for: the media text now, a resend after its delay, or nothing for a wall or a
+  // template.
   const wants: { mode: "media" | "resend"; delayMs: number } | null =
-    f.kind === "media"
+    f.kind === "media" && !f.template
       ? { mode: "media", delayMs: 0 }
-      : f.kind === "delivery" || f.kind === "account"
+      : f.kind === "delivery" || f.kind === "account" || f.template
         ? null
         : {
             mode: "resend",

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
@@ -39,7 +39,7 @@ import {
   SENT_STATUSES,
 } from "./definition";
 import { publicFailureReason } from "./failure-reason";
-import { renderSendRecord } from "./record";
+import { renderRefusedRecord, renderSendRecord } from "./record";
 import {
   buildProactivePayload,
   proactiveOptionsProblem,
@@ -589,7 +589,9 @@ export async function runProactiveDispatch(p: {
       }),
     );
     if (row?.status === "sending")
-      return settleSending(base, p.tenantId, p.dispatchId, null, p.deps);
+      return settledStatus(
+        await settleSending(base, p.tenantId, p.dispatchId, null, p.deps),
+      );
     await armPendingRecord(base, p.tenantId, p.dispatchId, p.deps?.arm);
     return (row?.status ?? "failed") as DispatchStatus;
   }
@@ -602,20 +604,37 @@ export async function runProactiveDispatch(p: {
       { err, dispatchId: String(p.dispatchId) },
       "proactive message: the dispatch failed",
     );
-    return settleSending(base, p.tenantId, p.dispatchId, err, p.deps);
+    return settledStatus(
+      await settleSending(base, p.tenantId, p.dispatchId, err, p.deps),
+    );
   }
+}
+
+// What a send without an answer came to. `landed` is false only when nothing reached the conversation:
+// a send nobody could confirm may have. `recordOwed` is the failure that kept its record from being
+// queued, which leaves the inbound delivery to be run again.
+interface SettledSend {
+  status: DispatchStatus;
+  landed: boolean;
+  recordOwed?: { error: unknown };
+}
+
+function settledStatus(s: SettledSend): DispatchStatus {
+  if (s.recordOwed) throw s.recordOwed.error;
+  return s.status;
 }
 
 // Ends a dispatch left `sending` by a throw (`err`) or by a run that died (`err` null). Nothing posted
 // the template unless the send id was written, so without one it failed. With one, the conversation
-// is read back for it, unless the channel proved it wrote nothing.
+// is read back for it, unless the channel proved it wrote nothing. The channel's own report on the send
+// may end the row at any point here, and then that is the answer.
 async function settleSending(
   base: PrismaClient,
   tenantId: bigint,
   dispatchId: bigint,
   err: unknown,
   deps?: ProactiveDispatchDeps,
-): Promise<DispatchStatus> {
+): Promise<SettledSend> {
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.proactiveDispatch.findUnique({
       where: { id: dispatchId },
@@ -628,8 +647,31 @@ async function settleSending(
       },
     }),
   );
-  if (!row) return "failed";
-  if (row.status !== "sending") return row.status as DispatchStatus;
+  if (!row) return { status: "failed", landed: false };
+  const reported = async (): Promise<SettledSend> => {
+    const recordOwed = await armPendingRecord(
+      base,
+      tenantId,
+      dispatchId,
+      deps?.arm,
+    ).then(
+      () => undefined,
+      (error: unknown) => ({ error }),
+    );
+    return {
+      status: await currentStatus(base, tenantId, dispatchId),
+      landed: true,
+      ...(recordOwed ? { recordOwed } : {}),
+    };
+  };
+  if (row.status !== "sending") return reported();
+  const end = async (
+    reason: string,
+    opts?: { keepRecord?: boolean },
+  ): Promise<SettledSend> =>
+    (await finish(base, tenantId, dispatchId, "failed", reason, opts))
+      ? { status: "failed", landed: opts?.keepRecord === true }
+      : reported();
   const reason =
     err === null
       ? "interrupted"
@@ -643,10 +685,8 @@ async function settleSending(
     row.chatwootInstanceId === null ||
     row.chatwootConversationId === null ||
     (err !== null && sendProvenUnwritten(err))
-  ) {
-    await finish(base, tenantId, dispatchId, "failed", reason);
-    return "failed";
-  }
+  )
+    return end(reason);
   const draft = decryptJson<PendingRecord>(row.recordSecret);
   const found = await channelFor(
     base,
@@ -663,17 +703,11 @@ async function settleSending(
   );
   if (found.known && found.id !== null) {
     await markSent(base, tenantId, dispatchId, found.id, draft, ["sending"]);
-    await armPendingRecord(base, tenantId, dispatchId, deps?.arm);
-    return currentStatus(base, tenantId, dispatchId);
+    return reported();
   }
-  if (found.known) {
-    await finish(base, tenantId, dispatchId, "failed", reason);
-    return "failed";
-  }
-  await finish(base, tenantId, dispatchId, "failed", "send_unconfirmed", {
-    keepRecord: true,
-  });
-  return "failed";
+  return found.known
+    ? end(reason)
+    : end("send_unconfirmed", { keepRecord: true });
 }
 
 // The send landed: `sent`, from one of `from`, with the message id when it is known. The send record
@@ -751,12 +785,118 @@ async function armPendingRecord(
     compactionEnabled: r.compactionEnabled,
     base,
   });
-  await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.proactiveDispatch.updateMany({
+  const now = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    await db.proactiveDispatch.updateMany({
       where: { id: dispatchId, recordIngestedAt: null },
       data: { recordArmedAt: new Date() },
-    }),
-  );
+    });
+    return db.proactiveDispatch.findUnique({
+      where: { id: dispatchId },
+      select: { status: true },
+    });
+  });
+  // Refused between the read above and the queueing, when there was no record to replace yet.
+  if (now?.status === "failed")
+    await armRefusedRecord(base, tenantId, dispatchId, arm);
+}
+
+// A message the channel refused after its record was queued or written: the record's own job, or the
+// message it wrote, takes the text that says so. Nothing is owed by a dispatch with no record queued.
+// Best-effort: the dispatch and its event already carry the failure.
+async function armRefusedRecord(
+  base: PrismaClient,
+  tenantId: bigint,
+  dispatchId: bigint,
+  arm: typeof armIngest = armIngest,
+): Promise<void> {
+  try {
+    const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const row = await db.proactiveDispatch.findUnique({
+        where: { id: dispatchId },
+        select: {
+          chatwootInstanceId: true,
+          chatwootConversationId: true,
+          chatwootMessageId: true,
+          recordArmedAt: true,
+          recordIngestedAt: true,
+          sentAt: true,
+          definitionKey: true,
+          definition: {
+            select: {
+              name: true,
+              agent: { select: { id: true, settings: true } },
+            },
+          },
+        },
+      });
+      if (
+        !row ||
+        (row.recordArmedAt === null && row.recordIngestedAt === null) ||
+        row.chatwootInstanceId === null ||
+        row.chatwootConversationId === null ||
+        row.chatwootMessageId === null
+      )
+        return null;
+      const mirror = await db.conversation.findFirst({
+        where: {
+          chatwootInstanceId: row.chatwootInstanceId,
+          chatwootConversationId: row.chatwootConversationId,
+        },
+        select: { contactInboxId: true, inbox: { select: { agentId: true } } },
+      });
+      // A deleted definition names no agent, and the inbox still does.
+      const agent =
+        row.definition?.agent ??
+        (mirror?.inbox?.agentId == null
+          ? null
+          : await db.agent.findUnique({
+              where: { id: mirror.inbox.agentId },
+              select: { id: true, settings: true },
+            }));
+      if (!agent || mirror?.contactInboxId == null)
+        throw new Error("the conversation has no pairing or no agent");
+      return {
+        instanceId: row.chatwootInstanceId,
+        conversationId: row.chatwootConversationId,
+        messageId: row.chatwootMessageId,
+        contactInboxId: mirror.contactInboxId,
+        sentAt: row.sentAt,
+        name: row.definition?.name ?? row.definitionKey,
+        key: row.definitionKey,
+        agent,
+      };
+    });
+    if (!found) return;
+    await arm({
+      tenantId,
+      instanceId: found.instanceId,
+      conversationId: found.conversationId,
+      contactInboxId: found.contactInboxId,
+      graphThreadId: contactInboxThreadId(
+        tenantId,
+        found.instanceId,
+        found.contactInboxId,
+      ),
+      messageId: found.messageId,
+      role: "proactive_record",
+      record: {
+        dispatchId: String(dispatchId),
+        answerUntil: null,
+        refused: true,
+      },
+      text: renderRefusedRecord(found),
+      sentAt: found.sentAt,
+      agentId: found.agent.id,
+      compactionEnabled: readMemoryConfig(found.agent.settings).compaction
+        .enabled,
+      base,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, dispatchId: String(dispatchId) },
+      "proactive message: the refused send could not be corrected in the agent's history",
+    );
+  }
 }
 
 async function dispatchClaimed(
@@ -970,6 +1110,8 @@ async function dispatchClaimed(
 
     let over: "breaker" | "limit" | null = null;
     let messageId: number | null = null;
+    let unanswered: { error: unknown; settled: SettledSend | null } | null =
+      null;
     const verdict = await sendWithinProactiveLimit({
       tenantId: p.tenantId,
       instanceId: conv.chatwootInstanceId,
@@ -982,9 +1124,24 @@ async function dispatchClaimed(
       onOver: (reason) => {
         over = reason;
       },
+      // A send that lost its answer is settled in here, with its reservation and the thread still held:
+      // one that landed, or may have, counts against the limits, and a customer's reply waits for the
+      // record.
       send: async () => {
-        const sent = await channel.sendTemplate(conv, payload, sendId);
-        messageId = sent.messageId;
+        try {
+          const sent = await channel.sendTemplate(conv, payload, sendId);
+          messageId = sent.messageId;
+        } catch (error) {
+          const settled = await settleSending(
+            base,
+            p.tenantId,
+            p.dispatchId,
+            error,
+            p.deps,
+          ).catch(() => null);
+          if (settled?.landed === false) throw error;
+          unanswered = { error, settled };
+        }
       },
     });
     if (verdict === "over")
@@ -998,9 +1155,20 @@ async function dispatchClaimed(
       return end("not_sent", reason ?? "stood_down");
     }
 
-    // Only from `sending`: a channel failure matched by the send id before this landed has already
-    // ended the row. A write that fails here throws to the caller, which reads the conversation back.
-    const marked = await markSent(
+    const lost = unanswered as {
+      error: unknown;
+      settled: SettledSend | null;
+    } | null;
+    if (lost !== null) {
+      // The row could not be read or written: the caller settles it again.
+      if (lost.settled === null) throw lost.error;
+      if (lost.settled.recordOwed)
+        throw new RecordOwedError(lost.settled.recordOwed.error);
+      return lost.settled.status;
+    }
+    // Only from `sending`: a report of the channel matched by the send id before this landed has already
+    // moved the row. A write that fails here throws to the caller, which reads the conversation back.
+    await markSent(
       base,
       p.tenantId,
       p.dispatchId,
@@ -1008,13 +1176,12 @@ async function dispatchClaimed(
       draft as unknown as PendingRecord,
       ["sending"],
     );
-    if (!marked) return currentStatus(base, p.tenantId, p.dispatchId);
     try {
       await armPendingRecord(base, p.tenantId, p.dispatchId, p.deps?.arm);
     } catch (err) {
       throw new RecordOwedError(err);
     }
-    return "sent";
+    return currentStatus(base, p.tenantId, p.dispatchId);
   };
   try {
     return await sendHeld();
@@ -1039,7 +1206,7 @@ async function currentStatus(
 
 // Ends a dispatch that did not reach the customer, from `sending`, and tells the subscribers: the
 // external system that fired it learns here what its fire-and-forget call came to. A row another path
-// already ended is left as it is. The record it would have owed goes with it, except where the send may
+// already ended is left as it is, and the answer is false. The record it would have owed goes with it, except where the send may
 // still have landed (`keepRecord`).
 async function finish(
   base: PrismaClient,
@@ -1048,8 +1215,8 @@ async function finish(
   status: "failed" | "not_sent",
   reason: string,
   opts?: { keepRecord?: boolean },
-): Promise<void> {
-  await runScopedOn(base, sysCtx(tenantId), async (db) => {
+): Promise<boolean> {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const moved = await db.proactiveDispatch.updateMany({
       where: { id: dispatchId, status: "sending" },
       data: {
@@ -1059,7 +1226,7 @@ async function finish(
         ...(opts?.keepRecord ? {} : { recordSecret: null, answerUntil: null }),
       },
     });
-    if (moved.count === 0) return;
+    if (moved.count === 0) return false;
     const row = await db.proactiveDispatch.findUniqueOrThrow({
       where: { id: dispatchId },
       select: { eventId: true, definitionKey: true },
@@ -1070,6 +1237,7 @@ async function finish(
       status,
       reason,
     });
+    return true;
   });
 }
 
@@ -1117,7 +1285,7 @@ export async function observeProactiveDelivery(p: {
   const matched = await runScopedOn(
     base,
     sysCtx(p.tenantId),
-    async (db): Promise<{ id: bigint } | null> => {
+    async (db): Promise<{ id: bigint; refused: boolean } | null> => {
       let row = null;
       if (p.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX)) {
         row = await db.proactiveDispatch.findUnique({
@@ -1142,36 +1310,40 @@ export async function observeProactiveDelivery(p: {
       });
       if (!row) return null;
       const failed = p.externalError !== null || p.status === "failed";
+      const unconfirmed = { status: "failed", reason: "send_unconfirmed" };
       if (failed) {
-        if (row.status === "failed" && row.reason !== "send_unconfirmed")
-          return row;
         const reason = clipText(p.externalError ?? "failed", 500);
-        const moved = await db.proactiveDispatch.updateMany({
-          where: { id: row.id, status: row.status },
-          data: {
-            status: "failed",
-            reason,
-            recordSecret: null,
-            answerUntil: null,
-          },
+        // By what the row is at the write, not at the read above: the send may be ending meanwhile. An
+        // unconfirmed one already told the subscribers it failed.
+        const end = (from: Prisma.ProactiveDispatchWhereInput) =>
+          db.proactiveDispatch.updateMany({
+            where: { id: row.id, ...from },
+            data: {
+              status: "failed",
+              reason,
+              recordSecret: null,
+              answerUntil: null,
+            },
+          });
+        const moved = await end({
+          status: { in: ["sending", ...SENT_STATUSES] },
         });
-        if (moved.count > 0 && row.status !== "failed")
+        if (moved.count > 0)
           await emitProactiveFailed(db, p.tenantId, {
             eventId: row.eventId,
             key: row.definitionKey,
             status: "failed",
             reason,
           });
-        return row;
+        else await end(unconfirmed);
+        return { id: row.id, refused: moved.count > 0 };
       }
-      if (
-        row.status === "failed" &&
-        row.reason === "send_unconfirmed" &&
-        row.recordSecret !== null
-      ) {
+      // The report proves the message landed, whether its send is still waiting for an answer or ended
+      // without one.
+      if (row.recordSecret !== null) {
         const draft = decryptJson<PendingRecord>(row.recordSecret);
         await db.proactiveDispatch.updateMany({
-          where: { id: row.id, status: "failed", reason: "send_unconfirmed" },
+          where: { id: row.id, OR: [{ status: "sending" }, unconfirmed] },
           data: {
             status: "sent",
             reason: null,
@@ -1192,10 +1364,14 @@ export async function observeProactiveDelivery(p: {
           data: { status: p.status as string },
         });
       }
-      return row;
+      return { id: row.id, refused: false };
     },
   );
   if (!matched) return false;
+  if (matched.refused) {
+    await armRefusedRecord(base, p.tenantId, matched.id, p.arm);
+    return true;
+  }
   await armPendingRecord(base, p.tenantId, matched.id, p.arm).catch((err) => {
     logger.warn(
       { err, dispatchId: String(matched.id) },

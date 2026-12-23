@@ -28,6 +28,7 @@ import {
   type LatePart,
   pendingPartsStamp,
   proactiveRecordMessage,
+  refusedProactiveRecord,
   sentAtStamp,
 } from "./markers";
 import { resetLandedAfter, threadResetBoundary } from "./reset-episode";
@@ -75,6 +76,9 @@ export interface ProactiveRecordMeta {
   dispatchId: string;
   answerUntil: Date | null;
   tap?: boolean;
+  // The channel refused the message after its record was queued: this text takes the record's place,
+  // in the queue or in the thread.
+  refused?: boolean;
   // The record tells a sensitive tool's run: it carries the sensitive mark (SENSITIVE_KWARG), as the
   // answer to a sensitive call does, so tracing and logs treat every turn replaying it alike.
   sensitive?: boolean;
@@ -280,13 +284,16 @@ export async function ingestMessageIntoThread(
       // The late blocks this delivery carries, which may complete a message the window remembers.
       const blocks =
         params.role === "customer" ? (params.lateParts?.blocks ?? {}) : {};
+      const refusal =
+        params.role === "proactive_record" && params.record?.refused === true;
       // NOTE: `duplicate` ONLY; `ancient` falls through to the claim. A duplicate is work already done,
       // while an `ancient` is an append that will NOT land and must be reported, from the answer taken
       // under the claim, since this read can be stale. A delivery carrying a late block goes on, since
       // only the channel can tell whether it completes the message.
       if (
         ingestVerdict(seenAlready, messageId) === "duplicate" &&
-        Object.keys(blocks).length === 0
+        Object.keys(blocks).length === 0 &&
+        !refusal
       ) {
         return { outcome: "skipped" as const, closedConversationId: null };
       }
@@ -368,6 +375,20 @@ export async function ingestMessageIntoThread(
             })
           ).values as { messages?: BaseMessage[] } | undefined
         )?.messages ?? [];
+      // The record as the thread holds it, whatever id it has now. One a summary took is not there, and
+      // the verdict below writes nothing in its place.
+      if (refusal) {
+        const dispatchId = params.record?.dispatchId ?? "";
+        const corrected = channel.flatMap(
+          (m) => refusedProactiveRecord(m, dispatchId, params.text) ?? [],
+        );
+        if (corrected.length > 0)
+          await graph.updateState(
+            { configurable: { thread_id: graphThreadId } },
+            { messages: corrected },
+            THREAD_STATE_NODE,
+          );
+      }
       // A retry repairing its own half-done attempt must not rewrite the message: the append and
       // the row write are not atomic, and on attempt 2 the claim sees this conversation's stamp, so
       // `writeDivider` is false and the derived id would REPLACE the divider-bearing message with a

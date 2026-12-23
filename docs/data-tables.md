@@ -59,7 +59,7 @@ The names are held by the tables that exist, not by the prefix. An HTTP tool cal
 
 The file travels as text in JSON, up to 5 MB, through REST, MCP and the console alike. The console decodes it (UTF-8, UTF-16 by its mark, otherwise Windows-1252, which is what Excel saves) and the server never sees bytes.
 
-An import has three modes. `append` adds every line. `replace` swaps all the rows, and requires the `revision` the preview answered with. `update` finds the row by `keyColumn`, adds the lines that match none, and leaves alone the cells of columns the file does not have. A cell the file has and leaves empty is emptied. A text key matches without case or accents, and one repeated in the file or in the table is refused.
+An import has three modes. `append` adds every line. `replace` swaps all the rows, and requires the `revision` the preview answered with. `update` finds the row by `keyColumn`, adds the lines that match none, and leaves alone the cells of columns the file does not have. A cell the file has and leaves empty is emptied, and one missing because the line ends early is left alone. A text key matches without case or accents, and one repeated in the file or in the table is refused.
 
 It is whole or nothing: one line with a problem refuses the file. The preview is the import run to the end and rolled back, so the two cannot disagree. It answers how every header and value was read, the counts, and up to 50 problems by line, column and reason. A header that matches no column is a problem until `mapping` gives it a column or leaves it out, so no data is dropped in silence.
 

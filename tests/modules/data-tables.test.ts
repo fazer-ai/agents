@@ -861,6 +861,23 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
     });
   });
 
+  test("a fleet token's tenant selector is not taken for a field", async () => {
+    const ctx = await newTenant();
+    const who = principal(ctx);
+    const deps = { base: appDb };
+    const created = data(
+      await dataTableCreate(
+        who,
+        { ...PRICES, tenant: "x", dry_run: false } as never,
+        deps,
+      ),
+    );
+    const table_id = String((created as { table?: { id?: string } }).table?.id);
+    expect(
+      await dataTableExport(who, { table_id, tenant: "x" } as never, deps),
+    ).toMatchObject({ ok: true });
+  });
+
   test("a token that only reads writes nothing", async () => {
     const r = await dataTableCreate(
       principal(await newTenant(), ["mcp:read"]),

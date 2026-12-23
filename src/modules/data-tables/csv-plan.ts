@@ -165,7 +165,9 @@ export function planCsv(input: CsvPlanInput): CsvPlan {
     let clean = true;
     targets.forEach((column, i) => {
       if (!column) return;
-      const raw = fields[i] ?? "";
+      const raw = fields[i];
+      // A line that ends before this column says nothing about it, so an update keeps the cell.
+      if (raw === undefined) return;
       const cell = parseCsvCell(column, raw, reading);
       if (!cell.ok) {
         refuse(line, column.name, cell.problem);

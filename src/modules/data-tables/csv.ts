@@ -120,6 +120,20 @@ export function detectDelimiter(text: string): CsvDelimiter {
       best = { delimiter, even, width };
     }
   }
+  // A quote that never closes makes a reading fail. The one whose delimiter splits the header is still
+  // the file's, and naming the open quote is the answer that helps.
+  if (best === null || best.width < 2) {
+    const [header = ""] = text.split(/\r?\n|\r/, 1);
+    const splitting = ([";", "\t", ","] as const).find((delimiter) => {
+      const read = parseCsv(header, delimiter);
+      return (
+        "records" in read &&
+        (read.records[0]?.fields.length ?? 0) > 1 &&
+        "unclosedAt" in parseCsv(text, delimiter)
+      );
+    });
+    if (splitting) return splitting;
+  }
   return best?.delimiter ?? ",";
 }
 

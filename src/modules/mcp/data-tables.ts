@@ -172,7 +172,15 @@ export function dataTableCreate(
   args: DataTableWriteArgs,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
-  const { dry_run: _, ...input } = args;
+  // By name: a fleet token's call carries `tenant` too, which the service would refuse as unknown.
+  const input = {
+    name: args.name,
+    slug: args.slug,
+    description: args.description,
+    columns: args.columns,
+    enabled: args.enabled,
+    sensitive: args.sensitive,
+  };
   return write(principal, args, deps, async (ctx, base) => ({
     table: await createDataTable(ctx, input as DataTableCreate, base),
   }));
@@ -332,7 +340,7 @@ export async function dataTableExport(
 ): Promise<WriteResult> {
   const id = parseMcpId(args.table_id, "table_id");
   if (typeof id !== "bigint") return id;
-  const { table_id: _, ...options } = args;
+  const options = { delimiter: args.delimiter, decimal: args.decimal };
   return read(principal, deps, async (ctx, base) => ({
     ...(await exportDataTableCsv(ctx, id, options, base)),
   }));

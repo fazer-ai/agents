@@ -89,6 +89,7 @@ describe("reading the text of a file", () => {
     expect(detectDelimiter("a\tb\n1,5\t2")).toBe("\t");
     expect(detectDelimiter("Preço\n10,5\n3,2")).toBe(";");
     expect(detectDelimiter("Rua\nA; 10\nB; 2")).toBe("\t");
+    expect(detectDelimiter('Produto;Medida\nTubo;"3/4\nB;1')).toBe(";");
   });
 });
 
@@ -257,6 +258,15 @@ describe("what a file would do", () => {
     expect(problems(plan("Texto,texto\na,b"))).toEqual([
       [1, "texto", "errors.dataTableCsvHeaderRepeated"],
     ]);
+  });
+
+  test("a line that ends early leaves the missing cells alone on an update", () => {
+    const rows = [{ id: 1n, data: { t: "a", n: 5 } }];
+    const update = (text: string) =>
+      plan(text, { key: COLUMNS.find((c) => c.id === "t"), rows });
+    expect([...update("Texto,Número\na").updates]).toEqual([]);
+    expect(update("Texto,Número\na").unchanged).toBe(1);
+    expect([...update("Texto,Número\na,").updates]).toEqual([[1n, { t: "a" }]]);
   });
 
   test("a repeated header can be left out, and an undecided one is told apart", () => {

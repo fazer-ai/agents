@@ -65,8 +65,14 @@ const BOT_A = 3101;
 const BOT_B = 3102;
 const FOREIGN_BOT = 3199;
 
+let turns = 0;
+let modelDown = false;
 const model = {
-  invoke: async () => new AIMessage("Oi, sou a Bia."),
+  invoke: async () => {
+    turns += 1;
+    if (modelDown) throw new Error("the provider is down");
+    return new AIMessage("Oi, sou a Bia.");
+  },
   bindTools: () => model,
 } as unknown as BaseChatModel;
 
@@ -141,6 +147,8 @@ describe.skipIf(!dbUp)(
 
     beforeEach(async () => {
       cw = heldChatwoot();
+      turns = 0;
+      modelDown = false;
       await suDb.schedulerJob.deleteMany({ where: { tenantId } });
       await suDb.conversation.deleteMany({ where: { tenantId } });
       await suDb.inbox.deleteMany({ where: { tenantId } });
@@ -426,7 +434,7 @@ describe.skipIf(!dbUp)(
       for (const id of all) cw.failing.add(id);
       await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
       // Still down: the attempts add up, which is what ends in the alert.
-      await expect(runPass(inboxId)).rejects.toThrow("still cannot be moved");
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
       expect((await jobOf(inboxId))?.attempts).toBe(2);
       cw.failing.clear();
       await runPass(inboxId);
@@ -516,6 +524,62 @@ describe.skipIf(!dbUp)(
       cw.attached.set(INBOX, null);
       await runPass(inboxId);
       expect(cw.attached.get(INBOX)).toBe(BOT_B);
+    });
+
+    test("an answer that never goes out spends the attempts, and the provider back sends it once", async () => {
+      const caught = await held(bot(BOT_A), {
+        extra: { lastInboundMessageId: 506, lastInboundAt: new Date() },
+      });
+      customerWrote(caught, 506);
+      await bind(agentB);
+      modelDown = true;
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      expect((await jobOf(inboxId))?.attempts).toBe(3);
+      expect(turns).toBeGreaterThan(0);
+      modelDown = false;
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual([caught]);
+    });
+
+    test("one that Chatwoot no longer has does not hide the one that never moves", async () => {
+      const gone = await held(bot(BOT_A));
+      const broken = await held(bot(BOT_A));
+      await off();
+      cw.gone.add(gone);
+      cw.failing.add(broken);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      expect((await jobOf(inboxId))?.attempts).toBe(2);
+    });
+
+    test("an inbox being left with no agent does not get the bot back from a pass in between", async () => {
+      await suDb.chatwootInstance.update({
+        where: { id: instanceId },
+        data: { retiredBotIds: [FOREIGN_BOT + 1] },
+      });
+      await off();
+      // The unbind took the bot off and has not committed yet: it does so as the pass attaches it.
+      cw.attached.set(INBOX, null);
+      cw.onAttach(async () => {
+        cw.onAttach(null);
+        await suDb.inbox.update({
+          where: { id: inboxId },
+          data: { agentId: null },
+        });
+      });
+      await runPass(inboxId);
+      expect(cw.attached.get(INBOX)).toBeNull();
+      // The same, with the commit after the pass is over: the one the unbind arms takes it off.
+      await suDb.inbox.update({
+        where: { id: inboxId },
+        data: { agentId: agentA },
+      });
+      await bind(null);
+      cw.attached.set(INBOX, BOT_A);
+      await runPass(inboxId);
+      expect(cw.attached.get(INBOX)).toBeNull();
     });
 
     test("another agent on the inbox: it takes the previous one's conversations, and only those", async () => {

@@ -30,6 +30,7 @@ const PAGE = 20;
 // What one run spends before it saves its place and lets other jobs in. Well under the job's deadline.
 const RUN_BUDGET_MS = 60_000;
 const MAX_PASSES = 5;
+const MAX_RESTARTS = 3;
 const PASS_RETRY_MS = 60_000;
 // How far before the change a message still counts as caught by it, and how long the flushes already
 // armed get to answer on their own.
@@ -55,6 +56,8 @@ type PassPayload = {
   // Out of passes, with this many left: from here the scheduler's ladder counts the attempts, and it is
   // what ends in the dead-letter alert.
   gaveUp?: number;
+  // How many times it went back to the passes from there, because conversations were moving again.
+  restarts?: number;
 };
 
 function readPayload(raw: Record<string, unknown>): PassPayload | null {
@@ -94,16 +97,23 @@ export async function heldConversationsHandler(
   if (state === null) return { outcome: "done" };
   const { inbox, responder } = state;
 
-  if (p.phase === "answer")
-    return answerCaught({
-      p,
-      tenantId,
-      inboxId,
-      responder,
-      base,
-      deps,
-      now,
-    });
+  const answering = { p, tenantId, inboxId, responder, base, deps, now };
+  if (p.phase === "answer") {
+    const res = await answerCaught({ ...answering, cursor: p.cursor });
+    const unfinished = (p.unfinished ?? 0) + res.unfinished;
+    if (res.ended) return endOfPass(p, unfinished, now);
+    return {
+      outcome: "reschedule",
+      runAt: now(),
+      payload: {
+        ...fresh(p),
+        phase: "answer",
+        passes: p.passes ?? 0,
+        cursor: res.cursor,
+        unfinished,
+      },
+    };
+  }
 
   // The first run after the passes ran out only fails the job, so its attempts start to count.
   if (p.gaveUp && job.attempts === 0)
@@ -111,7 +121,7 @@ export async function heldConversationsHandler(
       `${p.gaveUp} conversation(s) could not be moved or answered after ${MAX_PASSES} passes`,
     );
   if (p.cursor === undefined && inbox.instance.retiredBotIds.length > 0)
-    await settleInboxBot(tenantId, inbox, responder, base, deps);
+    await settleInboxBot(tenantId, inbox, state.bots, base, deps);
 
   const { where } = heldMoves(inboxId, state.bots, responder);
   const deadline = now().getTime() + RUN_BUDGET_MS;
@@ -135,13 +145,13 @@ export async function heldConversationsHandler(
         break;
       }
       try {
-        await releaseHeldConversation({
+        const went = await releaseHeldConversation({
           tenantId,
           conversationDbId: conv.id,
           base,
           makeClient: deps.makeClient,
         });
-        moved += 1;
+        if (went !== "stays") moved += 1;
       } catch (err) {
         unfinished += 1;
         logger.warn(
@@ -155,11 +165,23 @@ export async function heldConversationsHandler(
     }
   }
   if (p.gaveUp) {
-    // Nothing moves yet: the attempt is spent, and the row stays as it is for the next one. Otherwise
-    // the inbox starts over with every pass ahead of it.
-    if (moved === 0 && unfinished > 0)
-      throw new Error(`${unfinished} conversation(s) still cannot be moved`);
-    return { outcome: "reschedule", runAt: now(), payload: fresh(p) };
+    const restarts = p.restarts ?? 0;
+    if (moved > 0 && restarts < MAX_RESTARTS)
+      return {
+        outcome: "reschedule",
+        runAt: now(),
+        payload: { ...fresh(p), restarts: restarts + 1 },
+      };
+    // The answers are tried in the same run: a run of their own would clear the attempts.
+    let answers = await answerCaught({ ...answering, cursor: undefined });
+    let left = unfinished + (ended ? 0 : 1) + answers.unfinished;
+    while (!answers.ended && now().getTime() < deadline) {
+      answers = await answerCaught({ ...answering, cursor: answers.cursor });
+      left += answers.unfinished;
+    }
+    if (left > 0 || !answers.ended)
+      throw new Error("the conversations left still cannot be settled");
+    return { outcome: "done" };
   }
   const keep = { ...fresh(p), passes: p.passes ?? 0 };
   if (!ended)
@@ -190,6 +212,7 @@ function fresh(p: PassPayload): PassPayload {
     inboxId: p.inboxId,
     ...(p.answerSince ? { answerSince: p.answerSince } : {}),
     ...(p.answerUntil ? { answerUntil: p.answerUntil } : {}),
+    ...(p.restarts ? { restarts: p.restarts } : {}),
   };
 }
 
@@ -221,19 +244,20 @@ function endOfPass(
       };
 }
 
-// The bot attached to an inbox of an account that had an agent deleted. Without an agent, the deleted
-// one's bot comes off: its route is gone, so Chatwoot would start every new conversation `pending` on it.
-// With one, an inbox left bare gets its bot back: a bind attaches before it commits, so the detach above
-// can land on the bot it has just attached. The bind arms this pass as it commits, after that detach.
+// The bot attached to an inbox of an account that had an agent deleted. Without an agent, a bot of ours
+// comes off: a deleted agent's route is gone, so Chatwoot would start every new conversation `pending`
+// on it. With one, an inbox left bare gets its bot back. A bind and an unbind write to Chatwoot before
+// they commit, so either write here can land on theirs: the binding is read again after each one, and
+// the pass they arm as they commit looks once more.
 async function settleInboxBot(
   tenantId: bigint,
   inbox: {
     id: bigint;
+    agentId: bigint | null;
     chatwootInstanceId: bigint;
     chatwootInboxId: number;
-    instance: { retiredBotIds: number[] };
   },
-  responder: InboxResponder | null,
+  ours: Set<number>,
   base: PrismaClient,
   deps: RuntimeDeps,
 ): Promise<void> {
@@ -241,24 +265,28 @@ async function settleInboxBot(
     base,
     makeClient: deps.makeClient,
   });
-  const attached = await client.inboxAgentBotId(inbox.chatwootInboxId);
-  let answering = responder;
-  if (responder === null) {
-    if (attached == null || !inbox.instance.retiredBotIds.includes(attached))
-      return;
-    await client.setInboxAgentBot(inbox.chatwootInboxId, null);
-    // Bound while this ran, and committed: its own pass may already have looked.
-    answering = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+  let attached = await client.inboxAgentBotId(inbox.chatwootInboxId);
+  // `undefined` is a Chatwoot that could not say, and another vendor's bot is not ours to touch.
+  if (attached === undefined) return;
+  if (
+    inbox.agentId === null
+      ? attached === null || !ours.has(attached)
+      : attached !== null
+  )
+    return;
+  for (let i = 0; i < 3; i++) {
+    const answering = await runScopedOn(base, sysCtx(tenantId), async (db) => {
       const row = await db.inbox.findUnique({
         where: { id: inbox.id },
         select: { agentId: true, chatwootInstanceId: true },
       });
       return row ? inboxResponder(db, row) : null;
     });
-    // Only a definite none: `undefined` is a Chatwoot that could not say.
-  } else if (attached !== null) return;
-  if (answering?.botId != null)
-    await client.setInboxAgentBot(inbox.chatwootInboxId, answering.botId);
+    const wanted = answering?.botId ?? null;
+    if (wanted === attached) return;
+    await client.setInboxAgentBot(inbox.chatwootInboxId, wanted);
+    attached = wanted;
+  }
 }
 
 async function answerCaught(a: {
@@ -269,7 +297,12 @@ async function answerCaught(a: {
   base: PrismaClient;
   deps: RuntimeDeps;
   now: () => Date;
-}): Promise<JobResult> {
+  cursor: string | undefined;
+}): Promise<{
+  ended: boolean;
+  cursor: string | undefined;
+  unfinished: number;
+}> {
   const { p, tenantId, responder, base, now } = a;
   if (
     !p.answerSince ||
@@ -279,7 +312,7 @@ async function answerCaught(a: {
     isMonitoring(responder.mode) ||
     (await outOfHours(tenantId, responder.agentId, base, now()))
   )
-    return endOfPass(p, p.unfinished ?? 0, now);
+    return { ended: true, cursor: undefined, unfinished: 0 };
   const { since, until } = spanOf(p);
   const startedAt = now().getTime();
   const page = await runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -294,7 +327,7 @@ async function answerCaught(a: {
           gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
           lte: new Date(until.getTime() + CLOCK_SLACK_MS),
         },
-        ...after(p.cursor),
+        ...after(a.cursor),
       },
       select: {
         id: true,
@@ -306,8 +339,8 @@ async function answerCaught(a: {
       take: PAGE,
     }),
   );
-  let unfinished = p.unfinished ?? 0;
-  let cursor = p.cursor;
+  let unfinished = 0;
+  let cursor = a.cursor;
   let handled = 0;
   for (const conv of page) {
     if (now().getTime() - startedAt > RUN_BUDGET_MS) break;
@@ -334,19 +367,11 @@ async function answerCaught(a: {
       );
     }
   }
-  if (handled < page.length || page.length === PAGE)
-    return {
-      outcome: "reschedule",
-      runAt: now(),
-      payload: {
-        ...fresh(p),
-        phase: "answer",
-        passes: p.passes ?? 0,
-        cursor,
-        unfinished,
-      },
-    };
-  return endOfPass(p, unfinished, now);
+  return {
+    ended: handled === page.length && page.length < PAGE,
+    cursor,
+    unfinished,
+  };
 }
 
 // Outside its Availability the agent does not answer, and the re-engage does not ask: the message stays

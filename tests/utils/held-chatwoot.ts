@@ -1,4 +1,5 @@
 import {
+  ChatwootApiError,
   type ChatwootClient,
   ChatwootStatusConflictError,
 } from "@/modules/chatwoot/client";
@@ -22,6 +23,10 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   const attached = new Map<number, number | null>();
   const writes: Array<Record<string, unknown>> = [];
   const failing = new Set<number>();
+  // Deleted in Chatwoot, while the mirror still has them.
+  const gone = new Set<number>();
+  // Runs right after a bot is put on an inbox.
+  let onAttach: (() => Promise<void>) | null = null;
   const messages = new Map<number, Array<Record<string, unknown>>>();
   // Runs right before a conversation's status or holder is written: the window between the last read
   // and the write.
@@ -42,6 +47,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     ({
       getConversation: async (id: number) => {
         if (failing.has(id)) throw new Error("chatwoot is down");
+        if (gone.has(id)) throw new ChatwootApiError(404, "not found");
         await onRead?.(id);
         const c = of(id);
         return {
@@ -70,6 +76,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
       setInboxAgentBot: async (inboxId: number, botId: number | null) => {
         writes.push({ call: "attach", inboxId, botId, token });
         attached.set(inboxId, botId);
+        await onAttach?.();
         return {};
       },
       listAgentBots: async () =>
@@ -147,6 +154,10 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   return {
     writes,
     failing,
+    gone,
+    onAttach: (fn: (() => Promise<void>) | null) => {
+      onAttach = fn;
+    },
     attached,
     messages,
     makeClient: async (cfg: { botToken?: string }) =>

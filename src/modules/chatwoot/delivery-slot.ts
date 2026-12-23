@@ -15,6 +15,17 @@ export function runInDeliverySlot<T>(slot: DeliverySlot, fn: () => T): T {
   return current.run(slot, fn);
 }
 
+// Whether the work running now came from the delivery queue.
+export function inDeliverySlot(): boolean {
+  return current.getStore() !== undefined;
+}
+
+// For work with a life of its own that a delivery only happened to start (a scheduler job its wake-up
+// claimed): it would otherwise leave and take the slot of a delivery it is not part of.
+export function outsideDeliverySlot<T>(fn: () => T): T {
+  return current.exit(fn);
+}
+
 export function leaveDeliverySlot(): void {
   current.getStore()?.leave();
 }

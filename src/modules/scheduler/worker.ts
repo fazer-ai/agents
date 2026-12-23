@@ -12,6 +12,7 @@ import { Semaphore } from "@/lib/semaphore";
 import { beginWork } from "@/lib/shutdown";
 import { tickFailures } from "@/lib/tick-failure";
 import { runWithWorkLabel } from "@/lib/work-label";
+import { outsideDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import { emitDeadLetter } from "@/modules/flowlog/dead-letter";
 import {
   JOB_DEATH_CONSEQUENCE,
@@ -345,8 +346,11 @@ export function runClaimed(
   base: PrismaClient = basePrisma,
   opts: RunClaimedOptions = {},
 ): Promise<void> {
-  return runWithWorkLabel(`job:${job.kind}`, () =>
-    runClaimedUnlabeled(job, base, opts),
+  // A job claimed by a drain that a delivery woke is no part of that delivery.
+  return outsideDeliverySlot(() =>
+    runWithWorkLabel(`job:${job.kind}`, () =>
+      runClaimedUnlabeled(job, base, opts),
+    ),
   );
 }
 

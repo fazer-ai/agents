@@ -235,17 +235,19 @@ function laneSlot(
   // The next delivery starts from the queue's own context, not from inside the work that left.
   const outside = AsyncLocalStorage.snapshot();
   let holds = true;
+  // Whatever outlives the delivery and still sees its slot neither leaves nor takes one.
+  let ended = false;
   return {
     leave() {
       // As many away as may wait: past it the work keeps its slot, and what waits behind it is bounded.
-      if (!holds || lane.away >= ADMISSION_MAX_WAITING) return;
+      if (ended || !holds || lane.away >= ADMISSION_MAX_WAITING) return;
       holds = false;
       lane.running--;
       lane.away++;
       outside(() => pump(a, laneName));
     },
     async retake() {
-      if (holds) return;
+      if (ended || holds) return;
       await new Promise<void>((resolve) => {
         // A lane that starts nothing more when the process stops still lets these finish.
         const poll = runWithWorkLabel("chatwoot delivery slot", () =>
@@ -264,6 +266,7 @@ function laneSlot(
       });
     },
     release() {
+      ended = true;
       if (holds) lane.running--;
       else lane.away--;
       holds = false;

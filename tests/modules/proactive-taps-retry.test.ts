@@ -12,6 +12,7 @@ import {
   admitChatwootDelivery,
   resetChatwootAdmissionForTest,
 } from "@/modules/chatwoot/delivery-queue";
+import { runInDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import {
   type ActionRun,
   runActionTool,
@@ -21,6 +22,7 @@ import {
   resetActionCallsForTest,
   TapNotStarted,
   takeActionCall,
+  tryActionCall,
 } from "@/modules/proactive-messages/action-limit";
 import type { ProactiveConversationActions } from "@/modules/proactive-messages/channel";
 import type { ProactiveOption } from "@/modules/proactive-messages/definition";
@@ -283,6 +285,12 @@ async function threadRecords(contactInboxId: number): Promise<BaseMessage[]> {
   return ((state.values as { messages?: BaseMessage[] }).messages ??
     []) as BaseMessage[];
 }
+
+// As the delivery queue runs it, with a slot of its own.
+const queuedTap = (p: Parameters<typeof handleProactiveTap>[0]) =>
+  runInDeliverySlot({ leave() {}, async retake() {} }, () =>
+    handleProactiveTap(p),
+  );
 
 describe.skipIf(!dbUp)("a fixed action that fails", () => {
   beforeAll(async () => {
@@ -593,7 +601,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       const tap = async () => {
         const d = await seedDispatch({ options: [escapeOption()] });
         const conv = fakeConversation();
-        await handleProactiveTap({
+        await queuedTap({
           tenantId,
           ...tapOn(d),
           base: appDb,
@@ -632,7 +640,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       const tool = fakeTool(() => succeeds());
       const release = await takeActionCall();
       const tap = tapOn(d);
-      const verdict = handleProactiveTap({
+      const verdict = queuedTap({
         tenantId,
         ...tap,
         base: appDb,
@@ -663,7 +671,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       const tap = tapOn(d);
       const deps = { now: () => NOW, actions: () => conv.actions, ...tool };
       await expect(
-        handleProactiveTap({
+        queuedTap({
           tenantId,
           ...tap,
           base: appDb,
@@ -677,6 +685,67 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       ).toBe("consumed");
       expect(tool.calls).toHaveLength(1);
       expect(conv.state.replies).toEqual([SUCCESS]);
+    } finally {
+      resetActionCallsForTest();
+    }
+  });
+
+  // The calls a shutdown cuts give their turns to the taps that wait: the action would run for none of
+  // them, and its row would close the option.
+  test("a turn that comes once the process is stopping runs nothing and leaves no row", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const tool = fakeTool(() => succeeds());
+      const release = await takeActionCall();
+      let draining = false;
+      const verdict = queuedTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: () => NOW,
+          actions: () => conv.actions,
+          stopping: () => draining,
+          ...tool,
+        },
+      }).catch((err) => err);
+      await Bun.sleep(20);
+      draining = true;
+      release?.();
+      expect(await verdict).toBeInstanceOf(TapNotStarted);
+      expect(tool.calls).toHaveLength(0);
+      expect(
+        await suDb.proactiveTap.count({ where: { dispatchId: d.dispatchId } }),
+      ).toBe(0);
+      expect(tryActionCall()).not.toBeNull();
+    } finally {
+      resetActionCallsForTest();
+    }
+  });
+
+  test("a tap outside a delivery's slot does not wait for a turn", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const clock = fakeClock();
+      const tool = fakeTool(() => transient());
+      await takeActionCall();
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: clock.now,
+          sleep: clock.sleep,
+          actions: () => conv.actions,
+          ...tool,
+        },
+      });
+      expect(tool.calls).toHaveLength(3);
+      expect(conv.state.replies).toEqual([FAILURE]);
     } finally {
       resetActionCallsForTest();
     }

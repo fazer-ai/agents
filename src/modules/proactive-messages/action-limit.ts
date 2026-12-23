@@ -31,10 +31,12 @@ export class TapNotStarted extends Error {
 
 const DRAIN_POLL_MS = 250;
 
-// A permit for one call, or null when the process begins to stop while this one waits.
+// A permit for one call, or null when the process is stopping. Asked again with the permit in hand:
+// the calls a shutdown cuts hand theirs straight to whoever waits, before its own poll sees the stop.
 export async function takeActionCall(
   stopping: () => boolean = isDraining,
 ): Promise<(() => void) | null> {
+  if (stopping()) return null;
   const free = calls().tryAcquire();
   if (free) return free;
   const stop = new AbortController();
@@ -44,7 +46,10 @@ export async function takeActionCall(
     }, DRAIN_POLL_MS),
   );
   try {
-    return await calls().take(stop.signal);
+    const permit = await calls().take(stop.signal);
+    if (!stopping()) return permit;
+    permit();
+    return null;
   } catch (err) {
     if (stop.signal.aborted) return null;
     throw err;
@@ -53,7 +58,9 @@ export async function takeActionCall(
   }
 }
 
-// A permit only if one is free right now.
-export function tryActionCall(): (() => void) | null {
-  return calls().tryAcquire();
+// A permit only if one is free right now and the process is not stopping.
+export function tryActionCall(
+  stopping: () => boolean = isDraining,
+): (() => void) | null {
+  return stopping() ? null : calls().tryAcquire();
 }

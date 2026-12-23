@@ -17,6 +17,7 @@ import {
   WHATSAPP_RECOVERY_AGE_MS,
 } from "@/modules/chatwoot/constants";
 import {
+  inDeliverySlot,
   leaveDeliverySlot,
   retakeDeliverySlot,
 } from "@/modules/chatwoot/delivery-slot";
@@ -585,16 +586,18 @@ type TapTarget = NonNullable<Awaited<ReturnType<typeof resolveTap>>>;
 // business system that is down would otherwise hold the slots every other conversation is answered
 // from. What bounds its calls then is their own limit (./action-limit.ts), and the slot is taken back
 // before anything is written on the conversation. Throws `TapNotStarted`, with nothing recorded, when
-// the process stops before the first call's turn came.
+// the process stops before the first call's turn came. A tap the recovery runs holds no such slot and
+// waits for no turn: it would wait holding the scheduler's, and those are few enough to bound it.
 export async function handleProactiveTap(p: TapParams): Promise<TapVerdict> {
   const base = p.base ?? basePrisma;
   const now = p.deps?.now ?? (() => new Date());
   let target = await resolveTap({ ...p, base, now: now() });
   if (target?.option.behavior.type !== "action")
     return target ? answerTap(p, target, null) : "none";
+  const queued = inDeliverySlot();
   leaveDeliverySlot();
-  let turn = tryActionCall();
-  if (!turn) {
+  let turn = tryActionCall(p.deps?.stopping);
+  if (!turn && queued) {
     turn = await takeActionCall(p.deps?.stopping);
     if (!turn) throw new TapNotStarted();
     // The wait can be long: what held before it (the window, no `/reset`, the agent on) is asked again.
@@ -610,7 +613,7 @@ export async function handleProactiveTap(p: TapParams): Promise<TapVerdict> {
     }
     return await answerTap(p, target, turn);
   } finally {
-    turn();
+    turn?.();
     await retakeDeliverySlot();
   }
 }
@@ -806,10 +809,14 @@ async function answerTap(
     now,
     sleep: p.deps?.sleep ?? drainAwareSleep,
     stopping: p.deps?.stopping ?? isDraining,
-    turn: async () => {
-      turn = await takeActionCall(p.deps?.stopping);
-      return turn !== null;
-    },
+    ...(inDeliverySlot()
+      ? {
+          turn: async () => {
+            turn = await takeActionCall(p.deps?.stopping);
+            return turn !== null;
+          },
+        }
+      : {}),
     stands,
   });
   // A turn taken for a call that was then not made.

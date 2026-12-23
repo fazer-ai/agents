@@ -28,8 +28,10 @@ import {
   STORED_DELIVERY_MAX_AGE_MS,
 } from "@/modules/chatwoot/delivery-queue";
 import {
+  inDeliverySlot,
   leaveDeliverySlot,
   retakeDeliverySlot,
+  runInDeliverySlot,
 } from "@/modules/chatwoot/delivery-slot";
 import {
   registerDeliverySweepHandler,
@@ -44,7 +46,12 @@ import {
   receiveChatwootWebhook,
 } from "@/modules/chatwoot/webhook";
 import type { ClaimedJob } from "@/modules/scheduler/service";
-import { getJobHandler } from "@/modules/scheduler/worker";
+import {
+  getJobHandler,
+  registerJobHandler,
+  runClaimed,
+  unregisterJobHandler,
+} from "@/modules/scheduler/worker";
 import { generateRouteToken } from "@/modules/webhooks/inbound/route-token";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -199,6 +206,52 @@ describe("admission", () => {
     });
     await until("it to end", () => !admissionHolds(1n));
     expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  // A timer or a drain the delivery started keeps its context for as long as it runs.
+  test("what outlives the delivery takes no slot of it", async () => {
+    resetChatwootAdmissionForTest(1);
+    const after = held();
+    let late: Promise<void> | undefined;
+    admitChatwootDelivery(1n, async () => {
+      late = after.gate.then(async () => {
+        leaveDeliverySlot();
+        await retakeDeliverySlot();
+      });
+    });
+    await until("it to end", () => !admissionHolds(1n));
+    after.release();
+    await late;
+    expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  test("a job a delivery woke runs outside its slot", async () => {
+    const kind = "SLOT_CONTEXT" as ClaimedJob["kind"];
+    let inside: boolean | undefined;
+    registerJobHandler(kind, async () => {
+      inside = inDeliverySlot();
+      return { outcome: "done" };
+    });
+    try {
+      await runInDeliverySlot({ leave() {}, async retake() {} }, () =>
+        runClaimed(
+          {
+            // No row is read: zero is an id no sequence hands out.
+            id: 0n,
+            tenantId,
+            kind,
+            dedupeKey: "slot-context",
+            payload: {},
+            attempts: 0,
+            claimSeq: 1,
+          } as unknown as ClaimedJob,
+          appDb,
+        ),
+      );
+      expect(inside).toBe(false);
+    } finally {
+      unregisterJobHandler(kind);
+    }
   });
 
   // A lane full at SIGTERM may not free a slot inside the drain bound, and what is away has a customer

@@ -9,6 +9,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { drainInFlight, resetShutdownForTest } from "@/lib/shutdown";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
+import { runInDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { reconcileFromChatwoot } from "@/modules/chatwoot/reconcile-sweep";
@@ -1750,12 +1751,14 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     const release = await takeActionCall();
     try {
       await drainInFlight({ boundMs: 1 });
-      const r = await customerSends({
-        convId: d.convId,
-        text: "Confirmar",
-        tapOn: d.templateMessageId,
-        recorded: true,
-      });
+      const r = await runInDeliverySlot({ leave() {}, async retake() {} }, () =>
+        customerSends({
+          convId: d.convId,
+          text: "Confirmar",
+          tapOn: d.templateMessageId,
+          recorded: true,
+        }),
+      );
       expect(r.chatwoot.sent).toEqual([]);
       const row = await suDb.chatwootWebhookDelivery.findUnique({
         where: { id: r.deliveryRowId },

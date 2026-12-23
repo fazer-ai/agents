@@ -153,6 +153,10 @@ describe.skipIf(!s.dbUp)("a create whose answer was lost", () => {
     ["that starts at another time", { start: { dateTime: at("10:30") } }],
     ["with no creation time", { created: undefined }],
     ["cancelled", { status: "cancelled" }],
+    [
+      "that is a guest's copy of one on another calendar",
+      { organizer: { email: "drb@example.com" } },
+    ],
   ];
   for (const [what, over] of notMine) {
     test(`an event ${what} is not taken for it`, async () => {

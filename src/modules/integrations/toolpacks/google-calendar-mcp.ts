@@ -41,6 +41,7 @@ import {
   type GoogleMcpFailure,
   type GoogleMcpResult,
 } from "@/modules/integrations/google-mcp/client";
+import { isEventItself } from "./calendar-copy";
 import {
   bookingWindow,
   type CalendarSource,
@@ -985,6 +986,8 @@ async function holdingStart(
         }
         const ev = eventOf(res.data, o.externalId);
         if (!ev) return "unread";
+        // A guest's copy says nothing of when the booking is now.
+        if (!isEventItself(ev)) return "holds";
         await adoptCredential(ctx, access.caller, ev, o);
         if (ev.status === "cancelled" || titledCancelled(ev))
           return "elsewhere";
@@ -1012,11 +1015,12 @@ async function holdingStart(
 // credential may hold another account, or Google may be down, and the next call tries again.
 // Never fails the caller's tool: it answers, per row in order, how the read went.
 // `held` is a read Google keeps for a person's approval: unlike `failed`, trying again changes nothing.
-// `retitled` is one read in full whose title alone differs (stillAsBooked).
+// `retitled` is one read in full whose title alone differs (stillAsBooked). `copy` is a guest's copy.
 type LegacyOutcome =
   | "settled"
   | "waiting"
   | "not-found"
+  | "copy"
   | "failed"
   | "held"
   | "retitled";
@@ -1040,12 +1044,13 @@ async function settleLegacy(
           eventId: row.externalId,
         });
         const ev = res.ok ? eventOf(res.data, row.externalId) : null;
-        if (!ev) {
+        if (!ev || !isEventItself(ev)) {
           await deferLegacyClosedAppointment(
             ctx.tenantId,
             row.externalId,
             ctx.base,
           );
+          if (ev) return "copy";
           if (!res.ok && res.kind === "approval_required") return "held";
           return !res.ok && isNotFound(res) ? "not-found" : "failed";
         }
@@ -1138,13 +1143,14 @@ async function resolveOwned(
         legacyCalendar,
         [legacy],
       );
-      if (outcome === "not-found") {
+      if (outcome === "not-found" || outcome === "copy") {
         const missing = await answerMissing(
           sel,
           ctx,
           { token: access.token, caller, allowed },
           legacyCalendar,
           legacy,
+          outcome === "copy",
         );
         return typeof missing === "string"
           ? { refusal: missing }
@@ -1194,7 +1200,8 @@ async function resolveOwned(
 // The event as Google holds it now. One Google reports cancelled retires the local record (it is
 // this customer's, the caller checked) and answers `gone`. One Google cannot find answers `gone` and
 // leaves the record alone: a credential reconnected to another Google account cannot find any event
-// of the first, and retiring on that would lose bookings that still stand.
+// of the first, and retiring on that would lose bookings that still stand. So does a guest's copy, which
+// is not the booking: `copy` says the event is on some other calendar.
 async function readOwnedEvent(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -1206,7 +1213,7 @@ async function readOwnedEvent(
   caller: CalendarCaller,
 ): Promise<
   | { ok: true; ev: Record<string, unknown> }
-  | { ok: false; gone: true; cancelled: boolean }
+  | { ok: false; gone: true; cancelled: boolean; copy: boolean }
   | { ok: false; gone: false; failure: ToolFailure }
 > {
   let res: GoogleMcpResult;
@@ -1223,10 +1230,13 @@ async function readOwnedEvent(
     };
   }
   if (!res.ok) {
-    if (isNotFound(res)) return { ok: false, gone: true, cancelled: false };
+    if (isNotFound(res))
+      return { ok: false, gone: true, cancelled: false, copy: false };
     return { ok: false, gone: false, failure: failureFor(res, action, "read") };
   }
   const ev = eventOf(res.data, eventId);
+  if (!isEventItself(ev))
+    return { ok: false, gone: true, cancelled: false, copy: true };
   if (ev && hiddenFromOther(ev, owned, caller))
     return { ok: false, gone: false, failure: toolFailure(HIDDEN_EVENT) };
   if (ev) await adoptCredential(ctx, caller, ev, owned);
@@ -1235,7 +1245,7 @@ async function readOwnedEvent(
   if (!ev || ev.status === "cancelled" || titledCancelled(ev)) {
     if (ev) {
       await ctx.cancelAppointment?.(eventId);
-      return { ok: false, gone: true, cancelled: true };
+      return { ok: false, gone: true, cancelled: true, copy: false };
     }
     return {
       ok: false,
@@ -1295,9 +1305,8 @@ async function calendarAnswers(
 // Where an event its recorded calendar does not hold is now, among the other calendars the
 // integration allows: the team moves a booking to another professional's calendar in Google, which
 // keeps its id. `none` only when every one of them was read, and `restRead` says whether all the
-// calendars besides the one that holds it were. A guest's copy of an event has the same
-// id as the event, so one organized by another calendar is not the booking moved there, and says
-// nothing of where the booking is.
+// calendars besides the one that holds it were. A guest's copy is not the booking, and says nothing of
+// where it is, so `none` is never the answer when the recorded calendar has one (`copy`).
 async function findMovedEvent(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -1306,6 +1315,7 @@ async function findMovedEvent(
   allowed: string[],
   eventId: string,
   caller: CalendarCaller,
+  copy: boolean,
 ): Promise<
   | { calendarId: string; ev: Record<string, unknown>; restRead: boolean }
   | "none"
@@ -1329,12 +1339,11 @@ async function findMovedEvent(
         });
         if (res.ok) {
           const ev = eventOf(res.data, eventId);
-          if (!ev) return "unsure";
+          if (!ev || !isEventItself(ev)) return "unsure";
           if (ev.status === "cancelled" || titledCancelled(ev)) return "none";
           // Without its title it cannot be told from one already cancelled.
           if (typeof ev.summary !== "string") return "unsure";
-          const organizer = asRecord(ev.organizer);
-          return organizer && organizer.self !== true ? "unsure" : ev;
+          return ev;
         }
         if (!isNotFound(res)) return "unsure";
         return (await calendarAnswers(sel, ctx, token, id)) === true
@@ -1351,7 +1360,7 @@ async function findMovedEvent(
   );
   if (found.length === 1 && found[0])
     return { ...found[0], restRead: !reads.includes("unsure") };
-  return found.length === 0 && reads.every((r) => r === "none")
+  return found.length === 0 && !copy && reads.every((r) => r === "none")
     ? "none"
     : "unsure";
 }
@@ -1363,6 +1372,7 @@ async function traceMissing(
   access: { token: string; caller: CalendarCaller; allowed: string[] },
   calendarId: string,
   owned: RecordedEvent,
+  copy: boolean,
 ): Promise<
   { calendarId: string; ev: Record<string, unknown> } | "gone" | "unsure"
 > {
@@ -1375,6 +1385,7 @@ async function traceMissing(
     allowed,
     owned.externalId,
     caller,
+    copy,
   );
   if (moved !== "none") return moved;
   const gone = await missIsProof(sel, ctx, token, calendarId, owned, caller);
@@ -1382,7 +1393,7 @@ async function traceMissing(
 }
 
 // This contact's bookings recorded on OTHER allowed calendars that the team moved to this one. Only
-// one its own calendar no longer holds counts: an event on both is a guest's copy here.
+// one its own calendar no longer holds counts, and a guest's copy left there does not hold it.
 async function movedHere(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -1411,9 +1422,11 @@ async function movedHere(
         const recorded = calendarOf(row, caller, allowed);
         if (!recorded) return "unsure";
         const there = await get(recorded);
-        if (there.ok) return "no";
-        if (!isNotFound(there)) return "unsure";
-        const at = await traceMissing(sel, ctx, access, recorded, row);
+        const copy =
+          there.ok && !isEventItself(eventOf(there.data, row.externalId));
+        if (there.ok && !copy) return "no";
+        if (!there.ok && !isNotFound(there)) return "unsure";
+        const at = await traceMissing(sel, ctx, access, recorded, row, copy);
         if (at === "gone") return "no";
         if (at === "unsure") return "unsure";
         return at.calendarId === calendarId ? at.ev : "no";
@@ -1442,6 +1455,7 @@ async function answerMissing(
   access: { token: string; caller: CalendarCaller; allowed: string[] },
   calendarId: string,
   owned: RecordedEvent,
+  copy: boolean,
 ): Promise<string | ToolFailure> {
   const { token, caller, allowed } = access;
   const moved = await findMovedEvent(
@@ -1452,6 +1466,7 @@ async function answerMissing(
     allowed,
     owned.externalId,
     caller,
+    copy,
   );
   if (moved !== "none")
     return moved !== "unsure" && moved.restRead ? MOVED_EVENT : MISS_UNSURE;
@@ -1620,10 +1635,16 @@ function buildListEventsTool(
       const bounded = minMs !== null || maxMs !== null;
       const relevant = (iso: string) =>
         Date.parse(iso) > Date.now() || (bounded && distance(iso) === 0);
-      const missing: Array<{ row: RecordedEvent; closed: boolean }> = legacy
-        .slice(0, MAX_LEGACY_READS)
-        .filter((_, i) => settled[i] === "not-found")
-        .map((row) => ({ row, closed: true }));
+      const missing: Array<{
+        row: RecordedEvent;
+        closed: boolean;
+        copy: boolean;
+      }> = legacy.slice(0, MAX_LEGACY_READS).flatMap((row, i) => {
+        const copy = settled[i] === "copy";
+        return copy || settled[i] === "not-found"
+          ? [{ row, closed: true, copy }]
+          : [];
+      });
       let live: Array<Record<string, unknown> | null>;
       let unusable = false;
       let hidden = false;
@@ -1635,6 +1656,11 @@ function buildListEventsTool(
           });
           if (res.ok) {
             const ev = eventOf(res.data, r.externalId);
+            if (!isEventItself(ev)) {
+              if (relevant(r.startIso))
+                missing.push({ row: r, closed: false, copy: true });
+              return null;
+            }
             if (ev && hiddenFromOther(ev, r, caller)) {
               hidden = true;
               return null;
@@ -1649,7 +1675,8 @@ function buildListEventsTool(
           } else {
             // NOTE: Not found never retires the record: the credential may now hold another Google
             // account (readOwnedEvent says why). It is looked for below, never dropped in silence.
-            if (relevant(r.startIso)) missing.push({ row: r, closed: false });
+            if (relevant(r.startIso))
+              missing.push({ row: r, closed: false, copy: false });
             return null;
           }
           // NOTE: Cancelled in the calendar: the record stops standing here too, or it keeps its
@@ -1683,13 +1710,14 @@ function buildListEventsTool(
       let closedUnfound = missing.slice(MAX_TRACED).some((m) => m.closed);
       let closedMoved = false;
       // One at a time: each trace already reads the other calendars at once.
-      for (const { row, closed } of missing.slice(0, MAX_TRACED)) {
+      for (const { row, closed, copy } of missing.slice(0, MAX_TRACED)) {
         const at = await traceMissing(
           sel,
           ctx,
           access,
           calendarOf(row, caller, allowed) ?? calendarId,
           row,
+          copy,
         );
         // A record closed before is not listed. Unfound, most of them were really cancelled.
         if (closed) {
@@ -2501,6 +2529,7 @@ async function findLostCreate(
       return (
         typeof ev.id === "string" &&
         ev.status !== "cancelled" &&
+        isEventItself(ev) &&
         typeof ev.summary === "string" &&
         ev.summary.trim() === want.summary.trim() &&
         timePoint(ev.start, "UTC") === want.startMs &&
@@ -2872,6 +2901,7 @@ function buildUpdateEventTool(
             { token, caller, allowed },
             calendarId,
             own.owned,
+            cur.copy,
           ),
         );
       }
@@ -3115,6 +3145,7 @@ function buildCancelEventTool(
           allowed,
           input.eventId,
           caller,
+          cur.copy,
         );
         if (moved === "unsure") return didNothing(CANCEL_UNSURE);
         if (moved !== "none") {
@@ -3266,6 +3297,7 @@ function buildConfirmAppointmentTool(
             { token, caller, allowed },
             calendarId,
             own.owned,
+            cur.copy,
           ),
         );
       }

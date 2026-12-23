@@ -150,8 +150,14 @@ export async function cancelAppointmentRecord(
 ): Promise<void> {
   await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.appointment.updateMany({
-      where: { tenantId, provider, externalId, cancelledAt: null },
-      data: { cancelledAt: new Date() },
+      where: {
+        tenantId,
+        provider,
+        externalId,
+        // One a /reset closed still stands in the calendar until this: from here on it is a cancel.
+        OR: [{ cancelledAt: null }, { legacyResetAt: { not: null } }],
+      },
+      data: { cancelledAt: new Date(), legacyResetAt: null },
     }),
   );
 }

@@ -8,7 +8,9 @@ export interface RestEvent {
   status?: string;
   start: { dateTime: string };
   end: { dateTime: string };
-  organizer?: { self?: boolean };
+  // As Google sends it: `self` comes only on the calendar that organizes the event, and is left out of
+  // a guest's copy. By default the event's own calendar organizes it.
+  organizer?: { email: string; self?: true };
   extendedProperties?: { private: Record<string, string> };
 }
 
@@ -117,7 +119,8 @@ export function fakeGoogleCalendarRest(): FakeRestCalendar {
           else kept[k] = v;
         ev.extendedProperties = { private: kept };
       }
-      return Response.json(ev);
+      const { calendarId: at, ...sent } = ev;
+      return Response.json({ organizer: { email: at, self: true }, ...sent });
     }) as unknown as typeof fetch,
   };
   return fake;

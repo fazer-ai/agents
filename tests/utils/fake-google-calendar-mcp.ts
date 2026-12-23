@@ -28,7 +28,10 @@ export interface FakeEvent {
   eventType?: string;
   created?: string;
   creator?: { email: string };
-  organizer?: { email: string; self?: boolean };
+  // As Google sends it: `self` comes only on the calendar that organizes the event, and is left out of
+  // a guest's copy. By default the event's own calendar organizes it, and one seen without its title
+  // names nobody.
+  organizer?: { email: string; self?: true };
 }
 
 export interface FakeCall {
@@ -251,8 +254,16 @@ export function fakeGoogleCalendar(
   }
 
   function project(e: FakeEvent): Record<string, unknown> {
-    const { calendarId: _c, ...rest } = e;
+    const { calendarId, ...rest } = e;
     return {
+      ...(typeof e.summary === "string"
+        ? {
+            organizer: {
+              email: calendarId === "primary" ? fake.account : calendarId,
+              self: true,
+            },
+          }
+        : {}),
       ...rest,
       status: e.status ?? "confirmed",
       htmlLink: `https://calendar.example/${e.id}`,

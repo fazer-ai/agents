@@ -84,6 +84,138 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
     expect((await s.row(ev.id))?.standing).toBe(true);
   });
 
+  // The recorded calendar kept a guest's copy when the event left it. Every tool that reads the booking
+  // meets it, and none may take it for the booking.
+  describe("a guest's copy left on the recorded calendar", () => {
+    async function copied(contact: bigint, original: "moved" | "nowhere") {
+      const m = await moved(contact, A);
+      m.ev.organizer = { email: B };
+      const real =
+        original === "moved"
+          ? m.h.fake.addEvent({
+              id: m.ev.id,
+              summary: "Consulta",
+              calendarId: B,
+              start: at("10:00"),
+              end: at("11:00"),
+            })
+          : null;
+      return { ...m, copy: structuredClone(m.ev), real };
+    }
+    const list = async (m: Awaited<ReturnType<typeof copied>>, cal: string) =>
+      said(
+        await m.h
+          .tool("calendar_list_events", config)
+          .invoke({ calendarId: cal }),
+      );
+
+    test("the cancel follows the event, and leaves the copy alone", async () => {
+      const m = await copied(100n, "moved");
+      expect(await m.call("calendar_cancel_event")).toBe(
+        "The appointment was cancelled.",
+      );
+      expect([m.real?.summary, m.ev]).toEqual(["[CANCELADO] Consulta", m.copy]);
+      expect((await s.row(m.ev.id))?.standing).toBe(false);
+    });
+
+    test("with the event on no allowed calendar, nothing is cancelled and the record stands", async () => {
+      const m = await copied(101n, "nowhere");
+      expect(await m.call("calendar_cancel_event")).toContain(
+        "team will confirm",
+      );
+      expect(m.h.fake.callsTo("update_event")).toEqual([]);
+      expect((await s.row(m.ev.id))?.standing).toBe(true);
+    });
+
+    test("a copy titled as cancelled retires nothing", async () => {
+      const m = await copied(102n, "nowhere");
+      m.ev.summary = "[CANCELADO] Consulta";
+      await m.call("calendar_cancel_event");
+      await list(m, A);
+      expect((await s.row(m.ev.id))?.standing).toBe(true);
+    });
+
+    test("moving or confirming it writes nothing", async () => {
+      for (const [i, original] of (["moved", "nowhere"] as const).entries())
+        for (const [j, tool, args] of [
+          [
+            0,
+            "calendar_update_event",
+            { start: at("14:00"), end: at("15:00") },
+          ],
+          [1, "calendar_confirm_appointment", {}],
+        ] as const) {
+          const m = await copied(BigInt(110 + i * 2 + j), original);
+          const out = await m.call(tool, args);
+          expect(out).toContain(
+            original === "moved"
+              ? "The team moved that appointment"
+              : "may still stand",
+          );
+          expect(m.h.fake.callsTo("update_event")).toEqual([]);
+          expect((await s.row(m.ev.id))?.standing).toBe(true);
+        }
+    });
+
+    test("the list shows the event where it is, or says the booking may still stand", async () => {
+      const here = await copied(120n, "moved");
+      for (const cal of [A, B]) {
+        const out = await list(here, cal);
+        expect(listedIds(out)).toEqual([here.ev.id]);
+        expect(out).toContain(`"movedTo":"${B}"`);
+      }
+      const lost = await copied(121n, "nowhere");
+      const out = await list(lost, A);
+      expect([listedIds(out), out.includes("may still stand")]).toEqual([
+        [],
+        true,
+      ]);
+    });
+
+    test("a booking a /reset closed is neither reopened on the copy nor closed for good", async () => {
+      const m = await copied(130n, "nowhere");
+      const closed = new Date("2026-12-01T12:00:00Z");
+      const close = () =>
+        s.su.appointment.updateMany({
+          where: { tenantId: s.tenantId(), externalId: m.ev.id },
+          data: { cancelledAt: closed, legacyResetAt: closed },
+        });
+      await close();
+      const out = await list(m, A);
+      expect([listedIds(out), out.includes("most likely cancelled")]).toEqual([
+        [],
+        true,
+      ]);
+      expect(await m.call("calendar_cancel_event")).toContain(
+        "may still stand",
+      );
+      expect(await s.row(m.ev.id)).toMatchObject({
+        standing: false,
+        marked: true,
+      });
+    });
+
+    test("a copy of another booking does not free its hour for one a /reset closed", async () => {
+      const m = await copied(131n, "nowhere");
+      // The copy shows another time, which is not proof that the booking left this one.
+      m.ev.start = { dateTime: at("16:00") };
+      m.ev.end = { dateTime: at("17:00") };
+      const old = m.h.fake.addEvent({
+        id: `old-${process.pid}`,
+        summary: "Consulta",
+        calendarId: A,
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await s.closedBefore(m.h, old);
+      await list(m, A);
+      expect(await s.row(old.id)).toMatchObject({
+        standing: false,
+        marked: true,
+      });
+    });
+  });
+
   test("moving or confirming it says the team moved it and has to confirm, and touches nothing", async () => {
     for (const [contact, tool, args] of [
       [5n, "calendar_update_event", { start: at("14:00"), end: at("15:00") }],

@@ -17,6 +17,7 @@ import {
   mcpWrittenAppointments,
   renameAppointment,
 } from "@/modules/appointments/record";
+import { isEventItself } from "./calendar-copy";
 import { googleCalendarToolpack } from "./google-calendar";
 import {
   CANCELLED_PREFIX,
@@ -131,8 +132,8 @@ const privateOf = (ev: Ev, key: string): string | null => {
 };
 
 // What a calendar says of an event that is not on it: one it never had, or that is hidden from this
-// account, is a 404. By Google's reference, one that was deleted there, or moved to another calendar,
-// keeps answering, as cancelled.
+// account, is a 404. One that was deleted there keeps answering, as cancelled (measured), and so does
+// one moved to another calendar, by Google's reference.
 const isMissing = (res: { status: number }) =>
   res.status === 404 || res.status === 410;
 const hasLeft = (res: { status: number; json: Ev | null }) =>
@@ -156,16 +157,16 @@ async function bring(
   const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
   let at = recorded;
   let res = await get(recorded);
-  if (isMissing(res) || hasLeft(res)) {
-    // The team may have moved it to another professional's calendar, which keeps the id. A guest's copy
-    // has the same id too, and is organized elsewhere.
+  const copy = !isEventItself(res.json);
+  if (copy || isMissing(res) || hasLeft(res)) {
+    // The team may have moved it to another professional's calendar, which keeps the id.
     const others = allowed.filter((id) => id !== recorded);
     const reads = await mapPool(others, CONCURRENCY, get);
     if (reads.some(mayPass)) return "unreached";
     const found = reads.flatMap((r, i) =>
       r.status === 200 &&
       r.json?.status !== "cancelled" &&
-      asRecord(r.json?.organizer)?.self !== false
+      isEventItself(r.json)
         ? [{ r, id: others[i] as string }]
         : [],
     );
@@ -174,8 +175,13 @@ async function bring(
       at = found[0].id;
     } else {
       // Removed for good only when every allowed calendar says it does not hold the event. A 404 says
-      // it too on a calendar this account cannot see, so that one has to answer for itself.
-      if (!hasLeft(res) || !reads.every((r) => isMissing(r) || hasLeft(r)))
+      // it too on a calendar this account cannot see, so that one has to answer for itself. A guest's
+      // copy says the event is on some other calendar, whatever became of the copy.
+      if (
+        copy ||
+        !hasLeft(res) ||
+        !reads.every((r) => isMissing(r) || hasLeft(r))
+      )
         return missed;
       const silent = others.filter((_, i) => isMissing(reads[i] as typeof res));
       const answers = await mapPool(silent, CONCURRENCY, (id) =>

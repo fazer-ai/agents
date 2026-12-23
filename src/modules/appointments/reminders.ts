@@ -397,8 +397,8 @@ async function retireReminderJobs(
 // Retire every appointment reminder THIS conversation armed; /reset is the caller. Returns the rows
 // reached. Scoped by the payload's thread, never widened to the event: a reschedule re-arms the
 // event's rows under the conversation that now owns it. The calendar event is NOT touched: deleting
-// a real booking is not what /reset asks for, and it is not undoable. Nor is its Google Calendar
-// record, which is what makes the customer its owner (cancelThreadAppointmentRecords says why).
+// a real booking is not what /reset asks for, and it is not undoable. What becomes of its Google
+// Calendar record depends on the integration in use (cancelThreadAppointmentRecords says how).
 
 // The caller runs this BEFORE its slow work, so an arm landing afterwards revives its own row.
 // Sparing rows by age cannot work: the upsert on `reminder:<eventId>:<offset>` keeps `created_at`

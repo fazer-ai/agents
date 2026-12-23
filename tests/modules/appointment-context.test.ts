@@ -38,6 +38,21 @@ describe("buildAppointmentContextSection", () => {
     expect(s).toContain('summary="Consulta"');
   });
 
+  test("a start recorded in UTC is shown in the agent's timezone, any other as recorded", () => {
+    const shown = (startISO: string) =>
+      buildAppointmentContextSection([{ ...event, startISO }], true, NOW, TZ);
+    for (const utc of ["2099-06-22T13:00:00Z", "2099-06-22T13:00:00-00:00"])
+      expect(shown(utc)).toContain('start="2099-06-22T10:00:00-03:00"');
+    for (const other of [
+      "2099-06-22T09:00:00-04:00",
+      "2099-06-22T13:00:00+00:00",
+      "2099-06-22T10:00:00",
+      "2099-06-22",
+      "2099-02-30T10:00:00Z",
+    ])
+      expect(shown(other)).toContain(`start="${other}"`);
+  });
+
   test("hostile summary is escaped (block stays well-formed)", () => {
     const s = buildAppointmentContextSection(
       [{ ...event, summary: 'x"/><injected foo="bar' }],

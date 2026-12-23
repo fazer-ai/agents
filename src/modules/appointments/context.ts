@@ -4,6 +4,7 @@ import type { ScopedDb } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { xmlAttr } from "@/lib/xml";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
+import { zonedIso } from "@/modules/integrations/toolpacks/calendar-slots";
 
 // Per-turn appointment context. The `appointments` rows are the durable record linking a
 // conversation to the commitments made in it; this module projects the LIVE ones into the identity
@@ -71,6 +72,18 @@ export function parseStartMs(startISO: string): number {
   return Date.parse(startISO);
 }
 
+// A start as the model reads it. `Z` and `-00:00` (ISO 8601's "unknown") state an instant and no
+// wall clock, so the agent's timezone supplies one: Google spells a start that way in a UTC calendar,
+// and so do rows recorded before starts were stored in local time. Anything else is already the
+// customer's hour, or not an instant.
+export function localStart(startISO: string, timezone: string): string {
+  const ms = parseStartMs(startISO);
+  if (!/(?:Z|-00:?00)$/i.test(startISO) || !Number.isFinite(ms)) {
+    return startISO;
+  }
+  return zonedIso(ms, timezone);
+}
+
 // The conversation's LIVE appointments, soonest first. Bounded, like every per-turn read that feeds
 // the prompt.
 export async function loadAppointmentContext(
@@ -133,7 +146,7 @@ export function buildAppointmentContextSection(
           e.provider === GOOGLE_CALENDAR_PROVIDER ? null : e.provider,
         )}${xmlAttr("calendar", e.calendarLabel)}${xmlAttr(
           "start",
-          e.startISO,
+          localStart(e.startISO, timezone),
         )}${xmlAttr("summary", e.summary)}/>`,
     )
     .join("\n");

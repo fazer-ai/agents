@@ -334,6 +334,48 @@ describe("computeAggregatedSlots", () => {
   });
 });
 
+// The model copies the hour it reads, so the hour in `start` has to be the label's, and the offset
+// has to be the one in force at that slot.
+describe("slot times carry the schedule's offset", () => {
+  const slotsIn = (timezone: string, timeMin: string, timeMax: string) =>
+    computeAggregatedSlots({
+      ...base,
+      timeMin,
+      timeMax,
+      schedule: { windows: [], exceptions: [], timezone },
+      sources: [{ calendarId: "a", calendarLabel: null, busy: [] }],
+      maxSlots: 4,
+    });
+
+  test("a range asked in UTC comes back in the schedule's zone, coveredUntil included", () => {
+    const r = slotsIn(
+      "Asia/Kolkata",
+      "2027-06-16T04:30:00Z",
+      "2027-06-16T07:30:00Z",
+    );
+    expect(r.slots[0]).toMatchObject({
+      start: "2027-06-16T10:00:00+05:30",
+      end: "2027-06-16T10:30:00+05:30",
+      label: "qua 16/06 10:00",
+    });
+    expect(r.coveredUntil).toBe("2027-06-16T12:00:00+05:30");
+  });
+
+  test("the hour a DST fallback repeats comes back twice, told apart by the offset", () => {
+    const r = slotsIn(
+      "America/New_York",
+      "2027-11-07T05:00:00Z",
+      "2027-11-07T07:00:00Z",
+    );
+    expect(r.slots.map((s) => [s.start, s.end])).toEqual([
+      ["2027-11-07T01:00:00-04:00", "2027-11-07T01:30:00-04:00"],
+      ["2027-11-07T01:30:00-04:00", "2027-11-07T01:00:00-05:00"],
+      ["2027-11-07T01:00:00-05:00", "2027-11-07T01:30:00-05:00"],
+      ["2027-11-07T01:30:00-05:00", "2027-11-07T02:00:00-05:00"],
+    ]);
+  });
+});
+
 // The write path judges a requested appointment by asking the SAME generator the
 // availability tool answers with. A decision table pins the rule; the toolpack tests pin that the
 // write tools consult it.

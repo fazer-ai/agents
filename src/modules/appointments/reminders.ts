@@ -12,6 +12,7 @@ import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   loadAppointmentContext,
+  localStart,
   parseStartMs,
 } from "@/modules/appointments/context";
 import {
@@ -646,12 +647,17 @@ async function fetchEventStatus(
 // retry through and the sentence the customer reads must not come from different clocks, or a
 // reminder allowed because the calendar now says 3pm goes out announcing the 10am it replaced.
 // The live answer wins whenever the lookup gave one (an event edited directly in Google moves
-// without a re-arm); otherwise the armed snapshot decides.
+// without a re-arm); otherwise the armed snapshot decides. So does it when both name the same instant:
+// the snapshot is spelled in local time, and Google spells the same start in the calendar's own zone.
 export function authoritativeReminderStart(
   live: { startISO: string | null } | undefined,
   snapshotStartISO: string,
 ): string {
-  return live?.startISO ?? snapshotStartISO;
+  const liveStart = live?.startISO;
+  if (!liveStart) return snapshotStartISO;
+  return parseStartMs(liveStart) === parseStartMs(snapshotStartISO)
+    ? snapshotStartISO
+    : liveStart;
 }
 
 // Has the appointment this reminder announces already begun? A reminder that arrives after the
@@ -767,6 +773,26 @@ export async function appointmentReminderHandler(
   // ran before a network call long enough for the reset to land inside it.
   if (await retired()) return { outcome: "done" };
 
+  const nudgeStartingAt = (start: string): AgentNudge =>
+    reminderNudge({
+      isLast,
+      askConfirmation,
+      offsetHours:
+        typeof p.offsetHours === "number" ? p.offsetHours : undefined,
+      calendarLabel:
+        typeof p.calendarLabel === "string" ? p.calendarLabel : null,
+      canOperate: credentialRef !== null,
+      provider,
+      summary,
+      startISO: start,
+      // NOTE: The clock HERE, not the armed offset: only the send time knows how far it actually is.
+      now: new Date(nowMs()),
+      eventId,
+      calendarId,
+      sensitive: p.sensitive === true,
+    });
+  // The same value the start check just used, for the reason its header gives.
+  const start = authoritativeReminderStart(live, startISO);
   const outcome = await runAgentNudge({
     signal: ctx?.signal,
     runKey: `job:${job.id}`,
@@ -781,24 +807,8 @@ export async function appointmentReminderHandler(
     stillWanted: async ({ strict }) =>
       !(await (strict ? retiredStrict() : retired())) &&
       !reminderAlreadyStarted(live, startISO, nowMs()),
-    nudge: reminderNudge({
-      isLast,
-      askConfirmation,
-      offsetHours:
-        typeof p.offsetHours === "number" ? p.offsetHours : undefined,
-      calendarLabel:
-        typeof p.calendarLabel === "string" ? p.calendarLabel : null,
-      canOperate: credentialRef !== null,
-      provider,
-      summary,
-      // NOTE: The same value the start check just used, for the reason its header gives.
-      startISO: authoritativeReminderStart(live, startISO),
-      // NOTE: The clock HERE, not the armed offset: only the send time knows how far it actually is.
-      now: new Date(nowMs()),
-      eventId,
-      calendarId,
-      sensitive: p.sensitive === true,
-    }),
+    nudge: nudgeStartingAt(start),
+    nudgeIn: (timezone) => nudgeStartingAt(localStart(start, timezone)),
     base,
     deps,
   });

@@ -373,6 +373,9 @@ export interface RunAgentNudgeParams {
   tenantId: bigint;
   threadId: string;
   nudge: AgentNudge;
+  // The same nudge worded in the agent's timezone, which only the loaded agent knows. When set, it
+  // replaces `nudge` from there on.
+  nudgeIn?: (timezone: string) => AgentNudge;
   postActions?: NudgePostActions;
   // Nothing for the model to do: the occasion is only its post-actions (a follow-up's closing step
   // left without instructions). They run under the same gates and the model is never reached, so
@@ -890,6 +893,8 @@ async function runAgentNudgeBody(
     return "agent-unavailable";
   }
   const contactInboxId = cfg.contactInboxId;
+  if (params.nudgeIn)
+    params = { ...params, nudge: params.nudgeIn(cfg.timezone) };
   const templateOccasion = templateOccasionOf(params.nudge, cfg.timezone);
 
   // Invoke on the SAME per-contact-inbox memory thread the reactive turn uses

@@ -501,8 +501,8 @@ describe("calendar writes honor availability — round 1 (#345)", () => {
       start: AT("14:15"),
       end: AT("15:15"),
     })) as string;
-    expect(out).toContain(new Date(Date.parse(AT("14:00"))).toISOString());
-    expect(out).toContain(new Date(Date.parse(AT("15:00"))).toISOString());
+    expect(out).toContain(AT("14:00"));
+    expect(out).toContain(AT("15:00"));
   });
 
   test("resending the same times while renaming is not a move, and is not checked", async () => {

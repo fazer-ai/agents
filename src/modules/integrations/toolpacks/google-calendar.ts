@@ -21,6 +21,7 @@ import {
   legacyClosedAppointments,
   legacyConflicts,
   markAppointmentConfirmed,
+  onSharedCalendar,
   type OwnedAppointment,
   ownedAppointment,
   ownedAppointments,
@@ -615,6 +616,10 @@ const CREATE_UNSURE =
 const MISS_UNSURE =
   "Google did not find that appointment where it was booked, and that does not show it was removed: it may have been moved to another calendar, or be on one the connected account cannot read. It may still stand. Nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team will check it. The operator fixes it by checking which Google account is connected and which calendars are selected in the integration.";
 
+// Another account than the one that booked it, with less access to the shared calendar.
+const HIDDEN_EVENT =
+  "The connected Google account sees that appointment without its details, so it cannot tell which one it is. Nothing was changed, and calling this again gives the same answer. Tell the customer the team will confirm it. The operator fixes it by giving the connected account full access to the calendar.";
+
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
 
@@ -1172,6 +1177,26 @@ async function resolveOwned(
   return { owned, calendarId: pick.id };
 }
 
+// Whether an event came without its details to an account other than the one its record names. A
+// shared calendar's record is reached by any account that can read the event there, and one that sees
+// only that the time is taken cannot.
+function hiddenFromOther(
+  ev: Record<string, unknown>,
+  owned: Pick<
+    OwnedAppointment,
+    "calendarId" | "googleAccount" | "googleSubject"
+  >,
+  caller: CalendarCaller,
+): boolean {
+  if (typeof ev.summary === "string" || !onSharedCalendar(owned.calendarId))
+    return false;
+  if (owned.googleSubject && caller.googleSubject)
+    return owned.googleSubject !== caller.googleSubject;
+  return (
+    owned.googleAccount !== null && owned.googleAccount !== caller.googleAccount
+  );
+}
+
 // The event as Google holds it now. One Google reports cancelled retires the local record (it is
 // this customer's, the caller checked) and answers `gone`. One Google cannot find answers `gone` and
 // leaves the record alone: a credential reconnected to another Google account cannot find any event
@@ -1208,6 +1233,8 @@ async function readOwnedEvent(
     return { ok: false, gone: false, failure: failureFor(res, action, "read") };
   }
   const ev = eventOf(res.data, eventId);
+  if (ev && hiddenFromOther(ev, owned, caller))
+    return { ok: false, gone: false, failure: toolFailure(HIDDEN_EVENT) };
   if (ev) await adoptCredential(ctx, caller, ev, owned);
   // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
   // confirm or a move on it would bring back a time the customer gave up.
@@ -1514,6 +1541,7 @@ function buildListEventsTool(
           });
           if (res.ok) {
             const ev = eventOf(res.data, r.externalId);
+            if (ev && hiddenFromOther(ev, r, caller)) return null;
             if (ev) await adoptCredential(ctx, caller, ev, r);
             // NOTE: Another event, or none, in the answer: the list has to say one is missing.
             else unusable = true;

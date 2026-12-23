@@ -214,7 +214,14 @@ const OWNED_SELECT = {
 // Workspace admin still matches), by its email otherwise. A caller with an id never reaches, by
 // email alone, a record that names another id. One that names no account is reached by the
 // credential that booked it, or by any credential when it names none either (written before records
-// named one).
+// named one). A shared calendar is the exception: its id is the same calendar under every account, so
+// a record on one is reached by any, and whether that account may see the event is Google's answer.
+const SHARED_CALENDAR = "@group.calendar.google.com";
+
+export function onSharedCalendar(calendarId: string | null): boolean {
+  return calendarId?.endsWith(SHARED_CALENDAR) ?? false;
+}
+
 function reachedBy(caller: CalendarCaller) {
   // An id with no email still names an account, so the credential alone does not reach it.
   const unnamed = { googleAccount: null, googleSubject: null };
@@ -235,8 +242,9 @@ function reachedBy(caller: CalendarCaller) {
         ]
       : []),
     byCredential,
+    { calendarId: { endsWith: SHARED_CALENDAR } },
   ];
-  return ways.length === 1 ? byCredential : { OR: ways };
+  return { OR: ways };
 }
 
 // The id of an account's primary calendar is its email, so a Workspace admin renaming the account

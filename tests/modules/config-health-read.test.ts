@@ -1473,6 +1473,28 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
       })
     ).issues.filter((i) => i.googleProblem?.startsWith("approval_"));
 
+  test("an integration pointed at a credential that is not Google's reads as before, with no approval of its own", async () => {
+    const plain = await suDb.vaultEntry.create({
+      data: {
+        tenantId: tid,
+        name: "chave-avulsa",
+        kind: "generic",
+        secret: encryptJson("uma-chave"),
+      },
+    });
+    const point = (credentialRef: string) =>
+      suDb.integrationInstance.update({
+        where: { id: instanceId },
+        data: { credentialRef },
+      });
+    await point(formatVaultRef(String(plain.id)));
+    try {
+      expect(await approvalIssues()).toEqual([]);
+    } finally {
+      await point(calendarRef);
+    }
+  });
+
   test("an approval near its estimated end is an advisory with the date", async () => {
     await approval({ daysAgo: 70 });
     expect(await approvalIssues()).toEqual([]);

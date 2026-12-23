@@ -167,12 +167,13 @@ export async function readAgentGoogleIssuesOn(
     readGoogleCredentialIssues(db, tenantId, ids, now),
     db.vaultEntry.findMany({
       where: { id: { in: ids } },
-      select: { id: true, name: true, secret: true },
+      select: { id: true, name: true, kind: true, secret: true },
     }),
   ]);
   const names = new Map(entries.map((e) => [e.id, e.name]));
   const approvals = new Map<bigint, ApprovalProblem[]>();
-  for (const e of entries)
+  // NOTE: An integration can point at a credential of another kind, whose secret is not an account.
+  for (const e of entries.filter((e) => e.kind === "google_oauth"))
     approvals.set(e.id, await readApprovalProblems(db, e, now));
   return granted.flatMap((g) => {
     const about = {

@@ -48,9 +48,9 @@ export function StaleNoticeCard({
   return (
     <div
       role="alert"
-      className="border-warning bg-warning-soft flex flex-col gap-2 rounded-lg border px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+      className="border-warning bg-warning-soft relative flex flex-col gap-2 rounded-lg border px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
     >
-      <div className="flex items-start gap-2">
+      <div className="flex items-start gap-2 pr-7 sm:pr-0">
         <TriangleAlert
           className="text-warning mt-0.5 h-4 w-4 shrink-0"
           aria-hidden="true"
@@ -76,7 +76,7 @@ export function StaleNoticeCard({
           type="button"
           onClick={notice.dismiss}
           aria-label={t("common.dismiss", "Dismiss")}
-          className="text-text-muted hover:text-text-primary flex h-7 w-7 items-center justify-center rounded"
+          className="text-text-muted hover:text-text-primary absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded sm:static"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

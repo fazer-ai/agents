@@ -11,6 +11,7 @@ import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { flushDebounceJob } from "@/modules/debounce/handler";
 import { chatwootConversationActions } from "@/modules/proactive-messages/chatwoot-channel";
 import type { TapDeps } from "@/modules/proactive-messages/tap";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -74,7 +75,7 @@ class RecordingModel extends BaseChatModel {
 
 // The Chatwoot account as the customer and the team see it.
 // The conversation as Chatwoot answers it live: who holds it now.
-function fakeChatwoot(live: { heldByPerson?: boolean } = {}) {
+function fakeChatwoot(live: { heldByPerson?: boolean; page?: object[] } = {}) {
   const state = {
     sent: [] as string[],
     teams: [] as number[],
@@ -93,7 +94,7 @@ function fakeChatwoot(live: { heldByPerson?: boolean } = {}) {
     sendPrivateNote: async () => ({ id: ++nextId }),
     toggleTyping: async () => ({}),
     markRead: async () => ({}),
-    getMessages: async () => ({ payload: [] }),
+    getMessages: async () => ({ payload: live.page ?? [] }),
     getConversationLabels: async () => [],
     setConversationLabels: async () => ({}),
     assignTeam: async (_conv: number, team: number) => {
@@ -193,13 +194,17 @@ async function customerSends(p: {
   convId: number;
   text: string;
   tapOn?: number;
+  id?: number;
+  // The conversation's messages as Chatwoot lists them, and what happens as the model is asked.
+  page?: object[];
+  onAsk?: () => void;
   heldByPerson?: boolean;
   // A recovery's pass, as the ledger hands it back.
   owesMemoryOnly?: boolean;
   tapDeps?: Partial<TapDeps>;
   runTool?: TapDeps["runTool"];
 }) {
-  const id = 450_000 + ++seq;
+  const id = p.id ?? 450_000 + ++seq;
   const n = normalizeChatwootEvent({
     event: "message_created",
     id,
@@ -250,7 +255,10 @@ async function customerSends(p: {
     },
     select: { id: true },
   });
-  const chatwoot = fakeChatwoot({ heldByPerson: p.heldByPerson });
+  const chatwoot = fakeChatwoot({
+    heldByPerson: p.heldByPerson,
+    page: p.page,
+  });
   const model = new RecordingModel({});
   let modelsAsked = 0;
   const toolCalls: Array<Record<string, unknown>> = [];
@@ -280,6 +288,7 @@ async function customerSends(p: {
       makeClient: chatwoot.makeClient,
       makeModel: () => {
         modelsAsked += 1;
+        p.onAsk?.();
         return model;
       },
       sleep: async () => {},
@@ -620,6 +629,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     emptyNewestPage?: boolean;
     // Runs when the recovery reads what came after the tap, before it replays anything.
     onLaterRead?: (dispatchId: bigint) => Promise<unknown>;
+    // The debounce flush of the last message runs first, as it does on an agent with a window.
+    flushFirst?: boolean;
   }) {
     const tool = await suDb.toolDefinition.create({
       data: {
@@ -773,6 +784,17 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         },
       });
     try {
+      const flushed = p.flushFirst
+        ? await flushConversation(
+            d.convId,
+            all.at(-1)?.id as number,
+            makeClient,
+          )
+        : null;
+      const dispensed = await suDb.messageReplyClaim.findMany({
+        where: { tenantId, messageId: tapId },
+        select: { reason: true },
+      });
       const outcome = await recover();
       const again = await recover();
       const status = (
@@ -781,6 +803,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         })
       ).status;
       return {
+        flushed,
+        dispensed,
         outcome,
         again,
         status,
@@ -813,6 +837,127 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       expect(r.urls).toEqual(["https://8.8.8.8/confirm?id=77"]);
       expect(r.sent).toEqual([SUCCESS]);
       expect(r.modelsAsked).toBe(0);
+    },
+  );
+
+  // The flush of a burst whose newest message is `lastMessageId`; answers what the model read.
+  async function flushConversation(
+    convId: number,
+    lastMessageId: number,
+    makeClient: never,
+    onAsk?: () => void,
+  ) {
+    const row = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: `debounce:${tenantId}:${instanceId}:${convId}`,
+        status: "CLAIMED",
+        runAt: new Date(),
+        payload: {
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          lastMessageId,
+          agentBotId: OUR_BOT,
+          burstStartedAt: Date.now(),
+        },
+      },
+      select: { id: true, claimSeq: true, payload: true },
+    });
+    const model = new RecordingModel({});
+    await flushDebounceJob({
+      job: {
+        id: row.id,
+        tenantId,
+        kind: "DEBOUNCE",
+        payload: row.payload as Record<string, unknown>,
+        attempts: 0,
+        claimSeq: row.claimSeq,
+      },
+      base: appDb,
+      deps: {
+        makeClient,
+        makeModel: () => {
+          onAsk?.();
+          return model;
+        },
+        sleep: async () => {},
+      },
+    });
+    return JSON.stringify(
+      model.prompts.map((m) =>
+        m.filter((x) => x.getType() === "human").map((x) => x.content),
+      ),
+    );
+  }
+
+  test("the flush that answers what the customer typed after a stranded tap neither reads the tap nor closes its delivery", async () => {
+    const r = await recoverTap({
+      later: [{ text: "obrigado" }],
+      flushFirst: true,
+    });
+    expect(r.flushed).toContain("obrigado");
+    expect(r.flushed).not.toContain("Confirmar");
+    // Out of every later burst too, past the answer window included.
+    expect(r.dispensed).toEqual([{ reason: "DISPENSED" }]);
+    expect(r.outcome).toBe("recovered");
+    expect(r.urls).toEqual(["https://8.8.8.8/confirm?id=77"]);
+    expect(r.sent).toEqual(["Certo!", SUCCESS]);
+  });
+
+  test.each([
+    ["flush", "Confirmar", ["Certo!"]],
+    ["flush", "Remarcar", []],
+    ["direct turn", "Confirmar", ["Certo!"]],
+    ["direct turn", "Remarcar", []],
+  ] as const)(
+    "a tap that lands while the %s is answering an earlier message: tapping %s",
+    async (road, option, sent) => {
+      const d = await seedDispatch(open());
+      const id = 470_000 + ++seq * 1000;
+      const item = (n: number, content: string, attrs: object) => ({
+        id: n,
+        content,
+        message_type: 0,
+        private: false,
+        created_at: Math.floor(Date.now() / 1000),
+        sender: { id: 31, name: "Ana", type: "contact" },
+        attachments: [],
+        content_attributes: attrs,
+      });
+      const page = [item(id, "que horas abre?", {})];
+      const tap = item(id + 1, option, {
+        in_reply_to: d.templateMessageId,
+        button_reply: { type: "template_button", id: option, title: option },
+      });
+      const chatwoot = fakeChatwoot({ page });
+      const onAsk = () => {
+        if (page.length === 1) page.push(tap);
+      };
+      if (road === "flush") {
+        await suDb.conversation.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: d.convId,
+            inboxId: inboxDbId,
+            contactInboxId: 46_000 + d.convId,
+            status: "pending",
+            threadId: `${tenantId}:${instanceId}:${d.convId}`,
+            lastEventAt: new Date(),
+          },
+        });
+        await flushConversation(d.convId, id, chatwoot.makeClient, onAsk);
+        expect(chatwoot.state.sent).toEqual([...sent]);
+      } else {
+        const r = await customerSends({
+          convId: d.convId,
+          text: "que horas abre?",
+          id,
+          page,
+          onAsk,
+        });
+        expect(r.chatwoot.sent).toEqual([...sent]);
+      }
     },
   );
 

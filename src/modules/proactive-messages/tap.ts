@@ -11,6 +11,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText, makeStorable } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import {
   type ActionRun,
@@ -24,7 +25,7 @@ import type {
   ProactiveTapSignal,
   TapConversation,
 } from "./channel";
-import { chatwootConversationActions } from "./chatwoot-channel";
+import { chatwootConversationActions, chatwootTapOf } from "./chatwoot-channel";
 import {
   optionForTap,
   optionKey,
@@ -169,6 +170,25 @@ async function resolveTap(p: {
     option,
     conv,
   };
+}
+
+// The messages on a page that are taps on a fixed action: the action answers them, so no turn reads
+// them as text nor waits for them, whether or not their delivery ran yet. They stay out of the
+// turn's settlement, which would close a lost delivery its recovery still has to run.
+export async function fixedActionTaps(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  page: readonly ChatwootMessageRow[];
+  base: PrismaClient;
+}): Promise<Set<number>> {
+  const ids = new Set<number>();
+  for (const row of p.page) {
+    const tap = chatwootTapOf(row);
+    if (tap === null) continue;
+    const target = await resolveTap({ ...p, tap, now: new Date() });
+    if (target?.option.behavior.type === "action") ids.add(row.id);
+  }
+  return ids;
 }
 
 // Whether a tap that reached no route yet is still owed its fixed action: the recovery asks before it

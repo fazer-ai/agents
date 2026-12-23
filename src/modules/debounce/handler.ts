@@ -88,6 +88,7 @@ import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { armObserve } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
+import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
   jobRetired,
@@ -131,6 +132,7 @@ import {
 import { readDebounceConfig } from "./settings";
 import {
   advanceHandledWatermark,
+  dispenseMessagesFromReply,
   foreignReplyBoundary,
   readAnsweredFloor,
   readClaimedMessageIds,
@@ -405,6 +407,26 @@ export async function selectAnswerableBurst(
   // vision extraction) reaches the flush. Meta values, when present, stay authoritative.
   overlayMediaAnnotations(tenantId, instanceId, messages);
   let pending = await ctx.selectPending(messages);
+  // A tap on a proactive message's fixed action is answered by the action, not by this turn.
+  // Dispensed as well as left out, so no later burst picks it up; its delivery row stays open.
+  const taps = await fixedActionTaps({
+    tenantId,
+    conversation: {
+      chatwootInstanceId: instanceId,
+      chatwootConversationId: conversationId,
+    },
+    page: pending,
+    base,
+  });
+  if (taps.size > 0) {
+    await dispenseMessagesFromReply({
+      tenantId,
+      conversationDbId: convDbId,
+      messageIds: [...taps],
+      base,
+    });
+    pending = pending.filter((m) => !taps.has(m.id));
+  }
   // NOTE: Drop what another turn's claim already covers: between that claim and its watermark advance
   // the message sits above the mark, and the all-or-nothing claim would refuse this whole burst,
   // leaving the unclaimed message beside it with nothing coming.
@@ -1082,14 +1104,25 @@ export async function coalesceAndRunTurn(
         messageIds: pendingIncoming(latest, null).map((m) => m.id),
         base,
       });
-      const openAbove = selectOpenMessages({
+      const above = selectOpenMessages({
         page: latest,
         scalarFloor: targetWatermark,
         state,
         purpose: "reply",
         managedBotId: ctx.managedBotId,
         whatsappProvider: ctx.whatsappProvider,
-      }).some((m) => m.id > targetWatermark);
+      }).filter((m) => m.id > targetWatermark);
+      // A tap on a fixed action arms no flush, so deferring to it would leave this burst unanswered.
+      const tapsAbove = await fixedActionTaps({
+        tenantId,
+        conversation: {
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conversationId,
+        },
+        page: above,
+        base,
+      });
+      const openAbove = above.some((m) => !tapsAbove.has(m.id));
       // And whether somebody else already answered this burst, which writes no row. Asked as
       // the foreign-reply boundary, not "are my ids still open": a member another TURN claimed is not
       // open either, and that case belongs to the claim, whose `partial` sends the flush back.

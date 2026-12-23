@@ -26,7 +26,7 @@ import {
   type ReplyIdentity,
 } from "@/modules/debounce/watermark";
 import { writeFlowEvent } from "@/modules/flowlog/service";
-import { chatwootTapOfListed } from "@/modules/proactive-messages/chatwoot-channel";
+import { chatwootTapOf } from "@/modules/proactive-messages/chatwoot-channel";
 import { owesFixedAction } from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
@@ -47,7 +47,11 @@ import {
   ensureUnconfirmedLine,
 } from "./delivery-sweep";
 import { agentBotChatwootId, loadChatwootClient } from "./instance";
-import { maxIncomingId, parseChatwootMessages } from "./messages";
+import {
+  type ChatwootMessageRow,
+  maxIncomingId,
+  parseChatwootMessages,
+} from "./messages";
 import {
   controlCommand,
   inboundTranscriptionOnUpdate,
@@ -617,7 +621,8 @@ async function runRecovery(params: {
         tenantId: params.tenantId,
         instanceId,
         conversationId,
-        message: findRawMessage(raw, messageId),
+        message:
+          parseChatwootMessages(raw).find((m) => m.id === messageId) ?? null,
         client,
         now: params.now,
         base,
@@ -1598,12 +1603,12 @@ async function passedTapIsOwed(p: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
-  message: Record<string, unknown> | null;
+  message: ChatwootMessageRow | null;
   client: Pick<ChatwootClient, "getMessages">;
   now: Date;
   base: PrismaClient;
 }): Promise<boolean> {
-  const tap = p.message ? chatwootTapOfListed(p.message) : null;
+  const tap = chatwootTapOf(p.message);
   if (tap === null) return false;
   const owed = await owesFixedAction({
     tenantId: p.tenantId,
@@ -1616,13 +1621,11 @@ async function passedTapIsOwed(p: {
     now: p.now,
   });
   if (!owed) return false;
-  const later = rawMessages(
+  const later = parseChatwootMessages(
     await p.client.getMessages(p.conversationId, { after: tap.messageId }),
   );
   if (later.length >= CATCH_UP_PAGE) return false;
-  return !later.some(
-    (m) => chatwootTapOfListed(m)?.inReplyTo === tap.inReplyTo,
-  );
+  return !later.some((m) => chatwootTapOf(m)?.inReplyTo === tap.inReplyTo);
 }
 
 // The raw page item for one message id. Raw on purpose: `parseChatwootMessages` returns the shape
@@ -1632,16 +1635,15 @@ function findRawMessage(
   raw: unknown,
   id: number,
 ): Record<string, unknown> | null {
-  return rawMessages(raw).find((m) => m.id === id) ?? null;
-}
-
-function rawMessages(raw: unknown): Record<string, unknown>[] {
   const list: unknown[] = Array.isArray(raw)
     ? raw
     : isRecord(raw) && Array.isArray(raw.payload)
       ? raw.payload
       : [];
-  return list.filter(isRecord);
+  for (const item of list) {
+    if (isRecord(item) && item.id === id) return item;
+  }
+  return null;
 }
 
 // ── The job ──────────────────────────────────────────────────────────────────────────────────────

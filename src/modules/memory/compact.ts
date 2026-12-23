@@ -14,6 +14,7 @@ import {
 import { owesHandbackNote } from "@/graph/handback";
 import { drainPendingIngest } from "@/graph/ingest-drain";
 import {
+  isProactiveRecord,
   memoryHeadMessage,
   proactiveRecordOpen,
   stampedConversationId,
@@ -437,9 +438,15 @@ export async function runCompaction(
   const existing = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.attendanceSummary.findUnique({
       where: summaryKey,
-      select: { summary: true },
+      select: { summary: true, messageCount: true },
     }),
   );
+  // A summary written by a pass whose rewrite did not land may have left out a record that was still
+  // open then and is closed now. Which one is not known, so every record of the stretch stays, for the
+  // next compaction to summarize.
+  if (existing && cut.closed.length - existing.messageCount > keptIds.size)
+    for (const m of cut.closed)
+      if (m.id !== undefined && isProactiveRecord(m)) keptIds.add(m.id);
   // Whether the folded stretch, or the head it rewrites, holds a sensitive tool's call or result (its
   // mark, or a name the agent flags now). The head stays out of the transcript, but a reply in the
   // stretch can quote what a marked head held. The transcript flattens it into plain text the

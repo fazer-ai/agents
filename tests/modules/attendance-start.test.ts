@@ -73,7 +73,7 @@ describe("openAttendanceStart", () => {
     expect(openAttendanceStart([said(7, null)])).toBeNull();
     expect(openAttendanceStart([])).toBeNull();
   });
-  test("a send record kept under the id the last summary ends at is not where that summary ended", () => {
+  test("a send record kept from an attendance that is over neither starts the open one nor ends the last summary", () => {
     const record = proactiveRecordMessage(
       7,
       "registro",
@@ -82,17 +82,28 @@ describe("openAttendanceStart", () => {
     );
     record.additional_kwargs = {
       ...record.additional_kwargs,
-      ...sentAtStamp(new Date("2026-10-05T09:00:00Z")),
+      ...sentAtStamp(new Date("2026-10-01T09:00:00Z")),
       [RETAINED_SLOT_KEY]: true,
     };
-    const thread = [record, said(7, "2026-10-05T10:00:00Z")];
-    expect(openAttendanceStart(thread, "m1")?.toISOString()).toBe(
-      "2026-10-05T09:00:00.000Z",
+    const turns = [
+      said(7, "2026-10-05T10:00:00Z"),
+      said(7, "2026-10-05T10:05:00Z"),
+    ];
+    expect(openAttendanceStart([record, ...turns], "m1")?.toISOString()).toBe(
+      "2026-10-05T10:00:00.000Z",
     );
+    // Found by its own name after a turn, it ends the summary there.
     expect(
       openAttendanceStart(
-        thread,
+        [said(7, "2026-10-05T10:00:00Z"), record, turns[1] as HumanMessage],
         summaryBoundaryId(record) as string,
+      )?.toISOString(),
+    ).toBe("2026-10-05T10:05:00.000Z");
+    // The message whose id it took is not where the scan starts.
+    expect(
+      openAttendanceStart(
+        [turns[0] as HumanMessage, record, turns[1] as HumanMessage],
+        "m1",
       )?.toISOString(),
     ).toBe("2026-10-05T10:00:00.000Z");
   });

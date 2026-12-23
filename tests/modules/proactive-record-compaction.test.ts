@@ -11,6 +11,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   conversationDividerMessage,
   conversationStamp,
@@ -333,6 +334,60 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
     for (const s of ["Confirmou", "o lembrete", "a segunda via"])
       expect(String(after[0]?.content)).toContain(s);
   });
+
+  // The summary is written before the thread is rewritten, and a turn in between puts the rewrite off.
+  test.each([
+    ["open", 1, 7106, true],
+    ["closed", -1, 7107, false],
+  ] as const)(
+    "a rewrite put off, with the record's window %s when the summary was written, loses no record",
+    async (_, days, contactInboxId, omitted) => {
+      const DAY = 86_400_000;
+      const { saver, threadId } = await seed(
+        contactInboxId,
+        thread(new Date(NOW.getTime() + days * DAY)),
+      );
+      const pass = async (model: SummarizerModel, after: number) =>
+        (
+          await runCompaction(
+            tenantId,
+            {
+              instanceId,
+              contactInboxId,
+              conversationId: 708,
+              agentId,
+              reason: "new_attendance",
+            },
+            appDb,
+            {
+              checkpointer: saver,
+              makeModel: () => model,
+              now: () => new Date(NOW.getTime() + after * DAY),
+            },
+          )
+        ).outcome;
+      const first = new SummarizerModel("Paciente confirmou presença.");
+      first.meanwhile = async () => markTurnInFlight(threadId);
+      try {
+        expect(await pass(first, 0)).toBe("reschedule");
+      } finally {
+        clearTurnInFlight(threadId);
+      }
+      expect(first.seen.join("\n").includes("toranja-8812")).toBe(!omitted);
+      const retry = new SummarizerModel("não devia ser chamado");
+      expect(await pass(retry, 2)).toBe("done");
+      expect(retry.seen).toEqual([]);
+      const left = await read(saver, threadId);
+      expect(left.some(isProactiveRecord)).toBe(omitted);
+      expect(left.map((m) => String(m.content))).not.toContain(
+        "obrigado, vou sim",
+      );
+      const last = new SummarizerModel("Recebeu o lembrete.");
+      expect(await pass(last, 3)).toBe("done");
+      expect(last.seen.join("\n").includes("toranja-8812")).toBe(omitted);
+      expect((await read(saver, threadId)).some(isProactiveRecord)).toBe(false);
+    },
+  );
 
   test("a record whose window closed is summarized with the rest and leaves the thread", async () => {
     const { saver, threadId } = await seed(

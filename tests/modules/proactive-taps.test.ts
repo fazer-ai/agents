@@ -425,6 +425,224 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(tap.outcome).toBe("failed");
   });
 
+  // What takes the tap away from the agent while its tool runs, and what puts the shared rows back.
+  const WITHDRAWALS: Record<
+    string,
+    (d: { conversationRowId: bigint }, messageId: number) => Promise<unknown>
+  > = {
+    "a reset": (d, messageId) =>
+      suDb.conversation.update({
+        where: { id: d.conversationRowId },
+        data: { resetAtMessageId: messageId + 1 },
+      }),
+    "the agent switched off": () =>
+      suDb.agent.update({ where: { id: agentId }, data: { enabled: false } }),
+    "the agent moved to monitoring": () =>
+      suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "monitoring" },
+      }),
+    "the inbox taken from the agent": () =>
+      suDb.inbox.update({
+        where: { id: inboxDbId },
+        data: { agentId: null },
+      }),
+  };
+  const restore = async () => {
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { enabled: true, mode: "production" },
+    });
+    await suDb.inbox.update({ where: { id: inboxDbId }, data: { agentId } });
+  };
+  const EVERY_STEP = {
+    resolve: true,
+    onFailure: { labels: ["falhou"], handoffTeamId: 9 },
+  } as never;
+
+  test.each(
+    Object.keys(WITHDRAWALS).flatMap((what) => [
+      [what, "succeeds"] as const,
+      [what, "fails"] as const,
+    ]),
+  )(
+    "%s while the tool runs, and the tool %s: nothing more is written on the conversation",
+    async (what, end) => {
+      const d = await seedDispatch({ options: [actionOption(EVERY_STEP)] });
+      const conv = fakeConversation();
+      const tap = tapOn(d);
+      try {
+        await handleProactiveTap({
+          tenantId,
+          ...tap,
+          base: appDb,
+          deps: {
+            now: () => NOW,
+            actions: () => conv.actions,
+            runTool: async () => {
+              await WITHDRAWALS[what]?.(d, tap.tap.messageId);
+              return { ...succeeds(), ok: end === "succeeds" };
+            },
+          },
+        });
+      } finally {
+        await restore();
+      }
+      expect(conv.state).toEqual({
+        replies: [],
+        labels: [],
+        handOffs: [],
+        resolved: 0,
+      });
+      const row = await suDb.proactiveTap.findFirstOrThrow({
+        where: { dispatchId: d.dispatchId },
+      });
+      expect(row.outcome).toBe(end === "succeeds" ? "succeeded" : "failed");
+      expect(row.replyText).toBeNull();
+      expect(row.detail).toContain("the conversation was reset");
+    },
+  );
+
+  test("a reset between the reply and the labels stops the steps that are left", async () => {
+    const d = await seedDispatch({ options: [actionOption(EVERY_STEP)] });
+    const conv = fakeConversation();
+    const tap = tapOn(d);
+    await handleProactiveTap({
+      tenantId,
+      ...tap,
+      base: appDb,
+      deps: {
+        now: () => NOW,
+        actions: () => ({
+          ...conv.actions,
+          addLabels: async (c, labels) => {
+            await conv.actions.addLabels(c, labels);
+            await WITHDRAWALS["a reset"]?.(d, tap.tap.messageId);
+          },
+        }),
+        runTool: async () => succeeds(),
+      },
+    });
+    expect(conv.state).toEqual({
+      replies: [SUCCESS],
+      labels: [["confirmado"]],
+      handOffs: [],
+      resolved: 0,
+    });
+  });
+
+  test("a reset during the pause of a retry: the tool is not called again", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const tap = tapOn(d);
+    const tool = fakeTool(() => ({
+      ...succeeds(),
+      ok: false,
+      transient: true,
+      retryAfterMs: null,
+    }));
+    await handleProactiveTap({
+      tenantId,
+      ...tap,
+      base: appDb,
+      deps: {
+        now: () => NOW,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+        sleep: async () => {
+          await WITHDRAWALS["a reset"]?.(d, tap.tap.messageId);
+        },
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([]);
+  });
+
+  test("a repeated tap withdrawn before its resend sends nothing, and says why", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const first = tapOn(d);
+    const again = tapOn(d);
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: async () => succeeds(),
+    };
+    await handleProactiveTap({ tenantId, ...first, base: appDb, deps });
+    await WITHDRAWALS["a reset"]?.(d, again.tap.messageId);
+    await handleProactiveTap({ tenantId, ...again, base: appDb, deps });
+    expect(conv.state.replies).toEqual([SUCCESS]);
+    const row = await suDb.proactiveTap.findFirstOrThrow({
+      where: { chatwootMessageId: again.tap.messageId },
+    });
+    expect(row.outcome).toBe("repeat_unsent");
+    expect(row.detail).toContain("the conversation was reset");
+  });
+
+  test("a test conversation whose test ended while the tool ran gets nothing more", async () => {
+    const d = await seedDispatch({ mode: "test", testActivatedAt: NOW });
+    const conv = fakeConversation();
+    try {
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: () => NOW,
+          actions: () => conv.actions,
+          runTool: async () => {
+            await suDb.conversation.update({
+              where: { id: d.conversationRowId },
+              data: { testActivatedAt: null },
+            });
+            return succeeds();
+          },
+        },
+      });
+    } finally {
+      await restore();
+    }
+    expect(conv.state.replies).toEqual([]);
+  });
+
+  test("a reset the tap came after, or a check the database would not answer, withholds nothing", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const tap = tapOn(d);
+    await suDb.conversation.update({
+      where: { id: d.conversationRowId },
+      data: { resetAtMessageId: tap.tap.messageId - 1 },
+    });
+    let down = false;
+    const flaky = appDb.$extends({
+      query: {
+        agent: {
+          findUnique({ args, query }) {
+            if (down) throw new Error("the connection is gone");
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    for (const breaks of [false, true]) {
+      await handleProactiveTap({
+        tenantId,
+        ...(breaks ? tapOn(d) : tap),
+        base: flaky,
+        deps: {
+          now: () => {
+            down = breaks;
+            return NOW;
+          },
+          actions: () => conv.actions,
+          runTool: async () => succeeds(),
+        },
+      });
+    }
+    expect(conv.state.replies).toEqual([SUCCESS, SUCCESS]);
+    expect(conv.state.labels).toEqual([["confirmado"]]);
+  });
+
   test("the same option tapped twice: one tool run, the same text twice", async () => {
     const d = await seedDispatch({});
     const conv = fakeConversation();

@@ -27,7 +27,10 @@ import {
 } from "@/modules/debounce/watermark";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { chatwootTapOf } from "@/modules/proactive-messages/chatwoot-channel";
-import { owesFixedAction } from "@/modules/proactive-messages/tap";
+import {
+  newestAnswering,
+  owesFixedAction,
+} from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
   enqueueJob,
@@ -41,7 +44,10 @@ import {
   registerJobHandler,
 } from "@/modules/scheduler/worker";
 import type { ChatwootClient } from "./client";
-import { WHATSAPP_RECOVERY_AGE_MS } from "./constants";
+import {
+  deliveryRecoveryDedupeKey,
+  WHATSAPP_RECOVERY_AGE_MS,
+} from "./constants";
 import {
   decideUnconfirmedRow,
   decisionLockKey,
@@ -732,9 +738,18 @@ async function runRecovery(params: {
     // that delivery already ran and answered the newer message only (a direct turn feeds the graph
     // its OWN trigger text), so the replay would spend a model call, post nothing and close the loss
     // falsely. Asked HERE, before the claim, as `unrecoverable` (a newer message never un-arrives),
-    // through `maxIncomingId`, the delivery path's own predicate: an away message or an operator's
-    // note moves the conversation forward without answering anything.
-    const newest = maxIncomingId(recent, messageId);
+    // through the delivery path's own predicate: an away message, an operator's note or a tap on a
+    // fixed action moves the conversation forward without answering anything.
+    const newest = await newestAnswering({
+      tenantId: params.tenantId,
+      conversation: {
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: conversationId,
+      },
+      page: recent,
+      messageId,
+      base,
+    });
     if (newest > messageId) {
       // Which of the two cases, said out loud, because they read the same from the row and an
       // operator does different things about them. The newer message's delivery is NOT dead: it ran
@@ -1650,10 +1665,6 @@ function findRawMessage(
 // rule: the sweep spends no provider capacity and this spends a whole turn. Folded into the sweep,
 // one pass over a backlog would start a batch's worth of agent turns inside a job whose lane is
 // sized for indexed queries.
-
-export function deliveryRecoveryDedupeKey(deliveryRowId: bigint): string {
-  return `delivery-recovery:${deliveryRowId}`;
-}
 
 // Whether a stranded row is worth arming a recovery FOR, asked of the row alone: one naming no
 // conversation or no message was written by an older build and has nothing to rebuild a body from.

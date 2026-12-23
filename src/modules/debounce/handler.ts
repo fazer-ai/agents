@@ -135,7 +135,6 @@ import {
 import { readDebounceConfig } from "./settings";
 import {
   advanceHandledWatermark,
-  dispenseMessagesFromReply,
   foreignReplyBoundary,
   readAnsweredFloor,
   readClaimedMessageIds,
@@ -412,7 +411,7 @@ export async function selectAnswerableBurst(
   overlayMediaAnnotations(tenantId, instanceId, messages);
   let pending = await ctx.selectPending(messages);
   // A tap on a proactive message's fixed action is answered by the action, not by this turn.
-  // Dispensed as well as left out, so no later burst picks it up; its delivery row stays open.
+  // Only left out: were its recovery to give up, a later burst of the agent's has to find it open.
   const taps = await fixedActionTaps({
     tenantId,
     conversation: {
@@ -423,15 +422,7 @@ export async function selectAnswerableBurst(
     initiatedBy: ctx.initiatedBy,
     base,
   });
-  if (taps.size > 0) {
-    await dispenseMessagesFromReply({
-      tenantId,
-      conversationDbId: convDbId,
-      messageIds: [...taps],
-      base,
-    });
-    pending = pending.filter((m) => !taps.has(m.id));
-  }
+  pending = pending.filter((m) => !taps.has(m.id));
   // NOTE: Drop what another turn's claim already covers: between that claim and its watermark advance
   // the message sits above the mark, and the all-or-nothing claim would refuse this whole burst,
   // leaving the unclaimed message beside it with nothing coming.

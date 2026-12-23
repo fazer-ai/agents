@@ -394,6 +394,8 @@ export async function runActionWithRetry(p: {
   sleep: (ms: number) => Promise<void>;
   // True once the process is shutting down: no pause starts, and one under way ends the retries.
   stopping?: () => boolean;
+  // False once the tap was withdrawn during a pause (a `/reset`, the agent switched off): no call for it.
+  stands?: () => Promise<boolean>;
 }): Promise<{ run: ActionRun; attempts: number }> {
   const deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
   let pause = ACTION_RETRY_FIRST_PAUSE_MS;
@@ -413,6 +415,7 @@ export async function runActionWithRetry(p: {
     // A timer can fire late, and a shutdown can begin during the pause.
     if (p.now().getTime() > deadline || p.stopping?.())
       return { run, attempts };
+    if (p.stands && !(await p.stands())) return { run, attempts };
     pause *= 2;
   }
 }

@@ -7,10 +7,12 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { readDirectFence } from "@/modules/conversations/failure-note";
 import {
   flushDebounceJob,
   selectAnswerableBurst,
@@ -633,6 +635,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     deleted?: boolean;
     // Its delivery was over before the flush.
     settled?: boolean;
+    // Its recovery ended before the flush without running it.
+    gaveUp?: boolean;
     // The conversation's row names no pairing, so nothing says which thread its words belong to.
     unpaired?: boolean;
     emptyNewestPage?: boolean;
@@ -749,6 +753,16 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         routeObserved: false,
       },
       select: { id: true },
+    });
+    await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DELIVERY_RECOVERY",
+        dedupeKey: deliveryRecoveryDedupeKey(row.id),
+        status: p.gaveUp ? "DONE" : "PENDING",
+        runAt: new Date(Date.now() + 3_600_000),
+        payload: { deliveryRowId: String(row.id) },
+      },
     });
     const chatwoot = fakeChatwoot();
     const all = p.deleted ? after : [stranded, ...after];
@@ -927,12 +941,104 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     });
     expect(r.flushed).toContain("obrigado");
     expect(r.flushed).not.toContain("Confirmar");
-    // Out of every later burst too, past the answer window included.
-    expect(r.dispensed).toEqual([{ reason: "DISPENSED" }]);
+    // Nothing closes it to a later burst, in case the recovery gives up.
+    expect(r.dispensed).toEqual([]);
     expect(r.outcome).toBe("recovered");
     expect(r.urls).toEqual(["https://8.8.8.8/confirm?id=77"]);
     expect(r.sent).toEqual(["Certo!", SUCCESS]);
   });
+
+  test("once its recovery gave up, the flush reads the tap with what the customer typed after it", async () => {
+    const r = await recoverTap({
+      later: [{ text: "vocês confirmaram?" }],
+      flushFirst: true,
+      gaveUp: true,
+    });
+    expect(r.flushed).toContain("Confirmar");
+    expect(r.flushed).toContain("vocês confirmaram?");
+    expect(r.dispensed).toEqual([{ reason: "CLAIMED" }]);
+    expect(r.urls).toEqual([]);
+    expect(r.sent).toEqual(["Certo!"]);
+  });
+
+  test.each([
+    ["a tap on a fixed action", { tap: "Confirmar" }, "recovered", ["Certo!"]],
+    ["a tap left to the agent", { tap: "Remarcar" }, "unrecoverable", []],
+    ["typed text", { text: "oi?" }, "unrecoverable", []],
+  ] as const)(
+    "a stranded question followed by %s",
+    async (_n, later, outcome, sent) => {
+      const r = await recoverTap({
+        text: "que horas abre?",
+        typed: true,
+        later: [later],
+      });
+      expect(r.outcome).toBe(outcome);
+      expect(r.sent).toEqual([...sent]);
+      expect(r.urls).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["a tap on a fixed action", "Confirmar", "clear"],
+    ["a tap left to the agent", "Remarcar", "superseded"],
+    ["typed text", null, "superseded"],
+  ] as const)(
+    "a failed turn whose question was followed by %s",
+    async (_n, button, fence) => {
+      const d = await seedDispatch(open());
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: d.convId,
+          inboxId: inboxDbId,
+          contactInboxId: 46_000 + d.convId,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${d.convId}`,
+          lastEventAt: new Date(),
+        },
+      });
+      const id = 490_000 + ++seq * 1000;
+      const item = (n: number, content: string, attrs: object) => ({
+        id: n,
+        content,
+        message_type: 0,
+        private: false,
+        created_at: Math.floor(Date.now() / 1000),
+        content_attributes: attrs,
+      });
+      const chatwoot = fakeChatwoot({
+        page: [
+          item(id, "que horas abre?", {}),
+          item(
+            id + 1,
+            button ?? "oi?",
+            button === null
+              ? {}
+              : {
+                  in_reply_to: d.templateMessageId,
+                  button_reply: {
+                    type: "template_button",
+                    id: button,
+                    title: button,
+                  },
+                },
+          ),
+        ],
+      });
+      expect(
+        await readDirectFence({
+          tenantId,
+          instanceId,
+          chatwootConversationId: d.convId,
+          triggerId: id,
+          base: appDb,
+          deps: { makeClient: chatwoot.makeClient },
+        }),
+      ).toBe(fence);
+    },
+  );
 
   test.each([
     ["", {}],
@@ -1028,6 +1134,14 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     row?: "agent" | "action";
     // The delivery of the tap that is already over, and whose route it was.
     processed?: "responder" | "observer";
+    // The delivery of the tap that is not: its state, when it arrived, and its recovery's job.
+    delivery?: {
+      status: "PENDING" | "PROCESSING" | "DEAD";
+      agoMs?: number;
+      job?: "PENDING" | "CLAIMED" | "DONE" | "DEAD";
+      routeObserved?: boolean | null;
+      owesMemoryOnly?: boolean;
+    };
     sentAgoMs?: number;
   };
   test.each<[string, Handled, { automatic: boolean; operator: boolean }]>([
@@ -1035,7 +1149,71 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     [
       "no route read, and its recovery will no longer run",
       { sentAgoMs: 91 * 60_000 },
-      { automatic: false, operator: true },
+      { automatic: true, operator: true },
+    ],
+    [
+      "was sent long ago and arrived just now",
+      { sentAgoMs: 91 * 60_000, delivery: { status: "PENDING" } },
+      { automatic: false, operator: false },
+    ],
+    [
+      "is being handled",
+      {
+        sentAgoMs: 91 * 60_000,
+        delivery: { status: "PROCESSING", routeObserved: null },
+      },
+      { automatic: false, operator: false },
+    ],
+    [
+      "was being handled when the process stopped, longer ago than a recovery answers",
+      { delivery: { status: "PROCESSING", agoMs: 91 * 60_000 } },
+      { automatic: true, operator: true },
+    ],
+    [
+      "is lost, with its recovery ahead",
+      { delivery: { status: "DEAD", job: "PENDING" } },
+      { automatic: false, operator: false },
+    ],
+    [
+      "is lost, with its recovery running",
+      { delivery: { status: "DEAD", job: "CLAIMED" } },
+      { automatic: false, operator: false },
+    ],
+    [
+      "is lost, and its recovery ended",
+      { delivery: { status: "DEAD", job: "DONE" } },
+      { automatic: true, operator: true },
+    ],
+    [
+      "is lost, and its recovery ran out of attempts",
+      { delivery: { status: "DEAD", job: "DEAD" } },
+      { automatic: true, operator: true },
+    ],
+    [
+      "is lost, with a recovery ahead that will refuse its age",
+      { delivery: { status: "DEAD", job: "PENDING", agoMs: 91 * 60_000 } },
+      { automatic: true, operator: true },
+    ],
+    [
+      "is lost, with a recovery ahead that will refuse the message's own age",
+      {
+        sentAgoMs: 91 * 60_000,
+        delivery: { status: "DEAD", job: "PENDING" },
+      },
+      { automatic: true, operator: true },
+    ],
+    [
+      "is lost long ago, with a recovery ahead that owes memory only",
+      {
+        sentAgoMs: 91 * 60_000,
+        delivery: {
+          status: "DEAD",
+          job: "PENDING",
+          agoMs: 91 * 60_000,
+          owesMemoryOnly: true,
+        },
+      },
+      { automatic: false, operator: false },
     ],
     [
       "the action already answered or ended on",
@@ -1099,6 +1277,37 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
           routeObserved: handled.processed === "observer",
         },
       });
+    if (handled.delivery) {
+      const { status, agoMs, job, routeObserved, owesMemoryOnly } =
+        handled.delivery;
+      const row = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `tap-open-${process.pid}-${id}`,
+          event: "message_created",
+          status,
+          receivedAt: new Date(Date.now() - (agoMs ?? 1000)),
+          conversationId: d.convId,
+          inboundMessageId: id,
+          routeAgentBotId: OUR_BOT,
+          routeObserved: routeObserved === undefined ? false : routeObserved,
+          owesMemoryOnly,
+        },
+        select: { id: true },
+      });
+      if (job)
+        await suDb.schedulerJob.create({
+          data: {
+            tenantId,
+            kind: "DELIVERY_RECOVERY",
+            dedupeKey: deliveryRecoveryDedupeKey(row.id),
+            status: job,
+            runAt: new Date(Date.now() + 3_600_000),
+            payload: { deliveryRowId: String(row.id) },
+          },
+        });
+    }
     const chatwoot = fakeChatwoot({
       page: [
         {

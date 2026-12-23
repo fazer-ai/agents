@@ -17,7 +17,7 @@ import {
   ChatwootApiError,
   type ChatwootClient,
 } from "@/modules/chatwoot/client";
-import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/recover-delivery";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import {
   ensureAllTenantSweeps,

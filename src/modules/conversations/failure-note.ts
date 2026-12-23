@@ -23,10 +23,7 @@ import {
   loadAgentBot,
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
-import {
-  maxIncomingId,
-  parseChatwootMessages,
-} from "@/modules/chatwoot/messages";
+import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import {
   parseLiveConversation,
   shouldBotHandle,
@@ -37,6 +34,7 @@ import {
   type HandoffConfig,
   readHandoffConfig,
 } from "@/modules/handoff/settings";
+import { newestAnswering } from "@/modules/proactive-messages/tap";
 
 // Hands the conversation to the team, with a private note, when a turn is definitively lost, so the
 // person working the inbox has it in their queue and can tell a dead turn from an agent that chose
@@ -85,9 +83,17 @@ export async function readDirectFence(params: {
     const latest = parseChatwootMessages(
       await client.getMessages(params.chatwootConversationId),
     );
-    return maxIncomingId(latest, params.triggerId) > params.triggerId
-      ? "superseded"
-      : "clear";
+    const newest = await newestAnswering({
+      tenantId: params.tenantId,
+      conversation: {
+        chatwootInstanceId: params.instanceId,
+        chatwootConversationId: params.chatwootConversationId,
+      },
+      page: latest,
+      messageId: params.triggerId,
+      base: params.base ?? basePrisma,
+    });
+    return newest > params.triggerId ? "superseded" : "clear";
   } catch (err) {
     logger.warn(
       "conversations: failed-turn fence unreadable (conv=%s): %s",

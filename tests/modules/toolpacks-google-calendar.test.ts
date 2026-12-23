@@ -1541,7 +1541,8 @@ describe.skipIf(!dbUp)(
 
     // What holds a closed record's start is any live booking of the contact, but only the ones this
     // integration reaches are asked of Google: an id another system wrote, a calendar off the list
-    // or another account's booking never leaves in a get_event. They hold the start by their record.
+    // or another account's booking never leaves in a get_event. One that may be on the same calendar holds
+    // the start by its record.
     describe("a conflicting booking outside this integration", () => {
       const conflict = (
         h: Harness,
@@ -1576,10 +1577,17 @@ describe.skipIf(!dbUp)(
             googleAccount: null,
           },
         ],
+        [
+          "unplaced, of another account",
+          750n,
+          { calendarId: null, googleAccount: "outra@example.com" },
+        ],
         ["off-list", 746n, { calendarId: "diretoria@example.com" }],
         ["other-account", 747n, { googleAccount: "outra@example.com" }],
       ] as const) {
-        test(`${key}: its id is never sent to Google, and it still holds the start`, async () => {
+        // On a calendar that is known and is another one, it is another appointment.
+        const holds = over.calendarId === null;
+        test(`${key}: its id is never sent to Google, and it ${holds ? "still holds the start" : "holds nothing here"}`, async () => {
           const h = harness(contact);
           const ev = await closedBefore(h, contact);
           const id = `conflict-${key}-${process.pid}`;
@@ -1587,10 +1595,10 @@ describe.skipIf(!dbUp)(
           await h.tool("calendar_list_events").invoke({});
           const s = await state(ev.id);
           expect({
-            asked: asked(h),
+            asked: [...new Set(asked(h))],
             standing: s.standing,
             marked: s.marked,
-          }).toEqual({ asked: [ev.id], standing: false, marked: true });
+          }).toEqual({ asked: [ev.id], standing: !holds, marked: holds });
         });
       }
 

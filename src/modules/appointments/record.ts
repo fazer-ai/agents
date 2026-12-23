@@ -530,8 +530,59 @@ export async function deferLegacyClosedAppointment(
   );
 }
 
-// The other live bookings of a closed record's contact at its start: what would keep it from
-// reopening. The caller reads the `readable` ones in Google, since a booking moved there keeps its
+type CalendarPlace = Pick<
+  OwnedAppointment,
+  "calendarId" | "googleAccount" | "googleSubject"
+>;
+
+// The names a record's calendar goes by, or null when it does not say which it is. A primary calendar
+// has several: `primary`, its account's email, and the account itself, which an email rename does not
+// change. A record that names no account is read as the caller's, who reached it.
+function calendarNames(
+  row: CalendarPlace,
+  caller: CalendarCaller,
+): string[] | null {
+  if (row.calendarId === null) return null;
+  const unnamed = row.googleAccount === null && row.googleSubject === null;
+  const account = unnamed ? caller.googleAccount : row.googleAccount;
+  const subject = unnamed ? caller.googleSubject : row.googleSubject;
+  if (row.calendarId !== "primary" && row.calendarId !== account)
+    return [row.calendarId];
+  const names = [
+    ...(account ? [account] : []),
+    ...(subject ? [`sub:${subject}`] : []),
+  ];
+  return names.length > 0 ? names : ["primary"];
+}
+
+// Whether two bookings at one time are on one calendar, where a slot holds only one of them. On two
+// they are two appointments: two children with two doctors. A calendar that cannot be told, another
+// provider's booking included, counts as the same one.
+function mayShareCalendar(
+  row: CalendarPlace,
+  other: CalendarPlace & { provider: string },
+  caller: CalendarCaller,
+): boolean {
+  if (other.provider !== GOOGLE_CALENDAR_PROVIDER) return true;
+  const a = calendarNames(row, caller);
+  const b = calendarNames(other, caller);
+  if (!a || !b) return true;
+  // NOTE: A `primary` of an account nobody recorded may be any account's own calendar, never a shared
+  // one, whose id says it is.
+  if (a[0] === "primary") return !onSharedCalendar(other.calendarId);
+  if (b[0] === "primary") return !onSharedCalendar(row.calendarId);
+  return a.some((n) => b.includes(n));
+}
+
+const PLACE_SELECT = {
+  provider: true,
+  calendarId: true,
+  googleAccount: true,
+  googleSubject: true,
+} as const;
+
+// The other live bookings of a closed record's contact at its start, on its calendar: what would keep
+// it from reopening. The caller reads the `readable` ones in Google, since a booking moved there keeps its
 // old start here. Only this caller's own Google bookings on a calendar it may use are readable: the
 // id another system wrote, a calendar off the list or another account's booking is never asked of
 // Google. Those (`othersHold`) hold the start by their record alone.
@@ -561,7 +612,7 @@ export async function legacyConflicts(
         externalId,
         legacyResetAt: { not: null },
       },
-      select: { id: true, contactId: true, startAt: true },
+      select: { id: true, contactId: true, startAt: true, ...PLACE_SELECT },
     });
     if (!row || row.contactId === null)
       return { readable: [], othersHold: false };
@@ -572,9 +623,18 @@ export async function legacyConflicts(
       cancelledAt: null,
       id: { not: row.id },
     };
+    const rivals = (
+      await db.appointment.findMany({
+        where: conflicting,
+        select: { id: true, ...PLACE_SELECT },
+      })
+    )
+      .filter((o) => mayShareCalendar(row, o, caller))
+      .map((o) => o.id);
     const readable = await db.appointment.findMany({
       where: {
         ...conflicting,
+        id: { in: rivals },
         provider: GOOGLE_CALENDAR_PROVIDER,
         AND: [
           reachedBy(caller),
@@ -597,8 +657,7 @@ export async function legacyConflicts(
       },
       take: 10,
     });
-    const all = await db.appointment.count({ where: conflicting });
-    return { readable, othersHold: all > readable.length };
+    return { readable, othersHold: rivals.length > readable.length };
   });
 }
 
@@ -641,32 +700,33 @@ export async function settleLegacyClosedAppointment(
         id: true,
         contactId: true,
         startAt: true,
-        googleAccount: true,
-        googleSubject: true,
+        ...PLACE_SELECT,
       },
     });
     if (!row) return false;
     // NOTE: Two closed records of one contact at one start settle one after the other, so the check
     // below sees the first one reopened before it decides on the second.
     await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`appointment-settle:${tenantId}:${row.contactId ?? "-"}:${row.startAt.toISOString()}`})::bigint)`;
-    // The same contact already holds a live booking at that start (the team booked it again by
-    // hand, or a later call did): this one is not reopened, so one slot never holds two. The mark
-    // stays, at the back of the queue, rather than being cleared: the local start of that other
+    // The same contact already holds a live booking on that calendar at that start (the team booked
+    // it again by hand, or a later call did): this one is not reopened, so one slot never holds two.
+    // The mark stays, at the back of the queue, rather than being cleared: the local start of that other
     // booking can be stale (the team may have moved it in Google), and once it stops standing at
     // this start the next read reopens this one. The unique (tenant, provider, external id) already
     // keeps two live rows off one event.
-    if (
-      row.contactId !== null &&
-      (await db.appointment.count({
-        where: {
-          tenantId,
-          contactId: row.contactId,
-          startAt: row.startAt,
-          cancelledAt: null,
-          id: { notIn: [row.id, ...notHolding] },
-        },
-      })) > 0
-    ) {
+    const live =
+      row.contactId === null
+        ? []
+        : await db.appointment.findMany({
+            where: {
+              tenantId,
+              contactId: row.contactId,
+              startAt: row.startAt,
+              cancelledAt: null,
+              id: { notIn: [row.id, ...notHolding] },
+            },
+            select: PLACE_SELECT,
+          });
+    if (live.some((o) => mayShareCalendar(row, o, caller))) {
       await db.appointment.updateMany({
         where,
         data: { legacyResetAt: new Date() },

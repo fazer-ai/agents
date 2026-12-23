@@ -8,11 +8,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { TFunction } from "i18next";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 const { AgentEditorPage } = await import(
   "@/client/pages/agents/AgentEditorPage"
 );
+const { stillHeldText } = await import("@/client/lib/heldConversations");
 const { ToastProvider } = await import("@/client/components/Toast");
 const { AuthProvider } = await import("@/client/contexts/AuthContext");
 const { ThemeProvider } = await import("@/client/contexts/ThemeContext");
@@ -47,7 +49,11 @@ const AGENT = {
 };
 
 let releases = 0;
-function stubApi(agent: typeof AGENT, count: number): void {
+function stubApi(
+  agent: typeof AGENT,
+  count: number,
+  more: Record<string, unknown>,
+): void {
   releases = 0;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -70,7 +76,7 @@ function stubApi(agent: typeof AGENT, count: number): void {
         },
       },
       "GET /api/v1/agents/1/held-conversations": {
-        held: { count, goesTo: "team" },
+        held: { count, goesTo: "team", ...more },
       },
       "POST /api/v1/agents/1/held-conversations/release": {
         held: { count, goesTo: "team" },
@@ -90,8 +96,12 @@ function stubApi(agent: typeof AGENT, count: number): void {
   }) as typeof fetch;
 }
 
-function renderEditor(agent: typeof AGENT, count: number) {
-  stubApi(agent, count);
+function renderEditor(
+  agent: typeof AGENT,
+  count: number,
+  more: Record<string, unknown> = {},
+) {
+  stubApi(agent, count, more);
   render(
     <MemoryRouter initialEntries={["/agents/1/general"]}>
       <ThemeProvider>
@@ -151,4 +161,27 @@ test("an agent already off with nothing held offers nothing", async () => {
   renderEditor({ ...AGENT, enabled: false }, 0);
   await waitFor(() => expect(page().includes("While it is off")).toBe(true));
   expect(page().includes("Open for the team")).toBe(false);
+});
+
+test("an agent just switched off, with the pass running, says nothing is waiting", () => {
+  const t = ((_key: string, text: string) => text) as unknown as TFunction;
+  const held = { count: 3, goesTo: "team" } as const;
+  expect(stillHeldText(t, held)).not.toBeNull();
+  expect(stillHeldText(t, { ...held, underway: true })).toBeNull();
+});
+
+test("where they go to two places, both are said, and the button only says they leave", async () => {
+  renderEditor(AGENT, 4, { toAgent: 2 });
+  fireEvent.click(await enabledSwitch());
+  await waitFor(() =>
+    expect(
+      page().includes(
+        "4 conversations in progress are opened for the team. 2 more go to the agent that has their inbox.",
+      ),
+    ).toBe(true),
+  );
+  cleanup();
+  renderEditor({ ...AGENT, enabled: false }, 4, { toAgent: 2 });
+  await screen.findByRole("button", { name: "Release them" });
+  expect(page().includes("6 conversations are still waiting")).toBe(true);
 });

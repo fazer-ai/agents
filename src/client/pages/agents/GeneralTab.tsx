@@ -73,6 +73,7 @@ interface GeneralTabProps {
   // Conversations an agent that is already off still holds, and the way to open them for the team.
   stillHeld?: {
     text: string;
+    label: string;
     releasing: boolean;
     release: () => Promise<void>;
   } | null;
@@ -283,7 +284,7 @@ export function GeneralTab({
               disabled={stillHeld.releasing}
               onClick={() => void stillHeld.release()}
             >
-              {t("held.release", "Open for the team")}
+              {stillHeld.label}
             </Button>
           </div>
         )}

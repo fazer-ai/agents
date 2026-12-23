@@ -124,7 +124,7 @@ describe("the conversations a change of agent moves", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Antiga");
     expect(dialog.textContent).toContain(
-      "3 conversations in progress go to the new agent.",
+      "3 conversations in progress go to the agent that has the inbox.",
     );
     expect(asked).toEqual(["p1"]);
     expect(patches).toEqual([]);

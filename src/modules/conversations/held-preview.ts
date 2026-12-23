@@ -1,17 +1,14 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { ConflictError, NotFoundError } from "@/lib/errors";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { normalizeAgentMode } from "@/modules/agents/mode";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
 import {
   armHeldByAgent,
   countHeldByAgent,
-  countHeldInInbox,
-  heldWhere,
+  countHeldMoves,
   inboxResponder,
-  ourBotIds,
 } from "./held";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
@@ -19,9 +16,30 @@ import {
 // over our mirror, so it is the count at this moment and not a promise about the next one.
 export interface HeldPreview {
   count: number;
-  // "team": opened for people. "agent": taken over by the inbox's new agent. "none": the change moves
-  // nobody.
+  // "team": opened for people. "agent": taken over by the inbox's agent. "none": the change moves nobody.
   goesTo: "team" | "agent" | "none";
+  // Of an agent that also holds conversations in an inbox another one answers now: how many go there,
+  // besides `count`.
+  toAgent?: number;
+  // These conversations are being moved already.
+  underway?: true;
+}
+
+async function heldByAgent(
+  db: ScopedDb,
+  agentId: bigint,
+): Promise<HeldPreview> {
+  const { team, agent, underway } = await countHeldByAgent(db, agentId);
+  return {
+    ...(team === 0 && agent > 0
+      ? { count: agent, goesTo: "agent" as const }
+      : {
+          count: team,
+          goesTo: "team" as const,
+          ...(agent > 0 ? { toAgent: agent } : {}),
+        }),
+    ...(underway ? { underway: true as const } : {}),
+  };
 }
 
 // Switching an agent off, or deleting it.
@@ -37,7 +55,7 @@ export async function previewAgentStop(
     });
     if (!agent)
       throw new NotFoundError("agent not found", "errors.agentNotFound");
-    return { count: await countHeldByAgent(db, agentId), goesTo: "team" };
+    return heldByAgent(db, agentId);
   });
 }
 
@@ -51,31 +69,21 @@ export async function previewInboxChange(
   return runScopedOn(base, ctx, async (db) => {
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
-      select: { id: true, agentId: true, chatwootInstanceId: true },
+      select: {
+        id: true,
+        agentId: true,
+        chatwootInstanceId: true,
+        instance: { select: { disconnectedAt: true } },
+      },
     });
     if (!inbox)
       throw new NotFoundError("inbox not found", "errors.inboxNotFound");
-    if (inbox.agentId === nextAgentId) return { count: 0, goesTo: "none" };
     const next = await inboxResponder(db, { ...inbox, agentId: nextAgentId });
     if (nextAgentId !== null && next === null)
       throw new NotFoundError("agent not found", "errors.agentNotFound");
-    if (!next?.enabled)
-      return { count: await countHeldInInbox(db, inbox), goesTo: "team" };
-    if (normalizeAgentMode(next.mode) === "production")
-      return { count: await countHeldInInbox(db, inbox), goesTo: "agent" };
-    // An agent on in test or monitoring answers none of them, and takes no conversation from a bot: only
-    // what the previous one was holding goes to the team.
-    const bots = await ourBotIds(db, inbox.chatwootInstanceId);
-    if (next.botId !== null) bots.delete(next.botId);
-    return {
-      count: await db.conversation.count({
-        where: {
-          ...heldWhere([inboxId], bots),
-          assigneeType: "AgentBot",
-        },
-      }),
-      goesTo: "team",
-    };
+    if (inbox.agentId === nextAgentId || inbox.instance.disconnectedAt !== null)
+      return { count: 0, goesTo: "none" };
+    return countHeldMoves(db, inbox, next);
   });
 }
 
@@ -99,15 +107,15 @@ export async function releaseStoppedAgent(
         "this agent is on, so its conversations are its own to answer",
         "errors.agentStillOn",
       );
-    const count = await countHeldByAgent(db, agentId);
-    if (count > 0) {
+    const held = await heldByAgent(db, agentId);
+    if (held.count > 0) {
       await armHeldByAgent(db, { tenantId, agentId });
       await auditMutation(db, ctx, {
         action: "agent.release_conversations",
         target: `agent:${agentId}`,
-        after: { count },
+        after: { count: held.count + (held.toAgent ?? 0) },
       });
     }
-    return { count, goesTo: "team" };
+    return held;
   });
 }

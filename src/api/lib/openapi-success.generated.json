@@ -6339,6 +6339,15 @@
             "team"
           ],
           "type": "string"
+        },
+        "toAgent": {
+          "type": "number"
+        },
+        "underway": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
         }
       },
       "required": [

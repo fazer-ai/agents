@@ -79,6 +79,7 @@ import {
   agentStopPreview,
   type HeldPreview,
   heldText,
+  releaseLabel,
   stillHeldText,
 } from "@/client/lib/heldConversations";
 import { importWarningMessage } from "@/client/lib/importWarningMessage";
@@ -4925,13 +4926,13 @@ function AgentEditor() {
       if (err) throw err;
       setStopPreview(null);
       showToast(
-        t("held.released", "The conversations are being opened for the team."),
+        t("held.released", "The conversations are leaving this agent."),
         "success",
       );
     } catch (e) {
       showToast(
         apiErrorMessage(e) ||
-          t("held.releaseError", "Could not open the conversations."),
+          t("held.releaseError", "Could not release the conversations."),
         "error",
       );
     } finally {
@@ -5358,8 +5359,13 @@ function AgentEditor() {
                   setEnabled={setEnabled}
                   stopNote={stopNote}
                   stillHeld={
-                    stillHeld
-                      ? { text: stillHeld, releasing, release: releaseHeld }
+                    stillHeld && stopPreview
+                      ? {
+                          text: stillHeld,
+                          label: releaseLabel(t, stopPreview),
+                          releasing,
+                          release: releaseHeld,
+                        }
                       : null
                   }
                   mode={agentMode}

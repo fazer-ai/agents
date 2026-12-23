@@ -3446,15 +3446,18 @@
     "remove": "Remove filter {{filter}}"
   },
   "held": {
+    "alsoToAgent_one": "{{count}} more goes to the agent that has its inbox.",
+    "alsoToAgent_other": "{{count}} more go to the agent that has their inbox.",
     "confirm": "Change",
     "confirmTitle": "Change who answers this inbox?",
     "release": "Open for the team",
-    "released": "The conversations are being opened for the team.",
-    "releaseError": "Could not open the conversations.",
+    "released": "The conversations are leaving this agent.",
+    "releaseError": "Could not release the conversations.",
+    "releaseMixed": "Release them",
     "stillHeld_one": "{{count}} conversation is still waiting on this agent, and the team is not told.",
     "stillHeld_other": "{{count}} conversations are still waiting on this agent, and the team is not told.",
-    "toAgent_one": "{{count}} conversation in progress goes to the new agent.",
-    "toAgent_other": "{{count}} conversations in progress go to the new agent.",
+    "toAgent_one": "{{count}} conversation in progress goes to the agent that has the inbox.",
+    "toAgent_other": "{{count}} conversations in progress go to the agent that has the inbox.",
     "toTeam_one": "{{count}} conversation in progress is opened for the team.",
     "toTeam_other": "{{count}} conversations in progress are opened for the team.",
     "unknown": "Conversations in progress move too. Their number could not be read now."

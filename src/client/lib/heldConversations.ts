@@ -8,6 +8,10 @@ import { api } from "@/client/lib/api";
 export interface HeldPreview {
   count: number;
   goesTo: "team" | "agent" | "none";
+  // Besides `count`: the ones of an inbox another agent answers now, which go to that agent.
+  toAgent?: number;
+  // Being moved already, so the number is on its way down.
+  underway?: true;
 }
 
 export async function agentStopPreview(
@@ -50,21 +54,24 @@ export function heldText(
       "Conversations in progress move too. Their number could not be read now.",
     );
   if (preview.count === 0 || preview.goesTo === "none") return null;
-  return preview.goesTo === "agent"
-    ? t(
-        "held.toAgent",
-        "{{count}} conversations in progress go to the new agent.",
-        {
-          count: preview.count,
-        },
-      )
-    : t(
-        "held.toTeam",
-        "{{count}} conversations in progress are opened for the team.",
-        {
-          count: preview.count,
-        },
-      );
+  if (preview.goesTo === "agent")
+    return t(
+      "held.toAgent",
+      "{{count}} conversations in progress go to the agent that has the inbox.",
+      { count: preview.count },
+    );
+  const toTeam = t(
+    "held.toTeam",
+    "{{count}} conversations in progress are opened for the team.",
+    { count: preview.count },
+  );
+  if (!preview.toAgent) return toTeam;
+  const toAgent = t(
+    "held.alsoToAgent",
+    "{{count}} more go to the agent that has their inbox.",
+    { count: preview.toAgent },
+  );
+  return `${toTeam} ${toAgent}`;
 }
 
 export function heldConfirm(
@@ -80,15 +87,23 @@ export function heldConfirm(
   };
 }
 
-// What an agent that is already off is still holding, in the present: nothing opens it by itself.
+// What an agent that is already off is still holding, in the present: nothing moves it by itself. Silent
+// while a pass is moving it, right after the switch included.
 export function stillHeldText(
   t: TFunction,
   preview: HeldPreview | null,
 ): string | null {
-  if (preview === null || preview.count === 0) return null;
+  if (preview === null || preview.count === 0 || preview.underway) return null;
   return t(
     "held.stillHeld",
     "{{count}} conversations are still waiting on this agent, and the team is not told.",
-    { count: preview.count },
+    { count: preview.count + (preview.toAgent ?? 0) },
   );
+}
+
+// The button's name says where they go, and where they go to two places it only says they leave.
+export function releaseLabel(t: TFunction, preview: HeldPreview): string {
+  return preview.goesTo === "team" && !preview.toAgent
+    ? t("held.release", "Open for the team")
+    : t("held.releaseMixed", "Release them");
 }

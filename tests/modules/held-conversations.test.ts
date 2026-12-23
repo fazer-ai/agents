@@ -216,23 +216,40 @@ describe.skipIf(!dbUp)(
         },
       });
 
-    // Runs the armed pass to its end, each run from the payload the last one left, as the scheduler does.
-    async function runPass(id: bigint, max = 20) {
-      const job = await jobOf(id);
-      if (!job) throw new Error("no pass was armed");
-      let payload = job.payload as Record<string, unknown>;
+    // Runs the armed pass to its end, writing the row after each run as the scheduler does: a reschedule
+    // replaces the payload and clears the attempts, a failure keeps the payload and counts one, and ends
+    // this call. `stepMs` is how much each look at the clock takes.
+    async function runPass(id: bigint, stepMs = 0) {
       let at = new Date();
       const runs: Record<string, unknown>[] = [];
-      for (let i = 0; i < max; i++) {
-        runs.push(payload);
+      for (let i = 0; i < 30; i++) {
+        const job = await jobOf(id);
+        if (!job) throw new Error("no pass was armed");
+        const write = (data: Prisma.SchedulerJobUncheckedUpdateInput) =>
+          suDb.schedulerJob.update({ where: { id: job.id }, data });
+        runs.push(job.payload as Record<string, unknown>);
         const res = await heldConversationsHandler(
-          { ...(job as unknown as ClaimedJob), payload },
+          job as unknown as ClaimedJob,
           appDb,
           deps(),
-          () => at,
-        );
-        if (res.outcome !== "reschedule") return runs;
-        payload = (res.payload ?? payload) as Record<string, unknown>;
+          () => {
+            at = new Date(at.getTime() + stepMs);
+            return at;
+          },
+        ).catch(async (err: unknown) => {
+          await write({ attempts: job.attempts + 1 });
+          throw err;
+        });
+        if (res.outcome !== "reschedule") {
+          await write({ status: "DONE" });
+          return runs;
+        }
+        await write({
+          attempts: 0,
+          ...(res.payload
+            ? { payload: res.payload as Prisma.InputJsonValue }
+            : {}),
+        });
         at = res.runAt > at ? res.runAt : at;
       }
       throw new Error("the pass did not end");
@@ -373,8 +390,8 @@ describe.skipIf(!dbUp)(
       const all: number[] = [];
       for (let i = 0; i < 45; i++) all.push(await held(bot(BOT_A)));
       await off();
-      const runs = await runPass(inboxId);
-      expect(runs.length).toBeGreaterThanOrEqual(3);
+      const runs = await runPass(inboxId, 2_000);
+      expect(runs.length).toBeGreaterThanOrEqual(2);
       expect(all.every((id) => cw.at(id).status === "open")).toBe(true);
       expect(cw.writes).toHaveLength(45);
     });
@@ -400,6 +417,105 @@ describe.skipIf(!dbUp)(
       cw.failing.clear();
       await runPass(inboxId);
       expect(cw.at(broken).status).toBe("open");
+    });
+
+    test("out of passes with more than a page left: the retries start from the first one", async () => {
+      const all: number[] = [];
+      for (let i = 0; i < 25; i++) all.push(await held(bot(BOT_A)));
+      await off();
+      for (const id of all) cw.failing.add(id);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      // Still down: the attempts add up, which is what ends in the alert.
+      await expect(runPass(inboxId)).rejects.toThrow("still cannot be moved");
+      expect((await jobOf(inboxId))?.attempts).toBe(2);
+      cw.failing.clear();
+      await runPass(inboxId);
+      expect(all.every((id) => cw.at(id).status === "open")).toBe(true);
+    });
+
+    test("one that never moves does not hold back the answers of the others", async () => {
+      const broken = await held(bot(BOT_A));
+      const caught = await held(bot(BOT_A), {
+        extra: { lastInboundMessageId: 504, lastInboundAt: new Date() },
+      });
+      customerWrote(caught, 504);
+      await bind(agentB);
+      cw.failing.add(broken);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      expect(sends().map((w) => w.id)).toEqual([caught]);
+    });
+
+    test("the old agent switched off right after the change: the new one still answers", async () => {
+      const caught = await held(bot(BOT_A), {
+        extra: { lastInboundMessageId: 505, lastInboundAt: new Date() },
+      });
+      customerWrote(caught, 505);
+      await bind(agentB);
+      await off();
+      await runPass(inboxId);
+      expect(sends().map((w) => [w.id, w.as])).toEqual([
+        [caught, `BOT-${BOT_B}`],
+      ]);
+    });
+
+    test("a pass that ended leaves nothing for the next one to answer", async () => {
+      await bind(agentB);
+      await runPass(inboxId);
+      await held(bot(BOT_A));
+      await off();
+      expect((await jobOf(inboxId))?.payload).toEqual({
+        inboxId: String(inboxId),
+      });
+    });
+
+    test("the number counts what the change moves, and nothing else", async () => {
+      await held(bot(BOT_A));
+      await held({ type: null, id: null });
+      await held(bot(BOT_B));
+      expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
+        count: 1,
+        goesTo: "agent",
+      });
+      expect(await previewInboxChange(ctx, inboxId, null, appDb)).toEqual({
+        count: 3,
+        goesTo: "team",
+      });
+    });
+
+    test("an agent that left conversations in an inbox another one answers: they go there, not to the team", async () => {
+      const left = await held(bot(BOT_A), { inbox: otherInboxId });
+      expect(await previewAgentStop(ctx, agentA, appDb)).toEqual({
+        count: 1,
+        goesTo: "agent",
+      });
+      const mine = await held(bot(BOT_A));
+      expect(await previewAgentStop(ctx, agentA, appDb)).toEqual({
+        count: 1,
+        goesTo: "team",
+        toAgent: 1,
+      });
+      await off();
+      expect(await previewAgentStop(ctx, agentA, appDb)).toMatchObject({
+        underway: true,
+      });
+      await runPass(inboxId);
+      await runPass(otherInboxId);
+      expect(cw.at(mine).status).toBe("open");
+      expect(cw.at(left).assigneeId).toBe(BOT_B);
+      expect(await previewAgentStop(ctx, agentA, appDb)).toEqual({
+        count: 0,
+        goesTo: "team",
+      });
+    });
+
+    test("a bind that commits after the deleted agent's bot was taken off gets its bot back", async () => {
+      await deleteAgent(ctx, agentA, appDb);
+      await runPass(inboxId);
+      await bind(agentB);
+      // The detach landed on the bot the bind had already attached.
+      cw.attached.set(INBOX, null);
+      await runPass(inboxId);
+      expect(cw.attached.get(INBOX)).toBe(BOT_B);
     });
 
     test("another agent on the inbox: it takes the previous one's conversations, and only those", async () => {
@@ -633,6 +749,7 @@ describe.skipIf(!dbUp)(
         data: { disconnectedAt: new Date() },
       });
       try {
+        expect((await previewAgentStop(ctx, agentA, appDb)).count).toBe(0);
         await runPass(inboxId);
       } finally {
         await suDb.chatwootInstance.update({

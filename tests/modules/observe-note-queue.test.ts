@@ -17,6 +17,7 @@ import {
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import {
   type ClaimedJob,
+  cancelPendingJobsByPrefixUpToMessage,
   failJob,
   reapStaleJobs,
 } from "@/modules/scheduler/service";
@@ -578,6 +579,64 @@ describe.skipIf(!dbUp)("the notes waiting behind a note turn", () => {
       appDb,
     );
     expect(await deathsOf(lost.id)).toBe(1);
+  });
+
+  // The /reset cancels what was asked before it, on whichever pending state the row is in.
+  for (const [state, attempts] of [
+    ["handed on by a turn that died", 4],
+    ["waiting for its retry", 0],
+  ] as const) {
+    test(`a note asked after a /reset survives its cancel on a row ${state}`, async () => {
+      await configure();
+      const conv = await seedConversation();
+      await arm(conv, 150);
+      const job = await claim(conv, attempts);
+      await arm(conv, 155);
+      await failJob(
+        tenantId,
+        job.id,
+        job.claimSeq,
+        attempts,
+        "OBSERVE",
+        "boom",
+        appDb,
+      );
+      const reset = (at: number) =>
+        cancelPendingJobsByPrefixUpToMessage(
+          tenantId,
+          "OBSERVE",
+          keyOf(conv),
+          at,
+          appDb,
+        );
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: conv },
+        data: { resetAtMessageId: 153 },
+      });
+      expect(await reset(153)).toBe(0);
+      const { notes, asked } = await drain(conv, [note(150, A), note(155, B)]);
+      expect(notes).toEqual(["Resposta da fila."]);
+      expect(lastQuestion(asked[0])).toContain(B);
+      expect(asked).toHaveLength(1);
+    });
+  }
+
+  test("a /reset newer than every note queued cancels the row", async () => {
+    await configure();
+    const conv = await seedConversation();
+    await arm(conv, 156);
+    const job = await claim(conv, 4);
+    await arm(conv, 157);
+    await failJob(tenantId, job.id, job.claimSeq, 4, "OBSERVE", "boom", appDb);
+    expect(
+      await cancelPendingJobsByPrefixUpToMessage(
+        tenantId,
+        "OBSERVE",
+        keyOf(conv),
+        157,
+        appDb,
+      ),
+    ).toBe(1);
   });
 
   test("a turn that dies with nothing queued stays DEAD", async () => {

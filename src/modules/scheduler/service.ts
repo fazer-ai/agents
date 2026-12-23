@@ -363,7 +363,7 @@ export function dedupeKeyStartsWith(prefix: string): Prisma.Sql {
 
 // The prefix cancel's statement, for `cancelPendingJobsByPrefix` and its episode-fenced sibling, so a
 // test reads the plan it gets under the tenant policy. With `atOrBelowMessageId`, only rows whose
-// numeric `atMessageId` is at or below it.
+// numeric `atMessageId` is at or below it, and with no newer work queued behind them (QUEUED_BEHIND).
 export function cancelPendingByPrefixSql(
   kind: SchedulerJobKind,
   prefix: string,
@@ -379,7 +379,8 @@ export function cancelPendingByPrefixSql(
            atOrBelowMessageId === undefined
              ? Prisma.empty
              : Prisma.sql`AND jsonb_typeof(payload->'atMessageId') = 'number'
-                 AND (payload->>'atMessageId')::numeric <= ${atOrBelowMessageId}`
+                 AND (payload->>'atMessageId')::numeric <= ${atOrBelowMessageId}
+                 AND NOT jsonb_path_exists(payload, ${`$.${QUEUED_BEHIND}[*] ? (@ > $boundary)`}::jsonpath, jsonb_build_object('boundary', ${atOrBelowMessageId}::numeric))`
          }`;
 }
 

@@ -2977,7 +2977,7 @@ const NOTE_TURN_END_RETRY_MS = 5_000;
 // this reads or arrives on a row that says its turn is over: the notes that waited get the next turn,
 // or, with none, the row is marked for the scheduler to complete. Only after a turn that is done: a
 // retry keeps the row and its queue. A write that fails is retried on its own, by a run that finds
-// the mark and does only this, never the answered turn again. A turn that died with notes queued comes
+// the mark and does only this. Only a database that refuses that mark too leaves the turn to run again. A turn that died with notes queued comes
 // here too, marked by the write that would have ended its row (scheduler/service.ts, QUEUED_BEHIND).
 async function endNoteTurn(
   job: ClaimedJob,

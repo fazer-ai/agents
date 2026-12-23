@@ -81,6 +81,8 @@ import {
   recordConversationError,
 } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import { inboxResponder } from "@/modules/conversations/held";
+import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
@@ -1980,6 +1982,53 @@ async function ingestObservedBurst(args: {
   return "handed";
 }
 
+async function settleHolderBeforeFlush(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  base: PrismaClient;
+  makeClient?: RuntimeDeps["makeClient"];
+}): Promise<number | null> {
+  const at = await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId: p.tenantId,
+          chatwootInstanceId: p.instanceId,
+          chatwootConversationId: p.conversationId,
+        },
+      },
+      select: {
+        id: true,
+        status: true,
+        assigneeType: true,
+        assigneeId: true,
+        inbox: { select: { agentId: true, chatwootInstanceId: true } },
+      },
+    });
+    if (!conv?.inbox) return null;
+    return { conv, responder: await inboxResponder(db, conv.inbox) };
+  });
+  if (at?.responder == null) return null;
+  const { conv, responder } = at;
+  if (
+    conv.status === "pending" &&
+    conv.assigneeType === "AgentBot" &&
+    conv.assigneeId !== null &&
+    responder.botId !== null &&
+    conv.assigneeId !== responder.botId
+  )
+    // A failure is the job's: its retry decides again, and the burst is still owed.
+    await releaseHeldConversation({
+      tenantId: p.tenantId,
+      conversationDbId: conv.id,
+      base: p.base,
+      makeClient: p.makeClient,
+      announceAs: responder.botId,
+    });
+  return responder.botId;
+}
+
 export async function flushDebounceJob(
   params: FlushDebounceParams,
 ): Promise<JobResult> {
@@ -1995,8 +2044,22 @@ export async function flushDebounceJob(
   if (!parsed || parsed.tenantId !== job.tenantId) return { outcome: "done" };
   const { instanceId, conversationId } = parsed;
   const tenantId = job.tenantId;
+  // The inbox's bot NOW, when it has one: the payload names the one of when the message arrived, and an
+  // inbox that changed agents in between would have this flush judge the conversation as the previous
+  // agent. A conversation still held by a bot of ours that does not answer the inbox is moved first
+  // (../conversations/held.ts), so the burst is answered by the agent that took over instead of being
+  // marked as handled by nobody.
   const agentBotId =
-    typeof job.payload.agentBotId === "number" ? job.payload.agentBotId : null;
+    (await settleHolderBeforeFlush({
+      tenantId,
+      instanceId,
+      conversationId,
+      base,
+      makeClient: deps?.makeClient,
+    })) ??
+    (typeof job.payload.agentBotId === "number"
+      ? job.payload.agentBotId
+      : null);
 
   // 1. Scoped read: mirror conv + gate + resolve the agent config (DB only).
   const ctx = await runScopedOn(base, sysCtx(tenantId), async (db) => {

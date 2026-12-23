@@ -5160,8 +5160,9 @@ describe.skipIf(!dbUp)("debounce", () => {
     const convId = 890;
     await seedConversation(convId, {
       assigneeType: "AgentBot",
-      // Not 9, which is the bot this job runs as.
-      assigneeId: 77,
+      // Not 9, which is the bot this job runs as, nor any bot of ours: one of those holding a
+      // conversation of this inbox is moved instead (held-conversations.test.ts).
+      assigneeId: 7077,
       lastHandledMessageId: 2,
     });
     const sibling = await suDb.chatwootWebhookDelivery.create({
@@ -6628,7 +6629,7 @@ describe.skipIf(!dbUp)("debounce", () => {
   // the same account. The burst was armed while the conversation was still free and an automation
   // handed it away before the window closed, so the flush is the last place that can notice.
   test("another bot took the conversation: the flush gate closes before any Chatwoot fetch", async () => {
-    await seedConversation(850, { assigneeType: "AgentBot", assigneeId: 77 });
+    await seedConversation(850, { assigneeType: "AgentBot", assigneeId: 7077 });
     const sent: Array<[number, string]> = [];
     const calls = { getMessages: 0 };
     const out = await flushDebounceJob({

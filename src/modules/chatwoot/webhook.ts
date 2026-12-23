@@ -155,6 +155,8 @@ import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
+import { armHeldConversations } from "@/modules/conversations/held";
+import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { retireNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
   type ReturnToAgentOutcome,
@@ -1744,6 +1746,101 @@ async function recordDelivery(
       bindingGeneration: existing.bindingGeneration,
     };
   }
+}
+
+interface HeldState {
+  status: string | null;
+  assigneeType: string | null;
+  assigneeId: number | null;
+}
+
+// Asked of every new customer message on a route that answers: is the conversation held by a bot of ours
+// that will not answer it? Null is the ordinary message, for a price of one indexed read. "other-route"
+// stands this delivery down: the conversation is held by this route's bot, or by the inbox's already,
+// and the inbox's own route has the message. Otherwise the conversation is not where it was (moved to the
+// inbox's agent or to the team, or taken by a person meanwhile), and where it is now is the answer.
+async function answerHeldConversation(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  routeBotId: number | null;
+  conversationDbId: bigint | null;
+  responder: { agentId: bigint; inboxId: bigint; enabled: boolean } | null;
+  holder: HeldState;
+  base: PrismaClient;
+  makeClient?: RuntimeDeps["makeClient"];
+}): Promise<HeldState | "other-route" | null> {
+  const { tenantId, base, responder, holder, conversationDbId } = p;
+  if (holder.assigneeType !== null && holder.assigneeType !== "AgentBot")
+    return null;
+  const heldBy = holder.assigneeType === "AgentBot" ? holder.assigneeId : null;
+  const responderBot =
+    responder === null
+      ? null
+      : await agentBotChatwootId(
+          tenantId,
+          p.instanceId,
+          responder.agentId,
+          base,
+        );
+  // Only of a `pending` one: the message of an `open` conversation is remembered by whichever route
+  // brings it, and answered by none.
+  if (conversationDbId === null || holder.status !== "pending") return null;
+  if (
+    responderBot !== null &&
+    p.routeBotId !== null &&
+    p.routeBotId !== responderBot &&
+    (heldBy === p.routeBotId || heldBy === responderBot)
+  )
+    return "other-route";
+  const mustMove =
+    responder === null
+      ? // Without an agent on the inbox, only the holder's own route gets here; a message nobody holds
+        // is an inbox to bind (`emitUnroutedMessage`), and waits for it.
+        heldBy !== null && heldBy === p.routeBotId
+      : !responder.enabled || (heldBy !== null && heldBy !== responderBot);
+  if (!mustMove) return null;
+  try {
+    await releaseHeldConversation({
+      tenantId,
+      conversationDbId,
+      base,
+      makeClient: p.makeClient,
+      announceAs: responderBot ?? p.routeBotId,
+    });
+  } catch (err) {
+    logger.warn(
+      "chatwoot: a conversation its agent does not answer could not be moved, leaving it to the background pass: %s",
+      errMsg(err),
+    );
+    // With its own retries, and it answers this message if the conversation goes to an agent.
+    await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const conv = await db.conversation.findUnique({
+        where: { id: conversationDbId },
+        select: { inboxId: true },
+      });
+      if (conv?.inboxId != null)
+        await armHeldConversations(db, {
+          tenantId,
+          inboxId: conv.inboxId,
+          answerSince: new Date(),
+        });
+    });
+    // An agent that is on owes this message an answer, so the delivery stays open for the sweep too,
+    // rather than being settled as one nobody will answer.
+    if (responder?.enabled) throw err;
+    return null;
+  }
+  const now = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUniqueOrThrow({
+      where: { id: conversationDbId },
+      select: { status: true, assigneeType: true, assigneeId: true },
+    }),
+  );
+  return now.status === holder.status &&
+    now.assigneeType === holder.assigneeType &&
+    now.assigneeId === holder.assigneeId
+    ? null
+    : now;
 }
 
 export interface ProcessChatwootParams {
@@ -5480,21 +5577,51 @@ async function processDelivery(
     { assigneeType: mirror.assigneeType, assigneeId: mirror.assigneeId },
     { ourAgentBotId: params.agentBotId },
   );
-  const effectiveAssigneeType = effective.assigneeType;
-  const effectiveAssigneeId = effective.assigneeId;
+  let effectiveAssigneeType = effective.assigneeType;
+  let effectiveAssigneeId = effective.assigneeId;
   // The status the MIRROR settled on, not the one the payload proposed: `mirror` is the row after
   // this event, holding whichever won (a reopening message reads `pending`, a refused status reads the
   // one that outranked it). Every payload is a snapshot of an earlier instant. Not `mirror.applied`:
   // that is the event overall, while status is ordered on its own axis.
-  const effectiveStatus = mirror.status ?? n.status;
-  const act = shouldBotHandle(
-    {
-      assigneeType: effectiveAssigneeType,
-      status: effectiveStatus,
-      assigneeId: effectiveAssigneeId,
-    },
-    { ourAgentBotId: params.agentBotId },
-  );
+  let effectiveStatus = mirror.status ?? n.status;
+  // A conversation held by a bot of ours that does not answer this inbox, or whose agent is off
+  // (../conversations/held.ts). Chatwoot sends the message to the inbox's bot AND to the holder's, so
+  // one route decides: the inbox's own, or the holder's when the inbox has no agent any more.
+  const heldAnswer =
+    isNewIncoming && observer === null && !commandActive
+      ? await answerHeldConversation({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          routeBotId: params.agentBotId,
+          conversationDbId: mirror.conversationRowId,
+          responder: rt,
+          holder: {
+            status: effectiveStatus,
+            assigneeType: effectiveAssigneeType,
+            assigneeId: effectiveAssigneeId,
+          },
+          base,
+          makeClient: params.deps?.makeClient,
+        })
+      : null;
+  // The previous holder's route: the inbox's own decides about the message, answers it and settles it.
+  // This one only mirrored it, and must leave no mark that would read as an answer.
+  const formerHolderRoute = heldAnswer === "other-route";
+  if (heldAnswer !== null && heldAnswer !== "other-route") {
+    effectiveStatus = heldAnswer.status;
+    effectiveAssigneeType = heldAnswer.assigneeType;
+    effectiveAssigneeId = heldAnswer.assigneeId;
+  }
+  const act =
+    !formerHolderRoute &&
+    shouldBotHandle(
+      {
+        assigneeType: effectiveAssigneeType,
+        status: effectiveStatus,
+        assigneeId: effectiveAssigneeId,
+      },
+      { ourAgentBotId: params.agentBotId },
+    );
   // A MONITORING agent owns the reply path nowhere, nor does any agent on an OBSERVER's route.
   // `act` keeps meaning "the bot holds it" for its other readers, but arms nothing: no gate, command,
   // debounce or turn; the message is ingested and the watermark advances, so a later flip to
@@ -5629,8 +5756,11 @@ async function processDelivery(
   // answer. On a REPLAY absence is evidence (the sweep waited half an hour), and holding the mark
   // would make a newly bound responder answer the observed backlog, so coverage decides there.
   const responderMayAnswer =
-    (params.claimFrom === "DEAD" ? responderCovers : watchingBesideResponder) &&
-    responderRt?.enabled === true;
+    formerHolderRoute ||
+    ((params.claimFrom === "DEAD"
+      ? responderCovers
+      : watchingBesideResponder) &&
+      responderRt?.enabled === true);
   // Set by the direct turn when it stood down under an agent that observes NOW: the message is
   // then the observer's to remember.
   let handedToObserver = false;
@@ -5668,7 +5798,7 @@ async function processDelivery(
   // replay ele é a resposta dada quando era verdade; undefined é a entrega ao vivo.
   const settleScopedHere =
     params.settleScopedToThisDelivery ??
-    (heldByAnotherBot || observer !== null);
+    (heldByAnotherBot || observer !== null || formerHolderRoute);
   const convLabel = n.conversationId === null ? "?" : String(n.conversationId);
 
   // THE WATCHERS OF A CONVERSATION on this delivery's route, asked by the final verdict and the note
@@ -5915,6 +6045,7 @@ async function processDelivery(
   const tapCandidate =
     isNewIncoming &&
     !observing &&
+    !formerHolderRoute &&
     command === null &&
     rt !== null &&
     n.conversationId !== null
@@ -5926,7 +6057,7 @@ async function processDelivery(
   // verdict would hand the recovery a memory-only duty, and the tap would never run. The tap's own
   // row keeps that recovery from running an action twice.
   const owesMemoryOnlyNow =
-    isNewIncoming && !act && !commandActive && !observing;
+    isNewIncoming && !act && !commandActive && !observing && !formerHolderRoute;
   if (owesMemoryOnlyNow && tapCandidate === null) await recordOwesMemoryOnly();
 
   // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
@@ -6048,6 +6179,7 @@ async function processDelivery(
   let mediaAwaitsGate = false;
   if (
     rt?.enabled &&
+    !formerHolderRoute &&
     ((isNewIncoming && (ingestsContinuously(rt.mode) || observer !== null)) ||
       (hasLateMedia &&
         (ingestsContinuously(rt.mode) ||
@@ -6979,6 +7111,9 @@ async function processDelivery(
       isNewIncoming &&
       rt?.enabled &&
       !observing &&
+      !formerHolderRoute &&
+      // The release already wrote its own line, with where the conversation went.
+      heldAnswer === null &&
       mirror.conversationRowId !== null
     ) {
       emitFlowEvent(
@@ -7027,7 +7162,8 @@ async function processDelivery(
     !observerHolds;
   // NOTE: Again for a gate's consumption, decided only now and still before the election and the arm
   // that can fail (`recordOwesMemoryOnly`).
-  if (settlesHere && !owesMemoryOnlyRecorded) await recordOwesMemoryOnly();
+  if (settlesHere && !owesMemoryOnlyRecorded && !formerHolderRoute)
+    await recordOwesMemoryOnly();
   // Consumed after the pass waited for the gate: memory reads the media only on its yes. After the
   // writes that decide the message (the dispensal, the memory-only duty), which no read may delay.
   if (consumed && mediaAwaitsGate) {
@@ -7183,6 +7319,7 @@ async function processDelivery(
   // settles at once, or every such delivery would strand and go DEAD.
   const settleAwaitsIngest =
     settlesHere &&
+    !formerHolderRoute &&
     (routeRemembers || readerConsumed || params.owesMemoryOnly === true);
   if (settlesHere && !settleAwaitsIngest) {
     await markHandledAndSettle({ onWatermarkFailure: "settle" });
@@ -7310,6 +7447,7 @@ async function processDelivery(
   // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
   const routeIngests =
     rt !== null &&
+    !formerHolderRoute &&
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||

@@ -23,7 +23,7 @@ import { isTestSilenced } from "@/modules/agents/test-mode";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
-import { sendProvenUnwritten } from "@/modules/split/service";
+import { requestEnded, sendProvenUnwritten } from "@/modules/split/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import type {
   LocatedConversation,
@@ -529,11 +529,12 @@ function readMirror(db: ScopedDb, conv: LocatedConversation) {
   });
 }
 
-// The send record's ingestion failed after the template went out: the send stands, and the throw is
-// what leaves the inbound delivery to the sweep, whose re-run queues the record again.
-class RecordOwedError extends Error {
+// The dispatch still owes something after its attempts with the thread held: the record of a send that
+// went out, or how the send ended. The throw leaves the inbound delivery to the sweep, whose re-run
+// settles it.
+class LeftOwingError extends Error {
   constructor(readonly owed: unknown) {
-    super("the send record's ingestion could not be queued");
+    super("the dispatch is left to a later run");
   }
 }
 
@@ -599,7 +600,7 @@ export async function runProactiveDispatch(p: {
   try {
     return await dispatchClaimed(p, base, now);
   } catch (err) {
-    if (err instanceof RecordOwedError) throw err.owed;
+    if (err instanceof LeftOwingError) throw err.owed;
     logger.error(
       { err, dispatchId: String(p.dispatchId) },
       "proactive message: the dispatch failed",
@@ -626,14 +627,17 @@ function settledStatus(s: SettledSend): DispatchStatus {
 
 // Ends a dispatch left `sending` by a throw (`err`) or by a run that died (`err` null). Nothing posted
 // the template unless the send id was written, so without one it failed. With one, the conversation
-// is read back for it, unless the channel proved it wrote nothing. The channel's own report on the send
-// may end the row at any point here, and then that is the answer.
+// is read back for it, unless the channel proved it wrote nothing. Not finding it settles nothing while
+// the request may still be running on the other side (`posted`, and an error that does not prove it
+// ended). The channel's own report on the send may end the row at any point here, and then that is the
+// answer.
 async function settleSending(
   base: PrismaClient,
   tenantId: bigint,
   dispatchId: bigint,
   err: unknown,
   deps?: ProactiveDispatchDeps,
+  posted = false,
 ): Promise<SettledSend> {
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.proactiveDispatch.findUnique({
@@ -706,7 +710,7 @@ async function settleSending(
     await markSent(base, tenantId, dispatchId, found.id, draft, ["sending"]);
     return reported();
   }
-  return found.known
+  return found.known && (!posted || requestEnded(err))
     ? end(reason)
     : end("send_unconfirmed", { keepRecord: true });
 }
@@ -1022,6 +1026,7 @@ async function dispatchClaimed(
     if (Date.now() >= deadline) return end("not_sent", "turn_in_flight");
   }
   const held: TurnHold = hold;
+  let posted = false;
   const sendHeld = async (): Promise<DispatchStatus> => {
     if (p.signal?.aborted) return end("not_sent", "deadline");
     const timezone = await scoped(async (db) => {
@@ -1114,6 +1119,7 @@ async function dispatchClaimed(
       // one that landed, or may have, counts against the limits, and a customer's reply waits for the
       // record.
       send: async () => {
+        posted = true;
         try {
           const sent = await channel.sendTemplate(conv, payload, sendId);
           messageId = sent.messageId;
@@ -1124,6 +1130,7 @@ async function dispatchClaimed(
             p.dispatchId,
             error,
             p.deps,
+            posted,
           ).catch((err: unknown) => {
             logger.warn(
               { err, dispatchId: String(p.dispatchId) },
@@ -1156,14 +1163,14 @@ async function dispatchClaimed(
       settled: SettledSend | null;
     } | null;
     if (lost !== null) {
-      // The row could not be read or written: the caller settles it again.
+      // The row could not be read or written: it is settled again below.
       if (lost.settled === null) throw lost.error;
       if (lost.settled.recordOwed)
-        throw new RecordOwedError(lost.settled.recordOwed.error);
+        throw new LeftOwingError(lost.settled.recordOwed.error);
       return lost.settled.status;
     }
     // Only from `sending`: a report of the channel matched by the send id before this landed has already
-    // moved the row. A write that fails here throws to the caller, which reads the conversation back.
+    // moved the row. A write that fails here is settled below, by reading the conversation back.
     await markSent(
       base,
       p.tenantId,
@@ -1175,12 +1182,33 @@ async function dispatchClaimed(
     try {
       await armPendingRecord(base, p.tenantId, p.dispatchId, p.deps?.arm);
     } catch (err) {
-      throw new RecordOwedError(err);
+      throw new LeftOwingError(err);
     }
     return currentStatus(base, p.tenantId, p.dispatchId);
   };
   try {
     return await sendHeld();
+  } catch (err) {
+    if (err instanceof LeftOwingError) throw err;
+    logger.error(
+      { err, dispatchId: String(p.dispatchId) },
+      "proactive message: the dispatch failed",
+    );
+    // Before the thread is let go: a reply waiting for it has to find the record queued.
+    try {
+      return settledStatus(
+        await settleSending(
+          base,
+          p.tenantId,
+          p.dispatchId,
+          err,
+          p.deps,
+          posted,
+        ),
+      );
+    } catch (owed) {
+      throw new LeftOwingError(owed);
+    }
   } finally {
     await clearTurnOwning(owner, base, held);
   }

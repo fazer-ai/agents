@@ -22,7 +22,10 @@ import { loadAgentConfig } from "@/graph/prepare";
 import { readTurnClaim } from "@/graph/thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+} from "@/modules/chatwoot/client";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { ensureConversationRef } from "@/modules/integrations/conversation-ref";
 import { createIntegrationInstance } from "@/modules/integrations/service";
@@ -138,7 +141,7 @@ function fakeChatwoot() {
     }>,
     lockToSingle: false,
     templates: [TEMPLATE],
-    sendFails: null as string | null,
+    sendFails: null as string | Error | null,
     // Chatwoot writes the message and the answer is lost on the way back.
     sendLandsThenThrows: null as string | null,
     // Chatwoot answers the send with no message id.
@@ -236,7 +239,10 @@ function fakeChatwoot() {
       conversationId: number,
       payload: Record<string, unknown>,
     ) => {
-      if (state.sendFails) throw new Error(state.sendFails);
+      if (state.sendFails)
+        throw typeof state.sendFails === "string"
+          ? new Error(state.sendFails)
+          : state.sendFails;
       const messageId = state.nextId++;
       state.sent.push({ conversationId, messageId, payload });
       await state.onSent?.({
@@ -2043,21 +2049,73 @@ describe.skipIf(!dbUp)("proactive messages", () => {
 
   // How the first send ended, and whether the day's only message was spent on it.
   test.each([
-    ["landed and lost its answer", "hang up", false, "sent", true],
+    ["landed and lost its answer", { lands: "hang up" }, "sent", null, true],
     [
       "lost its answer and could not be read back",
-      "hang up",
-      true,
+      { lands: "hang up", readFails: true },
       "failed",
+      "send_unconfirmed",
       true,
     ],
-    ["never reached the conversation", null, false, "failed", false],
-  ] as const)(
+    [
+      "timed out and was not found",
+      { fails: new Error("The operation timed out.") },
+      "failed",
+      "send_unconfirmed",
+      true,
+    ],
+    [
+      "a proxy answered 502 for and was not found",
+      { fails: new ChatwootApiError(502, "/messages") },
+      "failed",
+      "send_unconfirmed",
+      true,
+    ],
+    [
+      "Chatwoot gave up on, asking for it again, and was not found",
+      {
+        fails: new ChatwootApiError(503, "/messages", undefined, {
+          retryAfter: true,
+        }),
+      },
+      "failed",
+      expect.stringMatching(/^channel_error: .*503/),
+      false,
+    ],
+    [
+      "Chatwoot gave up on and could not be read back",
+      {
+        fails: new ChatwootApiError(503, "/messages", undefined, {
+          retryAfter: true,
+        }),
+        readFails: true,
+      },
+      "failed",
+      "send_unconfirmed",
+      true,
+    ],
+    [
+      "Chatwoot refused",
+      { fails: new ChatwootApiError(422, "/messages"), readFails: true },
+      "failed",
+      expect.stringMatching(/^channel_error: .*422/),
+      false,
+    ],
+  ] as Array<
+    [
+      string,
+      { lands?: string; fails?: Error; readFails?: boolean },
+      string,
+      string | null,
+      boolean,
+    ]
+  >)(
     "with a limit of one a day, after a send that %s",
-    async (n, landsThenThrows, readFails, first, spent) => {
+    async (n, how, first, reason, spent) => {
       cw = fakeChatwoot();
-      const id = `ev-count-${n.length}`;
-      const phone = `+55219999902${n.length}`;
+      // Its letters, not its length: two of the names are as long as each other.
+      const id = `ev-count-${n.replaceAll(" ", "-")}`;
+      const phone = `+55219999${[...n].reduce((s, c) => s + c.charCodeAt(0), 90_000)}`;
       // What makes the read-back prove an absence instead of finding an empty conversation.
       cw.state.onRead = async () => {
         const conversationId = cw.state.conversations[0]?.id as number;
@@ -2065,11 +2123,14 @@ describe.skipIf(!dbUp)("proactive messages", () => {
           cw.state.sent.push({ conversationId, messageId: 1, payload: {} });
       };
       await withSettings(LIMIT_ONE, async () => {
-        cw.state.sendLandsThenThrows = landsThenThrows;
-        cw.state.sendFails = landsThenThrows === null ? "hang up" : null;
-        cw.state.readFails = readFails;
+        cw.state.sendLandsThenThrows = how.lands ?? null;
+        cw.state.sendFails = how.fails ?? null;
+        cw.state.readFails = how.readFails ?? false;
         await fire(event(`${id}-a`, { to: { phone } }));
-        expect((await dispatchOf(`${id}-a`)).status).toBe(first);
+        expect(await dispatchOf(`${id}-a`)).toMatchObject({
+          status: first,
+          reason,
+        });
         const before = cw.state.sent.length;
         cw.state.sendLandsThenThrows = null;
         cw.state.sendFails = null;
@@ -2082,6 +2143,26 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       });
     },
   );
+
+  test("a template written after it was looked for and not found is sent on the channel's report, with its record", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendFails = "The operation timed out.";
+    cw.state.onRead = async () => {
+      const conversationId = cw.state.conversations[0]?.id as number;
+      cw.state.sent.push({ conversationId, messageId: 1, payload: {} });
+    };
+    await fire(event("ev-late-write", { to: { phone: "+5521999990071" } }));
+    const row = await dispatchOf("ev-late-write");
+    expect(row).toMatchObject({ status: "failed", reason: "send_unconfirmed" });
+    const { armed, arm } = armedLog();
+    const messageId = cw.state.nextId++;
+    await report({ messageId, sendId: row.sendId }, "delivered", null, arm);
+    expect(await dispatchOf("ev-late-write")).toMatchObject({
+      status: "delivered",
+      chatwootMessageId: messageId,
+    });
+    expect(armed).toHaveLength(1);
+  });
 
   test("a send that lost its answer after its dispatch was deleted counts, landed or not being unknown", async () => {
     cw = fakeChatwoot();
@@ -2128,18 +2209,137 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(held).toEqual([true, true, false]);
   });
 
+  // The first attempt at settling the send fails, by either road, and the second one finds it.
+  test.each([
+    ["its lost answer could not be settled", "hang up"],
+    ["the write of its answer failed", null],
+  ] as const)(
+    "a send is settled again, and its record queued, with the thread still taken when %s",
+    async (_, lands) => {
+      cw = fakeChatwoot();
+      cw.state.sendLandsThenThrows = lands;
+      const held: boolean[] = [];
+      const look = async () => {
+        const contactInboxId = cw.state.pairings.values().next()
+          .value as number;
+        const graphThreadId = contactInboxThreadId(
+          tenantId,
+          instanceId,
+          contactInboxId,
+        );
+        const owner = { tenantId, instanceId, contactInboxId, graphThreadId };
+        held.push((await readTurnClaim(owner, appDb)).held);
+      };
+      let looks = 0;
+      const channel = (p: { tenantId: bigint; agentId: bigint }) => ({
+        ...channelFor(p),
+        sendTemplate: async (
+          ...a: Parameters<ProactiveChannel["sendTemplate"]>
+        ) => {
+          await channelFor(p).sendTemplate(...a);
+          // An id the column cannot hold: the write of the answer is what fails.
+          return { messageId: 2 ** 40 };
+        },
+        findSent: async (...a: Parameters<ProactiveChannel["findSent"]>) => {
+          await look();
+          looks += 1;
+          if (lands !== null && looks === 1)
+            throw new Error("the database is gone");
+          return channelFor(p).findSent(...a);
+        },
+      });
+      const id = `ev-held-again-${lands === null}`;
+      const phone = `+552199999007${lands === null ? 2 : 3}`;
+      await fire(event(id, { to: { phone } }), { channel, arm: look });
+      expect(await dispatchOf(id)).toMatchObject({
+        status: "sent",
+        chatwootMessageId: cw.state.sent[0]?.messageId,
+      });
+      await look();
+      expect(held).toEqual(
+        lands === null ? [true, true, false] : [true, true, true, false],
+      );
+    },
+  );
+
+  test("a send that timed out is unconfirmed too when it is the second attempt that does not find it", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendFails = "The operation timed out.";
+    let looks = 0;
+    const channel = (p: { tenantId: bigint; agentId: bigint }) => ({
+      ...channelFor(p),
+      findSent: async () => {
+        looks += 1;
+        if (looks === 1) throw new Error("the database is gone");
+        return { known: true as const, id: null };
+      },
+    });
+    await fire(event("ev-second-look", { to: { phone: "+5521999990076" } }), {
+      channel,
+    });
+    expect(looks).toBe(2);
+    expect(await dispatchOf("ev-second-look")).toMatchObject({
+      status: "failed",
+      reason: "send_unconfirmed",
+    });
+  });
+
+  test("a send that could not be settled twice is left to a later run, which settles it", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendLandsThenThrows = "socket hang up";
+    let looks = 0;
+    const channel = (p: { tenantId: bigint; agentId: bigint }) => ({
+      ...channelFor(p),
+      findSent: async () => {
+        looks += 1;
+        throw new Error("the database is gone");
+      },
+    });
+    await expect(
+      fire(event("ev-twice", { to: { phone: "+5521999990074" } }), { channel }),
+    ).rejects.toThrow("the database is gone");
+    expect(looks).toBe(2);
+    expect((await dispatchOf("ev-twice")).status).toBe("sending");
+  });
+
+  test("a dispatch over the limit whose end could not be written is not one whose send is unconfirmed", async () => {
+    cw = fakeChatwoot();
+    const phone = "+5521999990075";
+    await withSettings(LIMIT_ONE, async () => {
+      await fire(event("ev-over-a", { to: { phone } }));
+      await suDb.$executeRawUnsafe(
+        `CREATE FUNCTION refuse_not_sent() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no write'; END $$`,
+      );
+      await suDb.$executeRawUnsafe(
+        `CREATE TRIGGER refuse_not_sent BEFORE UPDATE ON proactive_dispatches FOR EACH ROW WHEN (NEW.status = 'not_sent') EXECUTE FUNCTION refuse_not_sent()`,
+      );
+      try {
+        await fire(event("ev-over-b", { to: { phone } }));
+      } finally {
+        await suDb.$executeRawUnsafe("DROP FUNCTION refuse_not_sent() CASCADE");
+      }
+      expect(cw.state.sent).toHaveLength(1);
+      expect((await dispatchOf("ev-over-b")).reason).toStartWith(
+        "channel_error: ",
+      );
+    });
+  });
+
   test("a record that could not be queued after a lost answer leaves the send counted and the delivery to be run again", async () => {
     cw = fakeChatwoot();
     cw.state.sendLandsThenThrows = "socket hang up";
+    let asked = 0;
     const phone = "+5521999990052";
     await withSettings(LIMIT_ONE, async () => {
       await expect(
         fire(event("ev-lost-owed", { to: { phone } }), {
           arm: async () => {
+            asked += 1;
             throw new Error("queue down");
           },
         }),
       ).rejects.toThrow("queue down");
+      expect(asked).toBe(1);
       expect(await dispatchOf("ev-lost-owed")).toMatchObject({
         status: "sent",
         recordArmedAt: null,
@@ -2672,21 +2872,9 @@ describe.skipIf(!dbUp)("proactive messages", () => {
 
   test("a channel exception's sentence stays on the dispatch, and the subscriber reads only a code", async () => {
     cw = fakeChatwoot();
-    // A conversation with one earlier message: the read-back proves the template never landed.
-    cw.state.contacts.set("+5521999990038", 9800);
-    cw.state.conversations.push({
-      id: 9801,
-      inboxId: CW_INBOX,
-      contactId: 9800,
-      status: "open",
-      assigneeId: null,
+    cw.state.sendFails = Object.assign(new ChatwootApiError(422, "/messages"), {
+      message: "(#131026) undeliverable to +5521999990038",
     });
-    cw.state.sent.push({
-      conversationId: 9801,
-      messageId: 9802,
-      payload: { content: "mensagem anterior" },
-    });
-    cw.state.sendFails = "(#131026) undeliverable to +5521999990038";
     await fire(event("ev-pii", { to: { phone: "+5521999990038" } }));
     expect((await dispatchOf("ev-pii")).reason).toContain("+5521999990038");
     // Nobody can answer it, so no window holds its data back from the content retention.

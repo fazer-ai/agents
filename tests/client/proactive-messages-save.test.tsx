@@ -68,6 +68,8 @@ let stored: ReturnType<typeof definition>[] = [];
 let onWrite: (c: Call) => Promise<Response>;
 // What the read of the messages waits for.
 let heldRead: Promise<void> | null = null;
+// A list that was read before what `stored` holds now.
+let heldList: ReturnType<typeof definition>[] | null = null;
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -79,6 +81,7 @@ beforeEach(() => {
   calls = [];
   stored = [definition()];
   heldRead = null;
+  heldList = null;
   onWrite = async (c) =>
     reply({ proactiveMessage: definition({ ...c.body, updatedAt: REV(2) }) });
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -96,8 +99,9 @@ beforeEach(() => {
         calls.push(call);
         if (call.method !== "GET") return onWrite(call);
         if (call.path.endsWith("/proactive-messages")) {
+          const list = heldList ?? stored;
           await heldRead;
-          return reply({ proactiveMessages: stored });
+          return reply({ proactiveMessages: list });
         }
         if (call.path.endsWith("/proactive-messages/inboxes"))
           return reply({ inboxes: [INBOX] });
@@ -266,6 +270,57 @@ test("a form closed after the refusal opens again on their version", async () =>
   fireEvent.click(button("Cancel"));
   fireEvent.click(button("Edit"));
   expect(nameField().value).toBe("Nome deles");
+});
+
+test("what was saved is on the list before the list is read again, and one more save goes over it", async () => {
+  await open();
+  type("Meu nome");
+  heldRead = new Promise(() => {});
+  fireEvent.click(button("Save"));
+  await screen.findByText("Meu nome");
+  await waitFor(() => expect(button("Edit").disabled).toBe(false));
+  fireEvent.click(button("Edit"));
+  expect(nameField().value).toBe("Meu nome");
+});
+
+test("a list read before a later save does not put the older version back", async () => {
+  await open();
+  type("Primeiro");
+  let first: () => void = () => {};
+  heldRead = new Promise((r) => {
+    first = r;
+  });
+  heldList = [definition({ name: "Primeiro", updatedAt: REV(2) })];
+  fireEvent.click(button("Save"));
+  await screen.findByText("Primeiro");
+  heldList = null;
+  heldRead = null;
+  await waitFor(() => expect(button("Edit").disabled).toBe(false));
+  fireEvent.click(button("Edit"));
+  type("Segundo");
+  stored = [definition({ name: "Segundo", updatedAt: REV(3) })];
+  fireEvent.click(button("Save"));
+  await screen.findByText("Segundo");
+  await fetches.settled();
+  first();
+  await fetches.settled();
+  expect(screen.queryByText("Primeiro")).toBeNull();
+  expect(screen.getByText("Segundo")).toBeTruthy();
+});
+
+test("the first message is on the list as soon as it is saved", async () => {
+  stored = [];
+  await open("New proactive message");
+  fireEvent.change(screen.getByLabelText(/^Key/), { target: { value: "k1" } });
+  type("Primeiro");
+  for (const s of screen.getAllByRole("combobox") as HTMLSelectElement[]) {
+    const option = [...s.options].find((o) => o.value !== "" && !o.disabled);
+    if (option) fireEvent.change(s, { target: { value: option.value } });
+  }
+  heldRead = new Promise(() => {});
+  fireEvent.click(button("Save"));
+  await screen.findByText("Primeiro");
+  expect(screen.queryByText("No proactive messages yet")).toBeNull();
 });
 
 test("the cards read their dispatches again after a save", async () => {

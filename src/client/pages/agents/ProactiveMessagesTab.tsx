@@ -115,6 +115,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const reading = useRef(0);
   const [reads, setReads] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +123,8 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   // `quiet` keeps what is on screen, an open form included, while the list is read again.
   const load = useCallback(
     async (quiet = false) => {
+      reading.current += 1;
+      const read = reading.current;
       if (!quiet) setLoading(true);
       try {
         const [list, ibs, ints] = await Promise.all([
@@ -131,6 +134,8 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
         ]);
         if (list.error) throw list.error;
         if (ibs.error) throw ibs.error;
+        // A newer read, made after a later save, is on its way or already in.
+        if (read !== reading.current) return;
         setDefinitions(list.data?.proactiveMessages ?? []);
         setReads((n) => n + 1);
         setInboxes((ibs.data?.inboxes ?? []) as ProactiveInboxView[]);
@@ -156,6 +161,15 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
     void load();
   }, [load]);
 
+  // On the list at once: reading it again asks Chatwoot for the templates, and may take long or fail.
+  function putOnList(stored: Definition) {
+    setDefinitions((all) =>
+      all.some((d) => d.id === stored.id)
+        ? all.map((d) => (d.id === stored.id ? stored : d))
+        : [...all, stored],
+    );
+  }
+
   function update(next: (e: Editing) => Editing | null) {
     setEditing((e) => e && next(e));
   }
@@ -178,6 +192,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
         : await api.api.v1["proactive-messages"].post({ ...body, agentId });
       if (res.error) throw res.error;
       const saved = res.data.proactiveMessage;
+      putOnList(saved);
       // What was typed while the save ran is not in it: the form stays open, now over what was saved.
       const typed = editingRef.current?.form !== sent.form;
       update((e) =>
@@ -198,12 +213,12 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
           : t("proactive.saved", "Proactive message saved."),
         "success",
       );
-      await load(true);
+      void load(true);
     } catch (e) {
       if (readRefusal(e)?.field === "expectedUpdatedAt") {
         update((cur) => ({ ...cur, stale: true }));
         // The list too holds the revision just refused, and the next Edit is filled from it.
-        await load(true);
+        void load(true);
       } else
         setError(
           apiErrorMessage(e) ||
@@ -222,7 +237,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
       const res = await api.api.v1["proactive-messages"]({ id }).get();
       if (res.error) throw res.error;
       setEditing(editingOf(res.data.proactiveMessage));
-      await load(true);
+      void load(true);
     } catch (e) {
       setError(
         apiErrorMessage(e) ||

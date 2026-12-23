@@ -91,6 +91,12 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import {
+  commandAnswers,
+  commandLanguage,
+  type ResetHeldBack,
+  type ResetPart,
+} from "@/modules/chatwoot/command-answers";
+import {
   type DeliverySettlement,
   decideDoubtfulRows,
   decideUnconfirmedRow,
@@ -3213,6 +3219,22 @@ async function maybeConsumeCommandOrGate(params: {
     }
   };
 
+  // What this gate writes about the commands, in the account's language. Asked only when something is
+  // about to be posted; an account that cannot be read answers in Portuguese.
+  const answers = async () => {
+    let locale: string | null = null;
+    try {
+      locale = await (await personaClient()).getAccountLocale();
+    } catch (err) {
+      logger.warn(
+        "chatwoot: could not read the account's language (conv=%s): %s",
+        String(conversationId),
+        errMsg(err),
+      );
+    }
+    return commandAnswers(commandLanguage(locale));
+  };
+
   // The shared unit, bound to this gate's conversation, persona and fence.
   const openConversationForHumans = async (
     gate: string,
@@ -3575,14 +3597,15 @@ async function maybeConsumeCommandOrGate(params: {
     }
     await returnParkedEpisodeSiblings();
     await clearTestPark(ctx.conv.id);
+    const teste = await answers();
     await postAcknowledgement(
       testeBlocker === "none"
-        ? "🧪 Modo teste ativado para esta conversa."
+        ? teste.activated
         : testeBlocker === "ownership"
-          ? "🧪 Modo teste ativado para esta conversa. Mas ela não está com este agente, então ele ainda não vai responder. Envie /reset para devolvê-la ao agente."
+          ? teste.activatedNotHeld
           : // NOTE: No command is named: /reset returns a conversation and this agent is
             // switched off, so it would be the same wrong instruction.
-            "🧪 Modo teste ativado para esta conversa. Mas este agente está desativado, então ele não vai responder.",
+            teste.activatedDisabled,
     );
     logger.info("chatwoot: /teste activated (conv=%s)", String(conversationId));
     return true;
@@ -3625,11 +3648,11 @@ async function maybeConsumeCommandOrGate(params: {
     // Each cleanup gets its OWN try, so one failure never skips the rest. `failed` collects the
     // PT-BR name of what did not clear, so the confirmation stops claiming a full reset; `label` is what
     // the ack names, `what` the English log wording.
-    const failed: string[] = [];
+    const failed: ResetPart[] = [];
     const failedSteps: string[] = [];
     const step = async <T>(
       what: string,
-      label: string,
+      label: ResetPart,
       run: () => Promise<T>,
     ): Promise<T | null> => {
       try {
@@ -4073,26 +4096,24 @@ async function maybeConsumeCommandOrGate(params: {
     // separate reason, not a variety of ownership: a disabled agent that owns the conversation would
     // otherwise read as a clean reset.
     const leftWithSomebodyElse = !(await stillOursOrUnknown());
-    const heldBack =
+    const heldBack: ResetHeldBack | null =
       resetBlocker === "disabled"
         ? leftWithSomebodyElse
-          ? " Este agente está desativado, então ele não vai responder e a conversa continua com quem a atendia."
-          : " Este agente está desativado, então ele não vai responder."
+          ? "disabled-held"
+          : "disabled"
         : !leftWithSomebodyElse
-          ? ""
+          ? null
           : turnStillRunning
             ? // NOTE: Never attempted, for a reason the operator can act on: the
               // conversation is with the same person, and the hand-back is a retry away.
-              " Uma resposta anterior ao reset ainda está sendo gerada, então a conversa continua com quem a atendia. Digite /reset de novo quando ela terminar."
+              "still-replying"
             : handBack === null
               ? // NOTE: Attempted and threw. `failed` already names the assignment,
                 // and explaining it twice reads as two problems.
-                ""
-              : " Alguém assumiu a conversa durante o reset, então ela continua com essa pessoa.";
+                null
+              : "taken-over";
     await postAcknowledgement(
-      distinctFailed.length === 0
-        ? `🔄 Memória, preferência de áudio e etiquetas/atributos desta conversa foram limpos.${heldBack}`
-        : `⚠️ Reset parcial: não consegui limpar ${distinctFailed.join(", ")}. O restante foi limpo.${heldBack}`,
+      (await answers()).reset(distinctFailed, heldBack),
       // NOTE: Named, because this row marks where the command's cleanup ends (constants.ts).
       commandMessageId === null ? undefined : resetAckSendId(commandMessageId),
     );
@@ -4374,19 +4395,7 @@ async function maybeConsumeCommandOrGate(params: {
     const parked = park === "parked";
     if (
       ctx.conv.testNoticeSentAt === null &&
-      (await postPrivateNote(
-        noticeBlocker === "none"
-          ? parked
-            ? "🧪 Este agente está em modo teste e não responde automaticamente nesta conversa, então ela foi aberta para a equipe. Envie /teste para que o agente passe a responder aqui."
-            : "🧪 Este agente está em modo teste. Ele não responde automaticamente nesta conversa. Envie /teste para ativar as respostas aqui."
-          : noticeBlocker === "ownership"
-            ? // NOTE: /reset needs `testActivatedAt`, so pointing at it alone is a no-op
-              // path the one-shot watermark then locks in: both commands, in working order.
-              "🧪 Este agente está em modo teste e esta conversa não está com ele, então ele não vai responder. Envie /teste para ativar as respostas aqui e, em seguida, /reset para devolver a conversa ao agente."
-            : parked
-              ? "🧪 Este agente está desativado, então ele não vai responder nesta conversa. Ela foi aberta para a equipe."
-              : "🧪 Este agente está desativado, então ele não vai responder nesta conversa.",
-      ))
+      (await postPrivateNote((await answers()).silence(noticeBlocker, parked)))
     ) {
       try {
         await runScopedOn(base, sysCtx(tenantId), (db) =>

@@ -481,7 +481,7 @@ export const dataTablesController = new Elysia({
         "Test a lookup",
         "Run the lookup an agent granted this table would run, and answer what it would read (`text`). Columns hidden from agents do not exist here. Works on a table that is off or granted to nobody.",
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 409, 422),
       params: t.Object({ id: tableId }),
       body: queryBody,
     },

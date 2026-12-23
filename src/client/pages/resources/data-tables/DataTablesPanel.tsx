@@ -15,6 +15,7 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { readRefusal } from "@/client/lib/fieldRefusal";
 import { afterTrapRelease } from "@/client/lib/unsavedGuard";
 import {
   openQuoteLine,
@@ -90,6 +91,7 @@ export function DataTablesPanel() {
       );
       return;
     }
+    stopAsking();
     source.current = file.text;
     const name = file.name.replace(/\.[^.]+$/, "");
     editModal.open({
@@ -119,17 +121,32 @@ export function DataTablesPanel() {
     void load();
   }, [load]);
 
+  // Which question the answer being waited for belongs to. A late answer to an older one, or one that
+  // comes after the operator moved on to a form, must not open the dialog or change what it deletes.
+  const asked = useRef(0);
+  const [asking, setAsking] = useState<string | null>(null);
+  const stopAsking = () => {
+    asked.current++;
+    setAsking(null);
+  };
+
   async function askDelete(table: DataTable) {
+    const turn = ++asked.current;
+    setAsking(table.id);
     const resource = api.api.v1["data-tables"]({ id: table.id });
     // Without the answer the dialog names nobody, and the server still refuses a table in use.
     const found = await resource.references
       .get()
       .then(({ data }) => data?.references)
       .catch(() => undefined);
+    if (turn !== asked.current) return;
+    setAsking(null);
     const names = (list: { name: string }[] = []) =>
       list.map((a) => a.name).join(", ");
     const agents = names(found?.agents);
     const mentions = names(found?.mentions);
+    // Also set by a refusal that names the agents: the next click is the answer to it.
+    let confirmInUse = agents !== "";
     confirm.open({
       title: t("dataTables.deleteTitle", "Delete table"),
       message: [
@@ -162,10 +179,11 @@ export function DataTablesPanel() {
         );
         try {
           const { error: err } = await resource.delete(undefined, {
-            query: agents ? { confirmInUse: "true" } : {},
+            query: confirmInUse ? { confirmInUse: "true" } : {},
           });
           if (err) throw err;
         } catch (e) {
+          if (readRefusal(e)?.field === "confirmInUse") confirmInUse = true;
           showToast(apiErrorMessage(e) ?? fallback, "error");
           throw e;
         }
@@ -193,6 +211,7 @@ export function DataTablesPanel() {
           <Button
             size="sm"
             onClick={() => {
+              stopAsking();
               source.current = null;
               editModal.open({});
             }}
@@ -261,6 +280,7 @@ export function DataTablesPanel() {
                 <Button
                   variant="danger"
                   size="sm"
+                  loading={asking === table.id}
                   onClick={() => void askDelete(table)}
                   aria-label={t("dataTables.deleteNamed", "Delete {{name}}", {
                     name: table.name,

@@ -372,3 +372,51 @@ test("a table in use names its agents before it is deleted, and only then confir
     ).toBe("true"),
   );
 });
+
+test("a late answer about one table does not change which one the dialog deletes", async () => {
+  let late = (_: Response) => {};
+  const none = { references: { agents: [], mentions: [] } };
+  open("/resources/tables", (c) => {
+    if (c.path === "/7/references") {
+      return new Promise<Response>((resolve) => {
+        late = resolve;
+      });
+    }
+    if (c.path === "/8/references") return json(none);
+    return c.method === "GET" && c.path === ""
+      ? json({ tables: [TABLE, { ...TABLE, id: "8", name: "Fees" }] })
+      : null;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Prices" }));
+  expect(enabled("Delete Prices")).toBe(false);
+  fireEvent.click(button("Delete Fees"));
+  const dialog = await screen.findByRole("dialog");
+  await act(async () => late(json(none)));
+  expect(dialog.textContent).toContain('Delete "Fees"');
+  fireEvent.click(button("Delete"));
+  await waitFor(() =>
+    expect(
+      calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ).toEqual(["/8"]),
+  );
+});
+
+test("a table found in use only by the refusal is confirmed by the next click", async () => {
+  open("/resources/tables", (c) => {
+    if (c.path.endsWith("/references")) return json({ error: "down" }, 500);
+    if (c.method === "DELETE" && !c.query.has("confirmInUse")) {
+      return json({ error: "In use: Front desk.", field: "confirmInUse" }, 409);
+    }
+    return c.method === "GET" && c.path === ""
+      ? json({ tables: [TABLE] })
+      : null;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Prices" }));
+  await screen.findByRole("dialog");
+  fireEvent.click(button("Delete"));
+  await screen.findByText("In use: Front desk.");
+  await waitFor(() => expect(enabled("Delete")).toBe(true));
+  fireEvent.click(button("Delete"));
+  await screen.findByText("Table deleted.");
+  expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+});

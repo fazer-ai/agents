@@ -171,6 +171,20 @@ export class Semaphore {
     this.available -= 1;
     this.held[cls] += 1;
     this.agedLast = false;
+    return this.releaseOnce(cls);
+  }
+
+  // Waits its turn for a permit and returns its release (idempotent), for a holder whose work is not
+  // one function. An aborted `signal` rejects, as in `run`.
+  async take(
+    signal?: AbortSignal,
+    cls: PermitClass = "reply",
+  ): Promise<() => void> {
+    await this.acquire(cls, signal);
+    return this.releaseOnce(cls);
+  }
+
+  private releaseOnce(cls: PermitClass): () => void {
     let released = false;
     return () => {
       if (released) return;

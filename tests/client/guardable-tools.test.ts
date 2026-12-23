@@ -31,6 +31,7 @@ const catalog = (over: Partial<Record<string, unknown>> = {}) =>
     rag: [],
     toolDefinitions: [],
     mcpConnections: [],
+    dataTables: [],
     integrationInstances: [
       {
         id: "9",
@@ -82,6 +83,7 @@ describe("guardableToolsOf", () => {
 
   test("a disabled integration offers nothing, since the turn does not load it", () => {
     const off = catalog({
+      dataTables: [],
       integrationInstances: [
         {
           ...(catalog().integrationInstances[0] as object),
@@ -94,6 +96,7 @@ describe("guardableToolsOf", () => {
 
   test("an integration that is not a toolpack offers nothing here", () => {
     const mcpKind = catalog({
+      dataTables: [],
       integrationInstances: [
         { ...(catalog().integrationInstances[0] as object), kind: "MCP" },
       ],
@@ -421,6 +424,7 @@ describe("guardableToolsOf, sources a watcher or a collision changes", () => {
       name: "Agenda 2",
     };
     const c = catalog({
+      dataTables: [],
       integrationInstances: [catalog().integrationInstances[0], second],
     });
     const tools = guardableToolsOf(

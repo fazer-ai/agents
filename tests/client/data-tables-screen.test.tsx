@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import { afterEach, expect, test } from "bun:test";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
 import {
   cleanup,
   fireEvent,
@@ -91,11 +92,13 @@ async function open(refuse: (call: Call) => Response | null = () => null) {
   }) as unknown as typeof fetch;
   render(
     <MemoryRouter initialEntries={["/resources/tables/7"]}>
-      <ToastProvider>
-        <Routes>
-          <Route path="/resources/tables/:id" element={<DataTablePage />} />
-        </Routes>
-      </ToastProvider>
+      <TooltipProvider>
+        <ToastProvider>
+          <Routes>
+            <Route path="/resources/tables/:id" element={<DataTablePage />} />
+          </Routes>
+        </ToastProvider>
+      </TooltipProvider>
     </MemoryRouter>,
   );
   await screen.findByText("Coffee");
@@ -204,4 +207,39 @@ test("the selected rows are deleted together, after a confirmation", async () =>
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(writes()[0]?.url.pathname).toEndWith("/rows/delete");
   expect(writes()[0]?.body).toEqual({ ids: ["31"] });
+});
+
+test("a lookup is tested with the agent's columns and shows the text it reads", async () => {
+  await open((c) =>
+    c.url.pathname.endsWith("/query")
+      ? json({
+          matched: 40,
+          rows: [{}, {}],
+          nextOffset: 2,
+          revision: 9,
+          text: '{"matched":40}',
+        })
+      : null,
+  );
+  click("Test a lookup");
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.change(screen.getByLabelText("Value of condition 1"), {
+    target: { value: "coffee" },
+  });
+  click("Add condition", dialog);
+  fireEvent.change(screen.getByLabelText("Comparison of condition 2"), {
+    target: { value: "is_empty" },
+  });
+  click("Look up", dialog);
+  await screen.findByText('{"matched":40}');
+  const column = TABLE.columns[0]?.name;
+  expect(writes()[0]?.body).toEqual({
+    filters: [
+      { column, op: "eq", value: "coffee" },
+      { column, op: "is_empty" },
+    ],
+  });
+  expect(dialog.textContent).toContain(
+    "Rows that match: 40. The agent reads 2 of them:",
+  );
 });

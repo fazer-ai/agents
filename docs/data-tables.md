@@ -16,6 +16,9 @@ Two models: `DataTable` (name, slug, columns, switches) and `DataTableRow` (the 
 | `csv.ts` | reading and writing CSV text, pure and imported by the console |
 | `csv-plan.ts` | what a file would do to a table, pure |
 | `csv-transfer.ts` | the import, its preview and the export |
+| `lookup.ts` | a lookup's conditions, and the text a model reads, pure |
+| `lookup-run.ts` | running a lookup, for an agent and for the operator's test |
+| `bundle.ts` | the tables an exported agent carries, and storing them on import |
 
 REST is `/v1/data-tables`, MCP the `data_table_*` tools, the console Components → Tables. All three call the same functions and are TENANT_ADMIN to write.
 
@@ -54,6 +57,41 @@ Counting and inserting under READ COMMITTED would let two writers each see the l
 A slug is derived from the name at creation and never changes, because the agent's tool is named after it. It holds three names: `query_<slug>`, `insert_<slug>` and `update_<slug>`. HTTP tools, code tools and tools brought in by an agent import are refused those names, and a table never takes a slug whose names something already answers to: derived from the name it gets a number, sent explicitly it is refused.
 
 The names are held by the tables that exist, not by the prefix. An HTTP tool called `query_orders` is fine while no table has the slug `orders`. No built-in tool may start with `query_` or `insert_`, and `tests/modules/data-table-columns.test.ts` refuses a new one that starts with `update_`.
+
+## The agent's lookup
+
+An agent is granted a table on its Tools tab (`source = DATA_TABLE` in `agent_tool_selections`, one row per table) and gets one read tool, `query_<slug>` (`src/graph/tools/data-tables.ts`). Fail-closed: a table that is off, or whose every column is hidden, builds no tool. Both editions and voice agents have it. An agent on questions and rules does not: a rule runs with fixed arguments, and a lookup exists to be asked with what the customer said.
+
+**The schema is the same for every table, and the columns are in the description.** Conditions name a column as text and are checked at the call against the table as it is then, so a column renamed during a turn is answered with the current names instead of failing the schema. A condition the table does not take comes back as an ordinary result saying what it takes. The description always lists every visible column. Their descriptions and options go in while the whole fits 3,000 characters, and the ones left out are counted.
+
+**The grant, the table and its columns are read at the call.** Turning the table off, revoking the grant or hiding a column counts from the next lookup, even inside a turn that began before. A table marked sensitive after the tool was built is not read by it, because that turn's logs do not know to leave the values out.
+
+What a lookup takes:
+
+- Up to 10 conditions, all of which a row has to meet. Text and option columns take `eq` and `contains`, numbers and dates `eq`, `gt`, `gte`, `lt` and `lte`, yes or no columns `eq`, and any column `is_empty`. Text ignores case and accents.
+- Numbers with a point as the decimal mark. Any comma is refused, since nobody can be asked which mark it is, and so is `1.234`, with the two unambiguous spellings (`1234` or `1.2340`) in the answer.
+- `order_by`, `descending`, `limit` (10 by default, up to 50) and `offset`.
+
+It answers `matched` (every row that meets the conditions), whole rows up to 12,000 characters, `next_offset` when there are more, and the `revision`, which tells the model to start over when it moves between pages. With nothing found, the result itself says not to invent a value.
+
+A hidden column reads exactly like one that does not exist, in the refusals too. Hiding a column does not reach back: what an agent already read in a conversation stays in that conversation's history, and it can repeat it.
+
+`POST /v1/data-tables/:id/query`, `data_table_query` and "Test a lookup" on the table's page run the same code on any table, granted or off. REST and the console also answer `text`, which is what the model would read.
+
+Deleting a table takes its grants with it, so it is refused with the agents' names until `confirmInUse` is sent. `GET /:id/references` lists them, and also the agents whose prompt or settings name one of its tools, which nothing rewrites.
+
+## Travelling with an agent
+
+An agent export names a granted table by its slug. With the components it carries the table's columns and switches, and with `tableRows=true` (a switch in the export dialog, REST only) every row, hidden columns included, up to 10,000 rows and 8 MB across the tables. The rows are the operator's content, so the secret scan does not read them.
+
+An import never changes a table that is already there:
+
+- **The same slug, with every column of the file and the same types:** the table is granted as it is, with the rows it has. A warning says so, and names the columns that differ.
+- **The same slug, with a column missing or of another type:** nothing is granted, and the warning names the columns.
+- **No such slug:** the table is created. When its name is taken it gets a number. Rows go in all or none: when one does not read or they do not fit, the table is created empty and the warning says why.
+- **One of its three tool names belongs to another tool:** neither the table nor the grant is stored.
+
+None of these fails the import of the agent.
 
 ## CSV
 

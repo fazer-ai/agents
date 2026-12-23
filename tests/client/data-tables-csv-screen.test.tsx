@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import { afterEach, expect, test } from "bun:test";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
 import {
   act,
   cleanup,
@@ -64,6 +65,7 @@ const PREVIEW = {
   unguarded: 0,
   sample: [{ line: 2, values: { Product: "Tea", Price: null } }],
   problems: [],
+  columns: TABLE.columns,
   problemCount: 0,
 };
 
@@ -111,12 +113,14 @@ function open(at: string, answer: Answer = () => null) {
   }) as unknown as typeof fetch;
   render(
     <MemoryRouter initialEntries={[at]}>
-      <ToastProvider>
-        <Routes>
-          <Route path="/resources/tables" element={<DataTablesPanel />} />
-          <Route path="/resources/tables/:id" element={<DataTablePage />} />
-        </Routes>
-      </ToastProvider>
+      <TooltipProvider>
+        <ToastProvider>
+          <Routes>
+            <Route path="/resources/tables" element={<DataTablesPanel />} />
+            <Route path="/resources/tables/:id" element={<DataTablePage />} />
+          </Routes>
+        </ToastProvider>
+      </TooltipProvider>
     </MemoryRouter>,
   );
 }
@@ -266,6 +270,30 @@ test("an import whose answer was lost is never offered again as a new one", asyn
   );
 });
 
+test("the choices are the columns the file was read against, not the ones the page loaded", async () => {
+  await openImport((c) =>
+    c.path.endsWith("/import/preview")
+      ? json({
+          ...PREVIEW,
+          columns: [...TABLE.columns, column("c3", "Cost", "number")],
+          headers: [{ header: "Cost", column: "Cost", ignored: false }],
+        })
+      : null,
+  );
+  const select = (await screen.findByLabelText(
+    "Column that Cost fills",
+  )) as HTMLSelectElement;
+  expect(select.selectedOptions[0]?.textContent).toBe("Cost");
+});
+
+test("an empty file keeps the one on screen", async () => {
+  await openImport();
+  await waitFor(() => expect(enabled("Import")).toBe(true));
+  await pick("");
+  await screen.findByText("The file is empty.");
+  expect(enabled("Import")).toBe(true);
+});
+
 test("a file with a quote left open names its line", async () => {
   open("/resources/tables");
   await screen.findByText("No tables yet");
@@ -318,4 +346,29 @@ test("the export asks for the marks of the reader's language and says when it fa
     delimiter: ",",
     decimal: ".",
   });
+});
+
+test("a table in use names its agents before it is deleted, and only then confirms it", async () => {
+  open("/resources/tables", (c) => {
+    if (c.path.endsWith("/references"))
+      return json({
+        references: {
+          agents: [{ id: "1", name: "Front desk" }],
+          mentions: [{ id: "2", name: "Night shift" }],
+        },
+      });
+    return c.method === "GET" && c.path === ""
+      ? json({ tables: [TABLE] })
+      : null;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Prices" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain("will stop: Front desk.");
+  expect(dialog.textContent).toContain("settings of: Night shift.");
+  fireEvent.click(button("Delete"));
+  await waitFor(() =>
+    expect(
+      calls.find((c) => c.method === "DELETE")?.query.get("confirmInUse"),
+    ).toBe("true"),
+  );
 });

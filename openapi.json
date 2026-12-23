@@ -1570,6 +1570,7 @@
               "knowledge",
               "mcp",
               "native",
+              "table",
               "utility"
             ],
             "type": "string"
@@ -3908,6 +3909,51 @@
           "sensitive",
           "slug",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "DataTableReferences": {
+        "properties": {
+          "agents": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "mentions": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents",
+          "mentions"
         ],
         "type": "object"
       },
@@ -6570,6 +6616,15 @@
               "credentialMissingMeta",
               "credentialNotFound",
               "credentialPending",
+              "dataTableGrantNotFound",
+              "dataTableIncompatible",
+              "dataTableInvalid",
+              "dataTableRenamed",
+              "dataTableReused",
+              "dataTableReusedDiffers",
+              "dataTableReusedNotSensitive",
+              "dataTableRowsRefused",
+              "dataTableToolNameTaken",
               "documentGrantNotFound",
               "documentTemplateInvalid",
               "documentTemplateNameTaken",
@@ -6709,6 +6764,24 @@
                   "kind": {
                     "enum": [
                       "codeTool"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "name"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "dataTable"
                     ],
                     "type": "string"
                   },
@@ -9109,6 +9182,7 @@
               "knowledge",
               "mcp",
               "native",
+              "table",
               "utility"
             ],
             "type": "string"
@@ -11977,6 +12051,16 @@
               }
             ]
           },
+          "dataTableId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "documentTemplateId": {
             "anyOf": [
               {
@@ -12022,6 +12106,7 @@
           "source": {
             "enum": [
               "CODE",
+              "DATA_TABLE",
               "DOCUMENT",
               "HTTP",
               "INTEGRATION",
@@ -12044,6 +12129,7 @@
         },
         "required": [
           "codeToolDefinitionId",
+          "dataTableId",
           "documentTemplateId",
           "enabledTools",
           "integrationInstanceId",
@@ -12100,6 +12186,51 @@
                     "id",
                     "label",
                     "name",
+                    "toolName"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "dataTables": {
+                "items": {
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "description": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "rowCount": {
+                      "type": "number"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "description",
+                    "enabled",
+                    "id",
+                    "name",
+                    "rowCount",
                     "toolName"
                   ],
                   "type": "object"
@@ -12365,6 +12496,7 @@
             },
             "required": [
               "codeTools",
+              "dataTables",
               "documentTemplates",
               "integrationInstances",
               "knowledgeBases",
@@ -22614,7 +22746,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -22647,6 +22780,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -22757,7 +22897,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -22790,6 +22931,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -22900,7 +23048,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -22933,6 +23082,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -23622,7 +23778,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -23655,6 +23812,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -23720,7 +23884,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -23753,6 +23918,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -23818,7 +23990,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -23851,6 +24024,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -24476,7 +24656,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "When 'true', include full component definitions (HTTP tools, MCP servers, integrations, KB metadata).",
+              "description": "When 'true', include full component definitions (HTTP tools, MCP servers, integrations, data table columns, KB metadata).",
               "type": "string"
             }
           },
@@ -24486,6 +24666,15 @@
             "required": false,
             "schema": {
               "description": "When 'true' (with components), also bundle the source text of every knowledge-base document so it can be re-indexed at the destination. The file becomes data-bearing.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "tableRows",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "When 'true' (with components), also bundle every row of the data tables the agent looks up, in every column. The file becomes data-bearing. Refused (409) past 10000 rows across the tables.",
               "type": "string"
             }
           },
@@ -24591,6 +24780,24 @@
                                       "catalogType",
                                       "enabledTools",
                                       "integration",
+                                      "source"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "properties": {
+                                      "dataTable": {
+                                        "type": "string"
+                                      },
+                                      "source": {
+                                        "enum": [
+                                          "DATA_TABLE"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "dataTable",
                                       "source"
                                     ],
                                     "type": "object"
@@ -24845,6 +25052,88 @@
                                   "code",
                                   "inputSchema",
                                   "name"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "dataTables": {
+                              "items": {
+                                "properties": {
+                                  "columns": {
+                                    "items": {
+                                      "properties": {
+                                        "agentVisible": {
+                                          "type": "boolean"
+                                        },
+                                        "description": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "options": {
+                                          "items": {
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        },
+                                        "required": {
+                                          "type": "boolean"
+                                        },
+                                        "type": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "description": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "enabled": {
+                                    "type": "boolean"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "rows": {
+                                    "items": {
+                                      "items": {},
+                                      "type": "array"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "sensitive": {
+                                    "type": "boolean"
+                                  },
+                                  "slug": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "columns",
+                                  "name",
+                                  "slug"
                                 ],
                                 "type": "object"
                               },
@@ -25389,6 +25678,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "operationId": "getV1AgentsByIdExport"
@@ -25593,6 +25885,51 @@
                           },
                           "type": "array"
                         },
+                        "dataTables": {
+                          "items": {
+                            "properties": {
+                              "available": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "enabled": {
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "rowCount": {
+                                "type": "number"
+                              },
+                              "toolName": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "available",
+                              "description",
+                              "enabled",
+                              "id",
+                              "name",
+                              "rowCount",
+                              "toolName"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "documentTemplates": {
                           "items": {
                             "properties": {
@@ -25852,6 +26189,7 @@
                       },
                       "required": [
                         "codeTools",
+                        "dataTables",
                         "documentTemplates",
                         "integrationInstances",
                         "knowledgeBases",
@@ -25961,7 +26299,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -25994,6 +26333,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -26047,7 +26393,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -26080,6 +26427,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -26133,7 +26487,8 @@
                             "MCP",
                             "INTEGRATION",
                             "DOCUMENT",
-                            "CODE"
+                            "CODE",
+                            "DATA_TABLE"
                           ]
                         },
                         "toolDefinitionId": {
@@ -26166,6 +26521,13 @@
                         },
                         "codeToolDefinitionId": {
                           "description": "Code tool id (BigInt string) for CODE grants, or null.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "dataTableId": {
+                          "description": "Data table id (BigInt string) for DATA_TABLE grants, or null.",
                           "type": [
                             "string",
                             "null"
@@ -26248,6 +26610,51 @@
                               "id",
                               "label",
                               "name",
+                              "toolName"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "dataTables": {
+                          "items": {
+                            "properties": {
+                              "available": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "enabled": {
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "rowCount": {
+                                "type": "number"
+                              },
+                              "toolName": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "available",
+                              "description",
+                              "enabled",
+                              "id",
+                              "name",
+                              "rowCount",
                               "toolName"
                             ],
                             "type": "object"
@@ -26513,6 +26920,7 @@
                       },
                       "required": [
                         "codeTools",
+                        "dataTables",
                         "documentTemplates",
                         "integrationInstances",
                         "knowledgeBases",
@@ -32959,7 +33367,7 @@
           "Resources"
         ],
         "summary": "Delete data table",
-        "description": "Delete a table and all its rows.",
+        "description": "Delete a table, all its rows and every agent's grant of it. While some agent is granted it, this answers 409 with their names unless `confirmInUse` is `true`.",
         "parameters": [
           {
             "name": "id",
@@ -32967,6 +33375,15 @@
             "required": true,
             "schema": {
               "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmInUse",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "`true` deletes a table agents are granted.",
               "type": "string"
             }
           },
@@ -33030,6 +33447,466 @@
           }
         },
         "operationId": "deleteV1Data-tablesById"
+      }
+    },
+    "/v1/data-tables/{id}/references": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Data table references",
+        "description": "The agents granted this table (`agents`) and the ones whose prompt or settings name one of its tools (`mentions`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "references": {
+                      "$ref": "#/components/schemas/DataTableReferences"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "references"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1Data-tablesByIdReferences"
+      }
+    },
+    "/v1/data-tables/{id}/query": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Test a lookup",
+        "description": "Run the lookup an agent granted this table would run, and answer what it would read (`text`). Columns hidden from agents do not exist here. Works on a table that is off or granted to nobody.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "description": "Up to 10 conditions, all of which a row has to meet.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "column",
+                        "op"
+                      ],
+                      "properties": {
+                        "column": {
+                          "description": "A column's name.",
+                          "type": "string"
+                        },
+                        "op": {
+                          "default": "eq",
+                          "description": "Text and option columns take `eq` and `contains`; number and date columns `eq`, `gt`, `gte`, `lt` and `lte`; boolean columns `eq`; any column `is_empty`.",
+                          "type": "string",
+                          "enum": [
+                            "eq",
+                            "contains",
+                            "gt",
+                            "gte",
+                            "lt",
+                            "lte",
+                            "is_empty"
+                          ]
+                        },
+                        "value": {
+                          "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "orderBy": {
+                    "description": "A column's name to sort by.",
+                    "type": "string"
+                  },
+                  "descending": {
+                    "description": "Sorts from last to first.",
+                    "type": "boolean"
+                  },
+                  "limit": {
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "Rows to answer. Default 10.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "Rows to answer. Default 10.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "offset": {
+                    "minimum": 0,
+                    "maximum": 5000,
+                    "description": "Matching rows to skip. Default 0.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 0,
+                        "maximum": 5000,
+                        "description": "Matching rows to skip. Default 0.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "description": "Up to 10 conditions, all of which a row has to meet.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "column",
+                        "op"
+                      ],
+                      "properties": {
+                        "column": {
+                          "description": "A column's name.",
+                          "type": "string"
+                        },
+                        "op": {
+                          "default": "eq",
+                          "description": "Text and option columns take `eq` and `contains`; number and date columns `eq`, `gt`, `gte`, `lt` and `lte`; boolean columns `eq`; any column `is_empty`.",
+                          "type": "string",
+                          "enum": [
+                            "eq",
+                            "contains",
+                            "gt",
+                            "gte",
+                            "lt",
+                            "lte",
+                            "is_empty"
+                          ]
+                        },
+                        "value": {
+                          "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "orderBy": {
+                    "description": "A column's name to sort by.",
+                    "type": "string"
+                  },
+                  "descending": {
+                    "description": "Sorts from last to first.",
+                    "type": "boolean"
+                  },
+                  "limit": {
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "Rows to answer. Default 10.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "Rows to answer. Default 10.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "offset": {
+                    "minimum": 0,
+                    "maximum": 5000,
+                    "description": "Matching rows to skip. Default 0.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 0,
+                        "maximum": 5000,
+                        "description": "Matching rows to skip. Default 0.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "description": "Up to 10 conditions, all of which a row has to meet.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "column",
+                        "op"
+                      ],
+                      "properties": {
+                        "column": {
+                          "description": "A column's name.",
+                          "type": "string"
+                        },
+                        "op": {
+                          "default": "eq",
+                          "description": "Text and option columns take `eq` and `contains`; number and date columns `eq`, `gt`, `gte`, `lt` and `lte`; boolean columns `eq`; any column `is_empty`.",
+                          "type": "string",
+                          "enum": [
+                            "eq",
+                            "contains",
+                            "gt",
+                            "gte",
+                            "lt",
+                            "lte",
+                            "is_empty"
+                          ]
+                        },
+                        "value": {
+                          "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "orderBy": {
+                    "description": "A column's name to sort by.",
+                    "type": "string"
+                  },
+                  "descending": {
+                    "description": "Sorts from last to first.",
+                    "type": "boolean"
+                  },
+                  "limit": {
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "Rows to answer. Default 10.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "Rows to answer. Default 10.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "offset": {
+                    "minimum": 0,
+                    "maximum": 5000,
+                    "description": "Matching rows to skip. Default 0.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 0,
+                        "maximum": 5000,
+                        "description": "Matching rows to skip. Default 0.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "matched": {
+                      "type": "number"
+                    },
+                    "nextOffset": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "revision": {
+                      "type": "number"
+                    },
+                    "rows": {
+                      "items": {
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "matched",
+                    "nextOffset",
+                    "revision",
+                    "rows",
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1Data-tablesByIdQuery"
       }
     },
     "/v1/data-tables/{id}/rows": {
@@ -34020,6 +34897,12 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "columns": {
+                      "items": {
+                        "$ref": "#/components/schemas/DataTableColumn"
+                      },
+                      "type": "array"
+                    },
                     "created": {
                       "type": "number"
                     },
@@ -34170,6 +35053,7 @@
                     }
                   },
                   "required": [
+                    "columns",
                     "created",
                     "dates",
                     "decimal",
@@ -34513,6 +35397,12 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "columns": {
+                      "items": {
+                        "$ref": "#/components/schemas/DataTableColumn"
+                      },
+                      "type": "array"
+                    },
                     "created": {
                       "type": "number"
                     },
@@ -34631,6 +35521,7 @@
                     }
                   },
                   "required": [
+                    "columns",
                     "created",
                     "dates",
                     "decimal",

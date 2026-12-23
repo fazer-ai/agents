@@ -64,6 +64,7 @@ function stubApi(settings: Record<string, unknown>): void {
           rag: [],
           toolDefinitions: [],
           mcpConnections: [],
+          dataTables: [],
           integrationInstances: [],
           knowledgeBases: [],
           codeTools: [],

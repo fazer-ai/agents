@@ -18,6 +18,8 @@ import {
   DATA_TABLE_LIMITS,
   DATA_TABLE_VERSION_RANGE,
 } from "@/modules/data-tables/limits";
+import { LOOKUP_OPS } from "@/modules/data-tables/lookup";
+import { testLookup } from "@/modules/data-tables/lookup-run";
 import {
   createDataTableRows,
   deleteDataTableRows,
@@ -28,6 +30,7 @@ import {
   createDataTable,
   type DataTableCreate,
   type DataTableUpdate,
+  dataTableReferences,
   deleteDataTable,
   getDataTable,
   listDataTables,
@@ -75,11 +78,16 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableExpectsBoolean', 'it takes true or false')
 // translate('errors.dataTableExpectsNumber', 'it takes a number')
 // translate('errors.dataTableExpectsText', 'it takes text')
+// translate('errors.dataTableInUse', 'These agents look this table up: {{agents}}. Nothing was deleted. Confirm to delete it anyway.')
 // translate('errors.dataTableInvalidCell', 'Column "{{column}}": {{reason}}.')
 // translate('errors.dataTableInvalidCellAt', 'Row {{row}}, column "{{column}}": {{reason}}.')
 // translate('errors.dataTableInvalidColumn', 'Column "{{column}}": {{reason}}.')
 // translate('errors.dataTableInvalidColumns', 'Columns: {{reason}}.')
 // translate('errors.dataTableInvalidText', 'This text cannot be used: {{reason}}.')
+// translate('errors.dataTableLookupComma', 'write numbers with a point as the decimal mark and no thousands separator, like 1234.56')
+// translate('errors.dataTableLookupFilters', 'A lookup takes up to {{max}} conditions; this has {{count}}.')
+// translate('errors.dataTableLookupNoValue', 'the condition needs a value; to find empty cells use is_empty')
+// translate('errors.dataTableLookupOp', 'Column "{{column}}" does not take "{{op}}". It takes: {{allowed}}.')
 // translate('errors.dataTableNameTaken', 'You already have a table called "{{name}}".')
 // translate('errors.dataTableNoColumns', 'a table needs at least one column')
 // translate('errors.dataTableNotBoolean', '"{{value}}" is neither yes nor no; write true or false')
@@ -292,6 +300,47 @@ export const importBody = t.Object({
   ),
 });
 
+export const queryBody = t.Object({
+  filters: t.Optional(
+    t.Array(
+      t.Object({
+        column: t.String({ description: "A column's name." }),
+        op: t.UnionEnum([...LOOKUP_OPS], {
+          description:
+            "Text and option columns take `eq` and `contains`; number and date columns `eq`, `gt`, `gte`, `lt` and `lte`; boolean columns `eq`; any column `is_empty`.",
+        }),
+        value: t.Optional(
+          t.String({
+            description:
+              "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
+          }),
+        ),
+      }),
+      {
+        description: `Up to ${L.lookupFilters} conditions, all of which a row has to meet.`,
+      },
+    ),
+  ),
+  orderBy: t.Optional(t.String({ description: "A column's name to sort by." })),
+  descending: t.Optional(
+    t.Boolean({ description: "Sorts from last to first." }),
+  ),
+  limit: t.Optional(
+    t.Integer({
+      minimum: 1,
+      maximum: L.lookupRowsMax,
+      description: `Rows to answer. Default ${L.lookupRows}.`,
+    }),
+  ),
+  offset: t.Optional(
+    t.Integer({
+      minimum: 0,
+      maximum: L.rows,
+      description: "Matching rows to skip. Default 0.",
+    }),
+  ),
+});
+
 export const dataTablesController = new Elysia({
   prefix: "/v1/data-tables",
   tags: ["Resources"],
@@ -370,15 +419,70 @@ export const dataTablesController = new Elysia({
   )
   .delete(
     "/:id",
-    async ({ tenantContext, params }) => {
-      await deleteDataTable(ctxOrThrow(tenantContext), requireDbId(params.id));
+    async ({ tenantContext, params, query }) => {
+      await deleteDataTable(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        undefined,
+        { confirmInUse: query.confirmInUse === "true" },
+      );
       return { instance: instanceIdentity, success: true };
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc("Delete data table", "Delete a table and all its rows."),
+      detail: doc(
+        "Delete data table",
+        "Delete a table, all its rows and every agent's grant of it. While some agent is granted it, this answers 409 with their names unless `confirmInUse` is `true`.",
+      ),
       response: errors(400, 401, 403, 404, 409),
       params: t.Object({ id: tableId }),
+      query: t.Object({
+        confirmInUse: t.Optional(
+          t.String({
+            description: "`true` deletes a table agents are granted.",
+          }),
+        ),
+      }),
+    },
+  )
+  .get(
+    "/:id/references",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      references: await dataTableReferences(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Data table references",
+        "The agents granted this table (`agents`) and the ones whose prompt or settings name one of its tools (`mentions`).",
+      ),
+      response: errors(400, 401, 403, 404),
+      params: t.Object({ id: tableId }),
+    },
+  )
+  .post(
+    "/:id/query",
+    async ({ tenantContext, params, body }) => ({
+      instance: instanceIdentity,
+      ...(await testLookup(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        body,
+      )),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Test a lookup",
+        "Run the lookup an agent granted this table would run, and answer what it would read (`text`). Columns hidden from agents do not exist here. Works on a table that is off or granted to nobody.",
+      ),
+      response: errors(400, 401, 403, 404, 422),
+      params: t.Object({ id: tableId }),
+      body: queryBody,
     },
   )
   .get(

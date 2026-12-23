@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Download,
+  FlaskConical,
   Pencil,
   Plus,
   Rows3,
@@ -36,6 +37,8 @@ import { TableBadges } from "./DataTablesPanel";
 import { ImportCsvModal, type ImportCsvPayload } from "./ImportCsvModal";
 import { RowModal, type RowModalPayload } from "./RowModal";
 import { TableModal, type TableModalPayload } from "./TableModal";
+import { type TableReferences, TableUsage } from "./TableUsage";
+import { TestLookupModal, type TestLookupPayload } from "./TestLookupModal";
 import type { DataTable, RowPage, TableColumn } from "./types";
 
 const PAGE_SIZE = 50;
@@ -71,6 +74,9 @@ function TableView({ id }: { id: string }) {
   const importModal = useModalController<ImportCsvPayload>({
     onClose: () => void load(),
   });
+  const testModal = useModalController<TestLookupPayload>();
+  // Null until it loads, and when it cannot: the page is about the rows.
+  const [references, setReferences] = useState<TableReferences | null>(null);
   const [exporting, setExporting] = useState(false);
   const confirm = useModalController<ConfirmPayload>();
   const nf = new Intl.NumberFormat(i18n.language);
@@ -122,6 +128,19 @@ function TableView({ id }: { id: string }) {
   }, [id, offset, search, sort]);
 
   useEffect(() => {
+    let left = false;
+    void api.api.v1["data-tables"]({ id })
+      .references.get()
+      .then(({ data }) => {
+        if (!left && data) setReferences(data.references);
+      })
+      .catch(() => {});
+    return () => {
+      left = true;
+    };
+  }, [id]);
+
+  useEffect(() => {
     void load();
     return () => {
       asked.current++;
@@ -162,7 +181,7 @@ function TableView({ id }: { id: string }) {
       title: t("dataTables.deleteRowsTitle", "Delete rows"),
       message: t(
         "dataTables.deleteRowsMessage",
-        "Rows to delete: {{rows}}. This cannot be undone.",
+        "Rows to delete: {{rows}}. This cannot be undone. What an agent already read in a conversation stays in that conversation.",
         { rows: nf.format(ids.length) },
       ),
       danger: true,
@@ -266,6 +285,13 @@ function TableView({ id }: { id: string }) {
                 </Button>
                 <Button
                   variant="secondary"
+                  onClick={() => testModal.open({ table })}
+                >
+                  <FlaskConical aria-hidden="true" />
+                  {t("dataTables.test", "Test a lookup")}
+                </Button>
+                <Button
+                  variant="secondary"
                   onClick={() => tableModal.open({ table })}
                 >
                   <Settings2 aria-hidden="true" />
@@ -277,6 +303,8 @@ function TableView({ id }: { id: string }) {
                 </Button>
               </div>
             </div>
+
+            {references && <TableUsage references={references} />}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="relative w-full max-w-sm">
@@ -474,6 +502,7 @@ function TableView({ id }: { id: string }) {
       </DataBoundary>
 
       <TableModal modal={tableModal} onSaved={() => void load()} />
+      <TestLookupModal modal={testModal} />
       <ImportCsvModal modal={importModal} />
       <RowModal modal={rowModal} onSaved={() => void load()} />
       <ConfirmDialog modal={confirm} />

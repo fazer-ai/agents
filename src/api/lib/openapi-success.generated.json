@@ -1534,6 +1534,7 @@
             "knowledge",
             "mcp",
             "native",
+            "table",
             "utility"
           ],
           "type": "string"
@@ -3872,6 +3873,51 @@
         "sensitive",
         "slug",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "DataTableReferences": {
+      "properties": {
+        "agents": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "mentions": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents",
+        "mentions"
       ],
       "type": "object"
     },
@@ -6534,6 +6580,15 @@
             "credentialMissingMeta",
             "credentialNotFound",
             "credentialPending",
+            "dataTableGrantNotFound",
+            "dataTableIncompatible",
+            "dataTableInvalid",
+            "dataTableRenamed",
+            "dataTableReused",
+            "dataTableReusedDiffers",
+            "dataTableReusedNotSensitive",
+            "dataTableRowsRefused",
+            "dataTableToolNameTaken",
             "documentGrantNotFound",
             "documentTemplateInvalid",
             "documentTemplateNameTaken",
@@ -6673,6 +6728,24 @@
                 "kind": {
                   "enum": [
                     "codeTool"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "dataTable"
                   ],
                   "type": "string"
                 },
@@ -9073,6 +9146,7 @@
             "knowledge",
             "mcp",
             "native",
+            "table",
             "utility"
           ],
           "type": "string"
@@ -11941,6 +12015,16 @@
             }
           ]
         },
+        "dataTableId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "documentTemplateId": {
           "anyOf": [
             {
@@ -11986,6 +12070,7 @@
         "source": {
           "enum": [
             "CODE",
+            "DATA_TABLE",
             "DOCUMENT",
             "HTTP",
             "INTEGRATION",
@@ -12008,6 +12093,7 @@
       },
       "required": [
         "codeToolDefinitionId",
+        "dataTableId",
         "documentTemplateId",
         "enabledTools",
         "integrationInstanceId",
@@ -12064,6 +12150,51 @@
                   "id",
                   "label",
                   "name",
+                  "toolName"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "dataTables": {
+              "items": {
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "rowCount": {
+                    "type": "number"
+                  },
+                  "toolName": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "description",
+                  "enabled",
+                  "id",
+                  "name",
+                  "rowCount",
                   "toolName"
                 ],
                 "type": "object"
@@ -12329,6 +12460,7 @@
           },
           "required": [
             "codeTools",
+            "dataTables",
             "documentTemplates",
             "integrationInstances",
             "knowledgeBases",
@@ -15589,6 +15721,24 @@
                         },
                         {
                           "properties": {
+                            "dataTable": {
+                              "type": "string"
+                            },
+                            "source": {
+                              "enum": [
+                                "DATA_TABLE"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "dataTable",
+                            "source"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "properties": {
                             "documentTemplate": {
                               "type": "string"
                             },
@@ -15837,6 +15987,88 @@
                         "code",
                         "inputSchema",
                         "name"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "dataTables": {
+                    "items": {
+                      "properties": {
+                        "columns": {
+                          "items": {
+                            "properties": {
+                              "agentVisible": {
+                                "type": "boolean"
+                              },
+                              "description": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "options": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "type": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "type"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "description": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "rows": {
+                          "items": {
+                            "items": {},
+                            "type": "array"
+                          },
+                          "type": "array"
+                        },
+                        "sensitive": {
+                          "type": "boolean"
+                        },
+                        "slug": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "columns",
+                        "name",
+                        "slug"
                       ],
                       "type": "object"
                     },
@@ -16736,6 +16968,51 @@
                 },
                 "type": "array"
               },
+              "dataTables": {
+                "items": {
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "description": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "rowCount": {
+                      "type": "number"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "description",
+                    "enabled",
+                    "id",
+                    "name",
+                    "rowCount",
+                    "toolName"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "documentTemplates": {
                 "items": {
                   "properties": {
@@ -16995,6 +17272,7 @@
             },
             "required": [
               "codeTools",
+              "dataTables",
               "documentTemplates",
               "integrationInstances",
               "knowledgeBases",
@@ -18452,6 +18730,39 @@
           "fileName",
           "instance",
           "rows"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/data-tables/{id}/references": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "references": {
+            "$ref": "#/components/schemas/DataTableReferences"
+          }
+        },
+        "required": [
+          "instance",
+          "references"
         ],
         "type": "object"
       }
@@ -27055,6 +27366,12 @@
     "POST /v1/data-tables/{id}/import": {
       "200": {
         "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/DataTableColumn"
+            },
+            "type": "array"
+          },
           "created": {
             "type": "number"
           },
@@ -27173,6 +27490,7 @@
           }
         },
         "required": [
+          "columns",
           "created",
           "dates",
           "decimal",
@@ -27193,6 +27511,12 @@
     "POST /v1/data-tables/{id}/import/preview": {
       "200": {
         "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/DataTableColumn"
+            },
+            "type": "array"
+          },
           "created": {
             "type": "number"
           },
@@ -27343,6 +27667,7 @@
           }
         },
         "required": [
+          "columns",
           "created",
           "dates",
           "decimal",
@@ -27358,6 +27683,81 @@
           "unchanged",
           "unguarded",
           "updated"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/data-tables/{id}/query": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "matched": {
+            "type": "number"
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "type": "number"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance",
+          "matched",
+          "nextOffset",
+          "revision",
+          "rows",
+          "text"
         ],
         "type": "object"
       }
@@ -29551,6 +29951,51 @@
                 },
                 "type": "array"
               },
+              "dataTables": {
+                "items": {
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "description": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "rowCount": {
+                      "type": "number"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "available",
+                    "description",
+                    "enabled",
+                    "id",
+                    "name",
+                    "rowCount",
+                    "toolName"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "documentTemplates": {
                 "items": {
                   "properties": {
@@ -29810,6 +30255,7 @@
             },
             "required": [
               "codeTools",
+              "dataTables",
               "documentTemplates",
               "integrationInstances",
               "knowledgeBases",

@@ -49,6 +49,7 @@ const CATALOG = {
   rag: RAG_TOOL_NAMES.map((n) => ({ name: n })),
   toolDefinitions: [],
   mcpConnections: [],
+  dataTables: [],
   integrationInstances: [
     {
       id: "9",
@@ -250,6 +251,7 @@ async function grantOnCreate(observing: boolean): Promise<unknown> {
   function Live() {
     const [catalog, setCatalog] = useState<Record<string, unknown>>({
       ...CATALOG,
+      dataTables: [],
       integrationInstances: [],
     });
     const [grants, setGrants] = useState<unknown[]>([]);

@@ -159,6 +159,8 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "DELETE /v1/code-tools/:id": { tool: "code_tool_delete" },
   "GET /v1/data-tables/": { tool: "data_table_list" },
   "GET /v1/data-tables/:id": { tool: "data_table_get" },
+  "GET /v1/data-tables/:id/references": { tool: "data_table_get" },
+  "POST /v1/data-tables/:id/query": { tool: "data_table_query" },
   "POST /v1/data-tables/": { tool: "data_table_create" },
   "PATCH /v1/data-tables/:id": { tool: "data_table_update" },
   "DELETE /v1/data-tables/:id": { tool: "data_table_delete" },

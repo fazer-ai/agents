@@ -118,6 +118,7 @@ import {
   readContactFieldsConfig,
 } from "@/modules/chatwoot/contact-fields";
 import { readConversationNotesConfig } from "@/modules/conversation-notes/settings";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import {
   DECISION_ACTION_TOOLS,
   decisionsBlockFingerprint,
@@ -494,6 +495,7 @@ function mapGrants(grants: ToolSelectionView["grants"]): GrantState[] {
     integrationInstanceId: g.integrationInstanceId,
     documentTemplateId: g.documentTemplateId,
     codeToolDefinitionId: g.codeToolDefinitionId,
+    dataTableId: g.dataTableId,
     knowledgeBaseIds: [...g.knowledgeBaseIds],
     enabledTools: [...g.enabledTools],
   }));
@@ -513,12 +515,13 @@ function canonicalGrants(grants: GrantState[]): string {
       integrationInstanceId: g.integrationInstanceId ?? null,
       documentTemplateId: g.documentTemplateId ?? null,
       codeToolDefinitionId: g.codeToolDefinitionId ?? null,
+      dataTableId: g.dataTableId ?? null,
       knowledgeBaseIds: [...(g.knowledgeBaseIds ?? [])].sort(),
       enabledTools: [...(g.enabledTools ?? [])].sort(),
     }))
     .sort((a, b) =>
-      `${a.source}:${a.toolDefinitionId}:${a.mcpServerConnectionId}:${a.integrationInstanceId}:${a.documentTemplateId}:${a.codeToolDefinitionId}`.localeCompare(
-        `${b.source}:${b.toolDefinitionId}:${b.mcpServerConnectionId}:${b.integrationInstanceId}:${b.documentTemplateId}:${b.codeToolDefinitionId}`,
+      `${a.source}:${a.toolDefinitionId}:${a.mcpServerConnectionId}:${a.integrationInstanceId}:${a.documentTemplateId}:${a.codeToolDefinitionId}:${a.dataTableId}`.localeCompare(
+        `${b.source}:${b.toolDefinitionId}:${b.mcpServerConnectionId}:${b.integrationInstanceId}:${b.documentTemplateId}:${b.codeToolDefinitionId}:${b.dataTableId}`,
       ),
     );
   return JSON.stringify(norm);
@@ -3503,6 +3506,15 @@ function AgentEditor() {
         case "document":
           navigate("/resources/documents");
           break;
+        case "dataTable": {
+          const table = catalog?.dataTables.find(
+            (x) => x.toolName === dataTableQueryToolName(target.name),
+          );
+          navigate(
+            table ? `/resources/tables/${table.id}` : "/resources/tables",
+          );
+          break;
+        }
       }
     }
     const key = `${w.code}:${JSON.stringify(w.params ?? {})}`;
@@ -4307,12 +4319,18 @@ function AgentEditor() {
   async function doExport(
     includeComponents: boolean,
     includeDocuments: boolean,
+    includeTableRows: boolean,
   ) {
     try {
-      const query: { components?: string; documents?: string } = {};
+      const query: {
+        components?: string;
+        documents?: string;
+        tableRows?: string;
+      } = {};
       if (includeComponents) query.components = "true";
       // NOTE: Documents ride under components; never request docs without them.
       if (includeComponents && includeDocuments) query.documents = "true";
+      if (includeComponents && includeTableRows) query.tableRows = "true";
       const { data, error: err } = await api.api.v1
         .agents({ id })
         .export.get(Object.keys(query).length > 0 ? { query } : undefined);
@@ -6054,10 +6072,11 @@ function AgentEditor() {
         onExport={async ({
           includeComponents,
           includeDocuments,
+          includeTableRows,
           saveFirst,
         }) => {
           if (saveFirst && !(await saveFromBar(true))) return;
-          await doExport(includeComponents, includeDocuments);
+          await doExport(includeComponents, includeDocuments, includeTableRows);
         }}
       />
 

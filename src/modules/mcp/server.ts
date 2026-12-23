@@ -38,6 +38,7 @@ import {
 } from "@/modules/data-tables/csv";
 import { CSV_MODES } from "@/modules/data-tables/csv-plan";
 import { DATA_TABLE_VERSION_RANGE } from "@/modules/data-tables/limits";
+import { LOOKUP_OPS } from "@/modules/data-tables/lookup";
 import { NEXT_NUMBER_RANGE } from "@/modules/documents/numbering";
 import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
@@ -64,6 +65,7 @@ import {
 } from "@/modules/webhooks/outbound/limits";
 import {
   type DataTableImportArgs,
+  type DataTableQueryArgs,
   type DataTableRowsListArgs,
   type DataTableWriteArgs,
   dataTableCreate,
@@ -72,6 +74,7 @@ import {
   dataTableGet,
   dataTableImport,
   dataTableList,
+  dataTableQuery,
   dataTableRowsAdd,
   dataTableRowsDelete,
   dataTableRowsList,
@@ -989,7 +992,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "data_table_get",
       {
         description:
-          "Get one data table: its columns with their ids, schemaVersion and row count.",
+          "Get one data table: its columns with their ids, schemaVersion, row count, the agents granted it, and the ones whose prompt or settings name its tool.",
         inputSchema: { table_id: z.string() },
       },
       async (args: { table_id: string }, eff) =>
@@ -1014,6 +1017,35 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: DataTableRowsListArgs, eff) =>
         writeContent(await dataTableRowsList(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_query",
+      {
+        description:
+          "Run the lookup an agent granted this table would run, to check what it finds. It sees only the columns agents may see. To browse every column, use data_table_rows_list.",
+        inputSchema: {
+          table_id: z.string(),
+          filters: z
+            .array(
+              z.object({
+                column: z.string(),
+                op: z.enum(LOOKUP_OPS),
+                value: z.string().optional(),
+              }),
+            )
+            .optional()
+            .describe("A row has to meet all of them."),
+          order_by: z.string().optional(),
+          descending: z.boolean().optional(),
+          limit: z.number().int().optional().describe("Default 10, up to 50."),
+          offset: z.number().int().optional(),
+        },
+      },
+      async (args: DataTableQueryArgs, eff) =>
+        writeContent(await dataTableQuery(eff, args)),
     );
 
     registerTenantTool(
@@ -2114,7 +2146,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "agent_tools_set",
       {
         description:
-          "REPLACE an agent's entire set of tool grants (it is not additive — pass the full desired set). Discover ids via agent_tools_get. Each grant has a source (NATIVE/RAG/HTTP/MCP/INTEGRATION/DOCUMENT/CODE) and the matching id(s): toolDefinitionId (HTTP), mcpServerConnectionId (MCP), integrationInstanceId (INTEGRATION), documentTemplateId (DOCUMENT), codeToolDefinitionId (CODE, from code_tool_list), knowledgeBaseIds (RAG), enabledTools (names to enable within the source). For a RAG grant, omitting enabledTools defaults to search_knowledge (the knowledge base would otherwise be granted but unreachable). Previews current vs next and applies NOTHING unless dry_run is false.",
+          "REPLACE an agent's entire set of tool grants (it is not additive — pass the full desired set). Discover ids via agent_tools_get. Each grant has a source (NATIVE/RAG/HTTP/MCP/INTEGRATION/DOCUMENT/CODE/DATA_TABLE) and the matching id(s): toolDefinitionId (HTTP), mcpServerConnectionId (MCP), integrationInstanceId (INTEGRATION), documentTemplateId (DOCUMENT), codeToolDefinitionId (CODE, from code_tool_list), dataTableId (DATA_TABLE, from data_table_list), knowledgeBaseIds (RAG), enabledTools (names to enable within the source). For a RAG grant, omitting enabledTools defaults to search_knowledge (the knowledge base would otherwise be granted but unreachable). Previews current vs next and applies NOTHING unless dry_run is false.",
         inputSchema: {
           agent_id: z.string(),
           grants: z.array(
@@ -2127,12 +2159,14 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
                 "INTEGRATION",
                 "DOCUMENT",
                 "CODE",
+                "DATA_TABLE",
               ]),
               toolDefinitionId: z.string().nullable().optional(),
               mcpServerConnectionId: z.string().nullable().optional(),
               integrationInstanceId: z.string().nullable().optional(),
               documentTemplateId: z.string().nullable().optional(),
               codeToolDefinitionId: z.string().nullable().optional(),
+              dataTableId: z.string().nullable().optional(),
               knowledgeBaseIds: z.array(z.string()).optional(),
               enabledTools: z.array(z.string()).optional(),
             }),
@@ -2150,6 +2184,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             integrationInstanceId?: string | null;
             documentTemplateId?: string | null;
             codeToolDefinitionId?: string | null;
+            dataTableId?: string | null;
             knowledgeBaseIds?: string[];
             enabledTools?: string[];
           }>;
@@ -2528,11 +2563,17 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "data_table_delete",
       {
         description:
-          "Delete a data table and all its rows. Previews and deletes NOTHING unless dry_run is false.",
-        inputSchema: { table_id: z.string(), dry_run: z.boolean().optional() },
+          "Delete a data table and all its rows. Refused while agents are granted it, unless confirm_in_use is true. Previews and deletes NOTHING unless dry_run is false.",
+        inputSchema: {
+          table_id: z.string(),
+          confirm_in_use: z.boolean().optional(),
+          dry_run: z.boolean().optional(),
+        },
       },
-      async (args: { table_id: string; dry_run?: boolean }, eff) =>
-        writeContent(await dataTableDelete(eff, args)),
+      async (
+        args: { table_id: string; confirm_in_use?: boolean; dry_run?: boolean },
+        eff,
+      ) => writeContent(await dataTableDelete(eff, args)),
     );
 
     registerTenantTool(

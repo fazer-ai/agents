@@ -11,6 +11,8 @@ import {
   importDataTableCsv,
   previewDataTableCsv,
 } from "@/modules/data-tables/csv-transfer";
+import type { LookupArgs } from "@/modules/data-tables/lookup";
+import { testLookup } from "@/modules/data-tables/lookup-run";
 import {
   createDataTableRows,
   deleteDataTableRows,
@@ -21,6 +23,7 @@ import {
   createDataTable,
   type DataTableCreate,
   type DataTableUpdate,
+  dataTableReferences,
   deleteDataTable,
   getDataTable,
   listDataTables,
@@ -123,6 +126,7 @@ export async function dataTableGet(
   if (typeof id !== "bigint") return id;
   return read(principal, deps, async (ctx, base) => ({
     table: await getDataTable(ctx, id, base),
+    references: await dataTableReferences(ctx, id, base),
   }));
 }
 
@@ -220,15 +224,22 @@ export async function dataTableUpdate(
 
 export async function dataTableDelete(
   principal: VerifiedToken,
-  args: { table_id: string } & Args,
+  args: { table_id: string; confirm_in_use?: boolean } & Args,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
   const id = parseMcpId(args.table_id, "table_id");
   if (typeof id !== "bigint") return id;
   return write(principal, args, deps, async (ctx, base) => {
     const { name } = await getDataTable(ctx, id, base);
-    const { rows } = await deleteDataTable(ctx, id, base);
-    return { target: `data_table:${id}`, name, rowsDeleted: rows };
+    const { rows, references } = await deleteDataTable(ctx, id, base, {
+      confirmInUse: args.confirm_in_use,
+    });
+    return {
+      target: `data_table:${id}`,
+      name,
+      rowsDeleted: rows,
+      references,
+    };
   });
 }
 
@@ -318,7 +329,13 @@ export async function dataTableImport(
   };
   return write(principal, args, deps, async (ctx, base) => {
     if (args.dry_run === false) {
-      return { ...(await importDataTableCsv(ctx, id, input, base)) };
+      const { columns: _, ...report } = await importDataTableCsv(
+        ctx,
+        id,
+        input,
+        base,
+      );
+      return report;
     }
     const { problems, problemCount, ...preview } = await previewDataTableCsv(
       ctx,
@@ -329,7 +346,8 @@ export async function dataTableImport(
     if (problemCount > 0) {
       throw new CsvProblemsError(preview, problems, problemCount);
     }
-    return preview;
+    const { columns: _, ...report } = preview;
+    return report;
   });
 }
 
@@ -344,4 +362,37 @@ export async function dataTableExport(
   return read(principal, deps, async (ctx, base) => ({
     ...(await exportDataTableCsv(ctx, id, options, base)),
   }));
+}
+
+export interface DataTableQueryArgs {
+  table_id: string;
+  filters?: LookupArgs["filters"];
+  order_by?: string;
+  descending?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export async function dataTableQuery(
+  principal: VerifiedToken,
+  args: DataTableQueryArgs,
+  deps: WriteDeps = {},
+): Promise<WriteResult> {
+  const id = parseMcpId(args.table_id, "table_id");
+  if (typeof id !== "bigint") return id;
+  return read(principal, deps, async (ctx, base) => {
+    const { text: _, ...answer } = await testLookup(
+      ctx,
+      id,
+      {
+        filters: args.filters,
+        orderBy: args.order_by,
+        descending: args.descending,
+        limit: args.limit,
+        offset: args.offset,
+      },
+      base,
+    );
+    return answer;
+  });
 }

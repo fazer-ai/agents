@@ -119,14 +119,40 @@ export function DataTablesPanel() {
     void load();
   }, [load]);
 
-  function askDelete(table: DataTable) {
+  async function askDelete(table: DataTable) {
+    const resource = api.api.v1["data-tables"]({ id: table.id });
+    // Without the answer the dialog names nobody, and the server still refuses a table in use.
+    const found = await resource.references
+      .get()
+      .then(({ data }) => data?.references)
+      .catch(() => undefined);
+    const names = (list: { name: string }[] = []) =>
+      list.map((a) => a.name).join(", ");
+    const agents = names(found?.agents);
+    const mentions = names(found?.mentions);
     confirm.open({
       title: t("dataTables.deleteTitle", "Delete table"),
-      message: t(
-        "dataTables.deleteMessage",
-        'Delete "{{name}}" and its rows ({{rows}})? This cannot be undone.',
-        { name: table.name, rows: nf.format(table.rowCount) },
-      ),
+      message: [
+        t(
+          "dataTables.deleteMessage",
+          'Delete "{{name}}" and its rows ({{rows}})? This cannot be undone.',
+          { name: table.name, rows: nf.format(table.rowCount) },
+        ),
+        agents &&
+          t(
+            "dataTables.deleteInUse",
+            "These agents look it up and will stop: {{agents}}.",
+            { agents },
+          ),
+        mentions &&
+          t(
+            "dataTables.deleteMentioned",
+            "Its tool is named in the instructions or settings of: {{agents}}. Review them afterwards.",
+            { agents: mentions },
+          ),
+      ]
+        .filter(Boolean)
+        .join(" "),
       danger: true,
       confirmLabel: t("common.delete", "Delete"),
       onConfirm: async () => {
@@ -135,9 +161,9 @@ export function DataTablesPanel() {
           "Could not delete the table.",
         );
         try {
-          const { error: err } = await api.api.v1["data-tables"]({
-            id: table.id,
-          }).delete();
+          const { error: err } = await resource.delete(undefined, {
+            query: agents ? { confirmInUse: "true" } : {},
+          });
           if (err) throw err;
         } catch (e) {
           showToast(apiErrorMessage(e) ?? fallback, "error");
@@ -235,7 +261,7 @@ export function DataTablesPanel() {
                 <Button
                   variant="danger"
                   size="sm"
-                  onClick={() => askDelete(table)}
+                  onClick={() => void askDelete(table)}
                   aria-label={t("dataTables.deleteNamed", "Delete {{name}}", {
                     name: table.name,
                   })}

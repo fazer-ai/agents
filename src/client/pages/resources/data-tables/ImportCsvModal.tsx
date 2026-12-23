@@ -9,6 +9,7 @@ import {
   ModalCancelButton,
   type ModalController,
   Select,
+  Tooltip,
   useToast,
 } from "@/client/components";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
@@ -21,7 +22,7 @@ import type {
 } from "@/modules/data-tables/csv";
 import type { CsvHeader, CsvMode } from "@/modules/data-tables/csv-plan";
 import { CellText } from "./CellText";
-import type { CsvPreview, DataTable } from "./types";
+import type { CsvPreview, DataTable, TableColumn } from "./types";
 import { useCsvFile } from "./useCsvFile";
 
 // A CSV into a table. The server reads the file on every choice and answers what it would do; the
@@ -106,7 +107,9 @@ function ImportForm({
   const { showToast } = useToast();
   const { table } = payload;
   const nf = new Intl.NumberFormat(i18n.language);
-  const keys = table.columns.filter((c) => c.type !== "boolean");
+  // As of the last answer: the page may have loaded the table before someone changed its columns.
+  const [columns, setColumns] = useState(table.columns);
+  const keys = columns.filter((c) => c.type !== "boolean");
   const [choices, setChoices] = useState<Choices>({
     text: payload.text ?? "",
     mode: "append",
@@ -153,6 +156,12 @@ function ImportForm({
         setSeen(null);
         setFailed(true);
         capture(e, fallback, { ...of }, { ...latest.current });
+        void api.api.v1["data-tables"]({ id: table.id })
+          .get()
+          .then(({ data }) => {
+            if (data && of === latest.current) setColumns(data.table.columns);
+          })
+          .catch(() => {});
       };
       try {
         const { data, error } = await api.api.v1["data-tables"]({
@@ -163,6 +172,7 @@ function ImportForm({
           return;
         }
         if (of !== latest.current) return;
+        setColumns(data.columns);
         setSeen({ of, preview: data });
       } catch (e) {
         refused(e);
@@ -287,6 +297,11 @@ function ImportForm({
                   disabled={saving}
                   onChange={(e) => change({ keyColumn: e.target.value })}
                 >
+                  {!keys.some((c) => c.name === choices.keyColumn) && (
+                    <option value={choices.keyColumn} disabled>
+                      {choices.keyColumn}
+                    </option>
+                  )}
                   {keys.map((c) => (
                     <option key={c.id} value={c.name}>
                       {c.name}
@@ -364,7 +379,7 @@ function ImportForm({
               )}
               {current && (
                 <PreviewOf
-                  table={table}
+                  columns={columns}
                   preview={current}
                   disabled={saving}
                   onMap={map}
@@ -411,19 +426,19 @@ function ImportForm({
 }
 
 function PreviewOf({
-  table,
+  columns,
   preview,
   disabled,
   onMap,
 }: {
-  table: DataTable;
+  columns: TableColumn[];
   preview: CsvPreview;
   disabled: boolean;
   onMap: (header: string, column: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const nf = new Intl.NumberFormat(i18n.language);
-  const filled = table.columns.filter((c) =>
+  const filled = columns.filter((c) =>
     preview.headers.some((h) => h.column === c.name),
   );
   const { problems, problemCount } = preview;
@@ -440,12 +455,15 @@ function PreviewOf({
               key={i}
               className="grid grid-cols-2 items-center gap-2"
             >
-              <span
-                className="text-text-secondary truncate text-sm"
-                title={h.header}
-              >
-                {h.header || t("dataTables.csvNoName", "(no name)")}
-              </span>
+              <Tooltip content={h.header} disabled={h.header === ""}>
+                <span
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: the name is cut, and the tooltip has to open by keyboard
+                  tabIndex={0}
+                  className="text-text-secondary truncate text-sm"
+                >
+                  {h.header || t("dataTables.csvNoName", "(no name)")}
+                </span>
+              </Tooltip>
               <Select
                 value={h.column ?? (h.ignored ? "" : UNDECIDED)}
                 disabled={disabled}
@@ -464,7 +482,7 @@ function PreviewOf({
                 <option value="">
                   {t("dataTables.csvIgnore", "Leave it out")}
                 </option>
-                {table.columns.map((c) => (
+                {columns.map((c) => (
                   <option key={c.id} value={c.name}>
                     {c.name}
                   </option>

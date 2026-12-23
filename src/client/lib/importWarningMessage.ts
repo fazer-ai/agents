@@ -313,6 +313,60 @@ export function importWarningMessage(
         'Document template "{{name}}" was not found, so its grant was skipped.',
         p,
       );
+    case "dataTableGrantNotFound":
+      return t(
+        "editor.importWarning.dataTableGrantNotFound",
+        'Table "{{name}}" was not found, so its grant was skipped.',
+        p,
+      );
+    case "dataTableIncompatible":
+      return t(
+        "editor.importWarning.dataTableIncompatible",
+        'Table "{{name}}" was not granted: a table with the same identifier is already here, without these columns or with another type in them ({{columns}}).',
+        p,
+      );
+    case "dataTableInvalid":
+      return t(
+        "editor.importWarning.dataTableInvalid",
+        'Table "{{name}}" could not be imported: {{reason}}',
+        p,
+      );
+    case "dataTableRenamed":
+      return t(
+        "editor.importWarning.dataTableRenamed",
+        'Table "{{name}}" was imported as "{{renamed}}", because this account already has a table with that name.',
+        p,
+      );
+    case "dataTableReused":
+      return t(
+        "editor.importWarning.dataTableReused",
+        'Table "{{name}}" already existed and was reused with the rows it has here; check it is right.',
+        p,
+      );
+    case "dataTableReusedDiffers":
+      return t(
+        "editor.importWarning.dataTableReusedDiffers",
+        'Table "{{name}}" already existed and was reused with the rows it has here. These columns are not the same as in the file: {{columns}}.',
+        p,
+      );
+    case "dataTableReusedNotSensitive":
+      return t(
+        "editor.importWarning.dataTableReusedNotSensitive",
+        'Table "{{name}}" was marked sensitive in the file, but the one reused here is not, so what the agent looks up can be recorded in the logs and in Langfuse. Turn on Sensitive content in that table if it should stay out.',
+        p,
+      );
+    case "dataTableRowsRefused":
+      return t(
+        "editor.importWarning.dataTableRowsRefused",
+        'Table "{{name}}" was imported empty, because its rows could not be: {{reason}}',
+        p,
+      );
+    case "dataTableToolNameTaken":
+      return t(
+        "editor.importWarning.dataTableToolNameTaken",
+        'Table "{{name}}" was not imported: the tool name {{tool}} it needs is already used by another tool.',
+        p,
+      );
     case "documentTemplateReused":
       return t(
         "editor.importWarning.documentTemplateReused",

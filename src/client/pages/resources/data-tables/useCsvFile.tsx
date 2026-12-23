@@ -50,6 +50,10 @@ export function useCsvFile(onFile: (file: CsvFile) => void) {
         return;
       }
       const text = decodeCsv(new Uint8Array(await file.arrayBuffer()));
+      if (text.trim() === "") {
+        showToast(t("dataTables.csvEmpty", "The file is empty."), "error");
+        return;
+      }
       onFile({ name: file.name, text });
     } catch {
       showToast(

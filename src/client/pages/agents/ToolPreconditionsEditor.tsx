@@ -49,6 +49,7 @@ const KIND_ORDER: GuardableTool["kind"][] = [
   "toolpack",
   "rag",
   "document",
+  "table",
 ];
 
 type AttributeDef = { key: string; displayName: string; model: string };
@@ -115,6 +116,7 @@ export function ToolPreconditionsEditor({
     toolpack: t("editor.toolPreconditions.groupToolpack", "Integrations"),
     rag: t("editor.toolPreconditions.groupRag", "Knowledge base"),
     document: t("editor.toolPreconditions.groupDocument", "Documents"),
+    table: t("editor.toolPreconditions.groupTable", "Tables"),
   };
 
   // A tool already claimed by ANOTHER row is not offered: two rows on one tool collapse into one

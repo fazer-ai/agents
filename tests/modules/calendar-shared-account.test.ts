@@ -92,6 +92,9 @@ describe.skipIf(!s.dbUp)("a credential reconnected to another account", () => {
                 },
               }
             : null;
+      const list = said(await asBob("calendar_list_events"));
+      // Only what Google answered to exist is missing from the list.
+      expect(list.includes("without its details")).toBe(blind === "hidden");
       const out = said(await asBob("calendar_cancel_event", { eventId: id }));
       seen.push([
         h.fake.callsTo("update_event").length,

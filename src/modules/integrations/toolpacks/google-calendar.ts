@@ -1532,6 +1532,7 @@ function buildListEventsTool(
         .map(({ r }) => r);
       let live: Array<Record<string, unknown> | null>;
       let unusable = false;
+      let hidden = false;
       try {
         live = await mapPool(rows, READ_CONCURRENCY, async (r) => {
           const res = await gcal(sel, ctx, token, "get_event", {
@@ -1540,7 +1541,10 @@ function buildListEventsTool(
           });
           if (res.ok) {
             const ev = eventOf(res.data, r.externalId);
-            if (ev && hiddenFromOther(ev, r, caller)) return null;
+            if (ev && hiddenFromOther(ev, r, caller)) {
+              hidden = true;
+              return null;
+            }
             if (ev) await adoptCredential(ctx, caller, ev, r);
             // NOTE: Another event, or none, in the answer: the list has to say one is missing.
             else unusable = true;
@@ -1603,6 +1607,11 @@ function buildListEventsTool(
         ...(legacyRetitled
           ? [
               "An earlier booking of this customer has another title in the calendar now, so it could not be checked that it is still theirs and it is not in this list. If it may be the one the customer means, tell them the team will check it.",
+            ]
+          : []),
+        ...(hidden
+          ? [
+              "The connected Google account sees one of this customer's appointments without its details, so it is not in this list, and calling again gives the same answer. Do not say the customer has nothing booked. Tell them the team will check it.",
             ]
           : []),
         ...(legacyHeld

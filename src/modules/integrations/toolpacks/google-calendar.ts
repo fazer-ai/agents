@@ -16,13 +16,13 @@ import {
   type CalendarCaller,
   calendarOf,
   deferLegacyClosedAppointment,
+  hiddenFromOther,
   type LegacyClosedAppointment,
   legacyClosedAppointment,
   legacyClosedAppointments,
   legacyConflicts,
   markAppointmentConfirmed,
   type OwnedAppointment,
-  onSharedCalendar,
   ownedAppointment,
   ownedAppointments,
   renameAppointment,
@@ -1175,26 +1175,6 @@ async function resolveOwned(
   const pick = pickCalendarId(allowed, labels, requested);
   if ("error" in pick) return { refusal: pick.error };
   return { owned, calendarId: pick.id };
-}
-
-// Whether an event came without its details to an account other than the one its record names. A
-// shared calendar's record is reached by any account that can read the event there, and one that sees
-// only that the time is taken cannot.
-function hiddenFromOther(
-  ev: Record<string, unknown>,
-  owned: Pick<
-    OwnedAppointment,
-    "calendarId" | "googleAccount" | "googleSubject"
-  >,
-  caller: CalendarCaller,
-): boolean {
-  if (typeof ev.summary === "string" || !onSharedCalendar(owned.calendarId))
-    return false;
-  if (owned.googleSubject && caller.googleSubject)
-    return owned.googleSubject !== caller.googleSubject;
-  return (
-    owned.googleAccount !== null && owned.googleAccount !== caller.googleAccount
-  );
 }
 
 // The event as Google holds it now. One Google reports cancelled retires the local record (it is

@@ -46,6 +46,7 @@ import {
   rescheduleJob,
 } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { SHARED_CALENDAR } from "../utils/calendar-suite";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { fakeGoogleCalendar } from "../utils/fake-google-calendar-mcp";
 
@@ -1663,6 +1664,96 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         asked: fake.callsTo("get_event").map((c) => c.args.calendarId),
         sent: s.sent.map(([c]) => c),
       }).toEqual({ asked: [asked || calendar], sent: sends ? [CONV_ID] : [] });
+    });
+  }
+
+  // The credential was reconnected to another account. A shared calendar's booking is reached again when
+  // that account reads the event there, and so is its reminder.
+  for (const [label, owner, event, sends] of [
+    ["reads the event", "ana", "titled", true],
+    ["sees it without its title", "ana", "untitled", false],
+    ["cannot see it", "ana", "absent", false],
+    ["booked it, its title cleared by the staff", "bob", "untitled", true],
+  ] as const) {
+    test(`a reminder on a shared calendar, under an account that ${label}`, async () => {
+      const eventId = "evt-1";
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-shared-${label.length}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+            email: "bob@example.com",
+            sub: "sub-bob",
+          }),
+        },
+        select: { id: true },
+      });
+      const startISO = new Date(Date.now() + 2 * 3_600_000).toISOString();
+      const endISO = new Date(Date.now() + 3 * 3_600_000).toISOString();
+      const job = await armed(`reminder:evt-shared-${label.length}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        calendarId: SHARED_CALENDAR,
+        startISO,
+      });
+      const clear = () =>
+        suDb.appointment.deleteMany({
+          where: { tenantId, externalId: eventId },
+        });
+      await clear();
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:shared`,
+        externalId: eventId,
+        startISO,
+        calendarId: SHARED_CALENDAR,
+        credentialRef: `vault:${google.id}`,
+        googleAccount: `${owner}@example.com`,
+        googleSubject: `sub-${owner}`,
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      if (event === "titled")
+        fake.addEvent({
+          id: eventId,
+          summary: "Consulta",
+          calendarId: SHARED_CALENDAR,
+          start: startISO,
+          end: endISO,
+        });
+      else if (event === "untitled")
+        fake.refuse = () => ({
+          answer: {
+            id: eventId,
+            status: "confirmed",
+            start: { dateTime: startISO },
+            end: { dateTime: endISO },
+          },
+        });
+      const s = stubClient();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+          makeClient: s.makeClient,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+        await clear();
+      }
+      expect(s.sent.map(([c]) => c)).toEqual(sends ? [CONV_ID] : []);
     });
   }
 

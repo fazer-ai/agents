@@ -290,7 +290,17 @@ export async function renamedCalendarOf(
   base: PrismaClient = basePrisma,
 ): Promise<string | null> {
   if (!caller.googleSubject) return null;
-  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+  const row = await placeOf(tenantId, externalId, calendarId, base);
+  return row && renamedPrimary(row, caller);
+}
+
+function placeOf(
+  tenantId: bigint,
+  externalId: string,
+  calendarId: string,
+  base: PrismaClient,
+) {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
     db.appointment.findFirst({
       where: {
         tenantId,
@@ -301,7 +311,42 @@ export async function renamedCalendarOf(
       select: { calendarId: true, googleAccount: true, googleSubject: true },
     }),
   );
-  return row && renamedPrimary(row, caller);
+}
+
+// hiddenFromOther for a caller that holds only the event's id, a reminder: its record says whose it is.
+export async function eventHiddenFrom(
+  ev: Record<string, unknown>,
+  tenantId: bigint,
+  externalId: string,
+  calendarId: string,
+  caller: CalendarCaller,
+  base: PrismaClient = basePrisma,
+): Promise<boolean> {
+  if (typeof ev.summary === "string" || !onSharedCalendar(calendarId))
+    return false;
+  const row = await placeOf(tenantId, externalId, calendarId, base);
+  return row !== null && hiddenFromOther(ev, row, caller);
+}
+
+// Whether an event came without its details to an account other than the one its record names. A
+// shared calendar's record is reached by any account that can read the event there, and one that sees
+// only that the time is taken cannot.
+export function hiddenFromOther(
+  ev: Record<string, unknown>,
+  owned: {
+    calendarId: string | null;
+    googleAccount: string | null;
+    googleSubject: string | null;
+  },
+  caller: CalendarCaller,
+): boolean {
+  if (typeof ev.summary === "string" || !onSharedCalendar(owned.calendarId))
+    return false;
+  if (owned.googleSubject && caller.googleSubject)
+    return owned.googleSubject !== caller.googleSubject;
+  return (
+    owned.googleAccount !== null && owned.googleAccount !== caller.googleAccount
+  );
 }
 
 // renamedPrimary as a query: the records it answers for when `calendars` holds the caller's current

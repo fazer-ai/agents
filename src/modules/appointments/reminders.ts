@@ -19,8 +19,10 @@ import {
   reminderScopeId,
 } from "@/modules/appointments/provider";
 import {
+  type CalendarCaller,
   cancelAppointmentRecord,
   cancelThreadAppointmentRecords,
+  eventHiddenFrom,
   type RecordAppointmentResult,
   recordAppointment,
   renamedCalendarOf,
@@ -621,6 +623,7 @@ async function fetchEventStatus(
   if (entryId === null) return undefined;
   let token: string;
   let calendar = calendarId;
+  let caller: CalendarCaller;
   try {
     const access = await ensureFreshGoogleAccess(
       sysCtx(tenantId),
@@ -628,20 +631,16 @@ async function fetchEventStatus(
       base,
     );
     token = access.accessToken;
+    caller = {
+      credentialRef,
+      googleAccount: access.email,
+      googleSubject: access.sub,
+    };
     // NOTE: The job keeps the id it was armed with. On a primary calendar of an account renamed since,
     // Google can answer "not found" for it, and that would drop the reminder of a standing booking.
     calendar =
-      (await renamedCalendarOf(
-        tenantId,
-        eventId,
-        calendarId,
-        {
-          credentialRef,
-          googleAccount: access.email,
-          googleSubject: access.sub,
-        },
-        base,
-      )) ?? calendarId;
+      (await renamedCalendarOf(tenantId, eventId, calendarId, caller, base)) ??
+      calendarId;
   } catch {
     return undefined;
   }
@@ -666,6 +665,16 @@ async function fetchEventStatus(
       : undefined;
   }
   const data = (res.data ?? {}) as Record<string, unknown>;
+  // NOTE: Another account that sees the event without its details does not reach the booking, for the
+  // reminder as for the tools: it cannot tell whether the title marks it as cancelled.
+  try {
+    if (
+      await eventHiddenFrom(data, tenantId, eventId, calendarId, caller, base)
+    )
+      return { notFound: true, startISO: null, summary: "" };
+  } catch {
+    return undefined;
+  }
   const start = (data.start ?? {}) as { dateTime?: unknown; date?: unknown };
   const startStr =
     typeof start.dateTime === "string"

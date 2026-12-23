@@ -176,6 +176,7 @@ describe.skipIf(!dbUp)(
         externalId: "evt-gone",
         startISO: at("10:00"),
         calendarId: "primary",
+        googlePath: "mcp",
         base: appDb,
       });
       const row = await suDb.schedulerJob.create({

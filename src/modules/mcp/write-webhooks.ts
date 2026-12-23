@@ -16,6 +16,11 @@ import {
   listAlertChannels,
   updateAlertChannel,
 } from "@/modules/flowlog/channels";
+import {
+  type CalendarSwitchDeps,
+  planCalendarSwitch,
+  switchCalendarIntegration,
+} from "@/modules/integrations/calendar-switch";
 import { isKnownCatalogType } from "@/modules/integrations/catalog";
 import {
   assertFetchBackTool,
@@ -947,6 +952,42 @@ export async function integrationUpdate(
       target,
       diff: diffFields(beforeProj, appliedProj),
     });
+  } catch (e) {
+    return failOf(e);
+  }
+}
+
+// The preview runs the same review as the apply, so what it shows is what would be refused.
+export async function integrationSwitch(
+  principal: VerifiedToken,
+  args: {
+    integration_id: string;
+    confirm_missing_permission?: boolean;
+    dry_run?: boolean;
+  },
+  deps: WriteDeps & CalendarSwitchDeps = {},
+): Promise<WriteResult> {
+  const base = deps.base ?? basePrisma;
+  const ctx = gate(principal);
+  if ("ok" in ctx) return ctx;
+  const id = parseMcpId(args.integration_id, "integration_id");
+  if (typeof id !== "bigint") return id;
+  const target = `integration:${id}`;
+  try {
+    if (args.dry_run !== false)
+      return ok({
+        dryRun: true,
+        target,
+        plan: await planCalendarSwitch(ctx, id, base, deps),
+      });
+    const plan = await switchCalendarIntegration(
+      ctx,
+      id,
+      { confirmed: args.confirm_missing_permission === true },
+      base,
+      deps,
+    );
+    return ok({ dryRun: false, applied: true, target, plan });
   } catch (e) {
     return failOf(e);
   }

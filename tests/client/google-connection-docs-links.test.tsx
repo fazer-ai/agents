@@ -42,7 +42,12 @@ function serve(opts: { connected: boolean; email?: string; checks?: Check[] }) {
       : url.includes("/oauth/google/usage")
         ? { days: [] }
         : url.includes("/oauth/google/status")
-          ? { connected: opts.connected, email: opts.email, scopes: [] }
+          ? {
+              connected: opts.connected,
+              email: opts.email,
+              scopes: [],
+              usedByCalendarMcp: true,
+            }
           : {};
     return new Response(JSON.stringify(body), {
       headers: { "Content-Type": "application/json" },

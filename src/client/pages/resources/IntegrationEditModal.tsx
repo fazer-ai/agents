@@ -42,6 +42,7 @@ import {
   contentRetentionDays,
   contentRetentionField,
 } from "@/client/components/ContentRetentionField";
+import { GoogleMcpFlow } from "@/client/components/GoogleOAuthSection";
 import { ServiceLogo } from "@/client/components/icons/ServiceLogo";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
@@ -61,6 +62,11 @@ import {
   LEGACY_CALENDAR_TYPE,
   MCP_CALENDAR_TYPE,
 } from "@/modules/integrations/google-calendar-paths";
+import {
+  CalendarSwitchBar,
+  CalendarSwitchModal,
+  LegacyCalendarNotice,
+} from "./CalendarSwitch";
 import {
   FetchBackFields,
   type FetchBackTool,
@@ -799,6 +805,7 @@ export function IntegrationEditModal({
   const { showToast } = useToast();
   const tokenModal = useModalController<{ url: string }>();
   const rotateConfirm = useModalController<ConfirmPayload>();
+  const switchModal = useModalController<{ id: string; toMcp: boolean }>();
   // The instance's inbound webhook token, read back on edit so the operator can copy the URL
   // again. When it is null the STATUS says why: "absent" (nothing was ever stored — an instance
   // older than this feature) vs "unreadable" (a blob the key can no longer decrypt). Both are fixed
@@ -1359,6 +1366,21 @@ export function IntegrationEditModal({
                 />
               </FormField>
             )}
+            {editId && isGoogleCalendar(form.catalogType) && (
+              <CalendarSwitchBar
+                legacy={form.catalogType === LEGACY_CALENDAR_TYPE}
+                dirty={isDirty}
+                onSwitch={() =>
+                  switchModal.open({
+                    id: editId,
+                    toMcp: form.catalogType === LEGACY_CALENDAR_TYPE,
+                  })
+                }
+              />
+            )}
+            {!editId && form.catalogType === LEGACY_CALENDAR_TYPE && (
+              <LegacyCalendarNotice />
+            )}
             {catalogDescription(selectedCatalog) && !editId && (
               <p className="text-text-muted text-xs">
                 {catalogDescription(selectedCatalog)}
@@ -1384,13 +1406,17 @@ export function IntegrationEditModal({
                 group
                 error={refusal.at("credentialRef", form.credentialRef || null)}
               >
-                <CredentialPicker
-                  value={form.credentialRef}
-                  onChange={setCredential}
-                  compatibleTypes={compat}
-                  defaultCreateType={compat[0]}
-                  ariaLabel={t("integrations.credential", "Credential")}
-                />
+                <GoogleMcpFlow.Provider
+                  value={form.catalogType === MCP_CALENDAR_TYPE}
+                >
+                  <CredentialPicker
+                    value={form.credentialRef}
+                    onChange={setCredential}
+                    compatibleTypes={compat}
+                    defaultCreateType={compat[0]}
+                    ariaLabel={t("integrations.credential", "Credential")}
+                  />
+                </GoogleMcpFlow.Provider>
                 {needsGoogle && (
                   <p className="text-text-muted mt-1.5 text-xs">
                     {t(
@@ -2422,6 +2448,13 @@ export function IntegrationEditModal({
         </div>
       </Modal>
 
+      <CalendarSwitchModal
+        modal={switchModal}
+        onSwitched={() => {
+          modal.close();
+          if (editId) onSaved?.({ id: editId, name: form.name.trim() }, false);
+        }}
+      />
       <ConfirmDialog modal={rotateConfirm} />
     </>
   );

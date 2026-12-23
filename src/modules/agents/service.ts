@@ -97,6 +97,7 @@ import {
   withTurnReviewJudgeInPlace,
 } from "@/modules/guardrails/settings";
 import { getCatalogEntry } from "@/modules/integrations/catalog";
+import { assertOneCalendarPath } from "@/modules/integrations/one-calendar-path";
 import {
   getToolpackToolNames,
   getToolpackToolViews,
@@ -3942,6 +3943,7 @@ async function assertGrantTargetsExist(
     },
   );
   if (intIds.length > 0) {
+    await assertOneCalendarPath(db, intIds);
     // This one GATHERS rather than counts (the catalog type of each instance is the next rule's
     // input), so its short-circuit is the same comparison one chunk at a time.
     const instances: Array<{ id: bigint; catalogType: string }> = [];

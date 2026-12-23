@@ -2,7 +2,7 @@
 // registry API. Consumers MUST import from here (not ./types directly) so the registry is
 // populated before buildToolpackTools runs.
 import { asaasToolpack } from "./asaas";
-import { googleCalendarToolpack } from "./google-calendar";
+import { googleCalendarLegacyToolpack } from "./google-calendar-legacy";
 import { googleCalendarMcpToolpack } from "./google-calendar-mcp";
 import { googleDriveToolpack } from "./google-drive";
 import { googleSheetsToolpack } from "./google-sheets";
@@ -13,7 +13,7 @@ import type { Toolpack } from "./types";
 export const BUILTIN_TOOLPACKS: readonly Toolpack[] = [
   asaasToolpack,
   googleCalendarMcpToolpack,
-  googleCalendarToolpack,
+  googleCalendarLegacyToolpack,
   googleDriveToolpack,
   googleSheetsToolpack,
   resendToolpack,

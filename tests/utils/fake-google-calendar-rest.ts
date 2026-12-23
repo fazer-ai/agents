@@ -1,0 +1,110 @@
+// A Google Calendar REST API in memory, for the legacy integration and what surrounds it: events by
+// calendar, with the private properties a PATCH merges (null removes one) and a list filters by.
+
+export interface RestEvent {
+  id: string;
+  calendarId: string;
+  summary?: string;
+  status?: string;
+  start: { dateTime: string };
+  end: { dateTime: string };
+  organizer?: { self?: boolean };
+  extendedProperties?: { private: Record<string, string> };
+}
+
+export interface RestCall {
+  method: string;
+  calendarId: string;
+  eventId: string | null;
+  query: URLSearchParams;
+  body: Record<string, unknown> | null;
+}
+
+export interface FakeRestCalendar {
+  events: RestEvent[];
+  calls: RestCall[];
+  // Answers a call instead of the fake: a status, with an optional body.
+  refuse: (call: RestCall) => { status: number; json?: unknown } | null;
+  add: (ev: Partial<RestEvent> & { id: string }) => RestEvent;
+  stampOf: (id: string) => string | null;
+  fetchImpl: typeof fetch;
+}
+
+const ORIGIN = "https://www.googleapis.com/calendar/v3/calendars/";
+
+export function fakeGoogleCalendarRest(): FakeRestCalendar {
+  const fake: FakeRestCalendar = {
+    events: [],
+    calls: [],
+    refuse: () => null,
+    add(ev) {
+      const full: RestEvent = {
+        calendarId: "primary",
+        summary: "Consulta",
+        status: "confirmed",
+        start: { dateTime: "2099-06-22T10:00:00-03:00" },
+        end: { dateTime: "2099-06-22T11:00:00-03:00" },
+        ...ev,
+      };
+      fake.events.push(full);
+      return full;
+    },
+    stampOf: (id) =>
+      fake.events.find((e) => e.id === id)?.extendedProperties?.private
+        .secv4Contact ?? null,
+    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const href = String(input instanceof Request ? input.url : input);
+      if (!href.startsWith(ORIGIN))
+        throw new Error(`not the REST API: ${href}`);
+      const url = new URL(href);
+      const [calendarId, , eventId] = url.pathname
+        .slice("/calendar/v3/calendars/".length)
+        .split("/")
+        .map(decodeURIComponent);
+      const call: RestCall = {
+        method: init?.method ?? "GET",
+        calendarId: calendarId as string,
+        eventId: eventId ?? null,
+        query: url.searchParams,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      };
+      fake.calls.push(call);
+      const no = fake.refuse(call);
+      if (no) return Response.json(no.json ?? {}, { status: no.status });
+      const here = fake.events.filter((e) => e.calendarId === call.calendarId);
+      if (!call.eventId) {
+        const wanted = call.query.get("privateExtendedProperty")?.split("=");
+        const items = wanted
+          ? here.filter(
+              (e) =>
+                e.extendedProperties?.private[wanted[0] as string] ===
+                wanted[1],
+            )
+          : here;
+        return Response.json({ items });
+      }
+      const at = fake.events.findIndex(
+        (e) => e.calendarId === call.calendarId && e.id === call.eventId,
+      );
+      const ev = fake.events[at];
+      if (!ev) return Response.json({}, { status: 404 });
+      if (call.method === "DELETE") {
+        fake.events.splice(at, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (call.method === "PATCH") {
+        const { extendedProperties, ...rest } = (call.body ?? {}) as {
+          extendedProperties?: { private?: Record<string, string | null> };
+        };
+        Object.assign(ev, rest);
+        const kept = { ...ev.extendedProperties?.private };
+        for (const [k, v] of Object.entries(extendedProperties?.private ?? {}))
+          if (v === null) delete kept[k];
+          else kept[k] = v;
+        ev.extendedProperties = { private: kept };
+      }
+      return Response.json(ev);
+    }) as unknown as typeof fetch,
+  };
+  return fake;
+}

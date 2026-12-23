@@ -22,6 +22,7 @@ import {
   legacyClosedAppointments,
   legacyConflicts,
   markAppointmentConfirmed,
+  markGooglePath,
   type OwnedAppointment,
   ownedAppointment,
   ownedAppointments,
@@ -3305,10 +3306,37 @@ const TOOL_BUILDERS: Record<
   calendar_confirm_appointment: buildConfirmAppointmentTool,
 };
 
+// Every record this pack writes says so: its events lack the private property the legacy integration
+// finds a customer's bookings by, and a cancelled one still stands in the calendar, marked.
+function writingAsMcp(raw: ToolpackCtx): ToolpackCtx {
+  const { appointmentBooked, cancelAppointment } = raw;
+  return {
+    ...raw,
+    ...(appointmentBooked
+      ? {
+          appointmentBooked: (a) =>
+            appointmentBooked({ ...a, googlePath: "mcp" }),
+        }
+      : {}),
+    ...(cancelAppointment
+      ? {
+          cancelAppointment: async (eventId) => {
+            await markGooglePath(raw.tenantId, eventId, "mcp", raw.base).catch(
+              (err) =>
+                logger.warn({ err }, "gcal: marking a cancelled record failed"),
+            );
+            await cancelAppointment(eventId);
+          },
+        }
+      : {}),
+  };
+}
+
 export const googleCalendarMcpToolpack: Toolpack = {
   catalogType: MCP_CALENDAR_TYPE,
   toolSpecs: GCAL_TOOL_SPECS,
-  build(sel, ctx) {
+  build(sel, raw) {
+    const ctx = writingAsMcp(raw);
     const out: StructuredToolInterface[] = [];
     for (const name of sel.enabledTools) {
       const builder = TOOL_BUILDERS[name];

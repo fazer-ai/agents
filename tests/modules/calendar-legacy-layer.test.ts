@@ -1,0 +1,511 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  cancelThreadAppointmentRecords,
+  recordAppointment,
+} from "@/modules/appointments/record";
+import {
+  getToolpack,
+  type ToolpackCtx,
+} from "@/modules/integrations/toolpacks";
+import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
+import {
+  at,
+  calendarSuite,
+  HOUSE_CALENDAR,
+  listedIds,
+  ROOM_CALENDAR,
+  said,
+} from "../utils/calendar-suite";
+import {
+  type FakeRestCalendar,
+  fakeGoogleCalendarRest,
+} from "../utils/fake-google-calendar-rest";
+
+// Back on the legacy Google Calendar integration, with bookings the MCP one made or cancelled: what
+// google-calendar-legacy.ts does around a toolpack that knows nothing of them.
+
+const s = await calendarSuite();
+const CONTACT = 7n;
+let seq = 0;
+
+describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
+  beforeAll(() => s.start("cal-legacy-layer"));
+  afterAll(() => s.stop());
+
+  const stamp = (contact: bigint) => `${s.tenantId()}:${contact}`;
+  const id = (name: string) => `${name}${s.tenantId()}x${++seq}`;
+
+  async function record(
+    externalId: string,
+    over: Partial<Parameters<typeof recordAppointment>[0]> = {},
+  ) {
+    await recordAppointment({
+      tenantId: s.tenantId(),
+      threadId: `${s.tenantId()}:1:1`,
+      externalId,
+      startISO: at("10:00"),
+      summary: "Consulta",
+      calendarId: "primary",
+      contactId: CONTACT,
+      credentialRef: "vault:1",
+      googleAccount: "clinica@example.com",
+      googlePath: "mcp",
+      base: s.app,
+      ...over,
+    });
+  }
+
+  const pathOf = async (externalId: string) =>
+    (
+      await s.su.appointment.findFirst({
+        where: { tenantId: s.tenantId(), externalId },
+        select: { googlePath: true },
+      })
+    )?.googlePath ?? null;
+
+  const cancelled: string[] = [];
+  function run(
+    rest: FakeRestCalendar,
+    name: string,
+    args: Record<string, unknown> = {},
+    over: Partial<ToolpackCtx> & { calendarIds?: string[] } = {},
+  ) {
+    const { calendarIds = ["primary"], ...ctx } = over;
+    const [tool] = (
+      getToolpack("GOOGLE_CALENDAR") as typeof googleCalendarToolpack
+    ).build(
+      {
+        instanceId: 1n,
+        catalogType: "GOOGLE_CALENDAR",
+        config: { calendarIds },
+        credentialRef: "vault:1",
+        enabledTools: [name],
+      },
+      {
+        tenantId: s.tenantId(),
+        base: s.app,
+        threadId: `${s.tenantId()}:1:1`,
+        contactDbId: CONTACT,
+        resolveCredential: async () => "tok",
+        resolveGoogleAccess: async () => ({
+          token: "tok",
+          account: "clinica@example.com",
+          subject: null,
+          clientId: "c",
+        }),
+        assertSafe: async () => undefined,
+        fetchImpl: rest.fetchImpl,
+        cancelAppointment: async (e: string) => {
+          cancelled.push(e);
+        },
+        ...ctx,
+      } as ToolpackCtx,
+    );
+    return (
+      tool as unknown as { invoke: (a: unknown) => Promise<unknown> }
+    ).invoke(args);
+  }
+  const contactOf = (n: number) => 1000n + BigInt(n);
+
+  test("with nothing of the MCP one, the calls and the answer are the legacy pack's alone", async () => {
+    const contact = contactOf(1);
+    const mine = id("own");
+    const both = [];
+    for (const wrapped of [true, false]) {
+      const rest = fakeGoogleCalendarRest();
+      rest.add({
+        id: mine,
+        extendedProperties: { private: { secv4Contact: stamp(contact) } },
+      });
+      rest.add({ id: id("team") });
+      const ctx = { contactDbId: contact };
+      let out: unknown;
+      if (wrapped) {
+        let opened = 0;
+        out = await run(
+          rest,
+          "calendar_list_events",
+          {},
+          {
+            ...ctx,
+            resolveGoogleAccess: async () => {
+              opened += 1;
+              return null;
+            },
+          },
+        );
+        expect(opened).toBe(0);
+      } else {
+        const [bare] = googleCalendarToolpack.build(
+          {
+            instanceId: 1n,
+            catalogType: "GOOGLE_CALENDAR",
+            config: { calendarIds: ["primary"] },
+            credentialRef: "vault:1",
+            enabledTools: ["calendar_list_events"],
+          },
+          {
+            tenantId: s.tenantId(),
+            base: s.app,
+            threadId: "x",
+            contactDbId: contact,
+            resolveCredential: async () => "tok",
+            assertSafe: async () => undefined,
+            fetchImpl: rest.fetchImpl,
+          } as ToolpackCtx,
+        );
+        out = await (
+          bare as unknown as { invoke: (a: unknown) => Promise<unknown> }
+        ).invoke({});
+      }
+      both.push({
+        out,
+        calls: rest.calls.map((c) => [c.method, c.eventId, String(c.query)]),
+      });
+    }
+    expect(both[0]).toEqual(both[1] as (typeof both)[0]);
+    expect(both[0]?.calls).toHaveLength(1);
+    expect(listedIds(both[0]?.out)).toEqual([mine]);
+  });
+
+  test("a booking of the MCP one is stamped with its contact, told to nobody, and listed", async () => {
+    const contact = contactOf(2);
+    const ev = id("standing");
+    await record(ev, { contactId: contact });
+    const rest = fakeGoogleCalendarRest();
+    rest.add({ id: ev });
+    const out = await run(
+      rest,
+      "calendar_list_events",
+      {},
+      {
+        contactDbId: contact,
+      },
+    );
+    const patch = rest.calls.find((c) => c.method === "PATCH");
+    expect({
+      listed: listedIds(out),
+      stamp: rest.stampOf(ev),
+      notify: patch?.query.get("sendUpdates"),
+      body: patch?.body,
+      path: await pathOf(ev),
+    }).toEqual({
+      listed: [ev],
+      stamp: stamp(contact),
+      notify: "none",
+      body: {
+        extendedProperties: { private: { secv4Contact: stamp(contact) } },
+      },
+      path: "rest",
+    });
+    // The second look asks nothing about it.
+    rest.calls.length = 0;
+    await run(rest, "calendar_list_events", {}, { contactDbId: contact });
+    expect(rest.calls).toHaveLength(1);
+  });
+
+  for (const stamped of [false, true])
+    test(`a confirmation given on the MCP one comes along${stamped ? ", on an event the legacy one had stamped" : ""}`, async () => {
+      const contact = contactOf(stamped ? 12 : 3);
+      const ev = id("confirmed");
+      await record(ev, { contactId: contact });
+      const confirmedAt = new Date("2026-12-20T12:00:00.000Z");
+      await s.su.appointment.updateMany({
+        where: { tenantId: s.tenantId(), externalId: ev },
+        data: { confirmedAt },
+      });
+      const rest = fakeGoogleCalendarRest();
+      const real = rest.add({
+        id: ev,
+        ...(stamped && {
+          extendedProperties: { private: { secv4Contact: stamp(contact) } },
+        }),
+      });
+      await run(rest, "calendar_list_events", {}, { contactDbId: contact });
+      expect(real.extendedProperties?.private).toEqual({
+        secv4Contact: stamp(contact),
+        secv4Confirmed: confirmedAt.toISOString(),
+      });
+    });
+
+  test("another contact's stamp is never touched, and the booking is not reached", async () => {
+    const contact = contactOf(4);
+    const ev = id("foreign");
+    await record(ev, { contactId: contact });
+    const rest = fakeGoogleCalendarRest();
+    rest.add({
+      id: ev,
+      extendedProperties: { private: { secv4Contact: stamp(99n) } },
+    });
+    const list = await run(
+      rest,
+      "calendar_list_events",
+      {},
+      {
+        contactDbId: contact,
+      },
+    );
+    const cancel = await run(
+      rest,
+      "calendar_cancel_event",
+      { eventId: ev },
+      { contactDbId: contact },
+    );
+    expect({
+      listed: listedIds(list),
+      note: said(list).includes("could not be checked"),
+      cancel: said(cancel).includes("could not be checked"),
+      stamp: rest.stampOf(ev),
+      writes: rest.calls.filter((c) => c.method !== "GET"),
+    }).toEqual({
+      listed: [],
+      note: true,
+      cancel: true,
+      stamp: stamp(99n),
+      writes: [],
+    });
+  });
+
+  for (const how of ["the record", "the title alone"] as const)
+    test(`a booking cancelled on the MCP one, as ${how} says, loses its stamp and is not listed`, async () => {
+      const contact = contactOf(how === "the record" ? 5 : 6);
+      const ev = id("gone");
+      await record(ev, { contactId: contact });
+      if (how === "the record")
+        await s.su.appointment.updateMany({
+          where: { tenantId: s.tenantId(), externalId: ev },
+          data: { cancelledAt: new Date() },
+        });
+      const rest = fakeGoogleCalendarRest();
+      rest.add({
+        id: ev,
+        summary: "[CANCELADO] Consulta",
+        extendedProperties: { private: { secv4Contact: stamp(contact) } },
+      });
+      cancelled.length = 0;
+      const out = await run(
+        rest,
+        "calendar_list_events",
+        {},
+        {
+          contactDbId: contact,
+        },
+      );
+      expect({
+        out: said(out),
+        stamp: rest.stampOf(ev),
+        retired: [...cancelled],
+      }).toEqual({
+        out: "[]",
+        stamp: null,
+        retired: how === "the record" ? [] : [ev],
+      });
+      const move = await run(
+        rest,
+        "calendar_update_event",
+        { eventId: ev, start: at("16:00"), end: at("17:00") },
+        { contactDbId: contact },
+      );
+      expect(said(move)).toContain("was cancelled");
+      expect(rest.calls.filter((c) => c.body?.start)).toEqual([]);
+    });
+
+  // The first of the three last answers: a /reset with the legacy one in use, before anything was
+  // stamped, closes the record and not the booking.
+  test("one a /reset closed still shows, stamped only on this contact's own event", async () => {
+    const contact = contactOf(7);
+    const mine = id("reset");
+    const theirs = id("resetother");
+    const threadId = `${s.tenantId()}:1:${777000 + seq}`;
+    await record(mine, { contactId: contact, threadId });
+    await record(theirs, { contactId: 98n, threadId });
+    await cancelThreadAppointmentRecords(s.tenantId(), threadId, "rest", s.app);
+    const rest = fakeGoogleCalendarRest();
+    rest.add({ id: mine });
+    rest.add({ id: theirs });
+    const out = await run(
+      rest,
+      "calendar_list_events",
+      {},
+      {
+        contactDbId: contact,
+      },
+    );
+    expect({
+      listed: listedIds(out),
+      mine: rest.stampOf(mine),
+      theirs: rest.stampOf(theirs),
+    }).toEqual({ listed: [mine], mine: stamp(contact), theirs: null });
+  });
+
+  test("Google not answering is a failure, never an empty list", async () => {
+    const contact = contactOf(8);
+    const ev = id("mute");
+    await record(ev, { contactId: contact });
+    for (const [method, status, json] of [
+      ["GET", 500, undefined],
+      ["GET", 401, undefined],
+      ["PATCH", 503, undefined],
+      ["PATCH", 403, { error: { errors: [{ reason: "rateLimitExceeded" }] } }],
+    ] as const) {
+      const rest = fakeGoogleCalendarRest();
+      rest.add({ id: ev });
+      rest.refuse = (c) =>
+        c.eventId === ev && c.method === method ? { status, json } : null;
+      const out = said(
+        await run(rest, "calendar_list_events", {}, { contactDbId: contact }),
+      );
+      expect({ method, status, out }).toMatchObject({
+        out: expect.stringContaining("Failed to reach Google Calendar"),
+      });
+    }
+    expect(await pathOf(ev)).toBe("mcp");
+  });
+
+  test("one moved to another allowed calendar is followed there", async () => {
+    const contact = contactOf(9);
+    const ev = id("moved");
+    await record(ev, { contactId: contact });
+    const rest = fakeGoogleCalendarRest();
+    rest.add({ id: ev, calendarId: ROOM_CALENDAR });
+    await run(rest, "calendar_list_events", {}, {
+      contactDbId: contact,
+      calendarIds: ["primary", ROOM_CALENDAR],
+    } as never);
+    expect(rest.stampOf(ev)).toBe(stamp(contact));
+  });
+
+  // Moved, but where to cannot be said: nothing is stamped, and what the list answers tells the two
+  // apart, a refusal that may pass and one that will not.
+  for (const [what, set, answer] of [
+    [
+      "copied on two allowed calendars",
+      (rest: FakeRestCalendar, ev: string) => {
+        rest.add({ id: ev, calendarId: ROOM_CALENDAR });
+        rest.add({ id: ev, calendarId: HOUSE_CALENDAR });
+      },
+      "could not be checked",
+    ],
+    [
+      "a guest's copy",
+      (rest: FakeRestCalendar, ev: string) => {
+        rest.add({
+          id: ev,
+          calendarId: ROOM_CALENDAR,
+          organizer: { self: false },
+        });
+      },
+      "could not be checked",
+    ],
+    [
+      "one calendar that did not answer",
+      (rest: FakeRestCalendar, ev: string) => {
+        rest.add({ id: ev, calendarId: ROOM_CALENDAR });
+        rest.refuse = (c) =>
+          c.eventId && c.calendarId === HOUSE_CALENDAR ? { status: 503 } : null;
+      },
+      "Failed to reach Google Calendar",
+    ],
+    [
+      "an event seen without its title",
+      (rest: FakeRestCalendar, ev: string) => {
+        rest.add({ id: ev, summary: undefined });
+      },
+      "could not be checked",
+    ],
+  ] as const)
+    test(`${what}: nothing is stamped, and the list says so`, async () => {
+      const contact = contactOf(20 + ++seq);
+      const ev = id("unsure");
+      await record(ev, { contactId: contact });
+      const rest = fakeGoogleCalendarRest();
+      set(rest, ev);
+      const out = await run(
+        rest,
+        "calendar_list_events",
+        { calendarId: "primary" },
+        {
+          contactDbId: contact,
+          calendarIds: ["primary", ROOM_CALENDAR, HOUSE_CALENDAR],
+        },
+      );
+      expect(said(out)).toContain(answer);
+      expect(rest.calls.filter((c) => c.method === "PATCH")).toEqual([]);
+    });
+
+  test("a past booking that cannot be checked says nothing", async () => {
+    const contact = contactOf(19);
+    const ev = id("past");
+    await record(ev, {
+      contactId: contact,
+      startISO: "2020-06-22T10:00:00-03:00",
+    });
+    const rest = fakeGoogleCalendarRest();
+    const out = await run(
+      rest,
+      "calendar_list_events",
+      {},
+      { contactDbId: contact },
+    );
+    expect(said(out)).toBe("[]");
+  });
+
+  test("one of another Google account is told, not dropped", async () => {
+    const contact = contactOf(10);
+    const ev = id("account");
+    await record(ev, {
+      contactId: contact,
+      googleAccount: "outra@example.com",
+    });
+    const rest = fakeGoogleCalendarRest();
+    rest.add({ id: ev });
+    const out = await run(
+      rest,
+      "calendar_list_events",
+      {},
+      {
+        contactDbId: contact,
+      },
+    );
+    expect({
+      note: said(out).includes("could not be checked"),
+      asked: rest.calls.filter((c) => c.eventId).length,
+    }).toEqual({ note: true, asked: 0 });
+  });
+
+  test("a booking of the legacy one names its path and its Google account", async () => {
+    const contact = contactOf(11);
+    const rest = fakeGoogleCalendarRest();
+    const real = rest.fetchImpl;
+    const booked: unknown[] = [];
+    await run(
+      rest,
+      "calendar_create_event",
+      { summary: "Consulta", start: at("10:00"), end: at("11:00") },
+      {
+        contactDbId: contact,
+        appointmentBooked: async (a) => {
+          booked.push(a);
+        },
+        fetchImpl: (async (url: string, init?: RequestInit) => {
+          if (String(url).includes("/freeBusy"))
+            return Response.json({ calendars: { primary: { busy: [] } } });
+          if (init?.method === "POST")
+            return Response.json({
+              id: "new",
+              start: { dateTime: at("10:00") },
+              end: { dateTime: at("11:00") },
+            });
+          return real(url, init);
+        }) as never,
+      },
+    );
+    expect(booked).toMatchObject([
+      {
+        eventId: "new",
+        googlePath: "rest",
+        googleAccount: "clinica@example.com",
+      },
+    ]);
+  });
+});

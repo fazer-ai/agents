@@ -9,11 +9,13 @@ import {
 } from "@/graph/nudge-retry";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { calendarPathInUse } from "@/modules/appointments/calendar-path";
 import {
   loadAppointmentContext,
   localStart,
   parseStartMs,
 } from "@/modules/appointments/context";
+import { fetchLegacyEventStatus } from "@/modules/appointments/legacy-event-status";
 import {
   GOOGLE_CALENDAR_PROVIDER,
   reminderScopeId,
@@ -23,12 +25,14 @@ import {
   cancelAppointmentRecord,
   cancelThreadAppointmentRecords,
   eventHiddenFrom,
+  googlePathOf,
   type RecordAppointmentResult,
   recordAppointment,
   renamedCalendarOf,
   storedAppointmentStart,
 } from "@/modules/appointments/record";
 import { REMINDER_KEY_ROOT } from "@/modules/appointments/reminder-keys";
+import type { GoogleCalendarPath } from "@/modules/integrations/google-calendar-paths";
 import {
   callGoogleMcpTool,
   type GoogleMcpResult,
@@ -187,6 +191,8 @@ export interface AppointmentBookedArgs {
   // The Google account the credential is connected to (record.ts).
   googleAccount?: string | null;
   googleSubject?: string | null;
+  // Which Google Calendar integration made it (record.ts).
+  googlePath?: GoogleCalendarPath;
   // The customer who booked it, from the turn's trusted context (record.ts).
   contactId?: bigint | null;
   // The tool that declared the booking is sensitive (docs/logs.md): its reminders carry the mark.
@@ -322,6 +328,7 @@ export async function appointmentBooked(
     credentialRef: args.credentialRef ?? null,
     googleAccount: args.googleAccount ?? null,
     googleSubject: args.googleSubject ?? null,
+    googlePath: args.googlePath,
     base: args.base,
   });
   // NOTE: Rethrown AFTER the record lands, so the caller still reports the failed arming (prepare.ts binds
@@ -403,7 +410,12 @@ export async function cancelThreadAppointments(
   threadId: string,
   base: PrismaClient = basePrisma,
 ): Promise<number> {
-  await cancelThreadAppointmentRecords(tenantId, threadId, base);
+  await cancelThreadAppointmentRecords(
+    tenantId,
+    threadId,
+    await calendarPathInUse(tenantId, threadId, base),
+    base,
+  );
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
     return db.$executeRaw`
@@ -597,7 +609,7 @@ export function reminderNudge(a: ReminderNudgeArgs): AgentNudge {
   };
 }
 
-interface EventStatus {
+export interface EventStatus {
   notFound?: boolean;
   cancelled?: boolean;
   // The calendar's own start, kept as the string it sent (offset included) rather than as an instant:
@@ -607,12 +619,49 @@ interface EventStatus {
   summary: string;
 }
 
+// Asked through the integration the agent uses NOW, not the one that booked: a switch must neither
+// leave a reminder calling the integration that was left nor lose it.
+async function fetchEventStatus(
+  tenantId: bigint,
+  threadId: string,
+  credentialRef: string,
+  calendarId: string,
+  eventId: string,
+  base: PrismaClient,
+): Promise<EventStatus | undefined> {
+  const [inUse, written] = await Promise.all([
+    calendarPathInUse(tenantId, threadId, base),
+    googlePathOf(tenantId, eventId, base),
+  ]);
+  if ((inUse ?? written) === "mcp")
+    return fetchEventStatusOverMcp(
+      tenantId,
+      credentialRef,
+      calendarId,
+      eventId,
+      base,
+    );
+  const live = await fetchLegacyEventStatus(
+    tenantId,
+    credentialRef,
+    calendarId,
+    eventId,
+    base,
+  );
+  // NOTE: Only the MCP integration cancels by title. On a booking of the legacy one a title is a title.
+  return live &&
+    written === "mcp" &&
+    live.summary.startsWith(CANCELLED_TITLE_PREFIX)
+    ? { ...live, cancelled: true }
+    : live;
+}
+
 // Best-effort get_event (through Google's Calendar MCP server) to decide whether a reminder is still
 // warranted. Returns undefined when the token/event cannot be resolved (a transient error); the
 // caller then nudges anyway (a redundant reminder beats a missed one). A deleted event answers
 // `isError` "could not be found or has been deleted", never `status: "cancelled"`, and an event the
 // Calendar tool cancelled is kept, titled "[CANCELADO] …": both read as gone.
-async function fetchEventStatus(
+async function fetchEventStatusOverMcp(
   tenantId: bigint,
   credentialRef: string,
   calendarId: string,
@@ -790,6 +839,7 @@ export async function appointmentReminderHandler(
   if (credentialRef && calendarId) {
     live = await fetchEventStatus(
       tenantId,
+      threadId,
       credentialRef,
       calendarId,
       eventId,

@@ -1557,6 +1557,120 @@
         ],
         "type": "object"
       },
+      "CalendarSwitchPlan": {
+        "properties": {
+          "agents": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "bookingsWithoutCustomer": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "integrations": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "missingApproval": {
+            "items": {
+              "properties": {
+                "credentialId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "credentialId",
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": "string"
+          },
+          "unreadableCalendars": {
+            "items": {
+              "properties": {
+                "calendarId": {
+                  "type": "string"
+                },
+                "integration": {
+                  "type": "string"
+                },
+                "integrationId": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "calendarId",
+                "integration",
+                "integrationId",
+                "label"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents",
+          "bookingsWithoutCustomer",
+          "from",
+          "integrations",
+          "missingApproval",
+          "to",
+          "unreadableCalendars"
+        ],
+        "type": "object"
+      },
       "CallFloor": {
         "anyOf": [
           {
@@ -42666,11 +42780,15 @@
                         "type": "string"
                       },
                       "type": "array"
+                    },
+                    "usedByCalendarMcp": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "connected",
-                    "instance"
+                    "instance",
+                    "usedByCalendarMcp"
                   ],
                   "type": "object"
                 }
@@ -54608,6 +54726,203 @@
           }
         },
         "operationId": "deleteV1IntegrationsInstancesById"
+      }
+    },
+    "/v1/integrations/instances/{id}/switch": {
+      "get": {
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Preview a Google Calendar integration switch",
+        "description": "What switching this Google Calendar integration to the other one (GOOGLE_CALENDAR to GOOGLE_CALENDAR_MCP, or back) would do, or the refusal it would answer with, changing nothing. Integrations of the same type that share an agent go together. Towards GOOGLE_CALENDAR_MCP it runs the Google connection test.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Integration instance id (BigInt serialized as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "plan": {
+                      "$ref": "#/components/schemas/CalendarSwitchPlan"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "plan"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "operationId": "getV1IntegrationsInstancesByIdSwitch"
+      },
+      "post": {
+        "tags": [
+          "Integrations"
+        ],
+        "summary": "Switch a Google Calendar integration",
+        "description": "Turns this Google Calendar integration into the other one, and every integration of the same type that shares an agent with it. Ids, configuration and the tools granted to agents stay. Towards GOOGLE_CALENDAR_MCP the Google connection test has to pass, and a missing write permission has to be confirmed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Integration instance id (BigInt serialized as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmed": {
+                    "description": "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmed": {
+                    "description": "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmed": {
+                    "description": "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "plan": {
+                      "$ref": "#/components/schemas/CalendarSwitchPlan"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "plan"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1IntegrationsInstancesByIdSwitch"
       }
     },
     "/v1/integrations/instances/{id}/route-token": {

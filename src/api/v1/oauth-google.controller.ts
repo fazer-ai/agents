@@ -18,6 +18,7 @@ import {
   type TenantContext,
 } from "@/lib/tenancy";
 import { roleInTenant } from "@/lib/tenancy/membership";
+import { MCP_CALENDAR_TYPE } from "@/modules/integrations/google-calendar-paths";
 import {
   answerGoogleApproval,
   readGoogleApprovalStatus,
@@ -170,8 +171,23 @@ export const oauthGoogleVaultController = new Elysia({
     "/:id/oauth/google/status",
     async ({ tenantContext, params }) => {
       const ctx = ctxOrThrow(tenantContext);
-      const cred = await loadGoogleCredential(ctx, requireDbId(params.id));
-      return { instance: instanceIdentity, ...projectStatus(cred) };
+      const id = requireDbId(params.id);
+      const cred = await loadGoogleCredential(ctx, id);
+      const usedByCalendarMcp = await runScopedOn(basePrisma, ctx, (db) =>
+        db.integrationInstance.count({
+          where: {
+            catalogType: MCP_CALENDAR_TYPE,
+            credentialRef: `vault:${id}`,
+          },
+        }),
+      );
+      return {
+        instance: instanceIdentity,
+        ...projectStatus(cred),
+        // Whether an integration over Google's Calendar MCP server uses it: that one asks for steps
+        // in Google Cloud the others do not.
+        usedByCalendarMcp: usedByCalendarMcp > 0,
+      };
     },
     {
       requireRole: "TENANT_ADMIN",

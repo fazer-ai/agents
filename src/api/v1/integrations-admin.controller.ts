@@ -7,6 +7,10 @@ import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
+import {
+  planCalendarSwitch,
+  switchCalendarIntegration,
+} from "@/modules/integrations/calendar-switch";
 import { listCredentialCalendars } from "@/modules/integrations/google-calendar.service";
 import { listCredentialCalendarsOverMcp } from "@/modules/integrations/google-calendar-mcp.service";
 import {
@@ -67,6 +71,19 @@ function inboundUrlOf(routeToken: string | null): string | null {
 // translate('errors.integrationSheetsConfigInvalid', '"{{field}}" must be the spreadsheet id or the numeric tab id, not a URL or a tab name. Pick the spreadsheet and the tab again in the integration settings.')
 // translate('errors.integrationSheetsConfigMissing', '"{{field}}" is missing. Choose the spreadsheet and the tab in the integration settings.')
 // translate('errors.integrationNoInboundWebhook', 'The {{integration}} integration has no inbound webhook.')
+// translate('errors.agentTwoCalendarIntegrations', 'An agent uses one Google Calendar integration at a time. This one would have "{{legacy}}" (legacy) and "{{current}}". Remove one of them from the agent, or open the legacy one and switch it to the new integration.')
+// translate('errors.integrationSwitchNotCalendar', 'Only a Google Calendar integration can be switched.')
+// translate('errors.integrationSwitchNameTaken', 'There is already an integration named "{{name}}" of the other type. Rename one of them and try again.')
+// translate('errors.integrationSwitchAgentConflict', 'These agents also use an integration of the other type: {{agents}}. Remove it from them and try again.')
+// translate('errors.integrationSwitchNoCredential', 'Choose a connected Google account for "{{name}}" before switching.')
+// translate('errors.integrationSwitchApproval', 'Google may still hold what the agent books, because the write permission was not given for: {{names}}. Give it on the Google credential, or confirm to switch anyway.')
+// translate('errors.integrationSwitchChanged', 'The integrations changed while you were reviewing the switch. Review it again.')
+// translate('errors.googleSwitchReconnect', '"{{name}}" cannot switch yet: connect the Google account again on its credential.')
+// translate('errors.googleSwitchAgentFlag', '"{{name}}" cannot switch yet: mark the OAuth client "Use this client for an AI-powered agent" in Google Cloud and wait a few minutes.')
+// translate('errors.googleSwitchEnableService', '"{{name}}" cannot switch yet: enable the Google Calendar MCP API in the Google Cloud project of its OAuth client.')
+// translate('errors.googleSwitchAdminPolicy', '"{{name}}" cannot switch yet: an administrator of the Google Workspace has to allow AI agents.')
+// translate('errors.googleSwitchGrantCalendar', '"{{name}}" cannot switch yet: connect the Google account again and grant the Google Calendar permission.')
+// translate('errors.googleSwitchRetry', 'Google did not answer the connection test of "{{name}}". Try again in a moment.')
 // translate('errors.invalidCredentialRef', 'The credential reference is not valid.')
 
 // Integration-instance management (per-tenant). TENANT_ADMIN. Separate from the PUBLIC inbound
@@ -423,6 +440,65 @@ export const integrationsAdminController = new Elysia({
         ),
       }),
       response: errors(400, 401, 403, 404, 422),
+    },
+  )
+  .get(
+    "/instances/:id/switch",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      plan: await planCalendarSwitch(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Preview a Google Calendar integration switch",
+        "What switching this Google Calendar integration to the other one (GOOGLE_CALENDAR to GOOGLE_CALENDAR_MCP, or back) would do, or the refusal it would answer with, changing nothing. Integrations of the same type that share an agent go together. Towards GOOGLE_CALENDAR_MCP it runs the Google connection test.",
+      ),
+      params: t.Object({
+        id: t.String({
+          description:
+            "Integration instance id (BigInt serialized as a string).",
+        }),
+      }),
+      response: errors(400, 401, 403, 404, 409),
+    },
+  )
+  .post(
+    "/instances/:id/switch",
+    async ({ tenantContext, params, body }) => ({
+      instance: instanceIdentity,
+      plan: await switchCalendarIntegration(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        { confirmed: body?.confirmed === true },
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Switch a Google Calendar integration",
+        "Turns this Google Calendar integration into the other one, and every integration of the same type that shares an agent with it. Ids, configuration and the tools granted to agents stay. Towards GOOGLE_CALENDAR_MCP the Google connection test has to pass, and a missing write permission has to be confirmed.",
+      ),
+      params: t.Object({
+        id: t.String({
+          description:
+            "Integration instance id (BigInt serialized as a string).",
+        }),
+      }),
+      body: t.Optional(
+        t.Object({
+          confirmed: t.Optional(
+            t.Boolean({
+              description:
+                "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
+            }),
+          ),
+        }),
+      ),
+      response: errors(400, 401, 403, 404, 409, 422),
     },
   )
   // Rotation is a POST because it MUTATES: the old URL stops resolving the moment it commits.

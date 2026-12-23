@@ -1521,6 +1521,120 @@
       ],
       "type": "object"
     },
+    "CalendarSwitchPlan": {
+      "properties": {
+        "agents": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "bookingsWithoutCustomer": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "type": "string"
+        },
+        "integrations": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "missingApproval": {
+          "items": {
+            "properties": {
+              "credentialId": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "credentialId",
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "to": {
+          "type": "string"
+        },
+        "unreadableCalendars": {
+          "items": {
+            "properties": {
+              "calendarId": {
+                "type": "string"
+              },
+              "integration": {
+                "type": "string"
+              },
+              "integrationId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "calendarId",
+              "integration",
+              "integrationId",
+              "label"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents",
+        "bookingsWithoutCustomer",
+        "from",
+        "integrations",
+        "missingApproval",
+        "to",
+        "unreadableCalendars"
+      ],
+      "type": "object"
+    },
     "CallFloor": {
       "anyOf": [
         {
@@ -19550,6 +19664,39 @@
         "type": "object"
       }
     },
+    "GET /v1/integrations/instances/{id}/switch": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/CalendarSwitchPlan"
+          }
+        },
+        "required": [
+          "instance",
+          "plan"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/knowledge/approvals": {
       "200": {
         "properties": {
@@ -22682,11 +22829,15 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "usedByCalendarMcp": {
+            "type": "boolean"
           }
         },
         "required": [
           "connected",
-          "instance"
+          "instance",
+          "usedByCalendarMcp"
         ],
         "type": "object"
       }
@@ -27478,6 +27629,39 @@
           "inboundUrl",
           "instance",
           "routeToken"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/integrations/instances/{id}/switch": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/CalendarSwitchPlan"
+          }
+        },
+        "required": [
+          "instance",
+          "plan"
         ],
         "type": "object"
       }

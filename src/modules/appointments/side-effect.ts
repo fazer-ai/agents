@@ -12,6 +12,7 @@ import {
   cancelAppointment,
 } from "@/modules/appointments/reminders";
 import { describeShape } from "@/modules/flowlog/shape";
+import type { GoogleCalendarPath } from "@/modules/integrations/google-calendar-paths";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks/types";
 
 // The two closures a TOOL calls to tell the platform that a booking now stands, or no longer does.
@@ -35,6 +36,8 @@ export interface AppointmentBookedNotice {
   // The Google account the credential is connected to, for the record (record.ts).
   googleAccount?: string | null;
   googleSubject?: string | null;
+  // Which Google Calendar integration made it, for the record.
+  googlePath?: GoogleCalendarPath;
   reminders: { offsetsHours: number[]; askConfirmationOnLast: boolean } | null;
   summary: string | null;
   calendarLabel: string | null;
@@ -134,6 +137,7 @@ export function appointmentSideEffects(
         credentialRef: a.credentialRef ?? null,
         googleAccount: a.googleAccount ?? null,
         googleSubject: a.googleSubject ?? null,
+        googlePath: a.googlePath,
         base: deps.base,
       });
       return again === "recorded";
@@ -157,6 +161,7 @@ export function appointmentSideEffects(
           credentialRef: a.credentialRef,
           googleAccount: a.googleAccount ?? null,
           googleSubject: a.googleSubject ?? null,
+          googlePath: a.googlePath,
           contactId: deps.contactId ?? null,
           reminders: a.reminders,
           ...(a.sensitive ? { sensitive: true } : {}),

@@ -334,6 +334,12 @@ const TABLE: Record<string, Row> = {
     pastOwnership:
       "measured on an integration GRANTED to an agent: the grant cascades.",
   },
+  integration_switch: {
+    args: { integration_id: NOPE },
+    why: "instance does not exist",
+    pastOwnership:
+      "the preview and the apply run the same review (calendar-switch.ts); the apply adds only the confirmation of a missing permission, which the preview lists.",
+  },
   integration_update: {
     args: { integration_id: NOPE, name: "x" },
     why: "instance does not exist",

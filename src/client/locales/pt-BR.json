@@ -3794,6 +3794,25 @@
   "integrations": {
     "add": "Nova integração",
     "addTitle": "Nova integração",
+    "calendarSwitch": {
+      "agents": "Agentes que usam: {{names}}.",
+      "bookings": "Agendamentos futuros sem cliente vinculado: {{total}}. Eles continuam ocupando o horário, mas o agente não vai encontrá-los para o cliente.",
+      "bookingsUnknown": "Não conseguimos conferir se todos os agendamentos futuros estão vinculados ao cliente. Um que não esteja continua ocupando o horário, mas o agente não vai encontrá-lo para o cliente.",
+      "confirm": "Trocar",
+      "confirmAnyway": "Trocar mesmo assim",
+      "done": "Integração trocada.",
+      "error": "Não foi possível trocar.",
+      "keeps": "As configurações, as ferramentas de cada agente e os agendamentos já feitos continuam. Você pode voltar quando quiser.",
+      "legacyNotice": "O Google exige que agentes de IA usem os servidores MCP dele e começa a aplicar a exigência em 1º de fevereiro de 2027. A página de cotas do Google descreve um limite para a cota Standard.",
+      "loadError": "Não foi possível conferir a troca.",
+      "missingApproval": "O Google pode segurar o que o agente agendar, porque falta a permissão de escrita em: {{names}}. Dê a permissão abaixo ou troque mesmo assim.",
+      "saveFirst": "Salve ou descarte as alterações antes de trocar.",
+      "testing": "Testando a conexão com o Google…",
+      "together": "Estas integrações trocam juntas, porque um agente usa mais de uma delas: {{names}}.",
+      "toLegacy": "Voltar para a integração legada",
+      "toNew": "Trocar para a integração nova",
+      "unreadable": "A integração nova não consegue ler estas agendas, e o agente não vai ver o que está nelas: {{names}}. Compartilhe com todos os detalhes dos eventos ou tire das configurações."
+    },
     "catalog": {
       "ASAAS": {
         "description": "Pagamentos no Brasil. Gera links de pagamento e cobranças PIX; quando uma cobrança é paga, o agente é acordado na conversa que a gerou.",

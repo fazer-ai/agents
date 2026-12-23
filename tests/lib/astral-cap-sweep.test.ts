@@ -565,6 +565,7 @@ const BARE_SLICES: Record<
   "src/modules/integrations/toolpacks/calendar-slots.ts": [1, "array"],
   // The events listed for the model, the closed records settled per call and the bookings looked for on
   // other calendars, capped at a count.
+  "src/modules/integrations/toolpacks/google-calendar-legacy.ts": [1, "array"],
   "src/modules/integrations/toolpacks/google-calendar-mcp.ts": [6, "array"],
   // The tabs whose header row is read in one batch: a list of tabs, never text.
   // The drift signal's left-out statements: an array of rows, capped at a count.

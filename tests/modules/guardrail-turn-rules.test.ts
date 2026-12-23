@@ -2540,6 +2540,16 @@ describe("the rules in the graph", () => {
     if (method === "GET") return { json: STAMPED };
     return { json: { id: "ev_1", start: { dateTime: CAL_AT("16:00") } } };
   };
+  // The layer around the legacy calendar pack looks for bookings the MCP one made: none here.
+  const noRecords: PrismaClient = {
+    $extends: () => noRecords,
+    $transaction: (fn: (db: unknown) => unknown) =>
+      fn({
+        $executeRaw: async () => 0,
+        $queryRaw: async () => [],
+        appointment: { findMany: async () => [] },
+      }),
+  } as unknown as PrismaClient;
   const calendarTool = (
     name: string,
     o: {
@@ -2585,7 +2595,7 @@ describe("the rules in the graph", () => {
       ],
       {
         tenantId: 1n,
-        base: undefined as unknown as PrismaClient,
+        base: noRecords,
         threadId: "1:1:1",
         contactDbId: 7n,
         resolveCredential: async () => "tok_live",

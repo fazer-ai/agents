@@ -1436,8 +1436,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
 
     await cancelThreadAppointments(tenantId, deadThread, appDb);
 
-    // The reset retires reminders only: the booking still stands, and so does its record.
-    expect(await hasLiveAppointment(tenantId, deadThread, appDb)).toBe(true);
+    expect(await hasLiveAppointment(tenantId, deadThread, appDb)).toBe(false);
     const row = await suDb.schedulerJob.findFirst({
       where: {
         tenantId,
@@ -1451,7 +1450,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
 
   // The Google exception is Google's alone: an appointment an operator's own tool declared is not
   // reached by the Calendar tools, so /reset still retires its record and the follow-ups it paused.
-  test("/reset retires another provider's appointment and keeps the Google one", async () => {
+  test("/reset retires another provider's appointment and keeps the one of the Google MCP integration", async () => {
     const thread = `${tenantId}:${instanceId}:${CONV_ID + 2}`;
     const startISO = new Date(Date.now() + 86_400_000).toISOString();
     await recordAppointment({
@@ -1466,6 +1465,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
       tenantId,
       threadId: thread,
       externalId: "reset-gcal-1",
+      googlePath: "mcp",
       startISO,
       calendarId: "primary",
       base: appDb,
@@ -1552,14 +1552,16 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     const privateBefore = config.ssrf.allowPrivateTargets;
     // NOTE: the lookup goes to Google's fixed origin; skipping the resolver keeps the test offline.
     config.ssrf.allowPrivateTargets = true;
-    const calendar = fakeGoogleCalendar();
-    calendar.addEvent({
-      id: "evt-1",
-      summary: "Consulta",
-      start: liveStart,
-      end: new Date(Date.parse(liveStart) + 3_600_000).toISOString(),
-    });
-    globalThis.fetch = calendar.fetchImpl;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (!String(input).startsWith("https://www.googleapis.com/")) {
+        throw new Error(`unexpected fetch ${String(input)}`);
+      }
+      return Response.json({
+        status: "confirmed",
+        summary: "Consulta",
+        start: { dateTime: liveStart },
+      });
+    }) as typeof fetch;
     try {
       await appointmentReminderHandler(job, appDb, {
         makeModel: () => new CapturingModel(),
@@ -1581,10 +1583,6 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     expect(prompt).not.toContain(liveStart);
     expect(prompt).not.toContain(snapshot);
     expect(prompt).not.toContain(local(snapshot));
-    expect(calendar.callsTo("get_event").map((c) => c.args)).toEqual([
-      { calendarId: "primary", eventId: "evt-1" },
-    ]);
-    expect(calendar.foreign).toEqual([]);
   });
 
   // The job keeps the calendar id it was armed with, and the id of a primary calendar is the
@@ -1631,6 +1629,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         credentialRef: `vault:${google.id}`,
         googleAccount: OLD_EMAIL,
         googleSubject: "S-1",
+        googlePath: "mcp",
         base: appDb,
       });
       const fake = fakeGoogleCalendar();
@@ -1716,6 +1715,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         credentialRef: `vault:${google.id}`,
         googleAccount: `${owner}@example.com`,
         googleSubject: `sub-${owner}`,
+        googlePath: "mcp",
         base: appDb,
       });
       const fake = fakeGoogleCalendar();
@@ -1785,6 +1785,15 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         credentialRef: `vault:${google.id}`,
         startISO: new Date(Date.now() + 2 * 3_600_000).toISOString(),
       });
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:gone`,
+        externalId: "evt-1",
+        startISO: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+        calendarId: "primary",
+        googlePath: "mcp",
+        base: appDb,
+      });
       const fake = fakeGoogleCalendar();
       if (seed) {
         fake.addEvent({
@@ -1810,6 +1819,9 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         globalThis.fetch = realFetch;
         config.ssrf.allowPrivateTargets = privateBefore;
       }
+      await suDb.appointment.deleteMany({
+        where: { tenantId, externalId: "evt-1" },
+      });
       expect(fake.callsTo("get_event")).toHaveLength(1);
       expect(s.sent).toEqual([]);
     });

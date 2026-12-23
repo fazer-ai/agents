@@ -18,11 +18,15 @@ afterAll(() => {
   globalThis.fetch = realFetch;
 });
 
-function connected(scopes: string[], tools: object[] = []) {
+function connected(
+  scopes: string[],
+  tools: object[] = [],
+  usedByCalendarMcp = true,
+) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     const body = url.endsWith("/status")
-      ? { connected: true, email: "a@example.com", scopes }
+      ? { connected: true, email: "a@example.com", scopes, usedByCalendarMcp }
       : url.includes("/approval?")
         ? { tools }
         : { days: [] };
@@ -70,6 +74,14 @@ test.each([
   await waitFor(() => expect(text()).toContain("Connected as a@example.com"));
   expect(text()).not.toContain("Open the clients in Google Cloud");
   expect(text()).not.toContain("Calendar permissions");
+});
+
+test("one no MCP calendar integration uses shows none of it", async () => {
+  connected(["https://www.googleapis.com/auth/calendar"], [], false);
+  await waitFor(() => expect(text()).toContain("Connected as a@example.com"));
+  expect(text()).not.toContain("Open the clients in Google Cloud");
+  expect(text()).not.toContain("Calendar permissions");
+  expect(text()).not.toContain("Connection test");
 });
 
 test("an address outside Google's own domains keeps the administrator's policy in the refusal", async () => {

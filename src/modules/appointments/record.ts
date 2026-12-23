@@ -3,6 +3,7 @@ import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { parseStartMs } from "@/modules/appointments/context";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
+import type { GoogleCalendarPath } from "@/modules/integrations/google-calendar-paths";
 
 // The record that a commitment exists in a conversation, and the ONLY thing the four readers of
 // "is this conversation holding an appointment?" consult.
@@ -37,6 +38,8 @@ export interface RecordAppointmentArgs {
   credentialRef?: string | null;
   googleAccount?: string | null;
   googleSubject?: string | null;
+  // The Google Calendar integration writing it. Absent leaves what the record says.
+  googlePath?: GoogleCalendarPath;
   base?: PrismaClient;
 }
 
@@ -70,6 +73,7 @@ export async function recordAppointment(
     ...(args.credentialRef ? { credentialRef: args.credentialRef } : {}),
     ...(args.googleAccount ? { googleAccount: args.googleAccount } : {}),
     ...(args.googleSubject ? { googleSubject: args.googleSubject } : {}),
+    ...(args.googlePath ? { googlePath: args.googlePath } : {}),
   };
   await runScopedOn(base, sysCtx(args.tenantId), async (db) => {
     const where = {
@@ -152,28 +156,138 @@ export async function cancelAppointmentRecord(
   );
 }
 
-// The appointments THIS conversation holds in systems other than Google Calendar stop standing;
-// returns how many records it reached. /reset is the caller, and the scope is the thread: a command
-// that knows only the thread must not reach an appointment a later conversation now owns. A Google
-// Calendar record stays: it is what makes the customer the owner of a booking that still stands, and
-// the Calendar tools reach the booking only through it.
+// The appointments THIS conversation holds stop standing; returns how many records it reached. /reset
+// is the caller, and the scope is the thread: a command that knows only the thread must not reach an
+// appointment a later conversation now owns. What it does to a Google Calendar record follows the
+// integration the agent uses. On the MCP one the record stays: it is what makes the customer the owner
+// of a booking that still stands, and the tools reach the booking only through it. On the legacy one it
+// closes, as it always did, since those tools find the event by its own stamp; `legacy_reset_at` lets
+// the other integration tell it from a cancel. With no integration in use, the record's own path says.
 export async function cancelThreadAppointmentRecords(
   tenantId: bigint,
   threadId: string,
+  inUse: GoogleCalendarPath | null,
   base: PrismaClient = basePrisma,
 ): Promise<number> {
-  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.appointment.updateMany({
+  const now = new Date();
+  const live = { tenantId, threadId, cancelledAt: null };
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const { count } = await db.appointment.updateMany({
+      where: { ...live, provider: { not: GOOGLE_CALENDAR_PROVIDER } },
+      data: { cancelledAt: now },
+    });
+    if (inUse === "mcp") return count;
+    const google = await db.appointment.updateMany({
       where: {
-        tenantId,
-        threadId,
-        cancelledAt: null,
-        provider: { not: GOOGLE_CALENDAR_PROVIDER },
+        ...live,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        ...(inUse === null
+          ? { OR: [{ googlePath: null }, { googlePath: "rest" }] }
+          : {}),
       },
-      data: { cancelledAt: new Date() },
+      data: { cancelledAt: now, legacyResetAt: now },
+    });
+    return count + google.count;
+  });
+}
+
+export async function markGooglePath(
+  tenantId: bigint,
+  externalId: string,
+  path: GoogleCalendarPath,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: { tenantId, provider: GOOGLE_CALENDAR_PROVIDER, externalId },
+      data: { googlePath: path },
     }),
   );
-  return count;
+}
+
+export async function googlePathOf(
+  tenantId: bigint,
+  externalId: string,
+  base: PrismaClient = basePrisma,
+): Promise<GoogleCalendarPath> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findFirst({
+      where: { tenantId, provider: GOOGLE_CALENDAR_PROVIDER, externalId },
+      select: { googlePath: true },
+    }),
+  );
+  return row?.googlePath === "mcp" ? "mcp" : "rest";
+}
+
+// A record the MCP integration last wrote, which the legacy one has to bring its event up to date with.
+export interface McpWrittenAppointment extends OwnedAppointment {
+  // Cancelled for real, as opposed to closed by a /reset, which leaves the booking standing.
+  cancelled: boolean;
+  // Closed by a /reset of the legacy integration.
+  reset: boolean;
+  startAt: Date;
+  // Whether this caller's account is the one that booked it (reachedBy).
+  reachable: boolean;
+}
+
+// This contact's records the MCP integration last wrote: the one `externalId` names, or the ones still
+// worth bringing over. A cancelled one matters only while its start is ahead: its event would come back
+// to the customer as an appointment.
+export async function mcpWrittenAppointments(
+  tenantId: bigint,
+  contactId: bigint,
+  caller: CalendarCaller,
+  opts: { externalId?: string; limit: number },
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<McpWrittenAppointment[]> {
+  const where = {
+    tenantId,
+    provider: GOOGLE_CALENDAR_PROVIDER,
+    contactId,
+    googlePath: "mcp",
+    ...(opts.externalId
+      ? { externalId: opts.externalId }
+      : {
+          OR: [
+            { cancelledAt: null },
+            { legacyResetAt: { not: null } },
+            { startAt: { gt: now } },
+          ],
+        }),
+  };
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const rows = await db.appointment.findMany({
+      where,
+      select: {
+        ...OWNED_SELECT,
+        id: true,
+        startAt: true,
+        cancelledAt: true,
+        legacyResetAt: true,
+      },
+      orderBy: { startAt: "desc" },
+      take: opts.limit,
+    });
+    if (rows.length === 0) return [];
+    const reached = new Set(
+      (
+        await db.appointment.findMany({
+          where: {
+            id: { in: rows.map((r) => r.id) },
+            AND: [reachedBy(caller)],
+          },
+          select: { id: true },
+        })
+      ).map((r) => r.id),
+    );
+    return rows.map(({ id, cancelledAt, legacyResetAt, ...r }) => ({
+      ...r,
+      cancelled: cancelledAt !== null && legacyResetAt === null,
+      reset: cancelledAt !== null && legacyResetAt !== null,
+      reachable: reached.has(id),
+    }));
+  });
 }
 
 export interface OwnedAppointment {

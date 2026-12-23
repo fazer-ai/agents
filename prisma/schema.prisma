@@ -2740,7 +2740,12 @@ model Appointment {
   // previous release had closed while its start was ahead: either a real cancel (the event was
   // deleted) or a /reset (the event stands). The Calendar tools read the event and reopen the record
   // only when it still stands as it was booked; a settled record loses the mark.
+  // The legacy integration's /reset sets it as well, since that one closes the record too.
   legacyResetAt DateTime? @map("legacy_reset_at")
+  // The Google Calendar integration that last wrote it: "mcp", or "rest" (NULL too, the only one there
+  // was). An event of "mcp" may lack the private property the legacy integration finds it by
+  // (toolpacks/google-calendar-legacy.ts).
+  googlePath    String?   @map("google_path")
   // Set when the appointment stops standing (cancelled, or gone from the calendar). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")

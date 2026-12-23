@@ -215,6 +215,8 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   },
   "POST /v1/integrations/instances": { tool: "integration_create" },
   "PATCH /v1/integrations/instances/:id": { tool: "integration_update" },
+  "GET /v1/integrations/instances/:id/switch": { tool: "integration_switch" },
+  "POST /v1/integrations/instances/:id/switch": { tool: "integration_switch" },
   "POST /v1/integrations/instances/:id/route-token": { none: SECRET },
   "POST /v1/integrations/instances/:id/test-reception": {
     gap: "test an inbound notification against a saved integration, stage by stage",

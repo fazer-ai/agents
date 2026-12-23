@@ -7,6 +7,7 @@ import { RequestNotSentError, withDeadline } from "@/lib/outbound";
 import type { SafeUrlOptions } from "@/lib/ssrf";
 import type { Schedule } from "@/modules/business-hours/hours";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import type { GoogleCalendarPath } from "@/modules/integrations/google-calendar-paths";
 import type { GoogleMcpUsageEvent } from "@/modules/integrations/google-mcp/usage";
 
 // Outbound toolpacks: the per-agent activation of a catalog integration's OUTBOUND tools (the
@@ -118,6 +119,8 @@ export interface ToolpackCtx {
     credentialRef: string | null;
     googleAccount?: string | null;
     googleSubject?: string | null;
+    // Which of the two Google Calendar integrations made the booking (google-calendar-paths.ts).
+    googlePath?: GoogleCalendarPath;
     reminders: {
       offsetsHours: number[];
       askConfirmationOnLast: boolean;

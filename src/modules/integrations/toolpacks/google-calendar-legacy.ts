@@ -1,0 +1,364 @@
+import type { StructuredToolInterface } from "@langchain/core/tools";
+import type { z } from "zod";
+import logger from "@/api/lib/logger";
+import { acted, didNothing, type Outcome } from "@/graph/tools/call-scope";
+import {
+  failableTool,
+  type ToolFailure,
+  toolFailure,
+} from "@/graph/tools/failure";
+import { fetchBounded } from "@/lib/outbound";
+import { assertSafeOutboundUrl } from "@/lib/ssrf";
+import {
+  type CalendarCaller,
+  calendarOf,
+  type McpWrittenAppointment,
+  markGooglePath,
+  mcpWrittenAppointments,
+} from "@/modules/appointments/record";
+import { googleCalendarToolpack } from "./google-calendar";
+import {
+  CANCELLED_PREFIX,
+  mapPool,
+  resolveAllowedCalendarIds,
+} from "./google-calendar-mcp";
+import {
+  type IntegrationSelection,
+  registerToolpack,
+  type Toolpack,
+  type ToolpackCtx,
+} from "./types";
+
+// What surrounds the legacy Google Calendar toolpack (google-calendar.ts, the REST API) so that an
+// agent can come back to it from the MCP one. That pack finds a customer's events by a private stamp
+// on the event, and the MCP server cannot write one. So before a tool looks at the customer's
+// appointments, the events of the records the MCP integration last wrote get this customer's stamp,
+// from the record's own contact. With no such record, which is every install that never switched,
+// nothing here calls Google and the pack answers as it always did.
+
+const GCAL_ORIGIN = "https://www.googleapis.com/calendar/v3";
+const TIMEOUT_MS = 12_000;
+const MAX_RESPONSE_CHARS = 100_000;
+const CONCURRENCY = 8;
+const MAX_ROWS = 50;
+// The keys the legacy pack reads (google-calendar.ts, SECV4_CONTACT_KEY and SECV4_CONFIRMED_KEY).
+const CONTACT_KEY = "secv4Contact";
+const CONFIRMED_KEY = "secv4Confirmed";
+const RATE_LIMITED = new Set([
+  "rateLimitExceeded",
+  "userRateLimitExceeded",
+  "quotaExceeded",
+]);
+
+const UNREACHED =
+  "Failed to reach Google Calendar. Try again shortly, and do not say the customer has nothing booked.";
+const UNCHECKED_LIST =
+  "One of this customer's recorded appointments could not be checked with the connected Google account, so this list may be missing it. It may still stand: do not say the customer has nothing booked, and do not book it again. If the one the customer means is not in this list, tell them the team has to confirm it.";
+const UNCHECKED_ONE =
+  "That appointment could not be checked with the connected Google account. It may still stand, and nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it.";
+
+type Ev = Record<string, unknown>;
+// "brought": the legacy pack can take it from here. "cancelled": the booking no longer stands.
+type Settled = "brought" | "cancelled" | "unchecked" | "unreached";
+
+const asRecord = (v: unknown): Ev | null =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Ev) : null;
+
+async function call(
+  ctx: ToolpackCtx,
+  token: string,
+  method: "GET" | "PATCH",
+  calendarId: string,
+  eventId: string,
+  body?: unknown,
+): Promise<{ status: number; json: Ev | null }> {
+  const url = `${GCAL_ORIGIN}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}${method === "PATCH" ? "?sendUpdates=none" : ""}`;
+  await (ctx.assertSafe ?? assertSafeOutboundUrl)(url);
+  const { res, body: read } = await fetchBounded(
+    url,
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "User-Agent": "agents",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "error",
+    },
+    {
+      timeoutMs: TIMEOUT_MS,
+      cap: MAX_RESPONSE_CHARS,
+      fetchImpl: ctx.fetchImpl ?? fetch,
+    },
+  );
+  let json: Ev | null = null;
+  try {
+    json = asRecord(JSON.parse(read.text));
+  } catch {
+    json = null;
+  }
+  return { status: res.status, json };
+}
+
+// Whether a refusal may pass on its own. Any other says the same thing on the next call.
+function mayPass(res: { status: number; json: Ev | null }): boolean {
+  if (res.status === 429 || res.status === 401 || res.status >= 500)
+    return true;
+  if (res.status !== 403) return false;
+  const errors = asRecord(res.json?.error)?.errors;
+  return (
+    Array.isArray(errors) &&
+    errors.some((e) => RATE_LIMITED.has(String(asRecord(e)?.reason)))
+  );
+}
+
+const privateOf = (ev: Ev, key: string): string | null => {
+  const v = asRecord(asRecord(ev.extendedProperties)?.private)?.[key];
+  return typeof v === "string" ? v : null;
+};
+
+// Brings one record's event up to date with the legacy pack.
+async function bring(
+  ctx: ToolpackCtx,
+  access: { token: string; caller: CalendarCaller; allowed: string[] },
+  stamp: string,
+  row: McpWrittenAppointment,
+): Promise<Settled> {
+  const { token, caller, allowed } = access;
+  const missed: Settled = row.cancelled ? "cancelled" : "unchecked";
+  if (!row.reachable) return missed;
+  const recorded =
+    calendarOf(row, caller, allowed) ??
+    (allowed.length === 1 ? (allowed[0] as string) : null);
+  if (!recorded || !allowed.includes(recorded)) return missed;
+  const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
+  let at = recorded;
+  let res = await get(recorded);
+  if (res.status === 404 || res.status === 410) {
+    // The team may have moved it to another professional's calendar, which keeps the id. A guest's copy
+    // has the same id too, and is organized elsewhere.
+    const others = allowed.filter((id) => id !== recorded);
+    const reads = await mapPool(others, CONCURRENCY, get);
+    if (reads.some(mayPass)) return "unreached";
+    const found = reads.flatMap((r, i) =>
+      r.status === 200 &&
+      r.json?.status !== "cancelled" &&
+      asRecord(r.json?.organizer)?.self !== false
+        ? [{ r, id: others[i] as string }]
+        : [],
+    );
+    if (found.length !== 1 || !found[0]) return missed;
+    res = found[0].r;
+    at = found[0].id;
+  }
+  if (mayPass(res)) return "unreached";
+  const ev = res.status === 200 ? res.json : null;
+  if (!ev) return missed;
+  if (ev.status === "cancelled") {
+    if (!row.cancelled && !row.reset)
+      await ctx.cancelAppointment?.(row.externalId);
+    return "cancelled";
+  }
+  const held = privateOf(ev, CONTACT_KEY);
+  if (held !== null && held !== stamp) return missed;
+  // Seen without its details: whose it is, and whether it was cancelled, cannot be told.
+  if (typeof ev.summary !== "string" && row.summary !== null) return missed;
+  const gone =
+    row.cancelled ||
+    (typeof ev.summary === "string" &&
+      ev.summary.startsWith(CANCELLED_PREFIX.trim()));
+  const patch = async (value: string | null) => {
+    const out = await call(ctx, token, "PATCH", at, row.externalId, {
+      extendedProperties: {
+        private: {
+          [CONTACT_KEY]: value,
+          ...(value && row.confirmedAt
+            ? { [CONFIRMED_KEY]: row.confirmedAt.toISOString() }
+            : {}),
+        },
+      },
+    });
+    if (out.status >= 200 && out.status < 300) return "written" as const;
+    return mayPass(out) ? ("unreached" as const) : ("unchecked" as const);
+  };
+  if (gone) {
+    // The MCP integration keeps a cancelled event in the calendar, marked. With the stamp still on it,
+    // the legacy pack would show it to the customer as an appointment.
+    if (held !== null) {
+      const out = await patch(null);
+      if (out !== "written") return out;
+    }
+    if (!row.cancelled && !row.reset)
+      await ctx.cancelAppointment?.(row.externalId);
+    return "cancelled";
+  }
+  if (
+    held === null ||
+    (row.confirmedAt && privateOf(ev, CONFIRMED_KEY) === null)
+  ) {
+    const out = await patch(stamp);
+    if (out !== "written") return out;
+  }
+  await markGooglePath(ctx.tenantId, row.externalId, "rest", ctx.base);
+  return "brought";
+}
+
+async function bringAll(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  externalId?: string,
+): Promise<{
+  rows: McpWrittenAppointment[];
+  settled: Settled[];
+  more: boolean;
+}> {
+  const none = { rows: [], settled: [], more: false };
+  if (ctx.contactDbId == null || !sel.credentialRef) return none;
+  const unknown: CalendarCaller = {
+    credentialRef: sel.credentialRef,
+    googleAccount: null,
+  };
+  const read = (caller: CalendarCaller) =>
+    mcpWrittenAppointments(
+      ctx.tenantId,
+      ctx.contactDbId as bigint,
+      caller,
+      { externalId, limit: MAX_ROWS + 1 },
+      ctx.base,
+    );
+  // The credential is opened only when there is something to bring.
+  if ((await read(unknown)).length === 0) return none;
+  const got = ctx.resolveGoogleAccess
+    ? await ctx.resolveGoogleAccess(sel.credentialRef)
+    : null;
+  const token = got?.token ?? (await ctx.resolveCredential(sel.credentialRef));
+  // The pack says it in its own words.
+  if (!token) return none;
+  const caller: CalendarCaller = {
+    credentialRef: sel.credentialRef,
+    googleAccount: got?.account ?? null,
+    googleSubject: got?.subject ?? null,
+  };
+  const all = await read(caller);
+  const rows = all.slice(0, MAX_ROWS);
+  const stamp = `${ctx.tenantId}:${ctx.contactDbId}`;
+  const allowed = resolveAllowedCalendarIds(sel.config);
+  const settled = await mapPool(rows, CONCURRENCY, (row) =>
+    bring(ctx, { token, caller, allowed }, stamp, row).catch((err): Settled => {
+      logger.warn(
+        { err },
+        "gcal: bringing an appointment to the legacy pack failed",
+      );
+      return "unreached";
+    }),
+  );
+  return { rows, settled, more: all.length > MAX_ROWS };
+}
+
+type Inner = StructuredToolInterface & {
+  func: (
+    input: unknown,
+    runManager: undefined,
+    config: unknown,
+  ) => Promise<unknown>;
+};
+
+function around(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  inner: StructuredToolInterface,
+): StructuredToolInterface {
+  const run = (input: unknown, config: unknown) =>
+    (inner as Inner).func(input, undefined, config) as Promise<Outcome>;
+  const listing = inner.name === "calendar_list_events";
+  return failableTool(
+    async (
+      input: { eventId?: string },
+      config,
+    ): Promise<Outcome | ToolFailure> => {
+      let got: Awaited<ReturnType<typeof bringAll>>;
+      try {
+        got = await bringAll(sel, ctx, listing ? undefined : input.eventId);
+      } catch (err) {
+        logger.warn({ err }, "gcal: reading the records to bring failed");
+        return toolFailure(UNREACHED);
+      }
+      if (got.settled.includes("unreached")) return toolFailure(UNREACHED);
+      if (!listing) {
+        const [one] = got.settled;
+        if (one === "unchecked") return didNothing(UNCHECKED_ONE);
+        if (one === "cancelled")
+          return inner.name === "calendar_cancel_event"
+            ? acted("The appointment was already cancelled.")
+            : didNothing(
+                "That appointment was cancelled, so there is nothing to change.",
+              );
+        return run(input, config);
+      }
+      const out = await run(input, config);
+      // A past booking that cannot be checked changes nothing the customer may ask for now.
+      const unchecked =
+        got.more ||
+        got.rows.some(
+          (r, i) =>
+            got.settled[i] === "unchecked" && r.startAt.getTime() > Date.now(),
+        );
+      if (!unchecked || typeof out !== "string") return out;
+      try {
+        const appointments = JSON.parse(out);
+        if (Array.isArray(appointments))
+          return acted(JSON.stringify({ appointments, note: UNCHECKED_LIST }));
+      } catch {
+        // A refusal in words, which says why there is no list.
+      }
+      return out;
+    },
+    {
+      name: inner.name,
+      description: inner.description,
+      schema: inner.schema as z.ZodTypeAny,
+    },
+  );
+}
+
+const LOOKS_AT_BOOKINGS = new Set([
+  "calendar_list_events",
+  "calendar_update_event",
+  "calendar_cancel_event",
+  "calendar_confirm_appointment",
+]);
+
+// The record also names the Google account, which the pack does not know: it is what the MCP
+// integration matches a booking by after a switch.
+function naming(sel: IntegrationSelection, raw: ToolpackCtx): ToolpackCtx {
+  const { appointmentBooked, resolveGoogleAccess } = raw;
+  if (!appointmentBooked) return raw;
+  return {
+    ...raw,
+    appointmentBooked: async (a) => {
+      const got = sel.credentialRef
+        ? await resolveGoogleAccess?.(sel.credentialRef).catch(() => null)
+        : null;
+      return appointmentBooked({
+        ...a,
+        googlePath: "rest",
+        googleAccount: got?.account ?? null,
+        googleSubject: got?.subject ?? null,
+      });
+    },
+  };
+}
+
+export const googleCalendarLegacyToolpack: Toolpack = {
+  ...googleCalendarToolpack,
+  build(sel, raw) {
+    const ctx = naming(sel, raw);
+    return googleCalendarToolpack
+      .build(sel, ctx)
+      .map((t) => (LOOKS_AT_BOOKINGS.has(t.name) ? around(sel, ctx, t) : t));
+  },
+};
+
+// NOTE: After the pack registered itself on import, under the same type: this one is the one that runs.
+registerToolpack(googleCalendarLegacyToolpack);

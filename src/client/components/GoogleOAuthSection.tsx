@@ -1,5 +1,12 @@
 import { Check, Copy, ExternalLink, Loader2, LogOut } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
 import { ConfirmDialog } from "@/client/components/ConfirmDialog";
@@ -42,8 +49,7 @@ const PREDEFINED_SCOPES: {
   {
     key: "calendar",
     scope: "https://www.googleapis.com/auth/calendar",
-    // The agent's calendar tools go through Google's Calendar MCP server, a service of its own.
-    api: "calendar-json.googleapis.com,calendarmcp.googleapis.com",
+    api: "calendar-json.googleapis.com",
   },
   {
     key: "drive_file",
@@ -98,6 +104,20 @@ const CALENDAR_WRITE_SCOPES = [
 const OAUTH_CLIENTS_URL = "https://console.cloud.google.com/auth/clients";
 const ENABLE_API_URL =
   "https://console.cloud.google.com/flows/enableapi?apiid=";
+const MARKETPLACE_URL =
+  "https://console.cloud.google.com/marketplace/product/google/";
+
+// The page that enables an API in the operator's Google Cloud project. The new calendar integration
+// goes through Google's Calendar MCP server, a service of its own, so it needs both.
+function enableUrl(service: string, calendarMcp: boolean): string {
+  return calendarMcp && service === "calendar-json.googleapis.com"
+    ? `${ENABLE_API_URL}${service},calendarmcp.googleapis.com`
+    : `${MARKETPLACE_URL}${service}`;
+}
+
+// Set where a credential is being chosen for the new calendar integration, before anything saved says
+// it is used by one.
+export const GoogleMcpFlow = createContext(false);
 
 // Per-scope label keys. Magic comments register the dynamic keys for the i18n extractor.
 // t('vault.googleOAuth.scopeCalendar', 'Google Calendar')
@@ -477,6 +497,8 @@ export function GoogleOAuthSection({
   }
 
   const isConnected = !!status?.connected;
+  // What only the new calendar integration needs is shown only to who uses it.
+  const calendarMcp = useContext(GoogleMcpFlow) || !!status?.usedByCalendarMcp;
   const personalAccount = isPersonalGoogleDomain(emailDomain(status?.email));
   const writesCalendar = !!status?.scopes?.some((s) =>
     CALENDAR_WRITE_SCOPES.includes(s),
@@ -545,7 +567,7 @@ export function GoogleOAuthSection({
             </div>
           )}
 
-          {writesCalendar && (
+          {calendarMcp && writesCalendar && (
             <p className="text-text-muted text-xs">
               {t(
                 "vault.googleOAuth.agentFlagConnected",
@@ -565,13 +587,13 @@ export function GoogleOAuthSection({
             </p>
           )}
 
-          {entryId && (
+          {calendarMcp && entryId && (
             <GoogleConnectionTest
               entryId={entryId}
               personalAccount={personalAccount}
             />
           )}
-          {entryId && writesCalendar && (
+          {calendarMcp && entryId && writesCalendar && (
             <GoogleApproval
               entryId={entryId}
               personalAccount={personalAccount}
@@ -621,7 +643,7 @@ export function GoogleOAuthSection({
                           )}
                         >
                           <a
-                            href={`${ENABLE_API_URL}${item.api}`}
+                            href={enableUrl(item.api, calendarMcp)}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={t(
@@ -697,12 +719,14 @@ export function GoogleOAuthSection({
             />
           </FormField>
 
-          <p className="text-text-muted text-xs">
-            {t(
-              "vault.googleOAuth.agentFlagHint",
-              'The calendar tools need the OAuth client marked "Use this client for an AI-powered agent" (Google Auth Platform, Clients) and the Calendar MCP API enabled. The connection test checks both.',
-            )}
-          </p>
+          {calendarMcp && (
+            <p className="text-text-muted text-xs">
+              {t(
+                "vault.googleOAuth.agentFlagHint",
+                'The calendar tools need the OAuth client marked "Use this client for an AI-powered agent" (Google Auth Platform, Clients) and the Calendar MCP API enabled. The connection test checks both.',
+              )}
+            </p>
+          )}
 
           {!canConnect && (
             <p className="text-text-muted text-xs">

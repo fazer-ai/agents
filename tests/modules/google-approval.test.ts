@@ -12,6 +12,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import logger from "@/api/lib/logger";
+import { ConflictError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
 import {
   answerGoogleApproval,
@@ -677,6 +678,25 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  test("a credential that has to be reconnected keeps its own message", async () => {
+    const q = await question();
+    const refusal = new ConflictError("reconnect the Google account");
+    await expect(
+      answerGoogleApproval(
+        ctx(),
+        entryId,
+        { envelope: q.envelope, choice: "always" },
+        appDb,
+        {
+          ...deps(),
+          resolveAccess: async () => {
+            throw refusal;
+          },
+        },
+      ),
+    ).rejects.toBe(refusal);
   });
 
   test("the title of the event is told before anything is sent, and is the one used", async () => {

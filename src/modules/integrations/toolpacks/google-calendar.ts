@@ -611,6 +611,10 @@ const CANCEL_UNSURE =
 const CREATE_UNSURE =
   "Google Calendar did not confirm this appointment: it may or may not have been booked. Do not call this tool again for it, and do not tell the customer that it was booked or that it failed. Tell the customer the team will check the calendar and confirm.";
 
+// The same for a move or a confirmation.
+const MISS_UNSURE =
+  "Google did not find that appointment where it was booked, and that does not show it was removed: it may have been moved to another calendar, or be on one the connected account cannot read. It may still stand. Nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team will check it. The operator fixes it by checking which Google account is connected and which calendars are selected in the integration.";
+
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
 
@@ -1115,7 +1119,18 @@ async function resolveOwned(
         legacyCalendar,
         [legacy],
       );
-      if (outcome === "not-found") return { refusal: GONE_EVENT };
+      if (outcome === "not-found") {
+        const missing = await answerMissing(
+          sel,
+          ctx,
+          { token: access.token, caller, allowed },
+          legacyCalendar,
+          legacy,
+        );
+        return typeof missing === "string"
+          ? { refusal: missing }
+          : { failure: missing };
+      }
       if (outcome === "waiting") {
         return {
           refusal:
@@ -1210,24 +1225,19 @@ async function readOwnedEvent(
   return { ok: true, ev };
 }
 
-// Whether "not found" for a record's event proves it was removed. Google answers get_event with the
-// same text for a deleted event and for a calendar the account cannot read (measured live), so the
-// calendar itself is read. Two ids prove nothing even when they answer: `primary` is another calendar
-// under each account, unless the record names this one, and the old id of a renamed primary calendar
-// may be someone else's by now. The account's own email may be such an old id too, since the
-// credential keeps the email of its consent: there, `primary` has to miss the event as well.
-async function missIsProof(
+// What a record says of its event, standing or closed.
+type RecordedEvent = Pick<
+  OwnedAppointment,
+  "externalId" | "calendarId" | "googleAccount" | "googleSubject"
+>;
+
+// Whether this account can read a calendar at all, which a "not found" for one event does not say.
+async function calendarAnswers(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
   token: string,
   calendarId: string,
-  owned: OwnedAppointment,
-  caller: CalendarCaller,
-): Promise<"proof" | "unsure" | { failure: ToolFailure }> {
-  const renamed = renamedPrimary(owned, caller);
-  if (renamed && renamed !== calendarId) return "unsure";
-  const named = owned.googleAccount !== null || owned.googleSubject !== null;
-  if (!named && (owned.calendarId ?? "primary") === "primary") return "unsure";
+): Promise<true | "not-found" | { failure: ToolFailure }> {
   let res: GoogleMcpResult;
   try {
     const now = Date.now();
@@ -1250,7 +1260,7 @@ async function missIsProof(
   }
   if (!res.ok)
     return isNotFound(res)
-      ? "unsure"
+      ? "not-found"
       : { failure: failureFor(res, "read the calendar", "read") };
   // Google leaves `events` out of an empty list.
   const data = asRecord(res.data);
@@ -1258,7 +1268,115 @@ async function missIsProof(
     return {
       failure: failureFor(UNREADABLE_LIST, "read the calendar", "read"),
     };
+  return true;
+}
+
+// Where an event its recorded calendar does not hold is now, among the other calendars the
+// integration allows: the team moves a booking to another professional's calendar in Google, which
+// keeps its id. `none` only when every one of them was read. A guest's copy of an event has the same
+// id as the event, so one organized by another calendar is not the booking moved there, and says
+// nothing of where the booking is.
+async function findMovedEvent(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  allowed: string[],
+  eventId: string,
+  caller: CalendarCaller,
+): Promise<
+  { calendarId: string; ev: Record<string, unknown> } | "none" | "unsure"
+> {
+  const known = new Set([calendarKeyOf(calendarId, caller) ?? calendarId]);
+  const others = allowed.filter((id) => {
+    const key = calendarKeyOf(id, caller) ?? id;
+    if (known.has(key)) return false;
+    known.add(key);
+    return true;
+  });
+  const reads = await mapPool(
+    others,
+    READ_CONCURRENCY,
+    async (id): Promise<Record<string, unknown> | "none" | "unsure"> => {
+      try {
+        const res = await gcal(sel, ctx, token, "get_event", {
+          calendarId: id,
+          eventId,
+        });
+        if (res.ok) {
+          const ev = eventOf(res.data, eventId);
+          if (!ev) return "unsure";
+          if (ev.status === "cancelled" || cancelledHere(ev)) return "none";
+          const organizer = asRecord(ev.organizer);
+          return organizer && organizer.self !== true ? "unsure" : ev;
+        }
+        if (!isNotFound(res)) return "unsure";
+        return (await calendarAnswers(sel, ctx, token, id)) === true
+          ? "none"
+          : "unsure";
+      } catch (err) {
+        logger.warn({ err }, "gcal: looking for a moved event failed");
+        return "unsure";
+      }
+    },
+  );
+  const found = reads.flatMap((ev, i) =>
+    typeof ev === "string" ? [] : [{ calendarId: others[i] as string, ev }],
+  );
+  if (found.length === 1 && found[0]) return found[0];
+  return found.length === 0 && reads.every((r) => r === "none")
+    ? "none"
+    : "unsure";
+}
+
+// What to answer when a move, a confirmation or an older booking's check does not find its event:
+// that it was removed, only when that is proven.
+async function answerMissing(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  access: { token: string; caller: CalendarCaller; allowed: string[] },
+  calendarId: string,
+  owned: RecordedEvent,
+): Promise<string | ToolFailure> {
+  const { token, caller, allowed } = access;
+  const moved = await findMovedEvent(
+    sel,
+    ctx,
+    token,
+    calendarId,
+    allowed,
+    owned.externalId,
+    caller,
+  );
+  if (moved !== "none") return MISS_UNSURE;
+  const gone = await missIsProof(sel, ctx, token, calendarId, owned, caller);
+  if (gone === "proof") return GONE_EVENT;
+  return gone === "unsure" ? MISS_UNSURE : gone.failure;
+}
+
+// Whether "not found" for a record's event proves it was removed. Google answers get_event with the
+// same text for a deleted event and for a calendar the account cannot read (measured live), so the
+// calendar itself is read. Two ids prove nothing even when they answer: `primary` is another calendar
+// under each account, unless the record names this one, and the old id of a renamed primary calendar
+// may be someone else's by now. The account's own email may be such an old id too, since the
+// credential keeps the email of its consent: there, `primary` has to miss the event as well.
+async function missIsProof(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  calendarId: string,
+  owned: RecordedEvent,
+  caller: CalendarCaller,
+): Promise<"proof" | "unsure" | { failure: ToolFailure }> {
+  const renamed = renamedPrimary(owned, caller);
+  if (renamed && renamed !== calendarId) return "unsure";
+  const named = owned.googleAccount !== null || owned.googleSubject !== null;
+  if (!named && (owned.calendarId ?? "primary") === "primary") return "unsure";
+  const answers = await calendarAnswers(sel, ctx, token, calendarId);
+  if (answers !== true)
+    return answers === "not-found" ? "unsure" : { failure: answers.failure };
   if (calendarId !== caller.googleAccount) return "proof";
+  let res: GoogleMcpResult;
   try {
     res = await gcal(sel, ctx, token, "get_event", {
       calendarId: "primary",
@@ -2447,7 +2565,19 @@ function buildUpdateEventTool(
         own.owned,
         caller,
       );
-      if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
+      if (!cur.ok) {
+        if (!cur.gone) return cur.failure;
+        if (cur.cancelled) return didNothing(GONE_EVENT);
+        return refusedAs(
+          await answerMissing(
+            sel,
+            ctx,
+            { token, caller, allowed },
+            calendarId,
+            own.owned,
+          ),
+        );
+      }
       const ownerEv = cur.ev;
       const schedule = await resolveSchedule(sel.config, ctx);
       const args: Record<string, unknown> = {
@@ -2626,10 +2756,10 @@ function buildCancelEventTool(
       );
       if ("failure" in own) return own.failure;
       if ("refusal" in own) return didNothing(own.refusal);
-      const { calendarId } = own;
+      let { calendarId } = own;
       const { token, caller } = access;
       if (!token) return toolFailure(NOT_CONNECTED);
-      const cur = await readOwnedEvent(
+      let cur = await readOwnedEvent(
         sel,
         ctx,
         token,
@@ -2639,9 +2769,25 @@ function buildCancelEventTool(
         own.owned,
         caller,
       );
+      if (!cur.ok && cur.gone && !cur.cancelled) {
+        const moved = await findMovedEvent(
+          sel,
+          ctx,
+          token,
+          calendarId,
+          allowed,
+          input.eventId,
+          caller,
+        );
+        if (moved === "unsure") return didNothing(CANCEL_UNSURE);
+        if (moved !== "none") {
+          calendarId = moved.calendarId;
+          cur = { ok: true, ev: moved.ev };
+        }
+      }
       // NOTE: Removed in Google already: the appointment is gone either way. The record is retired
       // here, since the customer asked for it to stop standing, which readOwnedEvent never does on a
-      // not-found. Only once the calendar shows the event is really gone: retiring one that still
+      // not-found. Only once the calendars show the event is really gone: retiring one that still
       // stands loses it for the customer.
       if (!cur.ok) {
         if (!cur.gone) return cur.failure;
@@ -2783,7 +2929,19 @@ function buildConfirmAppointmentTool(
         own.owned,
         caller,
       );
-      if (!cur.ok) return cur.gone ? didNothing(GONE_EVENT) : cur.failure;
+      if (!cur.ok) {
+        if (!cur.gone) return cur.failure;
+        if (cur.cancelled) return didNothing(GONE_EVENT);
+        return refusedAs(
+          await answerMissing(
+            sel,
+            ctx,
+            { token, caller, allowed },
+            calendarId,
+            own.owned,
+          ),
+        );
+      }
       const currentSummary =
         typeof cur.ev.summary === "string" ? cur.ev.summary : "";
       if (!currentSummary.startsWith(CONFIRMED_PREFIX)) {

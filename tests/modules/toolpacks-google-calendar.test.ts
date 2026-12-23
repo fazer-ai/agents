@@ -1903,13 +1903,15 @@ describe.skipIf(!dbUp)(
         ],
         deleted: [
           deleted.includes("not associated"),
+          // The record names no account, so `primary` may be another one's: not proven removed.
           deleted.includes("no longer exists"),
+          deleted.includes("may still stand"),
         ],
         marked: (await state(ev.id)).marked,
       }).toEqual({
         failing: [false, true],
         disconnected: [false, true],
-        deleted: [false, true],
+        deleted: [false, false, true],
         marked: true,
       });
     });

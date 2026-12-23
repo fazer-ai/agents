@@ -288,13 +288,12 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       ok: true,
       toolName,
       response: parsed(result.raw),
-      // With no template the agent reads the whole answer, taken before the model's limit cuts it: a cut
-      // JSON no longer goes on one line.
-      view: viewText(
-        readResponseTemplate(tool.outputSchema)
-          ? result.modelText.replace(/^HTTP \d+\n/, "")
-          : result.raw,
-      ),
+      // The rendered template as it is: read as JSON again, a long id would lose its last digits. With
+      // no template the agent reads the whole answer, taken before the model's limit cuts it, since a
+      // cut JSON no longer goes on one line.
+      view: readResponseTemplate(tool.outputSchema)
+        ? result.modelText.replace(/^HTTP \d+\n/, "")
+        : viewText(result.raw),
       detail: null,
       sensitive,
       transient: false,

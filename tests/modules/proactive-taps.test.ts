@@ -749,6 +749,25 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(got.record).not.toContain("123.456");
   });
 
+  test("the rendered template is kept as it is: a long id that reads as a number, and a NUL the database refuses", async () => {
+    const tool = await httpTool("protocolo", {
+      mode: "template",
+      template: "[{{protocolo}}]",
+    });
+    const got = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({ protocolo: "20261222000012345678" }),
+    );
+    expect(got.detail).toBe("[20261222000012345678]");
+    const padded = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({ protocolo: "A1\u0000" }),
+    );
+    expect(padded.replies).toEqual([SUCCESS]);
+    expect(padded.detail).toStartWith("[A1");
+    expect(padded.record).toContain("[A1");
+  });
+
   test("a tool without a template hands over its answer on one line, cut to 500 characters, past the model's own limit too", async () => {
     const tool = await httpTool("sem_modelo", {});
     const answer = { status: "confirmada", notas: "x".repeat(5000) };

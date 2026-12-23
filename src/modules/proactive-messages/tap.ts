@@ -8,7 +8,7 @@ import { DEFAULT_TIMEZONE } from "@/graph/time";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
-import { clipText } from "@/lib/text";
+import { clipText, makeStorable } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import { readMemoryConfig } from "@/modules/memory/settings";
@@ -397,7 +397,8 @@ function tapDetail(
   else if (run.ok && !run.sensitive && run.view)
     parts.push(clipText(run.view, 500));
   if (!sent) parts.push("the answer text could not be sent");
-  return parts.length > 0 ? parts.join(" | ") : null;
+  // A NUL in the provider's text is refused by Postgres, and the row would stay `running`.
+  return parts.length > 0 ? makeStorable(parts.join(" | ")) : null;
 }
 
 async function sendReply(

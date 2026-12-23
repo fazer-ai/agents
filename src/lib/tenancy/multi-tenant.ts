@@ -123,6 +123,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "OccurrenceThemeEvent",
   "OccurrenceCanonical",
   "OccurrenceAlias",
+  "CalendarCreateAttempt",
 ]);
 
 function withTenant<T>(data: T, tenantId: bigint): T {

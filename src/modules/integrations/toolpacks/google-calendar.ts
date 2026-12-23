@@ -914,9 +914,8 @@ function bareTitle(summary: string): string {
 // Whether the event is still the booking the record was closed on. The previous release found its
 // events by a private property that Google's MCP server does not return, so the event is matched
 // by what that release also wrote on the record: the start, and the title when it kept one. An
-// event the staff moved or cancelled fails it and stays closed. When the title alone differs
-// (`retitled`) it may be the same booking renamed, here by an earlier version or by the staff, or the
-// slot given to someone else: nothing tells which, so it is neither reopened nor closed for good.
+// event the staff moved or cancelled stays closed. When the title alone differs (`retitled`), a
+// renamed booking and a slot given to someone else look the same, so it is left undecided.
 // An event whose start cannot be read says nothing either way: `unreadable`, and the record keeps
 // its mark for a later read. The same goes for a title that did not come: an account with limited
 // access to a shared calendar sees a private event with its details hidden.
@@ -2096,11 +2095,9 @@ function rangeBoundMs(
 ): number {
   const v = value.trim();
   if (ALL_DAY_RE.test(v)) {
-    const day = Date.parse(`${v}T00:00:00Z`);
-    if (edge === "start" || Number.isNaN(day))
-      return zonedMidnightMs(v, timeZone);
-    const next = new Date(day + 86_400_000).toISOString().slice(0, 10);
-    return zonedMidnightMs(next, timeZone);
+    return edge === "start"
+      ? zonedMidnightMs(v, timeZone)
+      : zonedWallClock(`${v}T24:00:00`, timeZone).ms;
   }
   if (HAS_OFFSET_RE.test(v)) return Date.parse(v);
   return zonedWallClock(v, timeZone).ms;
@@ -2941,7 +2938,7 @@ function buildCancelEventTool(
                 "write",
                 caller,
               );
-        // NOTE: The same one retry as the create: removing a guest can need the approval that
+        // The same one retry as the create: removing a guest can need the approval that
         // inviting one did, or be blocked by an administrator. The slot is freed regardless, and the
         // reply says the guest stayed. Under a policy against the guest nothing is sent to them.
         const refusal = guests.length > 0 ? guestRefusal(res) : null;

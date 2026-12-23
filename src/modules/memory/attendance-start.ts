@@ -11,7 +11,11 @@ import {
 } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { selectClosedPrefix } from "./cut";
+import {
+  RETAINED_SLOT_KEY,
+  selectClosedPrefix,
+  summaryBoundaryId,
+} from "./cut";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -33,7 +37,7 @@ export function openAttendanceStart(
   });
   const headOffset = messages[0] && isMemoryHead(messages[0]) ? 1 : 0;
   const owedIndex = owedLastMessageId
-    ? messages.findIndex((m) => m.id === owedLastMessageId)
+    ? messages.findIndex((m) => summaryBoundaryId(m) === owedLastMessageId)
     : -1;
   const from = Math.max(
     headOffset + natural.closed.length,
@@ -44,6 +48,8 @@ export function openAttendanceStart(
     // Only a turn stamped with its conversation belongs to an attendance: a late message from an
     // earlier one is ingested with its date and without the stamp (../../graph/ingest.ts).
     if (stampedConversationId(m) === null) continue;
+    // A record a compaction kept is of an attendance that is over.
+    if (m.additional_kwargs?.[RETAINED_SLOT_KEY] === true) continue;
     // A coalesced turn starts where its burst did, not at the newest message it is dated by.
     const at = stampedBurstStart(m) ?? stampedSentAt(m);
     if (at && (first === null || at < first)) first = at;

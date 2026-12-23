@@ -338,6 +338,15 @@ export function isProactiveRecord(message: BaseMessage): boolean {
   return hasMarker(message, "proactive_record");
 }
 
+// The dispatch a send record answers for. Null for any other message.
+export function proactiveRecordDispatch(message: BaseMessage): string | null {
+  if (!isProactiveRecord(message)) return null;
+  const bag = message.additional_kwargs?.[PROACTIVE_RECORD_KWARG] as
+    | { dispatchId?: unknown }
+    | undefined;
+  return typeof bag?.dispatchId === "string" ? bag.dispatchId : null;
+}
+
 // The send record of a message the channel refused, in the place of the one that said it was received:
 // the same id, attendance and date, with the new text and no answer window. Null when `message` is not
 // that dispatch's send record: the record of a tap on it is not.

@@ -45,6 +45,7 @@ import { registerDeliveryRecoveryHandler } from "@/modules/chatwoot/recover-deli
 import { registerHumanReplyRecoveryHandler } from "@/modules/chatwoot/recover-human-reply";
 import { registerTakeoverRecoveryHandler } from "@/modules/chatwoot/recover-takeover";
 import { enableRouteTokenRewarm } from "@/modules/chatwoot/webhook";
+import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
 import { registerDebounceHandler } from "@/modules/debounce/handler";
 import {
   startDebounceWorker,
@@ -228,6 +229,7 @@ if (config.schedulerWorker.enabled) {
   registerRedirectFollowUpHandlers();
   registerMemoryHandlers();
   registerOtherInboxSummaryHandler();
+  registerHeldConversationsHandler();
   registerObserveHandler();
   registerSuggestionReviewHandler();
   registerDocumentApprovalExpiryHandler();

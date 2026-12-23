@@ -2054,6 +2054,18 @@ export async function getConversationMedia(
   };
 }
 
+// Set by an AUTOMATIC handoff (./held-release.ts): the bot the conversation was taken from, and the
+// caller's own condition, asked last before the write. A conversation that is no longer `pending`, or
+// that somebody else holds, refuses with ChatwootStatusConflictError, and the toggle is conditional on
+// `pending`.
+export interface AutomaticHandoff {
+  holderBotId: number | null;
+  // True opens with the bot's own token (`deps.botToken`), which Chatwoot treats as the bot asking for a
+  // person: every member of the inbox is notified. False opens with the instance admin token, quietly.
+  asBot: boolean;
+  stillValid?: () => Promise<boolean>;
+}
+
 // Handoff: optionally assign a specific human, then set status open so the attribution gate stops
 // the bot. assigneeId is the Chatwoot agent id.
 export async function handoffConversation(
@@ -2062,6 +2074,7 @@ export async function handoffConversation(
   assigneeId: number | null,
   deps: LoadChatwootClientDeps = {},
   base: PrismaClient = basePrisma,
+  automatic?: AutomaticHandoff,
 ): Promise<void> {
   const tenantId = requireTenant(ctx);
   const conv = await loadConvRef(ctx, id, base);
@@ -2070,6 +2083,22 @@ export async function handoffConversation(
     ...deps,
     base,
   });
+  if (automatic) {
+    // Read live and strictly: an unreadable conversation is a retry, never a licence to write.
+    const live = parseLiveConversation(
+      await client.getConversation(conv.chatwootConversationId),
+    );
+    if (live === null)
+      throw new Error("the conversation could not be read before the handoff");
+    if (
+      live.status !== "pending" ||
+      live.assigneeType === "User" ||
+      (live.assigneeType === "AgentBot" &&
+        live.assigneeId !== automatic.holderBotId) ||
+      (automatic.stillValid && !(await automatic.stillValid()))
+    )
+      throw new ChatwootStatusConflictError(conv.chatwootConversationId);
+  }
   // TWO REQUESTS, and either can fail on its own. The assignment landing and the toggle failing is a
   // conversation a person now holds, in Chatwoot, irreversibly — and an "on success" row would leave
   // that with nothing on the trail saying who put them there. The row follows the EFFECT, so a
@@ -2083,7 +2112,8 @@ export async function handoffConversation(
       assigned = true;
     }
     await client.toggleStatus(conv.chatwootConversationId, "open", {
-      asAdmin: true,
+      asAdmin: automatic?.asBot !== true,
+      ...(automatic ? { expectedStatus: "pending" } : {}),
     });
   } catch (err) {
     if (assigned) {
@@ -2112,14 +2142,19 @@ export async function handoffConversation(
   // happy path would then be missing for a conversation Chatwoot has already handed to a person.
   // So the row is written in a `finally`, from the best `after` known at that moment: the reconciled
   // state when the mirror got there, and the state Chatwoot accepted when it did not.
+
+  // Opening a `pending` conversation clears the bot that held it, so an automatic handoff leaves nobody.
+  const heldBefore = automatic
+    ? { assigneeType: null, assigneeId: null }
+    : { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId };
   let landed: {
     status: string;
     assigneeType: string | null;
     assigneeId: number | null;
   } = {
     status: "open",
-    assigneeType: assigneeId !== null ? "User" : conv.assigneeType,
-    assigneeId: assigneeId ?? conv.assigneeId,
+    assigneeType: assigneeId !== null ? "User" : heldBefore.assigneeType,
+    assigneeId: assigneeId ?? heldBefore.assigneeId,
   };
   try {
     const { state } = await mirrorConsoleWrite(
@@ -2133,7 +2168,11 @@ export async function handoffConversation(
       // fallback would stamp a person onto a conversation that has none.
       {
         status: "open",
-        ...(assigneeId !== null ? { assigneeType: "User", assigneeId } : {}),
+        ...(assigneeId !== null
+          ? { assigneeType: "User", assigneeId }
+          : automatic
+            ? heldBefore
+            : {}),
       },
       // NO MARK, and it costs nothing here: this action hands the conversation to a PERSON, so the
       // fence the mark feeds is never reached — `conversationOwnershipNow` answers "not ours" first.
@@ -2146,7 +2185,9 @@ export async function handoffConversation(
     // is Chatwoot's answer and not this call's argument.
     landed = {
       status: state?.status ?? "open",
-      assigneeId: state ? state.assigneeId : (assigneeId ?? conv.assigneeId),
+      assigneeId: state
+        ? state.assigneeId
+        : (assigneeId ?? heldBefore.assigneeId),
       // NOTE: `User` only where THIS call put one there. An untargeted handoff makes no assignment
       // request and the open toggle auto-assigns nobody (`docs/chatwoot.md`), so with no usable
       // post-write state the holder is the one the conversation already had.
@@ -2154,7 +2195,7 @@ export async function handoffConversation(
         ? state.assigneeType
         : assigneeId !== null
           ? "User"
-          : conv.assigneeType,
+          : heldBefore.assigneeType,
     };
     broadcastConversationEvent(tenantId, {
       conversationId: String(id),
@@ -2770,11 +2811,38 @@ export async function returnConversationToAgent(
   try {
     if (botCanTakeIt) {
       attempted = true;
-      assigned = await client.assignAgentBot(
-        conv.chatwootConversationId,
-        ourAgentBotId,
-        { asAdmin: true },
-      );
+      // An automatic hand-back asks Chatwoot to check the holder in the same write, so a person who
+      // took the conversation since the read above keeps it. A Chatwoot without that route gets the
+      // plain assignment, after one more read: the time between the two is all that is left open.
+      const transferred =
+        expectedStatus !== undefined &&
+        expectedStatus !== "resolved" &&
+        live !== null &&
+        (await client.transferToAgentBot(
+          conv.chatwootConversationId,
+          ourAgentBotId,
+          {
+            status: expectedStatus,
+            assigneeType: live.assigneeType,
+            assigneeId: live.assigneeId,
+          },
+        ));
+      if (!transferred && expectedStatus !== undefined) {
+        const again = await readHolder();
+        if (
+          again === null ||
+          again.status !== expectedStatus ||
+          holderOtherThan(again) !== null
+        )
+          throw new ChatwootStatusConflictError(conv.chatwootConversationId);
+      }
+      assigned = transferred
+        ? "bot"
+        : await client.assignAgentBot(
+            conv.chatwootConversationId,
+            ourAgentBotId,
+            { asAdmin: true },
+          );
       answered = true;
       handedToBot = assigned === "bot";
     }
@@ -2818,9 +2886,10 @@ export async function returnConversationToAgent(
     if (
       !answered &&
       !toggled &&
-      err instanceof ChatwootApiError &&
-      err.status >= 400 &&
-      err.status < 500
+      (err instanceof ChatwootStatusConflictError ||
+        (err instanceof ChatwootApiError &&
+          err.status >= 400 &&
+          err.status < 500))
     )
       throw err;
     // Once a bot assignment was sent, neither the holder nor the status is known to be what it was

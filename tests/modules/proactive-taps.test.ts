@@ -749,9 +749,9 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(got.record).not.toContain("123.456");
   });
 
-  test("a tool without a template hands over its answer on one line, cut to 500 characters", async () => {
+  test("a tool without a template hands over its answer on one line, cut to 500 characters, past the model's own limit too", async () => {
     const tool = await httpTool("sem_modelo", {});
-    const answer = { status: "confirmada", notas: "x".repeat(600) };
+    const answer = { status: "confirmada", notas: "x".repeat(5000) };
     const got = await tapThrough(
       { kind: "http", id: tool.id },
       new Response(JSON.stringify(answer, null, 2)),

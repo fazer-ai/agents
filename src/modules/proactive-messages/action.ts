@@ -8,6 +8,7 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
 import { walkPath } from "@/modules/tool-definitions/json-path";
+import { readResponseTemplate } from "@/modules/tool-definitions/response-template";
 import { runToolTest } from "@/modules/tool-definitions/test-run";
 import { readableVaultRef } from "@/modules/vault/service";
 import {
@@ -30,7 +31,7 @@ export interface ActionRun {
   // What the tool answered: parsed JSON when it is JSON, the text otherwise. Null on a failure.
   response: unknown;
   // The answer as the agent reads it when it calls the tool itself: for an HTTP tool, through its
-  // response template and its length limit. Only the customer's reply reads `response`; every record and
+  // response template. Only the customer's reply reads `response`; every record and
   // listing reads this. Absent on a failure.
   view?: string;
   // A short line about the run: the status a failure answered with and why. Null on a plain success.
@@ -287,7 +288,13 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       ok: true,
       toolName,
       response: parsed(result.raw),
-      view: viewText(result.modelText.replace(/^HTTP \d+\n/, "")),
+      // With no template the agent reads the whole answer, taken before the model's limit cuts it: a cut
+      // JSON no longer goes on one line.
+      view: viewText(
+        readResponseTemplate(tool.outputSchema)
+          ? result.modelText.replace(/^HTTP \d+\n/, "")
+          : result.raw,
+      ),
       detail: null,
       sensitive,
       transient: false,

@@ -610,11 +610,25 @@ const CREATE_UNSURE =
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
 
+const INVITE_BLOCKED =
+  "A Google Workspace administrator's policy blocks this assistant from inviting this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
+
 const NOT_RECORDED =
   "The appointment stands in Google Calendar, but it could not be saved as this customer's, so you cannot list, move, confirm or cancel it later. Tell the customer it is booked, and that a staff member handles any change to it.";
 
 const UNINVITE_NEEDS_APPROVAL =
   "the guest could not be removed from the event (Google requires a person's approval for it), so their calendar may still show the appointment, marked as cancelled";
+
+const UNINVITE_BLOCKED =
+  "the guest was not told: a Google Workspace administrator's policy blocks this assistant from removing them from the event, so their calendar may still show the appointment, marked as cancelled";
+
+// A refusal that may be about the guest alone, which only the same change without the guest can tell.
+// Google answered it, so the change did not happen: a lost answer is never one of these.
+function guestRefusal(res: GoogleMcpResult): "approval" | "policy" | null {
+  if (res.ok) return null;
+  if (res.kind === "approval_required") return "approval";
+  return res.kind === "admin_blocked" ? "policy" : null;
+}
 
 // What the model reads when Google answered with a failure. Each kind says whether retrying can help.
 function failureFor(
@@ -2227,10 +2241,12 @@ function buildCreateEventTool(
             )
           : await gcal(sel, ctx, token, "create_event", args, "write", caller);
         // NOTE: Google asks for a person's approval to invite (an external guest, under the
-        // Workspace agent policy) and refuses the whole create. The slot is what the customer asked
-        // for, so it is booked once more without the guest, and the reply says no invite went out.
-        // One retry, never a loop: a refusal without a guest is the policy blocking writes at all.
-        if (!res.ok && res.kind === "approval_required" && invite.email) {
+        // Workspace agent policy), or an administrator blocks it, and the whole create is refused.
+        // The slot is what the customer asked for, so it is booked once more without the guest, and
+        // the reply says no invite went out. One retry, never a loop: a refusal without a guest is
+        // the policy blocking writes at all.
+        const refusal = invite.email ? guestRefusal(res) : null;
+        if (refusal) {
           res = await gcal(
             sel,
             ctx,
@@ -2242,13 +2258,19 @@ function buildCreateEventTool(
           );
           if (res.ok) {
             invitedEmail = null;
-            inviteNotSent = INVITE_NEEDS_APPROVAL;
+            inviteNotSent =
+              refusal === "policy" ? INVITE_BLOCKED : INVITE_NEEDS_APPROVAL;
             ctx.onSideEffectError?.({
               tool: "calendar_create_event",
-              phase: "invite_needs_approval",
+              phase:
+                refusal === "policy"
+                  ? "invite_blocked_by_admin"
+                  : "invite_needs_approval",
               detail: { calendarId },
               err: new Error(
-                "Google requires approval to invite this guest; booked without the invite",
+                refusal === "policy"
+                  ? "A Workspace administrator's policy blocks inviting this guest; booked without the invite"
+                  : "Google requires approval to invite this guest; booked without the invite",
               ),
               level: "info",
             });
@@ -2641,18 +2663,27 @@ function buildCancelEventTool(
                 caller,
               );
         // NOTE: The same one retry as the create: removing a guest can need the approval that
-        // inviting one did. The slot is freed regardless, and the reply says the guest stayed.
-        if (!res.ok && res.kind === "approval_required" && guests.length > 0) {
+        // inviting one did, or be blocked by an administrator. The slot is freed regardless, and the
+        // reply says the guest stayed. Under a policy against the guest nothing is sent to them.
+        const refusal = guests.length > 0 ? guestRefusal(res) : null;
+        if (refusal) {
           res = await gcal(
             sel,
             ctx,
             token,
             "update_event",
-            { ...base, ...notificationLevel(cur.ev, ctx) },
+            {
+              ...base,
+              ...(refusal === "policy"
+                ? { notificationLevel: "NONE" }
+                : notificationLevel(cur.ev, ctx)),
+            },
             "without_guest",
             caller,
           );
-          if (res.ok) guestNote = UNINVITE_NEEDS_APPROVAL;
+          if (res.ok)
+            guestNote =
+              refusal === "policy" ? UNINVITE_BLOCKED : UNINVITE_NEEDS_APPROVAL;
         }
       } catch (err) {
         logger.warn({ err }, "gcal: cancel event request failed");

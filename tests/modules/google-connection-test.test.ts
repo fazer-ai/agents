@@ -239,6 +239,15 @@ describe("google connection test", () => {
     expect(fake.events).toHaveLength(1);
   });
 
+  test("an invite an administrator blocks is reported, and the test still passes", async () => {
+    const fake = fakeGoogleCalendar();
+    fake.refuse = (tool, args) =>
+      tool === "create_event" && Array.isArray(args.attendees) ? "admin" : null;
+    const r = await run(fake, { calendarId: "c1@example.com" }).report;
+    expect(r.ok).toBe(true);
+    expect(steps(r).at(-1)).toBe("invite:failed:admin_policy");
+  });
+
   test("the selector offers calendars past the first page", async () => {
     const fake = fakeGoogleCalendar({
       calendars: Array.from({ length: 260 }, (_, i) => ({

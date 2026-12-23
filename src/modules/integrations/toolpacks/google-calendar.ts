@@ -406,32 +406,6 @@ async function resolveSchedule(
   );
 }
 
-// An instant as the wall clock of `timeZone` with its offset (`2027-11-07T01:00:00-05:00`). Sent
-// WITHOUT a `timeZone` argument: Google's MCP server ignores the offset when one is given, which
-// makes the repeated hour of a DST fallback ambiguous, and honors it exactly when none is.
-function toOffsetTime(ms: number, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date(ms));
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
-  const wall = `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
-  const offsetMin = Math.round(
-    (Date.parse(`${wall}Z`) - Math.floor(ms / 1000) * 1000) / 60_000,
-  );
-  const sign = offsetMin < 0 ? "-" : "+";
-  const abs = Math.abs(offsetMin);
-  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
-  const mm = String(abs % 60).padStart(2, "0");
-  return `${wall}${sign}${hh}:${mm}`;
-}
-
 // The span an event OCCUPIES. Timed events parse as-is; an all-day `date` widens to local midnight
 // in the integration timezone (Google's all-day end.date is already exclusive). Unparseable shapes
 // → null (skipped defensively).
@@ -1106,8 +1080,10 @@ async function listRange(
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
     const res = await gcal(sel, ctx, token, "list_events", {
       calendarId,
-      startTime: toOffsetTime(Date.parse(timeMin), timeZone),
-      endTime: toOffsetTime(Date.parse(timeMax), timeZone),
+      // NOTE: No `timeZone` argument, here or in the writes: Google's MCP server ignores the offset
+      // when one is given, which makes the repeated hour of a DST fallback ambiguous.
+      startTime: zonedIso(Date.parse(timeMin), timeZone),
+      endTime: zonedIso(Date.parse(timeMax), timeZone),
       eventType: EVERY_EVENT_TYPE,
       pageSize: 250,
       orderBy: "startTime",
@@ -1436,9 +1412,8 @@ const HAS_OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 // The instant a Calendar start/end names, or null when it names a whole DAY or nothing readable.
 //
 // A value WITHOUT an offset is a local wall clock, and the zone that resolves it has to be the zone
-// the model reads times in: the schedule's. `Date.parse` would read it in the SERVER's zone instead, so a UTC deployment
-// serving a São Paulo calendar judges "18:00" as 15:00 and stores it as 18:00 — three hours of
-// service hours and bookings the rule never looked at.
+// the model reads times in, the schedule's. `Date.parse` would read it in the SERVER's zone instead,
+// so a UTC deployment serving a São Paulo calendar books "18:00" as 15:00.
 function timedInstantMs(value: string, timeZone: string): number | null {
   const v = value.trim();
   if (ALL_DAY_RE.test(v)) return null;
@@ -1692,8 +1667,8 @@ function buildCreateEventTool(
       const args: Record<string, unknown> = {
         calendarId,
         summary: input.summary,
-        startTime: toOffsetTime(at.startMs, schedule.timezone),
-        endTime: toOffsetTime(at.endMs, schedule.timezone),
+        startTime: zonedIso(at.startMs, schedule.timezone),
+        endTime: zonedIso(at.endMs, schedule.timezone),
         ...(input.description ? { description: input.description } : {}),
         ...(meetEnabled ? { addGoogleMeetUrl: true } : {}),
       };
@@ -1912,8 +1887,8 @@ function buildUpdateEventTool(
         if (!next) return didNothing(UNREADABLE_TIME);
         // NOTE: Both ends, always: update_event keeps the duration when given only a start, which
         // would silently move the end the caller did not mention.
-        args.startTime = toOffsetTime(next.startMs, schedule.timezone);
-        args.endTime = toOffsetTime(next.endMs, schedule.timezone);
+        args.startTime = zonedIso(next.startMs, schedule.timezone);
+        args.endTime = zonedIso(next.endMs, schedule.timezone);
       }
       if (Object.keys(args).length === 2) {
         return acted(

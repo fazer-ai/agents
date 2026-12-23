@@ -88,7 +88,10 @@ import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { armObserve } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
-import { fixedActionTaps } from "@/modules/proactive-messages/tap";
+import {
+  fixedActionTaps,
+  hasOpenDispatch,
+} from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
   jobRetired,
@@ -375,6 +378,7 @@ export async function selectAnswerableBurst(
     | "mediaOnlyBurst"
     | "mediaMarksLost"
     | "onEmptyBurst"
+    | "initiatedBy"
   > & {
     // Presente só quando o chamador quer os anexos sem extração abertos antes do render (ver
     // `fillMissingMedia` em CoalesceTurnContext). Os ids são os da linha de log: sem eles a linha
@@ -408,16 +412,20 @@ export async function selectAnswerableBurst(
   overlayMediaAnnotations(tenantId, instanceId, messages);
   let pending = await ctx.selectPending(messages);
   // A tap on a proactive message's fixed action is answered by the action, not by this turn.
-  // Dispensed as well as left out, so no later burst picks it up; its delivery row stays open.
-  const taps = await fixedActionTaps({
-    tenantId,
-    conversation: {
-      chatwootInstanceId: instanceId,
-      chatwootConversationId: conversationId,
-    },
-    page: pending,
-    base,
-  });
+  // Dispensed as well as left out, so no later burst picks it up; its delivery row stays open. An
+  // operator who asks for an answer gets one: the action may have ended without reaching the customer.
+  const taps =
+    ctx.initiatedBy === "operator"
+      ? new Set<number>()
+      : await fixedActionTaps({
+          tenantId,
+          conversation: {
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: conversationId,
+          },
+          page: pending,
+          base,
+        });
   if (taps.size > 0) {
     await dispenseMessagesFromReply({
       tenantId,
@@ -1453,6 +1461,34 @@ export interface FlushDebounceParams {
   signal?: AbortSignal;
 }
 
+// The taps on a fixed action among the page that ends at `upToMessageId`. These exits decide before
+// any fetch, so the page is read only where a message of ours can still be tapped.
+async function tapsBelow(params: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  upToMessageId: number;
+  base: PrismaClient;
+  makeClient?: RuntimeDeps["makeClient"];
+}): Promise<number[]> {
+  const { tenantId, instanceId, base } = params;
+  const conversation = {
+    chatwootInstanceId: instanceId,
+    chatwootConversationId: params.conversationId,
+  };
+  if (!(await hasOpenDispatch({ tenantId, conversation, base }))) return [];
+  const client = await loadChatwootClient(tenantId, instanceId, {
+    base,
+    makeClient: params.makeClient,
+  });
+  const page = parseChatwootMessages(
+    await client.getMessages(params.conversationId, {
+      before: params.upToMessageId + 1,
+    }),
+  );
+  return [...(await fixedActionTaps({ tenantId, conversation, page, base }))];
+}
+
 // A gate exit consumed the burst without a turn, and the ledger has to hear it too, or a stranded
 // row below the advanced watermark reports as lost a message the product declined to answer.
 // Best-effort: a miss costs a line in the loss list, never a reply.
@@ -1473,6 +1509,7 @@ async function settleGateExit(params: {
   // change or a decision about the contact. The one thing about the gate this exit is scoped by.
   heldByAnotherBot: boolean;
   base: PrismaClient;
+  makeClient?: RuntimeDeps["makeClient"];
   label: string;
 }): Promise<void> {
   // NOTE: Skipped whole when another bot holds the conversation: Chatwoot fans a message to up to two
@@ -1494,6 +1531,9 @@ async function settleGateExit(params: {
         : {
             afterMessageId: params.afterMessageId,
             upToMessageId: params.upToMessageId,
+            // A fixed action runs whoever holds the conversation and past every gate this flush asks,
+            // so a tap in the range is not what the gate decided about.
+            exceptMessageIds: await tapsBelow(params),
           }),
       base: params.base,
     });
@@ -2171,6 +2211,7 @@ export async function flushDebounceJob(
         upToMessageId: last,
         heldByAnotherBot: ctx.heldByAnotherBot,
         base,
+        makeClient: params.deps?.makeClient,
         label: "debounce flush",
       });
     }
@@ -2343,6 +2384,7 @@ export async function flushDebounceJob(
             instanceId,
             conversationId,
             convDbId: ctx.convDbId,
+            initiatedBy: "automatic",
             selectPending,
             settings: ctx.settings,
             label: "debounce flush",
@@ -2532,6 +2574,7 @@ export async function flushDebounceJob(
         // the TENANT, which holds for whichever route carried the message.
         heldByAnotherBot: false,
         base,
+        makeClient: params.deps?.makeClient,
         label: "debounce flush",
       });
     }
@@ -2595,6 +2638,7 @@ export async function flushDebounceJob(
           // holds for whichever route carried the message, so the wide scope is the honest one.
           heldByAnotherBot: false,
           base,
+          makeClient: params.deps?.makeClient,
           label: "debounce flush",
         });
       }
@@ -2659,6 +2703,7 @@ export async function flushDebounceJob(
           upToMessageId: last,
           heldByAnotherBot: recheck.heldByAnotherBot,
           base,
+          makeClient: params.deps?.makeClient,
           label: "debounce flush",
         });
       }

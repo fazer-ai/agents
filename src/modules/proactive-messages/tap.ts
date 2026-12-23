@@ -191,6 +191,26 @@ export async function fixedActionTaps(p: {
   return ids;
 }
 
+// Whether a proactive message of ours on this conversation can still be tapped: the cheap question a
+// caller with no page asks before it reads one.
+export async function hasOpenDispatch(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const open = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveDispatch.findFirst({
+      where: {
+        ...p.conversation,
+        status: { in: SENT_STATUSES },
+        answerUntil: { gt: new Date() },
+      },
+      select: { id: true },
+    }),
+  );
+  return open !== null;
+}
+
 // Whether a tap that reached no route yet is still owed its fixed action: the recovery asks before it
 // gives up on a message the customer has written past. Not when the tap has its row, nor when a
 // `/reset` came after it.

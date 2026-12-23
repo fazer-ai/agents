@@ -4873,6 +4873,7 @@ describe.skipIf(!dbUp)("debounce", () => {
           messages.filter((m) => m.messageType === "incoming" && !m.private),
         settings: {},
         label: "test",
+        initiatedBy: "automatic",
       },
       appDb,
       {

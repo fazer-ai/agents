@@ -11,7 +11,10 @@ import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
-import { flushDebounceJob } from "@/modules/debounce/handler";
+import {
+  flushDebounceJob,
+  selectAnswerableBurst,
+} from "@/modules/debounce/handler";
 import { chatwootConversationActions } from "@/modules/proactive-messages/chatwoot-channel";
 import type { TapDeps } from "@/modules/proactive-messages/tap";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -624,6 +627,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     resetAfter?: boolean;
     alreadyTapped?: boolean;
     typed?: boolean;
+    expired?: boolean;
     // The conversation's row names no pairing, so nothing says which thread its words belong to.
     unpaired?: boolean;
     emptyNewestPage?: boolean;
@@ -631,6 +635,9 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     onLaterRead?: (dispatchId: bigint) => Promise<unknown>;
     // The debounce flush of the last message runs first, as it does on an agent with a window.
     flushFirst?: boolean;
+    // A person takes the conversation inside that window, so the flush ends at its gate.
+    heldAtFlush?: boolean;
+    unreadableAtFlush?: boolean;
   }) {
     const tool = await suDb.toolDefinition.create({
       data: {
@@ -644,7 +651,10 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         inputSchema: { id: { type: "number", required: true } },
       },
     });
-    const d = await seedDispatch(open(), String(tool.id));
+    const d = await seedDispatch(
+      p.expired ? new Date(Date.now() - 1000) : open(),
+      String(tool.id),
+    );
     const tapId = 460_000 + ++seq * 1000;
     const button = p.text ?? "Confirmar";
     const incoming = (
@@ -736,6 +746,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     });
     const chatwoot = fakeChatwoot();
     const all = [stranded, ...after];
+    let unreadable = false;
+    let reads = 0;
     const makeClient = (async () => ({
       ...(await (chatwoot.makeClient as () => Promise<object>)()),
       getConversation: async (id: number) => ({
@@ -749,6 +761,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         _id: number,
         o?: { before?: number; after?: number },
       ) => {
+        reads += 1;
+        if (unreadable) throw new Error("the account is unreachable");
         if (o?.after !== undefined) await p.onLaterRead?.(d.dispatchId);
         return {
           payload:
@@ -784,6 +798,12 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         },
       });
     try {
+      if (p.heldAtFlush)
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: d.convId },
+          data: { status: "open", assigneeType: "User", assigneeId: 12 },
+        });
+      unreadable = p.unreadableAtFlush === true;
       const flushed = p.flushFirst
         ? await flushConversation(
             d.convId,
@@ -791,10 +811,12 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
             makeClient,
           )
         : null;
+      unreadable = false;
       const dispensed = await suDb.messageReplyClaim.findMany({
         where: { tenantId, messageId: tapId },
         select: { reason: true },
       });
+      const flushReads = reads;
       const outcome = await recover();
       const again = await recover();
       const status = (
@@ -804,6 +826,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       ).status;
       return {
         flushed,
+        flushReads,
         dispensed,
         outcome,
         again,
@@ -902,6 +925,100 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     expect(r.outcome).toBe("recovered");
     expect(r.urls).toEqual(["https://8.8.8.8/confirm?id=77"]);
     expect(r.sent).toEqual(["Certo!", SUCCESS]);
+  });
+
+  test.each([
+    ["", {}],
+    [
+      ", even when the messages could not be read then",
+      { unreadableAtFlush: true },
+    ],
+  ])(
+    "a flush that ends at its gate because a person took the conversation does not close the tap's delivery%s",
+    async (_n, p) => {
+      const r = await recoverTap({
+        later: [{ text: "obrigado" }],
+        flushFirst: true,
+        heldAtFlush: true,
+        ...p,
+      });
+      expect(r.flushed).toBe("[]");
+      expect(r.outcome).toBe("recovered");
+      expect(r.urls).toEqual(["https://8.8.8.8/confirm?id=77"]);
+      expect(r.sent).toEqual([SUCCESS]);
+    },
+  );
+
+  test("the same exit still closes what was not a tap, and reads no messages where nothing can be tapped", async () => {
+    const typed = await recoverTap({
+      later: [{ text: "obrigado" }],
+      flushFirst: true,
+      heldAtFlush: true,
+      typed: true,
+    });
+    expect(typed.status).toBe("PROCESSED");
+    expect(typed.outcome).toBe("superseded");
+    expect(typed.flushReads).toBe(1);
+    const past = await recoverTap({
+      later: [{ text: "obrigado" }],
+      flushFirst: true,
+      heldAtFlush: true,
+      expired: true,
+    });
+    expect(past.status).toBe("PROCESSED");
+    expect(past.flushReads).toBe(0);
+  });
+
+  test("an operator who asks for an answer gets one over a tap; an automatic flush leaves it to the action", async () => {
+    const d = await seedDispatch(open());
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: d.convId,
+        inboxId: inboxDbId,
+        contactInboxId: 46_000 + d.convId,
+        status: "pending",
+        threadId: `${tenantId}:${instanceId}:${d.convId}`,
+        lastEventAt: new Date(),
+      },
+    });
+    const id = 480_000 + ++seq * 1000;
+    const chatwoot = fakeChatwoot({
+      page: [
+        {
+          id,
+          content: "Confirmar",
+          message_type: 0,
+          private: false,
+          content_attributes: {
+            in_reply_to: d.templateMessageId,
+            button_reply: {
+              type: "template_button",
+              id: "Confirmar",
+              title: "Confirmar",
+            },
+          },
+        },
+      ],
+    });
+    const burst = (initiatedBy: "automatic" | "operator") =>
+      selectAnswerableBurst(
+        {
+          tenantId,
+          instanceId,
+          conversationId: d.convId,
+          convDbId: conv.id,
+          selectPending: async (page) => page,
+          settings: {},
+          label: "test",
+          initiatedBy,
+        },
+        appDb,
+        { makeClient: chatwoot.makeClient },
+      );
+    expect(await burst("automatic")).toBeNull();
+    expect((await burst("operator"))?.pending.map((m) => m.id)).toEqual([id]);
   });
 
   test.each([

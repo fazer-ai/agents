@@ -154,6 +154,7 @@ import {
   type SendImageConfig,
 } from "@/modules/images/settings";
 import { ensureConversationRef } from "@/modules/integrations/conversation-ref";
+import { isGoogleCalendar } from "@/modules/integrations/google-calendar-paths";
 import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   buildToolpackTools,
@@ -1141,7 +1142,7 @@ export async function loadAgentConfig(
   if (conv && args.conversationId > 0) {
     const canOperate = sel.integrationSelections.some(
       (s) =>
-        s.catalogType === "GOOGLE_CALENDAR" &&
+        isGoogleCalendar(s.catalogType) &&
         s.enabledTools.some((t) =>
           [
             "calendar_update_event",

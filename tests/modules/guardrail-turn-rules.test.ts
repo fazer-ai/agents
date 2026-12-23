@@ -69,13 +69,6 @@ import {
   type ToolpackCtx,
 } from "@/modules/integrations/toolpacks/types";
 import { dbProbeFailed } from "@/tests/db-gate";
-import { calendarHarness } from "../utils/calendar-toolpack-harness";
-import {
-  type FakeEvent,
-  type FakeGoogleCalendar,
-  type FakeRefusal,
-  fakeGoogleCalendar,
-} from "../utils/fake-google-calendar-mcp";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import { guardrailModel } from "../utils/scripted-models";
 
@@ -521,9 +514,12 @@ describe("settings", () => {
   // The list is derived, never written by hand: a native or pack tool added to the product is in
   // it, and its contract is held by the outcome registry (tests/graph/native-tool-outcomes.test.ts).
   test("a rule may name every native and pack tool but the ones that are no action", () => {
+    // Once each: the two Google Calendar packs answer to the same names.
     const product = [
-      ...NATIVE_TOOL_NAMES,
-      ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+      ...new Set<string>([
+        ...NATIVE_TOOL_NAMES,
+        ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+      ]),
     ];
     expect([...TURN_RULE_EXCUSING_TOOLS].sort()).toEqual(
       product.filter((n) => !TURN_RULE_NON_ACTION_TOOLS.includes(n)).sort(),
@@ -2526,54 +2522,50 @@ describe("the rules in the graph", () => {
   // pack's real handler over a stubbed Google, the real build seam (its withdrawal fence) and the
   // real precondition wrapper. The generic ways (a fence, a thrown handler, a failure with no id, the
   // review's veto) are the ones `handoff_to_human` walks.
-  // How Google answers one tool in a case: a refusal the fake returns, or a request that never
-  // gets an answer.
-  type Answer = FakeRefusal | "throw";
+  type Google = (
+    method: string,
+    url: string,
+  ) => { status?: number; json?: unknown } | "throw";
   const CAL_AT = (hm: string) => `2099-06-22T${hm}:00-03:00`;
-  // Free all day; this customer's appointment is ev_1, 14:00 to 15:00, recorded to contact 7.
-  const calendarTool = async (
+  const STAMPED = {
+    extendedProperties: { private: { secv4Contact: "1:7" } },
+    start: { dateTime: CAL_AT("14:00") },
+    end: { dateTime: CAL_AT("15:00") },
+  };
+  // Free all day; the event the update and the cancel read is this customer's, 14:00 to 15:00.
+  const freeGoogle: Google = (method, url) => {
+    if (url.includes("/freeBusy"))
+      return { json: { calendars: { primary: { busy: [] } } } };
+    if (method === "DELETE") return { status: 204 };
+    if (method === "GET") return { json: STAMPED };
+    return { json: { id: "ev_1", start: { dateTime: CAL_AT("16:00") } } };
+  };
+  const calendarTool = (
     name: string,
     o: {
-      answers?: Record<string, Answer>;
-      setup?: (fake: FakeGoogleCalendar, ev: FakeEvent) => void;
-      owner?: bigint | null;
+      google?: Google;
       config?: Record<string, unknown>;
       ctx?: Partial<ToolpackCtx>;
       wanted?: boolean;
       unmet?: boolean;
     } = {},
   ) => {
-    const fake = fakeGoogleCalendar();
-    const ev = fake.addEvent({
-      id: "ev_1",
-      summary: "Consulta",
-      start: CAL_AT("14:00"),
-      end: CAL_AT("15:00"),
-    });
-    const answers = o.answers ?? {};
-    fake.refuse = (tool) => {
-      const a = answers[tool];
-      return a === undefined || a === "throw" ? null : a;
-    };
-    await suDb.appointment.deleteMany({ where: { tenantId } });
-    const owner = o.owner === undefined ? 7n : o.owner;
-    if (owner !== null)
-      await calendarHarness({
-        tenantId,
-        db: appDb,
-        fake,
-        contactDbId: owner,
-      }).own(ev, "gcal-cred");
-    // NOTE: After the record, which reads the times of the event as it was booked.
-    o.setup?.(fake, ev);
-    const h = calendarHarness({ tenantId, db: appDb, fake });
+    const google = o.google ?? freeGoogle;
     const fetchImpl = (async (
       url: string | URL | Request,
       init?: RequestInit,
     ) => {
-      const tool = JSON.parse(String(init?.body ?? "{}"))?.params?.name;
-      if (answers[tool] === "throw") throw new Error("network down");
-      return fake.fetchImpl(url, init);
+      const method = init?.method ?? "GET";
+      const a = google(method, String(url));
+      if (a === "throw") throw new Error("network down");
+      const status = a.status ?? 200;
+      return new Response(
+        status === 204 ? null : JSON.stringify(a.json ?? {}),
+        {
+          status,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
     }) as unknown as typeof fetch;
     const onNoEffect = scopedNoEffect();
     const built = buildToolpackTools(
@@ -2591,13 +2583,18 @@ describe("the rules in the graph", () => {
           enabledTools: [name],
         },
       ],
-      h.ctx({
-        threadId: h.threadId,
+      {
+        tenantId: 1n,
+        base: undefined as unknown as PrismaClient,
+        threadId: "1:1:1",
+        contactDbId: 7n,
+        resolveCredential: async () => "tok_live",
+        assertSafe: async () => undefined,
         fetchImpl,
         stillWanted: async () => o.wanted ?? true,
         onNoEffect,
         ...o.ctx,
-      }),
+      },
     );
     if (o.unmet === undefined) return built;
     return applyToolPreconditions(
@@ -2613,15 +2610,12 @@ describe("the rules in the graph", () => {
       onNoEffect,
     );
   };
-  const busyAt = (from: string, to: string) => (fake: FakeGoogleCalendar) => {
-    fake.addEvent({ summary: "Ocupado", start: CAL_AT(from), end: CAL_AT(to) });
-  };
   // Per tool: the call that acts, the promise a reply makes about it, and the tool's own ways of
   // not acting: [way, the text its result carries, the tools, the call].
   type CalendarWay = [
     string,
     string,
-    () => Promise<StructuredToolInterface[]>,
+    StructuredToolInterface[],
     { name: string; args: object },
   ];
   const CALENDAR_CASES: {
@@ -2642,7 +2636,7 @@ describe("the rules in the graph", () => {
         },
       },
       ways: (call) => {
-        const t = (o?: Parameters<typeof calendarTool>[1]) => () =>
+        const t = (o?: Parameters<typeof calendarTool>[1]) =>
           calendarTool(call.name, o);
         return [
           [
@@ -2672,41 +2666,63 @@ describe("the rules in the graph", () => {
           [
             "the time is taken",
             "not a bookable",
-            t({ setup: busyAt("16:00", "17:00") }),
+            t({
+              google: (m, u) =>
+                u.includes("/freeBusy")
+                  ? {
+                      json: {
+                        calendars: {
+                          primary: {
+                            busy: [
+                              { start: CAL_AT("16:00"), end: CAL_AT("17:00") },
+                            ],
+                          },
+                        },
+                      },
+                    }
+                  : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "availability could not be read",
             "availability cannot be verified",
-            t({ answers: { list_events: { http: 500 } } }),
+            t({
+              google: (m, u) =>
+                u.includes("/freeBusy") ? { status: 500 } : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "Google refused the event",
-            "denied access",
-            t({ answers: { create_event: { http: 403 } } }),
+            "rejected the event",
+            t({
+              google: (m, u) =>
+                m === "POST" && u.includes("/events")
+                  ? { status: 403 }
+                  : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "Google could not be reached",
-            "may or may not have been booked",
-            t({ answers: { create_event: "throw" } }),
+            "Failed to reach",
+            t({
+              google: (m, u) =>
+                m === "POST" && u.includes("/events")
+                  ? "throw"
+                  : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "Google answered with no event",
-            "may or may not have been booked",
+            "unexpected response",
             t({
-              answers: {
-                create_event: {
-                  http: 200,
-                  body: {
-                    jsonrpc: "2.0",
-                    id: 1,
-                    result: { structuredContent: {} },
-                  },
-                },
-              },
+              google: (m, u) =>
+                m === "POST" && u.includes("/events")
+                  ? { json: {} }
+                  : freeGoogle(m, u),
             }),
             call,
           ],
@@ -2733,8 +2749,12 @@ describe("the rules in the graph", () => {
         args: { eventId: "ev_1", start: CAL_AT("16:00"), end: CAL_AT("17:00") },
       },
       ways: (call) => {
-        const t = (o?: Parameters<typeof calendarTool>[1]) => () =>
+        const t = (o?: Parameters<typeof calendarTool>[1]) =>
           calendarTool(call.name, o);
+        const onGet =
+          (answer: ReturnType<Google>): Google =>
+          (m, u) =>
+            m === "GET" && u.includes("/events/") ? answer : freeGoogle(m, u);
         return [
           [
             "no contact in scope",
@@ -2750,7 +2770,7 @@ describe("the rules in the graph", () => {
           ],
           [
             "no calendar allowed",
-            "no longer allows",
+            "No calendar is configured",
             t({ config: { calendarIds: [] } }),
             call,
           ],
@@ -2761,62 +2781,82 @@ describe("the rules in the graph", () => {
             { ...call, args: { eventId: "ev_1" } },
           ],
           [
-            "the event is not this customer's",
+            "the event is not there",
             "not associated",
-            t({ owner: null }),
+            t({ google: onGet({ status: 404 }) }),
             call,
           ],
           [
             "the event is another customer's",
             "not associated",
-            t({ owner: 8n }),
-            call,
-          ],
-          [
-            "the event was removed in Google",
-            "no longer exists",
-            t({ setup: (fake) => fake.events.splice(0) }),
+            t({
+              google: onGet({
+                json: {
+                  ...STAMPED,
+                  extendedProperties: { private: { secv4Contact: "1:8" } },
+                },
+              }),
+            }),
             call,
           ],
           [
             "the event could not be read",
-            "could not read the appointment",
-            t({ answers: { get_event: { isError: "Backend Error" } } }),
+            "HTTP 500",
+            t({ google: onGet({ status: 500 }) }),
             call,
           ],
           [
             "Google could not be reached",
             "Failed to reach",
-            t({ answers: { get_event: "throw" } }),
+            t({ google: onGet("throw") }),
             call,
           ],
           [
             "the event's times did not come back",
             "current times",
             t({
-              setup: (_fake, ev) => {
-                ev.start = {};
-                ev.end = {};
-              },
+              google: onGet({
+                json: { extendedProperties: STAMPED.extendedProperties },
+              }),
             }),
             { ...call, args: { eventId: "ev_1", start: CAL_AT("16:00") } },
           ],
           [
             "the new time is taken",
             "not a bookable",
-            t({ setup: busyAt("16:00", "17:00") }),
+            t({
+              google: (m, u) =>
+                u.includes("/freeBusy")
+                  ? {
+                      json: {
+                        calendars: {
+                          primary: {
+                            busy: [
+                              { start: CAL_AT("16:00"), end: CAL_AT("17:00") },
+                            ],
+                          },
+                        },
+                      },
+                    }
+                  : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "Google refused the change",
-            "denied access",
-            t({ answers: { update_event: { http: 403 } } }),
+            "rejected the update",
+            t({
+              google: (m, u) =>
+                m === "PATCH" ? { status: 409 } : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "the change could not be sent",
             "Failed to reach",
-            t({ answers: { update_event: "throw" } }),
+            t({
+              google: (m, u) => (m === "PATCH" ? "throw" : freeGoogle(m, u)),
+            }),
             call,
           ],
           [
@@ -2839,8 +2879,12 @@ describe("the rules in the graph", () => {
       draft: "Pronto, cancelei a sua consulta.",
       call: { name: "calendar_cancel_event", args: { eventId: "ev_1" } },
       ways: (call) => {
-        const t = (o?: Parameters<typeof calendarTool>[1]) => () =>
+        const t = (o?: Parameters<typeof calendarTool>[1]) =>
           calendarTool(call.name, o);
+        const onGet =
+          (answer: ReturnType<Google>): Google =>
+          (m, u) =>
+            m === "GET" ? answer : freeGoogle(m, u);
         return [
           [
             "no contact in scope",
@@ -2856,44 +2900,55 @@ describe("the rules in the graph", () => {
           ],
           [
             "no calendar allowed",
-            "no longer allows",
+            "No calendar is configured",
             t({ config: { calendarIds: [] } }),
             call,
           ],
           [
-            "the event is not this customer's",
+            "the event is not there",
             "not associated",
-            t({ owner: null }),
+            t({ google: onGet({ status: 404 }) }),
             call,
           ],
           [
             "the event is another customer's",
             "not associated",
-            t({ owner: 8n }),
+            t({
+              google: onGet({
+                json: {
+                  extendedProperties: { private: { secv4Contact: "1:8" } },
+                },
+              }),
+            }),
             call,
           ],
           [
             "the event could not be read",
-            "could not read the appointment",
-            t({ answers: { get_event: { isError: "Backend Error" } } }),
+            "HTTP 500",
+            t({ google: onGet({ status: 500 }) }),
             call,
           ],
           [
             "Google could not be reached",
             "Failed to reach",
-            t({ answers: { get_event: "throw" } }),
+            t({ google: onGet("throw") }),
             call,
           ],
           [
             "Google refused the cancellation",
-            "denied access",
-            t({ answers: { update_event: { http: 403 } } }),
+            "rejected the cancellation",
+            t({
+              google: (m, u) =>
+                m === "DELETE" ? { status: 403 } : freeGoogle(m, u),
+            }),
             call,
           ],
           [
             "the cancellation could not be sent",
             "Failed to reach",
-            t({ answers: { update_event: "throw" } }),
+            t({
+              google: (m, u) => (m === "DELETE" ? "throw" : freeGoogle(m, u)),
+            }),
             call,
           ],
           [
@@ -2939,7 +2994,7 @@ describe("the rules in the graph", () => {
           string,
           string,
           Parameters<typeof runTurn>[2],
-          () => Promise<StructuredToolInterface[]>,
+          StructuredToolInterface[],
           Step["calls"],
         ][] = [
           ...c
@@ -2952,21 +3007,21 @@ describe("the rules in the graph", () => {
             "a fence refused it whole",
             "ok",
             { [c.name]: "report" },
-            async () => [],
+            [],
             [c.name],
           ],
           [
             "it answered a failure",
             "Could not write",
             {},
-            async () => [failing(() => toolFailure("Could not write."))],
+            [failing(() => toolFailure("Could not write."))],
             [c.name],
           ],
           [
             "it threw",
             "",
             {},
-            async () => [
+            [
               failing(async () => {
                 throw new Error("gcal 502");
               }),
@@ -2977,7 +3032,7 @@ describe("the rules in the graph", () => {
             "it failed with no call id",
             "Could not write",
             {},
-            async () => [failing(() => toolFailure("Could not write."))],
+            [failing(() => toolFailure("Could not write."))],
             [{ name: c.name, n: 1, id: null }],
           ],
         ];
@@ -2992,7 +3047,7 @@ describe("the rules in the graph", () => {
             ],
             conf,
             idle,
-            await extra(),
+            extra,
           );
           expect([
             way,
@@ -3012,7 +3067,7 @@ describe("the rules in the graph", () => {
           [{ text: "", calls: [c.call] }, { text: c.draft }],
           conf,
           {},
-          await calendarTool(c.name),
+          calendarTool(c.name),
         );
         expect([
           done.statuses,
@@ -3034,7 +3089,7 @@ describe("the rules in the graph", () => {
           ],
           conf,
           {},
-          await calendarTool(other.name),
+          calendarTool(other.name),
         );
         expect(elsewhere.outcomes).toEqual(["revised"]);
       },
@@ -3079,7 +3134,7 @@ describe("the rules in the graph", () => {
         ["revised"],
       ]);
       // Which tools the toolset lets excuse: the native transfer by name, a calendar write by source.
-      const pack = await calendarTool("calendar_create_event");
+      const pack = calendarTool("calendar_create_event");
       expect([
         [...turnRuleExcusers([operators])],
         [...turnRuleExcusers(pack)],
@@ -3214,31 +3269,26 @@ describe("the rules in the graph", () => {
   );
 
   // Calls that find the appointment already as asked acted, as `acted` says of every tool: the
-  // reply that says so is true. An update that resends the current times, and a cancel of an
-  // appointment already removed in Google.
+  // reply that says so is true. An update that resends the current times, and a cancel Google
+  // answers with 410 (already gone).
   test.skipIf(!dbUp)(
     "a calendar write that finds the appointment already as asked excuses the promise",
     async () => {
-      const cases: [
-        string,
-        string,
-        Parameters<typeof calendarTool>[1],
-        object,
-      ][] = [
+      const cases: [string, string, Google, object][] = [
         [
           "calendar_update_event",
           "Pronto, remarquei a sua consulta.",
-          {},
+          freeGoogle,
           { eventId: "ev_1", start: CAL_AT("14:00"), end: CAL_AT("15:00") },
         ],
         [
           "calendar_cancel_event",
           "Pronto, cancelei a sua consulta.",
-          { setup: (fake) => fake.events.splice(0) },
+          (m, u) => (m === "DELETE" ? { status: 410 } : freeGoogle(m, u)),
           { eventId: "ev_1" },
         ],
       ];
-      for (const [name, draft, over, args] of cases) {
+      for (const [name, draft, google, args] of cases) {
         const t = await runTurn(
           [{ text: "", calls: [{ name, args }] }, { text: draft }],
           cfg({
@@ -3252,7 +3302,7 @@ describe("the rules in the graph", () => {
             ],
           }),
           {},
-          await calendarTool(name, over),
+          calendarTool(name, { google }),
         );
         expect([name, t.idleResults, t.outcomes, t.last]).toEqual([
           name,

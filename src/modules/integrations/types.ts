@@ -74,4 +74,7 @@ export interface CatalogEntry {
   // is refused at write, and an instance created without a strategy gets the default above instead.
   // Absent keeps the historical default, which Asaas instances were created under.
   requiresInboundAuth?: boolean;
+  // An older integration kept for who already uses it, and the entry that takes its place.
+  legacy?: boolean;
+  replacedBy?: string;
 }

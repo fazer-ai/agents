@@ -50,16 +50,17 @@ mock.module("@/modules/api-keys/verify", () => ({
 }));
 
 const calendarService = await import(
-  "@/modules/integrations/google-calendar.service"
+  "@/modules/integrations/google-calendar-mcp.service"
 );
 const realCalendarService = { ...calendarService };
-mock.module("@/modules/integrations/google-calendar.service", () => ({
+mock.module("@/modules/integrations/google-calendar-mcp.service", () => ({
   ...realCalendarService,
-  listCredentialCalendars: (ctx: TenantContext, ref: string) =>
-    realCalendarService.listCredentialCalendars(ctx, ref, app),
+  listCredentialCalendarsOverMcp: (ctx: TenantContext, ref: string) =>
+    realCalendarService.listCredentialCalendarsOverMcp(ctx, ref, app),
 }));
 
 const keys = await import("@/modules/api-keys/service");
+const { recordAppointment } = await import("@/modules/appointments/record");
 const { appointmentReminderHandler } = await import(
   "@/modules/appointments/reminders"
 );
@@ -123,7 +124,7 @@ afterAll(async () => {
   config.ssrf.allowPrivateTargets = privateBefore;
   mock.module("@/modules/api-keys/verify", () => realVerify);
   mock.module(
-    "@/modules/integrations/google-calendar.service",
+    "@/modules/integrations/google-calendar-mcp.service",
     () => realCalendarService,
   );
   if (!dbUp) return;
@@ -169,6 +170,14 @@ describe.skipIf(!dbUp)(
     });
 
     test("the APPOINTMENT_REMINDER handler", async () => {
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:1`,
+        externalId: "evt-gone",
+        startISO: at("10:00"),
+        calendarId: "primary",
+        base: appDb,
+      });
       const row = await suDb.schedulerJob.create({
         data: {
           tenantId,
@@ -206,7 +215,7 @@ describe.skipIf(!dbUp)(
     test("the calendar picker route, GET /v1/integrations/google/calendars", async () => {
       const res = await server.handle(
         new BunRequest(
-          `http://localhost/api/v1/integrations/google/calendars?credentialRef=${credentialRef}`,
+          `http://localhost/api/v1/integrations/google/calendars?credentialRef=${credentialRef}&catalogType=GOOGLE_CALENDAR_MCP`,
           {
             headers: {
               "accept-language": "en",

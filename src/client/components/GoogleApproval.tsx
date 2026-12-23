@@ -345,7 +345,10 @@ export function GoogleApproval({
         setNotAsked([]);
         const { data, error } =
           await api.api.v1.integrations.google.calendars.get({
-            query: { credentialRef: `vault:${entryId}` },
+            query: {
+              credentialRef: `vault:${entryId}`,
+              catalogType: "GOOGLE_CALENDAR_MCP",
+            },
           });
         if (error) throw error;
         const list = data?.calendars ?? [];

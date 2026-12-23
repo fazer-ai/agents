@@ -4,7 +4,7 @@ import { AppError } from "@/lib/errors";
 import { fetchBounded } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import type { TenantContext } from "@/lib/tenancy";
-import { CANCELLED_PREFIX } from "@/modules/integrations/toolpacks/google-calendar";
+import { CANCELLED_PREFIX } from "@/modules/integrations/toolpacks/google-calendar-mcp";
 import { ensureFreshGoogleAccessToken } from "@/modules/vault/google-oauth";
 import {
   callGoogleMcpTool,

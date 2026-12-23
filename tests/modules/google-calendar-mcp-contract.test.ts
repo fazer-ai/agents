@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import type { TenantContext } from "@/lib/tenancy";
-import { listCredentialCalendars } from "@/modules/integrations/google-calendar.service";
+import { listCredentialCalendarsOverMcp } from "@/modules/integrations/google-calendar-mcp.service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { calendarHarness } from "../utils/calendar-toolpack-harness";
 import {
@@ -284,7 +284,7 @@ describe.skipIf(!dbUp)(
           timeZone: "UTC",
         })),
       });
-      await listCredentialCalendars(
+      await listCredentialCalendarsOverMcp(
         { tenantId, userId: null, role: "TENANT_ADMIN" } as TenantContext,
         "vault:1",
         appDb,

@@ -19166,6 +19166,12 @@
                 "label": {
                   "type": "string"
                 },
+                "legacy": {
+                  "type": "boolean"
+                },
+                "replacedBy": {
+                  "type": "string"
+                },
                 "requiresInboundAuth": {
                   "type": "boolean"
                 },

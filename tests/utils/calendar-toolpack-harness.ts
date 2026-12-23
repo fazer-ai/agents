@@ -4,7 +4,7 @@ import {
   recordAppointment,
 } from "@/modules/appointments/record";
 import type { GoogleMcpUsageEvent } from "@/modules/integrations/google-mcp/usage";
-import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
+import { googleCalendarMcpToolpack } from "@/modules/integrations/toolpacks/google-calendar-mcp";
 import type {
   IntegrationSelection,
   ToolpackCtx,
@@ -52,7 +52,7 @@ export function calendarSel(
 ): IntegrationSelection {
   return {
     instanceId: 1n,
-    catalogType: "GOOGLE_CALENDAR",
+    catalogType: "GOOGLE_CALENDAR_MCP",
     config: {},
     credentialRef: "vault:1",
     enabledTools: [],
@@ -139,7 +139,7 @@ export function calendarHarness(opts: {
     contactDbId,
     ctx,
     tool: (name, config = {}, over = {}) =>
-      googleCalendarToolpack.build(
+      googleCalendarMcpToolpack.build(
         calendarSel({
           enabledTools: [name],
           config: { calendarIds: ["primary"], ...config },

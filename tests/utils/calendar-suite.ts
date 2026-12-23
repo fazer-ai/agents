@@ -14,6 +14,9 @@ import type { FakeEvent, FakeGoogleCalendar } from "./fake-google-calendar-mcp";
 export const DAY = "2099-06-22";
 // A made-up shared calendar: the id's ending is what says a calendar is no account's own.
 export const SHARED_CALENDAR = "clinica@group.calendar.google.com";
+// Two more of the kind, for a booking the team moves from one calendar to another.
+export const ROOM_CALENDAR = "sala@group.calendar.google.com";
+export const HOUSE_CALENDAR = "casa@group.calendar.google.com";
 export const at = (hm: string, day = DAY) => `${day}T${hm}:00-03:00`;
 
 export interface CalendarSuite {

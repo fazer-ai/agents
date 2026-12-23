@@ -28,6 +28,7 @@ import {
   type WidgetHealth,
   type WidgetHealthStatus,
 } from "@/modules/channel-redirect/link";
+import { isGoogleCalendar } from "@/modules/integrations/google-calendar-paths";
 import type { TemplateDefinition } from "@/modules/service-window/service";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
@@ -2866,7 +2867,7 @@ export async function agentReminderOffsets(
       for (const h of decl.reminderOffsetsHours ?? []) offsets.add(h);
     }
     const inst = sel.integrationInstance;
-    if (inst?.enabled && inst.catalogType === "GOOGLE_CALENDAR") {
+    if (inst?.enabled && isGoogleCalendar(inst.catalogType)) {
       const cfg = readAppointmentReminderConfig(inst.config);
       if (cfg.enabled) for (const h of cfg.offsetsHours) offsets.add(h);
     }

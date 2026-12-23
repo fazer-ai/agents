@@ -57,6 +57,11 @@ import {
   REMINDER_OFFSET_RANGE,
 } from "@/modules/integrations/calendar-config-ranges";
 import {
+  isGoogleCalendar,
+  LEGACY_CALENDAR_TYPE,
+  MCP_CALENDAR_TYPE,
+} from "@/modules/integrations/google-calendar-paths";
+import {
   FetchBackFields,
   type FetchBackTool,
   fetchBackFields,
@@ -85,7 +90,15 @@ function catalogLabelOf(
     case "ASAAS":
       return t("integrations.catalog.ASAAS.label", "Asaas");
     case "GOOGLE_CALENDAR":
-      return t("integrations.catalog.GOOGLE_CALENDAR.label", "Google Calendar");
+      return t(
+        "integrations.catalog.GOOGLE_CALENDAR.label",
+        "Google Calendar (legacy)",
+      );
+    case "GOOGLE_CALENDAR_MCP":
+      return t(
+        "integrations.catalog.GOOGLE_CALENDAR_MCP.label",
+        "Google Calendar",
+      );
     case "GOOGLE_DRIVE":
       return t("integrations.catalog.GOOGLE_DRIVE.label", "Google Drive");
     case "GOOGLE_SHEETS":
@@ -117,7 +130,12 @@ function catalogHintOf(
     case "GOOGLE_CALENDAR":
       return t(
         "integrations.catalog.GOOGLE_CALENDAR.hint",
-        "Scheduling on the calendars you allow.",
+        "The previous integration, over the Calendar API.",
+      );
+    case "GOOGLE_CALENDAR_MCP":
+      return t(
+        "integrations.catalog.GOOGLE_CALENDAR_MCP.hint",
+        "Scheduling on the calendars you allow, over Google's MCP server.",
       );
     case "GOOGLE_DRIVE":
       return t(
@@ -187,6 +205,7 @@ function serviceFor(catalogType: string): string {
     case "ASAAS":
       return "asaas";
     case "GOOGLE_CALENDAR":
+    case "GOOGLE_CALENDAR_MCP":
       return "google_calendar";
     case "GOOGLE_DRIVE":
       return "google_drive";
@@ -242,6 +261,7 @@ function defaultConfig(catalogType: string): Record<string, unknown> {
     case "ASAAS":
       return { notifyOnPayment: true };
     case "GOOGLE_CALENDAR":
+    case "GOOGLE_CALENDAR_MCP":
       return {
         calendarIds: [],
         calendarLabels: {},
@@ -736,6 +756,11 @@ export function IntegrationEditModal({
           "integrations.catalog.GOOGLE_CALENDAR.description",
           "Scheduling over a connected Google account, restricted to an allowlist of calendars.",
         );
+      case "GOOGLE_CALENDAR_MCP":
+        return t(
+          "integrations.catalog.GOOGLE_CALENDAR_MCP.description",
+          "Scheduling over a connected Google account, through Google's MCP server for AI agents, restricted to an allowlist of calendars.",
+        );
       case "GOOGLE_DRIVE":
         return t(
           "integrations.catalog.GOOGLE_DRIVE.description",
@@ -843,14 +868,20 @@ export function IntegrationEditModal({
 
   // Fetches the calendars a google_oauth credential can access, so the operator picks from real
   // agendas instead of typing opaque ids. Takes the ref explicitly to avoid stale form state.
-  async function loadCalendars(ref: string) {
+  async function loadCalendars(ref: string, catalogType: string) {
     if (!ref) return;
     setCalError(false);
     setCalLoading(true);
     try {
       const { data, error } =
         await api.api.v1.integrations.google.calendars.get({
-          query: { credentialRef: ref },
+          query: {
+            credentialRef: ref,
+            catalogType:
+              catalogType === MCP_CALENDAR_TYPE
+                ? MCP_CALENDAR_TYPE
+                : LEGACY_CALENDAR_TYPE,
+          },
         });
       if (error || !data) {
         setCalError(true);
@@ -1004,8 +1035,8 @@ export function IntegrationEditModal({
         loadedConfig.current = next.config;
         syncSlotModes(next.config);
         // Pre-load the credential's calendars/folders so the picker reflects the saved selection.
-        if (next.catalogType === "GOOGLE_CALENDAR" && next.credentialRef) {
-          void loadCalendars(next.credentialRef);
+        if (isGoogleCalendar(next.catalogType) && next.credentialRef) {
+          void loadCalendars(next.credentialRef, next.catalogType);
         }
         if (next.catalogType === "GOOGLE_DRIVE" && next.credentialRef) {
           void loadFolders(next.credentialRef);
@@ -1200,7 +1231,8 @@ export function IntegrationEditModal({
     setCalError(false);
     setAvailableFolders([]);
     setFolderError(false);
-    if (v && form.catalogType === "GOOGLE_CALENDAR") void loadCalendars(v);
+    if (v && isGoogleCalendar(form.catalogType))
+      void loadCalendars(v, form.catalogType);
     if (v && form.catalogType === "GOOGLE_DRIVE") void loadFolders(v);
   }
 
@@ -1441,7 +1473,7 @@ export function IntegrationEditModal({
               </>
             )}
 
-            {form.catalogType === "GOOGLE_CALENDAR" && (
+            {isGoogleCalendar(form.catalogType) && (
               <>
                 <Tabs
                   items={[
@@ -1514,7 +1546,10 @@ export function IntegrationEditModal({
                                 size="sm"
                                 loading={calLoading}
                                 onClick={() =>
-                                  loadCalendars(form.credentialRef)
+                                  loadCalendars(
+                                    form.credentialRef,
+                                    form.catalogType,
+                                  )
                                 }
                               >
                                 <RefreshCw

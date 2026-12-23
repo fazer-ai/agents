@@ -3,6 +3,7 @@ import { decryptJson } from "@/api/lib/crypto";
 import basePrisma from "@/api/lib/prisma";
 import { NotFoundError } from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { MCP_CALENDAR_TYPE } from "@/modules/integrations/google-calendar-paths";
 import type { GoogleOAuthCredential } from "@/modules/vault/google-oauth";
 import { readVaultRefId } from "@/modules/vault/service";
 import {
@@ -24,7 +25,7 @@ import {
 // only show up as Google's answer to a call. Calendar only, because it is the one product that goes
 // through Google's MCP server, where those refusals happen.
 
-const GOOGLE_CATALOG_TYPES = ["GOOGLE_CALENDAR"];
+const GOOGLE_CATALOG_TYPES = [MCP_CALENDAR_TYPE];
 
 // The agent's tools that stop when Google holds the tool a person approved.
 const TOOLS_NEEDING: Record<ApprovableTool, string[]> = {

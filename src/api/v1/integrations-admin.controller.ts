@@ -8,6 +8,11 @@ import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
 import { listCredentialCalendars } from "@/modules/integrations/google-calendar.service";
+import { listCredentialCalendarsOverMcp } from "@/modules/integrations/google-calendar-mcp.service";
+import {
+  LEGACY_CALENDAR_TYPE,
+  MCP_CALENDAR_TYPE,
+} from "@/modules/integrations/google-calendar-paths";
 import { listCredentialDriveFolders } from "@/modules/integrations/google-drive.service";
 import {
   listCredentialSpreadsheets,
@@ -130,7 +135,10 @@ export const integrationsAdminController = new Elysia({
     "/google/calendars",
     async ({ tenantContext, query }) => {
       const ctx = ctxOrThrow(tenantContext);
-      const calendars = await listCredentialCalendars(ctx, query.credentialRef);
+      const calendars =
+        query.catalogType === MCP_CALENDAR_TYPE
+          ? await listCredentialCalendarsOverMcp(ctx, query.credentialRef)
+          : await listCredentialCalendars(ctx, query.credentialRef);
       return { instance: instanceIdentity, calendars };
     },
     {
@@ -144,6 +152,15 @@ export const integrationsAdminController = new Elysia({
           description:
             "Vault reference (vault:<id>) of a connected google_oauth credential.",
         }),
+        catalogType: t.Optional(
+          t.Union(
+            [t.Literal(LEGACY_CALENDAR_TYPE), t.Literal(MCP_CALENDAR_TYPE)],
+            {
+              description:
+                "The integration the list is for: GOOGLE_CALENDAR (the default) reads it from the Calendar API, GOOGLE_CALENDAR_MCP from Google's Calendar MCP server.",
+            },
+          ),
+        ),
       }),
       response: errors(400, 401, 403, 404, 422),
     },

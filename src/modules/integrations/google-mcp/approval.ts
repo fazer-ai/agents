@@ -8,7 +8,7 @@ import basePrisma from "@/api/lib/prisma";
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
-import { isNotFound } from "@/modules/integrations/toolpacks/google-calendar";
+import { isNotFound } from "@/modules/integrations/toolpacks/google-calendar-mcp";
 import {
   ensureFreshGoogleAccess,
   type GoogleOAuthCredential,

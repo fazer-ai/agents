@@ -1,152 +1,178 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ToolMessage } from "@langchain/core/messages";
-import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/../generated/prisma/client";
-import { encryptJson } from "@/api/lib/crypto";
-import {
-  recordAppointment,
-  settleLegacyClosedAppointment,
-} from "@/modules/appointments/record";
-import { cancelThreadAppointments } from "@/modules/appointments/reminders";
+import type { PrismaClient } from "@/../generated/prisma/client";
+import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
-import type { ToolpackCtx } from "@/modules/integrations/toolpacks/types";
-import { resolveGoogleCredentialAccess } from "@/modules/vault/injectable";
-import { dbProbeFailed } from "@/tests/db-gate";
-import {
-  type CalendarHarness,
-  calendarHarness,
-  calendarSel,
-} from "../utils/calendar-toolpack-harness";
-import {
-  type FakeGoogleCalendar,
-  fakeGoogleCalendar,
-} from "../utils/fake-google-calendar-mcp";
+import type {
+  IntegrationSelection,
+  ToolpackCtx,
+} from "@/modules/integrations/toolpacks/types";
 
-// The six Calendar tools against an in-memory Google Calendar behind the MCP wire
-// (tests/utils/fake-google-calendar-mcp.ts). Ownership is the local appointment record, so the
-// suite runs on the test database: every case books through the tool (which writes the record
-// with the contact) or seeds the record the way the platform writes it.
-
-const appUrl = process.env.TEST_APP_DATABASE_URL;
-const suUrl = process.env.MIGRATION_DATABASE_URL;
-let dbUp = false;
-let su: PrismaClient | undefined;
-let app: PrismaClient | undefined;
-if (appUrl && suUrl) {
-  try {
-    su = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: suUrl }),
+// A fetch stub that records the request and returns a canned JSON response (same for every call).
+function stubFetch(status: number, json: unknown) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init ?? {} });
+    return new Response(JSON.stringify(json), {
+      status,
+      headers: { "Content-Type": "application/json" },
     });
-    await su.$queryRaw`SELECT 1`;
-    app = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: appUrl }),
-    });
-    await app.$queryRaw`SELECT 1`;
-    dbUp = true;
-  } catch (err) {
-    dbUp = dbProbeFailed(err);
-  }
+  }) as unknown as typeof fetch;
+  return { impl, calls };
 }
-const appDb = app as PrismaClient;
-const suDb = su as PrismaClient;
 
+// The write tools READ availability before writing, so a create/update fixture has to answer the
+// freeBusy query too. Free by default: these tests are about what the write SENDS, not
+// about the booking rule (that one has its own file).
+function stubWriteFetch(
+  json: unknown,
+  busy: { start: string; end: string }[] = [],
+) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    const i = init ?? {};
+    calls.push({ url: u, init: i });
+    let body = json;
+    if (u.includes("/freeBusy")) {
+      const items = (JSON.parse(String(i.body)) as { items: { id: string }[] })
+        .items;
+      const calendars: Record<string, { busy: unknown }> = {};
+      for (const it of items) calendars[it.id] = { busy };
+      body = { calendars };
+    }
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  return { impl, calls };
+}
+
+// The requests that MUTATE, past the availability reads that precede them.
+function writeCalls(calls: Array<{ url: string; init: RequestInit }>) {
+  return calls.filter(
+    (c) =>
+      c.url.includes("/events") &&
+      (c.init.method === "POST" || c.init.method === "PATCH"),
+  );
+}
+
+// The request that MUTATES, past the availability read that precedes it.
+function writeCall(calls: Array<{ url: string; init: RequestInit }>) {
+  return calls.find(
+    (c) =>
+      c.url.includes("/events") &&
+      (c.init.method === "POST" || c.init.method === "PATCH"),
+  ) as { url: string; init: RequestInit };
+}
+
+const noopAssert = async () => undefined;
+
+// América/Sao_Paulo is a fixed UTC-3 (no DST since 2019). Helpers to assert on slot wall-times.
 const TZ = "America/Sao_Paulo";
-const CONTACT_A = 7n;
-const CONTACT_B = 8n;
-const DAY = "2099-06-22";
-const at = (hm: string) => `${DAY}T${hm}:00-03:00`;
-
-let tenantId = 0n;
-
-function localHM(iso: string): string {
+const WD: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+function spWeekday(isoStr: string): number {
+  const s = new Intl.DateTimeFormat("en-US", {
+    timeZone: TZ,
+    weekday: "short",
+  }).format(new Date(isoStr));
+  return WD[s] ?? 0;
+}
+function localHM(isoStr: string): string {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: TZ,
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  }).format(new Date(iso));
+  }).format(new Date(isoStr));
 }
 
-const sel = calendarSel;
-type Harness = CalendarHarness;
-
-function harness(contactDbId: bigint | null = CONTACT_A): Harness {
-  return calendarHarness({ tenantId, db: appDb, contactDbId });
-}
-
-// The same calendar seen from another contact's conversation.
-function sameCalendar(h: Harness, contactDbId: bigint | null): Harness {
-  return calendarHarness({ tenantId, db: appDb, contactDbId, fake: h.fake });
-}
-
-async function book(
-  h: Harness,
-  hm = "10:00",
-  extra: Record<string, unknown> = {},
-  config: Record<string, unknown> = {},
-): Promise<Record<string, unknown>> {
-  const out = (await h
-    .tool("calendar_create_event", { createMeetLink: false, ...config })
-    .invoke({
-      summary: "Consulta",
-      start: at(hm),
-      end: at(`${String(Number(hm.slice(0, 2)) + 1).padStart(2, "0")}:00`),
-      ...extra,
-    })) as string;
-  return JSON.parse(out) as Record<string, unknown>;
-}
-
-async function rowOf(externalId: string) {
-  return suDb.appointment.findFirst({
-    where: { tenantId, externalId },
-    select: {
-      contactId: true,
-      cancelledAt: true,
-      confirmedAt: true,
-      startIso: true,
-    },
-  });
-}
-
-function writesTo(fake: FakeGoogleCalendar) {
-  return fake.calls.filter(
-    (c) => c.tool === "create_event" || c.tool === "update_event",
-  );
-}
-
-beforeAll(async () => {
-  if (!dbUp) return;
-  const t = await suDb.tenant.create({
-    data: { name: "GCAL", slug: `gcal-mcp-${process.pid}` },
-  });
-  tenantId = t.id;
-});
-
-afterAll(async () => {
-  if (!dbUp) return;
-  await suDb.tenant.delete({ where: { id: tenantId } });
-});
-
-describe("google calendar toolpack — allowlist (fail-closed)", () => {
-  const ctx = {
+// Default ctx carries a contact (Contact.id 7n, tenant 1n) → stamp "1:7". The per-contact tools fail
+// closed without it; pass contactDbId: null to exercise that path.
+function baseCtx(over: Partial<ToolpackCtx> = {}): ToolpackCtx {
+  return {
     tenantId: 1n,
     base: undefined as unknown as PrismaClient,
     threadId: "1:1:1",
-    resolveCredential: async () => "t",
-  } as ToolpackCtx;
+    contactDbId: 7n,
+    resolveCredential: async () => "tok_live",
+    assertSafe: noopAssert,
+    ...over,
+  };
+}
+
+const STAMP = "1:7";
+const stampedExt = { private: { secv4Contact: STAMP } };
+
+function sel(over: Partial<IntegrationSelection> = {}): IntegrationSelection {
+  return {
+    instanceId: 1n,
+    catalogType: "GOOGLE_CALENDAR",
+    config: {},
+    credentialRef: "gcal-cred",
+    enabledTools: [],
+    ...over,
+  };
+}
+
+function bodyOf(call: { init: RequestInit }): Record<string, unknown> {
+  return JSON.parse(call.init.body as string) as Record<string, unknown>;
+}
+
+// Default the fixture to a single configured calendar ("primary") so tests that don't care about
+// calendar selection still exercise the tool logic. calendarIds is fail-closed in prod (empty → no
+// calendar, tools refuse), so pass calendarIds explicitly (e.g. []) to test the selection/refusal path.
+function toolFor(
+  name: string,
+  config: Record<string, unknown>,
+  ctx: ToolpackCtx,
+) {
+  return googleCalendarToolpack.build(
+    sel({
+      enabledTools: [name],
+      config: { calendarIds: ["primary"], ...config },
+    }),
+    ctx,
+  )[0];
+}
+
+describe("google calendar toolpack — allowlist (fail-closed)", () => {
   test("empty allowlist → no tools", () => {
-    expect(googleCalendarToolpack.build(sel(), ctx)).toEqual([]);
+    expect(
+      googleCalendarToolpack.build(sel({ enabledTools: [] }), baseCtx()),
+    ).toEqual([]);
   });
   test("only allowlisted tools are exposed", () => {
     const tools = googleCalendarToolpack.build(
       sel({ enabledTools: ["calendar_list_events"] }),
-      ctx,
+      baseCtx(),
     );
     expect(tools.map((t) => t.name)).toEqual(["calendar_list_events"]);
   });
-  test("all six when granted, and an unknown name yields nothing", () => {
-    const names = googleCalendarToolpack.toolSpecs.map((s) => s.name);
-    expect(names.sort()).toEqual([
+  test("all six when granted", () => {
+    const tools = googleCalendarToolpack.build(
+      sel({
+        enabledTools: [
+          "calendar_list_events",
+          "calendar_check_availability",
+          "calendar_create_event",
+          "calendar_update_event",
+          "calendar_cancel_event",
+          "calendar_confirm_appointment",
+        ],
+      }),
+      baseCtx(),
+    );
+    expect(tools.map((t) => t.name).sort()).toEqual([
       "calendar_cancel_event",
       "calendar_check_availability",
       "calendar_confirm_appointment",
@@ -154,3169 +180,2116 @@ describe("google calendar toolpack — allowlist (fail-closed)", () => {
       "calendar_list_events",
       "calendar_update_event",
     ]);
+  });
+  test("an unknown tool name yields nothing", () => {
     expect(
-      googleCalendarToolpack.build(sel({ enabledTools: names }), ctx),
-    ).toHaveLength(6);
-    expect(
-      googleCalendarToolpack.build(sel({ enabledTools: ["bogus"] }), ctx),
+      googleCalendarToolpack.build(sel({ enabledTools: ["bogus"] }), baseCtx()),
     ).toEqual([]);
   });
 });
 
-describe.skipIf(!dbUp)("google calendar toolpack — the MCP wire", () => {
-  test("every call goes to /mcp/v1self with the bearer only in Authorization", async () => {
-    const h = harness();
-    const created = await book(h);
-    const out = (await h.tool("calendar_list_events").invoke({})) as string;
-    expect(out).toContain(String(created.id));
-    expect(out).not.toContain("tok_live");
-    expect(h.fake.calls.length).toBeGreaterThan(0);
-    for (const c of h.fake.calls) {
-      expect(c.url).toBe("https://calendarmcp.googleapis.com/mcp/v1self");
-      expect(c.authorization).toBe("Bearer tok_live");
-    }
-    expect(h.fake.foreign).toEqual([]);
+describe("google calendar toolpack — credential + calendar binding", () => {
+  test("the bearer token flows only into the Authorization header, never the return", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    const tool = toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl, resolveCredential: async () => "SECRET_TOK" }),
+    );
+    const out = (await tool?.invoke({})) as string;
+    const headers = calls[0]?.init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer SECRET_TOK");
+    expect(out).not.toContain("SECRET_TOK");
   });
 
-  test("a create sends the integration's wall clock with its offset, and no timeZone that would drop it", async () => {
-    const h = harness();
-    await h.tool("calendar_create_event", { createMeetLink: false }).invoke({
-      summary: "Consulta",
-      start: "2099-06-22T13:00:00Z",
-      end: "2099-06-22T14:00:00Z",
-    });
-    const args = h.fake.callsTo("create_event")[0]?.args ?? {};
-    expect(args).toMatchObject({
-      calendarId: "primary",
-      startTime: "2099-06-22T10:00:00-03:00",
-      endTime: "2099-06-22T11:00:00-03:00",
-    });
-    expect(args).not.toHaveProperty("timeZone");
+  test("missing credential → friendly error, no fetch", async () => {
+    const { impl, calls } = stubFetch(200, {});
+    const tool = googleCalendarToolpack.build(
+      sel({ enabledTools: ["calendar_list_events"], credentialRef: null }),
+      baseCtx({ fetchImpl: impl }),
+    )[0];
+    const out = (await tool?.invoke({})) as string;
+    expect(out.toLowerCase()).toContain("not connected");
+    expect(calls).toHaveLength(0);
   });
 
-  // 2099-11-01 is when New York falls back: 01:00 happens twice, at 05:00Z and at 06:00Z.
-  const NY = { timeZone: "America/New_York", createMeetLink: false };
+  test("no calendar configured → fail-closed refusal, no fetch", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    const out = (await toolFor(
+      "calendar_list_events",
+      { calendarIds: [] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({})) as string;
+    expect(out).toContain("No calendar is configured");
+    expect(calls).toHaveLength(0);
+  });
 
-  test("the second 01:00 of a DST fallback is booked at its own instant, not the first", async () => {
-    const h = harness();
-    await h.tool("calendar_create_event", NY).invoke({
-      summary: "Consulta",
-      start: "2099-11-01T06:00:00Z",
-      end: "2099-11-01T06:30:00Z",
-    });
-    expect(h.fake.events.at(-1)?.start.dateTime).toBe(
-      "2099-11-01T06:00:00.000Z",
+  test("several allowed calendars + no arg → asks to choose, no fetch", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    const out = (await toolFor(
+      "calendar_list_events",
+      { calendarIds: ["a@g.com", "b@g.com"] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({})) as string;
+    expect(out).toContain("Multiple calendars");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a calendarId arg within the allowlist is used", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    await toolFor(
+      "calendar_list_events",
+      { calendarIds: ["a@g.com", "b@g.com"] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ calendarId: "b@g.com" });
+    expect(calls[0]?.url).toContain(
+      `/calendars/${encodeURIComponent("b@g.com")}/events`,
     );
   });
 
-  test("an availability range that ends inside the repeated hour still reads the events there", async () => {
-    const h = harness();
-    h.fake.addEvent({
-      start: "2099-11-01T06:00:00Z",
-      end: "2099-11-01T06:30:00Z",
-    });
-    const out = JSON.parse(
-      (await h
-        .tool("calendar_check_availability", {
-          ...NY,
-          slotDurationMinutes: 30,
-          slotGranularityMinutes: 30,
-        })
-        .invoke({
-          timeMin: "2099-11-01T05:30:00Z",
-          timeMax: "2099-11-01T06:30:00Z",
-        })) as string,
-    ) as { slots: { start: string }[] };
-    expect(out.slots.map((x) => new Date(x.start).toISOString())).toEqual([
-      "2099-11-01T05:30:00.000Z",
-    ]);
-  });
-
-  test("missing credential → friendly error, nothing sent", async () => {
-    const h = harness();
-    const tool = googleCalendarToolpack.build(
-      sel({
-        enabledTools: ["calendar_check_availability"],
-        credentialRef: null,
-        config: { calendarIds: ["primary"] },
-      }),
-      h.ctx(),
-    )[0];
-    const out = (await tool?.invoke({
-      timeMin: at("00:00"),
-      timeMax: at("23:00"),
-    })) as string;
-    expect(out.toLowerCase()).toContain("not connected");
-    expect(h.fake.calls).toHaveLength(0);
-  });
-
-  test("several allowed calendars + no arg → asks to choose; an arg outside the list is refused", async () => {
-    const h = harness();
-    const cfg = { calendarIds: ["a@example.com", "b@example.com"] };
-    expect(
-      (await h.tool("calendar_create_event", cfg).invoke({
-        summary: "x",
-        start: at("10:00"),
-        end: at("11:00"),
-      })) as string,
-    ).toContain("Multiple calendars");
-    expect(
-      (await h.tool("calendar_create_event", cfg).invoke({
-        summary: "x",
-        start: at("10:00"),
-        end: at("11:00"),
-        calendarId: "evil@example.com",
-      })) as string,
-    ).toContain("not allowed");
-    expect(h.fake.calls).toHaveLength(0);
+  // Several allowed calendars is the ONLY case where this boundary exists: with a single one the arg
+  // is not even exposed (see the pinned-calendar suite below), so there is no value to fence.
+  test("a calendarId arg outside the allowlist is rejected, no fetch (injection boundary)", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    const out = (await toolFor(
+      "calendar_list_events",
+      { calendarIds: ["a@g.com", "b@g.com"] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ calendarId: "evil@g.com" })) as string;
+    expect(out).toContain("not allowed");
+    expect(calls).toHaveLength(0);
   });
 
   test("a friendly calendar name (label) resolves to its id", async () => {
-    const h = harness();
-    await h
-      .tool("calendar_check_availability", {
-        calendarIds: ["a@example.com", "b@example.com"],
-        calendarLabels: { "a@example.com": "Dr. Ana" },
-      })
-      .invoke({
-        timeMin: at("00:00"),
-        timeMax: at("23:00"),
-        calendarId: "dr. ana",
-      });
-    expect(h.fake.callsTo("list_events")[0]?.args.calendarId).toBe(
-      "a@example.com",
+    const { impl, calls } = stubFetch(200, { items: [] });
+    await toolFor(
+      "calendar_list_events",
+      {
+        calendarIds: ["a@g.com", "b@g.com"],
+        calendarLabels: { "a@g.com": "Dr. Ana" },
+      },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ calendarId: "dr. ana" });
+    expect(calls[0]?.url).toContain(
+      `/calendars/${encodeURIComponent("a@g.com")}/events`,
     );
-  });
-
-  test("a single allowed calendar is pinned: no tool offers calendarId, an invented one is dropped", async () => {
-    const h = harness();
-    const PINNED = "clinic@group.calendar.google.com";
-    for (const name of googleCalendarToolpack.toolSpecs.map((s) => s.name)) {
-      const shape = (
-        h.tool(name, { calendarIds: [PINNED] }).schema as {
-          shape?: Record<string, unknown>;
-        }
-      ).shape;
-      expect(Object.keys(shape ?? {})).not.toContain("calendarId");
-    }
-    const out = (await h
-      .tool("calendar_check_availability", { calendarIds: [PINNED] })
-      .invoke({
-        timeMin: at("00:00"),
-        timeMax: at("23:00"),
-        calendarId: "My Calendar Integration",
-      })) as string;
-    expect(out).not.toContain("not allowed");
-    expect(h.fake.callsTo("list_events")[0]?.args.calendarId).toBe(PINNED);
-  });
-
-  test("every call is reported for the per-credential count, failures included", async () => {
-    const h = harness();
-    h.fake.refuse = (tool) =>
-      tool === "list_events" ? { http: 401, body: {} } : null;
-    await h.tool("calendar_check_availability").invoke({
-      timeMin: at("00:00"),
-      timeMax: at("23:00"),
-    });
-    h.fake.refuse = () => null;
-    await book(h);
-    expect(h.usage.length).toBe(h.fake.calls.length);
-    expect(h.usage[0]?.record.outcome).toBe("unauthorized");
-    const create = h.usage.find((u) => u.record.tool === "create_event");
-    expect(create?.write).toEqual({ ok: true });
   });
 });
 
-describe.skipIf(!dbUp)(
-  "google calendar toolpack — per-contact isolation by the local record",
-  () => {
-    test("an appointment the staff moved in Google is listed by its live time, not the recorded one", async () => {
-      const h = harness(701n);
-      const created = await book(h, "10:00");
-      const ev = h.fake.events.find((e) => e.id === created.id);
-      if (!ev) throw new Error("no event");
-      ev.start = { dateTime: "2099-06-26T14:00:00-03:00" };
-      ev.end = { dateTime: "2099-06-26T15:00:00-03:00" };
-      const out = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({
-          timeMin: "2099-06-26T00:00:00-03:00",
-          timeMax: "2099-06-27T00:00:00-03:00",
-        })) as string,
-      ) as Array<{ id: string }>;
-      expect(out.map((e) => e.id)).toEqual([String(created.id)]);
-    });
-
-    test("an appointment already cancelled by marking is not listed, and its record stops standing", async () => {
-      const h = harness(703n);
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      const ev = h.fake.events.find((e) => e.id === id);
-      if (!ev) throw new Error("no event");
-      ev.summary = "[CANCELADO] Consulta";
-      ev.availability = "AVAILABILITY_FREE";
-      const out = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      expect(out).toEqual([]);
-      expect((await rowOf(id))?.cancelledAt).not.toBeNull();
-    });
-
-    test("records whose events are gone in Google do not crowd out a live one", async () => {
-      const h = harness(702n);
-      for (let i = 0; i < 26; i++) {
-        const day = String(1 + (i % 28)).padStart(2, "0");
-        const ev = h.fake.addEvent({
-          start: `2099-03-${day}T10:00:00-03:00`,
-          end: `2099-03-${day}T11:00:00-03:00`,
-        });
-        await h.own(ev);
-      }
-      const live = h.fake.events[25];
-      h.fake.events.splice(0, 25);
-      const out = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as { appointments: Array<{ id: string }>; note: string };
-      expect(out.appointments.map((e) => e.id)).toEqual([String(live?.id)]);
-      // Too many to look for one by one: the rest are told, never dropped in silence.
-      expect(out.note).toContain("may still stand");
-    });
-
-    // A credential reconnected to another Google account finds none of the first account's events,
-    // so not-found is no proof the booking is gone: the record stays for when the right account
-    // is back, and only a cancel the customer asks for retires it.
-    test("an event Google cannot find is left out without retiring its record", async () => {
-      const h = harness(707n);
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      const kept = h.fake.events.splice(0, h.fake.events.length);
-      const listed = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as unknown[];
-      const moved = (await h
-        .tool("calendar_update_event", {
-          slotDurationMinutes: 60,
-          slotGranularityMinutes: 60,
-        })
-        .invoke({
-          eventId: id,
-          start: at("14:00"),
-          end: at("15:00"),
-        })) as string;
-      const confirmed = (await h
-        .tool("calendar_confirm_appointment")
-        .invoke({ eventId: id })) as string;
-      const standing = (await rowOf(id))?.cancelledAt ?? null;
-      h.fake.events.push(...kept);
-      const back = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      expect({
-        listed,
-        movedGone: moved.includes("no longer exists"),
-        confirmedGone: confirmed.includes("no longer exists"),
-        standing,
-        back: back.map((e) => e.id),
-      }).toEqual({
-        listed: [],
-        movedGone: true,
-        confirmedGone: true,
-        standing: null,
-        back: [id],
-      });
-    });
-
-    // A reconnect through OAuth can put another Google account under the same credential.
-    test("a record of another Google account under the same credential is ignored, never retired", async () => {
-      const h = harness(708n);
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      const other = fakeGoogleCalendar();
-      const asOther = (name: string) =>
-        h.tool(
-          name,
-          { slotDurationMinutes: 60, slotGranularityMinutes: 60 },
-          {
-            fetchImpl: other.fetchImpl,
-            account: "outra@example.com",
-          },
-        );
-      const listed = JSON.parse(
-        (await asOther("calendar_list_events").invoke({})) as string,
-      ) as unknown[];
-      const moved = (await asOther("calendar_update_event").invoke({
-        eventId: id,
-        start: at("14:00"),
-        end: at("15:00"),
-      })) as string;
-      const back = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      const row = await suDb.appointment.findFirst({
-        where: { tenantId, externalId: id },
-        select: { cancelledAt: true, googleAccount: true },
-      });
-      expect({
-        listed,
-        otherCalls: other.calls.length,
-        moveRefused: moved.includes("not associated with this customer"),
-        row,
-        back: back.map((e) => e.id),
-      }).toEqual({
-        listed: [],
-        otherCalls: 0,
-        moveRefused: true,
-        row: { cancelledAt: null, googleAccount: "clinica@example.com" },
-        back: [id],
-      });
-    });
-
-    // A reconnect to another account between two reads of the credential: the booking is recorded
-    // under the account its bearer belongs to, read once with it.
-    test("a booking records the account of the token it was made with, even if the credential moves on mid-call", async () => {
-      const h = harness(719n);
-      const answers = ["clinica@example.com", "outra@example.com"];
-      let reads = 0;
-      const out = (await h
-        .tool(
-          "calendar_create_event",
-          { createMeetLink: false },
-          {
-            resolveGoogleAccess: async () => {
-              const account = answers[Math.min(reads, 1)] ?? null;
-              reads += 1;
-              return { token: "tok_live", account };
-            },
-          },
-        )
-        .invoke({
-          summary: "Consulta",
-          start: at("16:00"),
-          end: at("17:00"),
-        })) as string;
-      const id = String((JSON.parse(out) as { id: string }).id);
-      const row = await suDb.appointment.findFirst({
-        where: { tenantId, externalId: id },
-        select: { googleAccount: true },
-      });
-      expect({ reads, account: row?.googleAccount }).toEqual({
-        reads: 1,
-        account: "clinica@example.com",
-      });
-    });
-
-    // The account's stable id (`sub`) decides when the record and the caller both have one, so a
-    // Workspace admin renaming the account's email does not lose its bookings. Without one on either
-    // side, the email decides, as before.
-    describe("the account's stable id", () => {
-      const seed = async (
-        h: Harness,
-        contact: bigint,
-        key: string,
-        who: { googleAccount: string | null; googleSubject?: string | null },
-      ) => {
-        const ev = h.fake.addEvent({
-          id: `sub-${key}-${process.pid}`,
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-        await recordAppointment({
-          tenantId,
-          threadId: h.threadId,
-          externalId: ev.id,
-          startISO: at("10:00"),
-          calendarId: "primary",
-          contactId: contact,
-          credentialRef: "vault:1",
-          googleAccount: who.googleAccount,
-          googleSubject: who.googleSubject ?? null,
-          base: appDb,
-        });
-        return ev;
-      };
-      const listedBy = async (
-        h: Harness,
-        over: { account: string | null; subject: string | null },
-      ) =>
-        (
-          JSON.parse(
-            (await h
-              .tool("calendar_list_events", {}, over)
-              .invoke({})) as string,
-          ) as Array<{ id: string }>
-        ).map((e) => e.id);
-      const subjectOf = async (id: string) =>
-        (
-          await suDb.appointment.findFirst({
-            where: { tenantId, externalId: id },
-            select: { googleSubject: true },
-          })
-        )?.googleSubject ?? null;
-
-      test("an email renamed by an admin still reaches the account's bookings", async () => {
-        const h = harness(740n);
-        const ev = await seed(h, 740n, "rename", {
-          googleAccount: "antigo@example.com",
-          googleSubject: "S-740",
-        });
-        expect(
-          await listedBy(h, { account: "novo@example.com", subject: "S-740" }),
-        ).toEqual([ev.id]);
-      });
-
-      test("the same email under another account id never reaches them", async () => {
-        const h = harness(741n);
-        await seed(h, 741n, "other", {
-          googleAccount: "clinica@example.com",
-          googleSubject: "S-741",
-        });
-        expect(
-          await listedBy(h, {
-            account: "clinica@example.com",
-            subject: "S-OTHER",
-          }),
-        ).toEqual([]);
-      });
-
-      test("a credential connected before the id was kept still reaches them by email", async () => {
-        const h = harness(742n);
-        const ev = await seed(h, 742n, "old", {
-          googleAccount: "clinica@example.com",
-          googleSubject: "S-742",
-        });
-        expect(
-          await listedBy(h, { account: "clinica@example.com", subject: null }),
-        ).toEqual([ev.id]);
-      });
-
-      test("a record that names an account id but no email is never reached through the credential alone", async () => {
-        const h = harness(744n);
-        const ev = await seed(h, 744n, "noemail", {
-          googleAccount: null,
-          googleSubject: "S-744",
-        });
-        const over = { account: "clinica@example.com" };
-        expect({
-          other: await listedBy(h, { ...over, subject: "S-OTHER" }),
-          unknown: await listedBy(h, { ...over, subject: null }),
-          same: await listedBy(h, { ...over, subject: "S-744" }),
-        }).toEqual({ other: [], unknown: [], same: [ev.id] });
-      });
-
-      test("a record bound by email takes the id on the first read that confirms it, and a booking records both", async () => {
-        const h = harness(743n);
-        const ev = await seed(h, 743n, "adopt", {
-          googleAccount: "clinica@example.com",
-        });
-        const listed = await listedBy(h, {
-          account: "clinica@example.com",
-          subject: "S-743",
-        });
-        const out = (await h
-          .tool(
-            "calendar_create_event",
-            { createMeetLink: false },
-            { account: "clinica@example.com", subject: "S-743" },
-          )
-          .invoke({
-            summary: "Consulta",
-            start: at("16:00"),
-            end: at("17:00"),
-          })) as string;
-        const booked = String((JSON.parse(out) as { id: string }).id);
-        expect({
-          listed,
-          adopted: await subjectOf(ev.id),
-          booked: await subjectOf(booked),
-        }).toEqual({ listed: [ev.id], adopted: "S-743", booked: "S-743" });
-      });
-    });
-
-    // The id of an account's primary calendar is its email, so an admin renaming the account renames
-    // the calendar too, and the records keep the old one.
-    describe("the primary calendar of a renamed account", () => {
-      const OLD = "antigo@example.com";
-      const NEW = "novo@example.com";
-      const SUB = "S-RENAMED";
-      const seed = async (
-        h: Harness,
-        contact: bigint,
-        key: string,
-        over: {
-          from?: string;
-          eventOn?: string;
-          calendarId?: string;
-          eventStart?: string;
-        } = {},
-      ) => {
-        const from = over.from ?? OLD;
-        const ev = h.fake.addEvent({
-          id: `primary-${key}-${process.pid}`,
-          summary: "Consulta",
-          calendarId: over.eventOn ?? NEW,
-          start: over.eventStart ?? at("10:00"),
-          end: over.eventStart ? at("16:00") : at("11:00"),
-        });
-        await recordAppointment({
-          tenantId,
-          threadId: h.threadId,
-          externalId: ev.id,
-          startISO: at("10:00"),
-          summary: "Consulta",
-          calendarId: over.calendarId ?? from,
-          contactId: contact,
-          credentialRef: "vault:1",
-          googleAccount: from,
-          googleSubject: SUB,
-          base: appDb,
-        });
-        return ev;
-      };
-      const say = (
-        h: Harness,
-        name: string,
-        args: Record<string, unknown>,
-        calendarIds: string[],
-        who: { account: string; subject: string | null },
-      ) =>
-        h
-          .tool(name, { calendarIds }, who)
-          .invoke(args)
-          .then(String, (e: unknown) => String(e));
-      const askedOf = (h: Harness, id: string) =>
-        h.fake.calls
-          .filter((c) => c.args.eventId === id)
-          .map((c) => c.args.calendarId);
-
-      for (const [way, contact, from, to] of [
-        ["renamed", 756n, OLD, NEW],
-        ["renamed back", 757n, NEW, OLD],
-      ] as const) {
-        test(`${way}: the customer still lists, confirms, moves and cancels, always on the calendar's current id`, async () => {
-          const h = harness(contact);
-          const ev = await seed(h, contact, way.replace(" ", "-"), {
-            from,
-            eventOn: to,
-          });
-          const who = { account: to, subject: SUB };
-          const list = await say(h, "calendar_list_events", {}, [to], who);
-          const confirm = await say(
-            h,
-            "calendar_confirm_appointment",
-            { eventId: ev.id },
-            [to],
-            who,
-          );
-          const move = await say(
-            h,
-            "calendar_update_event",
-            { eventId: ev.id, start: at("15:00"), end: at("16:00") },
-            [to],
-            who,
-          );
-          const cancel = await say(
-            h,
-            "calendar_cancel_event",
-            { eventId: ev.id },
-            [to],
-            who,
-          );
-          expect({
-            listed: list.includes(ev.id),
-            confirmed: confirm.includes("marked as confirmed"),
-            moved: move.includes(ev.id),
-            cancelled: cancel.includes("was cancelled"),
-            asked: [...new Set(askedOf(h, ev.id))],
-          }).toEqual({
-            listed: true,
-            confirmed: true,
-            moved: true,
-            cancelled: true,
-            asked: [to],
-          });
-        });
-      }
-
-      // Each of these must reach nothing and ask Google nothing about the booking.
-      for (const [key, contact, over, calendarIds, who] of [
-        [
-          "the old address given to another person",
-          758n,
-          { eventOn: OLD },
-          [OLD],
-          { account: OLD, subject: "S-HEIR" },
-        ],
-        [
-          "another account whose address is on the list",
-          759n,
-          {},
-          [NEW],
-          { account: NEW, subject: "S-HEIR" },
-        ],
-        [
-          "an account the platform has no id for",
-          760n,
-          {},
-          [NEW],
-          { account: NEW, subject: null },
-        ],
-        [
-          "a booking on a colleague's calendar",
-          761n,
-          { calendarId: "colega@example.com" },
-          [NEW],
-          { account: NEW, subject: SUB },
-        ],
-        [
-          "the primary calendar off the allowed list",
-          762n,
-          {},
-          ["agenda-da-clinica@example.com"],
-          { account: NEW, subject: SUB },
-        ],
-      ] as const) {
-        test(`${key}: the booking stays out of reach`, async () => {
-          const h = harness(contact);
-          const ev = await seed(h, contact, String(contact), over);
-          const list = await say(
-            h,
-            "calendar_list_events",
-            {},
-            [...calendarIds],
-            who,
-          );
-          const cancel = await say(
-            h,
-            "calendar_cancel_event",
-            { eventId: ev.id },
-            [...calendarIds],
-            who,
-          );
-          expect({
-            listed: list.includes(ev.id),
-            refused: /not associated|no longer allows/.test(cancel),
-            asked: askedOf(h, ev.id),
-            standing: (await rowOf(ev.id))?.cancelledAt === null,
-          }).toEqual({
-            listed: false,
-            refused: true,
-            asked: [],
-            standing: true,
-          });
-        });
-      }
-
-      test("a record the old /reset closed is reopened on the current id, by the list and by id, and stays reachable", async () => {
-        const who = { account: NEW, subject: SUB };
-        const run = async (contact: bigint, first: "list" | "id") => {
-          const h = harness(contact);
-          const ev = await seed(h, contact, `legacy-${first}`);
-          const closedAt = new Date("2026-12-01T12:00:00Z");
-          await suDb.appointment.updateMany({
-            where: { tenantId, externalId: ev.id },
-            data: { cancelledAt: closedAt, legacyResetAt: closedAt },
-          });
-          if (first === "list")
-            await say(h, "calendar_list_events", {}, [NEW], who);
-          else
-            await say(
-              h,
-              "calendar_confirm_appointment",
-              { eventId: ev.id },
-              [NEW],
-              who,
-            );
-          const list = await say(h, "calendar_list_events", {}, [NEW], who);
-          return {
-            standing: (await rowOf(ev.id))?.cancelledAt === null,
-            listed: list.includes(ev.id),
-            asked: [...new Set(askedOf(h, ev.id))],
-          };
-        };
-        const ok = { standing: true, listed: true, asked: [NEW] };
-        expect({
-          list: await run(763n, "list"),
-          id: await run(764n, "id"),
-        }).toEqual({ list: ok, id: ok });
-      });
-
-      test("a conflicting booking is read on the current id, so one the team moved away does not hold the start", async () => {
-        const h = harness(765n);
-        const other = await seed(h, 765n, "conflict", {
-          eventStart: at("15:00"),
-        });
-        const legacy = h.fake.addEvent({
-          id: `primary-waiting-${process.pid}`,
-          summary: "Consulta",
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-        await recordAppointment({
-          tenantId,
-          threadId: h.threadId,
-          externalId: legacy.id,
-          startISO: at("10:00"),
-          summary: "Consulta",
-          calendarId: "primary",
-          contactId: 765n,
-          base: appDb,
-        });
-        const closedAt = new Date("2026-12-01T12:00:00Z");
-        await suDb.appointment.updateMany({
-          where: { tenantId, externalId: legacy.id },
-          data: { cancelledAt: closedAt, legacyResetAt: closedAt },
-        });
-        await say(
-          h,
-          "calendar_list_events",
-          { calendarId: "primary" },
-          ["primary", NEW],
-          { account: NEW, subject: SUB },
-        );
-        expect({
-          asked: askedOf(h, other.id),
-          reopened: (await rowOf(legacy.id))?.cancelledAt === null,
-        }).toEqual({ asked: [NEW], reopened: true });
-      });
-
-      test("a move made while the list still has the old id keeps the booking reachable once the list has the new one", async () => {
-        const h = harness(766n);
-        const ev = await seed(h, 766n, "window", { eventOn: OLD });
-        const who = { account: NEW, subject: SUB };
-        await say(
-          h,
-          "calendar_update_event",
-          { eventId: ev.id, start: at("15:00"), end: at("16:00") },
-          [OLD],
-          who,
-        );
-        const live = h.fake.events.find((e) => e.id === ev.id);
-        if (!live) throw new Error("no event");
-        live.calendarId = NEW;
-        const list = await say(h, "calendar_list_events", {}, [NEW], who);
-        expect({
-          moved: localHM((await rowOf(ev.id))?.startIso ?? at("00:00")),
-          listed: list.includes(ev.id),
-        }).toEqual({ moved: "15:00", listed: true });
-      });
-    });
-
-    test("a record that names no Google account takes the one that reads its event", async () => {
-      const h = harness(709n);
-      const ev = h.fake.addEvent({
-        id: `noacct-${process.pid}`,
-        start: at("10:00"),
-        end: at("11:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: ev.id,
-        startISO: at("10:00"),
-        calendarId: "primary",
-        contactId: 709n,
-        credentialRef: "vault:1",
-        base: appDb,
-      });
-      await h.tool("calendar_list_events").invoke({});
-      const row = await suDb.appointment.findFirst({
-        where: { tenantId, externalId: ev.id },
-        select: { googleAccount: true, credentialRef: true },
-      });
-      expect(row).toEqual({
-        googleAccount: "clinica@example.com",
-        credentialRef: "vault:1",
-      });
-    });
-
-    test("an account that sees the event without its title does not become the booking's, by the list, by id or as a conflict", async () => {
-      const run = async (contact: bigint, how: "list" | "id" | "conflict") => {
-        const h = harness(contact);
-        const ev = h.fake.addEvent({
-          id: `limited-${contact}-${process.pid}`,
-          summary: "Consulta",
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-        const record = (externalId: string) =>
-          recordAppointment({
-            tenantId,
-            threadId: h.threadId,
-            externalId,
-            startISO: at("10:00"),
-            summary: "Consulta",
-            calendarId: "primary",
-            contactId: contact,
-            base: appDb,
-          });
-        await record(ev.id);
-        let asked = ev.id;
-        if (how === "conflict") {
-          const legacy = h.fake.addEvent({
-            id: `limited-legacy-${contact}-${process.pid}`,
-            summary: "Consulta",
-            start: at("10:00"),
-            end: at("11:00"),
-          });
-          await record(legacy.id);
-          const closedAt = new Date("2026-12-01T12:00:00Z");
-          await suDb.appointment.updateMany({
-            where: { tenantId, externalId: legacy.id },
-            data: { cancelledAt: closedAt, legacyResetAt: closedAt },
-          });
-          asked = legacy.id;
-        }
-        h.fake.refuse = (tool, args) =>
-          tool === "get_event" && args.eventId === ev.id
-            ? {
-                answer: {
-                  id: ev.id,
-                  status: "confirmed",
-                  visibility: "private",
-                  start: ev.start,
-                  end: ev.end,
-                },
-              }
-            : tool === "update_event"
-              ? { http: 403 }
-              : null;
-        const limited = { account: "limitada@example.com", subject: "S-LIM" };
-        if (how === "list")
-          await h.tool("calendar_list_events", {}, limited).invoke({});
-        else
-          await h
-            .tool("calendar_confirm_appointment", {}, limited)
-            .invoke({ eventId: asked })
-            .catch(() => undefined);
-        const row = await suDb.appointment.findFirst({
-          where: { tenantId, externalId: ev.id },
-          select: { googleAccount: true, googleSubject: true },
-        });
-        h.fake.refuse = () => null;
-        const listed = (await h
-          .tool(
-            "calendar_list_events",
-            {},
-            { account: "dona@example.com", subject: "S-DONA" },
-          )
-          .invoke({})) as string;
-        return { ...row, listed: listed.includes(ev.id) };
-      };
-      const free = { googleAccount: null, googleSubject: null, listed: true };
-      expect({
-        list: await run(778n, "list"),
-        id: await run(779n, "id"),
-        conflict: await run(780n, "conflict"),
-      }).toEqual({ list: free, id: free, conflict: free });
-    });
-
-    test("an account known only by its id is taken by the record that names none", async () => {
-      const h = harness(781n);
-      const ev = h.fake.addEvent({
-        id: `subonly-${process.pid}`,
-        start: at("10:00"),
-        end: at("11:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: ev.id,
-        startISO: at("10:00"),
-        calendarId: "primary",
-        contactId: 781n,
-        base: appDb,
-      });
-      await h
-        .tool("calendar_list_events", {}, { account: null, subject: "S-781" })
-        .invoke({});
-      expect(
-        await suDb.appointment.findFirst({
-          where: { tenantId, externalId: ev.id },
-          select: { googleAccount: true, googleSubject: true },
-        }),
-      ).toEqual({ googleAccount: null, googleSubject: "S-781" });
-    });
-
-    test("an answer about another event, or none, adopts no account", async () => {
-      const h = harness(724n);
-      const ev = h.fake.addEvent({
-        id: `wrongid-${process.pid}`,
-        start: at("10:00"),
-        end: at("11:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: ev.id,
-        startISO: at("10:00"),
-        calendarId: "primary",
-        contactId: 724n,
-        credentialRef: "vault:1",
-        base: appDb,
-      });
-      h.fake.refuse = (tool) =>
-        tool === "get_event"
-          ? { answer: { id: "some-other-event", summary: "Outra" } }
-          : null;
-      await h.tool("calendar_list_events").invoke({});
-      await h
-        .tool("calendar_confirm_appointment")
-        .invoke({ eventId: ev.id })
-        .catch(() => undefined);
-      const row = await suDb.appointment.findFirst({
-        where: { tenantId, externalId: ev.id },
-        select: { googleAccount: true },
-      });
-      expect(row?.googleAccount).toBeNull();
-    });
-
-    test("a list says it may be missing a booking when Google's answer about it cannot be used", async () => {
-      const h = harness(751n);
-      const { id } = await book(h);
-      h.fake.refuse = (tool) =>
-        tool === "get_event"
-          ? { answer: { id: "some-other-event", summary: "Outra" } }
-          : null;
-      const wrongId = (await h
-        .tool("calendar_list_events")
-        .invoke({})) as string;
-      h.fake.refuse = (tool) => (tool === "get_event" ? { answer: {} } : null);
-      const noEvent = (await h
-        .tool("calendar_list_events")
-        .invoke({})) as string;
-      const row = await rowOf(String(id));
-      expect({
-        wrongId: wrongId.includes("could not be checked"),
-        noEvent: noEvent.includes("could not be checked"),
-        standing: row?.cancelledAt === null,
-      }).toEqual({ wrongId: true, noEvent: true, standing: true });
-    });
-
-    // What the previous release closed while the start was ahead: a /reset (event standing) or a
-    // cancel (event deleted). Seeded the way the ownership migration leaves it: owned, closed,
-    // marked, and naming no credential or account.
-    const closedBefore = async (
-      h: Harness,
-      contact: bigint,
-      over: {
-        summary?: string | null;
-        eventStart?: string;
-        eventSummary?: string;
-        key?: string;
-        closedAt?: Date;
-        start?: string;
-      } = {},
-    ) => {
-      const ev = h.fake.addEvent({
-        id: `legacy-${contact}-${over.key ?? "0"}-${process.pid}`,
-        summary: over.eventSummary ?? "Consulta",
-        start: over.eventStart ?? over.start ?? at("10:00"),
-        end: at("11:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: ev.id,
-        startISO: over.start ?? at("10:00"),
-        summary: over.summary === undefined ? "Consulta" : over.summary,
-        calendarId: "primary",
-        contactId: contact,
-        base: appDb,
-      });
-      const closedAt = over.closedAt ?? new Date("2026-12-01T12:00:00Z");
-      await suDb.appointment.updateMany({
-        where: { tenantId, externalId: ev.id },
-        data: { cancelledAt: closedAt, legacyResetAt: closedAt },
-      });
-      return ev;
-    };
-    const state = async (externalId: string) => {
-      const r = await suDb.appointment.findMany({
-        where: { tenantId, externalId },
-        select: {
-          cancelledAt: true,
-          legacyResetAt: true,
-          credentialRef: true,
-          googleAccount: true,
-        },
-      });
-      return {
-        rows: r.length,
-        standing: r[0]?.cancelledAt === null,
-        marked: r[0]?.legacyResetAt !== null,
-        credentialRef: r[0]?.credentialRef ?? null,
-        googleAccount: r[0]?.googleAccount ?? null,
-      };
-    };
-
-    test("a booking the old /reset closed is listed again, its record reopened under the credential and account that read it, with no reminder back", async () => {
-      const h = harness(710n);
-      const ev = await closedBefore(h, 710n);
-      const listed = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      const reminders = await suDb.schedulerJob.count({
-        where: {
-          tenantId,
-          kind: "APPOINTMENT_REMINDER",
-          dedupeKey: { contains: ev.id },
-        },
-      });
-      expect({
-        listed: listed.map((e) => e.id),
-        state: await state(ev.id),
-        reminders,
-      }).toEqual({
-        listed: [ev.id],
-        state: {
-          rows: 1,
-          standing: true,
-          marked: false,
-          credentialRef: "vault:1",
-          googleAccount: "clinica@example.com",
-        },
-        reminders: 0,
-      });
-    });
-
-    test("a booking the old release really cancelled stays closed, and one Google cannot find keeps its mark", async () => {
-      const h = harness(711n);
-      const ev = await closedBefore(h, 711n);
-      h.fake.events.splice(
-        h.fake.events.findIndex((e) => e.id === ev.id),
-        1,
-      );
-      const listed = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as { appointments: unknown[]; note: string };
-      // The record names no account, so nothing proves which `primary` it was booked on.
-      expect(listed.note).toContain("most likely cancelled");
-      expect({
-        listed: listed.appointments,
-        state: await state(ev.id),
-      }).toEqual({
-        listed: [],
-        state: {
-          rows: 1,
-          standing: false,
-          marked: true,
-          credentialRef: null,
-          googleAccount: null,
-        },
-      });
-    });
-
-    test("an event the staff moved or renamed since is not taken back: moved, the record stays closed for good, and renamed alone, it keeps its mark", async () => {
-      const h = harness(712n);
-      const moved = await closedBefore(h, 712n, { eventStart: at("15:00") });
-      const h2 = harness(713n);
-      const renamed = await closedBefore(h2, 713n, {
-        eventSummary: "Reunião interna",
-      });
-      const h3 = harness(714n);
-      const confirmed = await closedBefore(h3, 714n, {
-        eventSummary: "[CONFIRMADO] Consulta",
-      });
-      for (const x of [h, h2, h3])
-        await x.tool("calendar_list_events").invoke({});
-      expect({
-        moved: await state(moved.id),
-        renamed: await state(renamed.id),
-        confirmed: (await state(confirmed.id)).standing,
-      }).toEqual({
-        moved: {
-          rows: 1,
-          standing: false,
-          marked: false,
-          credentialRef: null,
-          googleAccount: null,
-        },
-        renamed: {
-          rows: 1,
-          standing: false,
-          marked: true,
-          credentialRef: null,
-          googleAccount: null,
-        },
-        confirmed: true,
-      });
-    });
-
-    test("an event marked cancelled here is never taken back, even on a record that kept no title", async () => {
-      const h = harness(721n);
-      const ev = await closedBefore(h, 721n, {
-        summary: null,
-        eventSummary: "[CANCELADO] Consulta",
-      });
-      await h.tool("calendar_list_events").invoke({});
-      expect([
-        (await state(ev.id)).standing,
-        (await state(ev.id)).marked,
-      ]).toEqual([false, false]);
-    });
-
-    test("ten that Google cannot find do not keep the next one from being settled", async () => {
-      const h = harness(720n);
-      const lost: string[] = [];
-      for (let i = 0; i < 10; i++) {
-        const ev = await closedBefore(h, 720n, {
-          key: `lost${i}`,
-          closedAt: new Date(Date.UTC(2026, 10, 1 + i)),
-          start: `2099-06-2${i % 8}T08:00:00-03:00`,
-          eventStart: `2099-06-2${i % 8}T08:00:00-03:00`,
-        });
-        lost.push(ev.id);
-      }
-      h.fake.events.splice(0, h.fake.events.length);
-      const kept = await closedBefore(h, 720n, {
-        key: "kept",
-        closedAt: new Date("2026-12-15T12:00:00Z"),
-      });
-      type Listed = { appointments: Array<{ id: string }>; note: string };
-      const first = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Listed;
-      const second = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Listed;
-      expect({
-        first: first.appointments.length,
-        // Both say the list may be missing one: ten are left to check, then the lost ones failed.
-        warned: [first.note, second.note].every((n) =>
-          n.includes("could not be checked"),
-        ),
-        second: second.appointments.map((e) => e.id),
-        lostStillMarked: (await Promise.all(lost.map(state))).every(
-          (x) => x.marked && !x.standing,
-        ),
-      }).toEqual({
-        first: 0,
-        warned: true,
-        second: [kept.id],
-        lostStillMarked: true,
-      });
-    });
-
-    test("no reopen while the same contact has a live booking at that start, the mark kept, and the unique id keeps a second row off the event", async () => {
-      const h = harness(723n);
-      const ev = await closedBefore(h, 723n);
-      // The team booked the customer again by hand, on a new event, at the same hour.
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: `rebooked-723-${process.pid}`,
-        startISO: at("10:00"),
-        summary: "Consulta",
-        calendarId: "primary",
-        contactId: 723n,
-        base: appDb,
-      });
-      const reopened = await settleLegacyClosedAppointment(
-        tenantId,
-        ev.id,
-        "reopen",
-        { credentialRef: "vault:1", googleAccount: "clinica@example.com" },
-        appDb,
-      );
-      const duplicate = await suDb.appointment
-        .create({
-          data: {
-            tenantId,
-            threadId: h.threadId,
-            externalId: ev.id,
-            provider: "google_calendar",
-            startAt: new Date(at("10:00")),
-            startIso: at("10:00"),
-          },
-        })
-        .then(
-          () => "inserted",
-          () => "refused",
-        );
-      expect({
-        reopened,
-        after: await state(ev.id),
-        duplicate,
-      }).toEqual({
-        reopened: false,
-        // Kept for a later read: the other booking's local start may be stale.
-        after: {
-          rows: 1,
-          standing: false,
-          marked: true,
-          credentialRef: null,
-          googleAccount: null,
-        },
-        duplicate: "refused",
-      });
-    });
-
-    test("once the other booking at that start stops standing, the next read reopens the waiting one", async () => {
-      const h = harness(726n);
-      const ev = await closedBefore(h, 726n);
-      const other = `rebooked-726-${process.pid}`;
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: other,
-        startISO: at("10:00"),
-        summary: "Consulta",
-        calendarId: "primary",
-        contactId: 726n,
-        base: appDb,
-      });
-      const caller = {
-        credentialRef: "vault:1",
-        googleAccount: "clinica@example.com",
-      };
-      const waiting = await settleLegacyClosedAppointment(
-        tenantId,
-        ev.id,
-        "reopen",
-        caller,
-        appDb,
-      );
-      await suDb.appointment.updateMany({
-        where: { tenantId, externalId: other },
-        data: { cancelledAt: new Date() },
-      });
-      const reopened = await settleLegacyClosedAppointment(
-        tenantId,
-        ev.id,
-        "reopen",
-        caller,
-        appDb,
-      );
-      expect({
-        waiting,
-        reopened,
-        standing: (await state(ev.id)).standing,
-      }).toEqual({ waiting: false, reopened: true, standing: true });
-    });
-
-    test("two closed records of one contact at one start, settled at once, reopen only one", async () => {
-      const h = harness(727n);
-      const a = await closedBefore(h, 727n, { key: "a" });
-      const b = await closedBefore(h, 727n, { key: "b" });
-      const caller = {
-        credentialRef: "vault:1",
-        googleAccount: "clinica@example.com",
-      };
-      const both = await Promise.all(
-        [a.id, b.id].map((id) =>
-          settleLegacyClosedAppointment(tenantId, id, "reopen", caller, appDb),
-        ),
-      );
-      const standing = [
-        (await state(a.id)).standing,
-        (await state(b.id)).standing,
-      ];
-      expect({
-        reopened: both.filter(Boolean).length,
-        standing: standing.filter(Boolean).length,
-      }).toEqual({ reopened: 1, standing: 1 });
-    });
-
-    test("an event whose start cannot be read keeps the mark", async () => {
-      const h = harness(728n);
-      const ev = await closedBefore(h, 728n);
-      h.fake.refuse = (tool, args) =>
-        tool === "get_event" && args.eventId === ev.id
-          ? { answer: { id: ev.id, summary: "Consulta", start: {} } }
-          : null;
-      await h.tool("calendar_list_events").invoke({});
-      const s = await state(ev.id);
-      expect([s.standing, s.marked]).toEqual([false, true]);
-    });
-
-    // An account with limited access to a shared calendar sees a private event with its details
-    // hidden: the id and the times, no title.
-    test("an event whose title is hidden settles nothing: the mark stays, and the account that sees it reopens the record", async () => {
-      const run = async (contact: bigint, summary: string | null) => {
-        const h = harness(contact);
-        const ev = await closedBefore(h, contact, { summary });
-        const seen = h.fake.events.find((e) => e.id === ev.id);
-        if (!seen) throw new Error("no event");
-        h.fake.refuse = (tool, args) =>
-          tool === "get_event" && args.eventId === ev.id
-            ? {
-                answer: {
-                  id: ev.id,
-                  status: "confirmed",
-                  visibility: "private",
-                  start: seen.start,
-                  end: seen.end,
-                },
-              }
-            : null;
-        const listed = (await h
-          .tool("calendar_list_events")
-          .invoke({})) as string;
-        const hidden = await state(ev.id);
-        h.fake.refuse = () => null;
-        await h.tool("calendar_list_events").invoke({});
-        return {
-          warned: listed.includes("could not be checked"),
-          standing: hidden.standing,
-          marked: hidden.marked,
-          reopenedAfter: (await state(ev.id)).standing,
-        };
-      };
-      expect({
-        titled: await run(752n, "Consulta"),
-        untitled: await run(753n, null),
-      }).toEqual({
-        titled: {
-          warned: true,
-          standing: false,
-          marked: true,
-          reopenedAfter: true,
-        },
-        // Once seen, the title is one this record never had: it may be someone else's booking.
-        untitled: {
-          warned: true,
-          standing: false,
-          marked: true,
-          reopenedAfter: false,
-        },
-      });
-    });
-
-    test("with no credential a call by id says not connected, never that the booking is someone else's", async () => {
-      const h = harness(729n);
-      const ev = h.fake.addEvent({
-        id: `nocred-${process.pid}`,
-        start: at("10:00"),
-        end: at("11:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: ev.id,
-        startISO: at("10:00"),
-        calendarId: "primary",
-        contactId: 729n,
-        credentialRef: "vault:1",
-        googleAccount: "clinica@example.com",
-        base: appDb,
-      });
-      const out = await h
-        .tool(
-          "calendar_confirm_appointment",
-          {},
-          {
-            resolveGoogleAccess: async () => null,
-          },
-        )
-        .invoke({ eventId: ev.id })
-        .then(String, (e: unknown) => String(e));
-      expect([
-        out.includes("not associated"),
-        out.includes("not connected"),
-      ]).toEqual([false, true]);
-    });
-
-    test("a booking moved in Google, its record still at the old start, does not keep the closed one waiting", async () => {
-      const h = harness(730n);
-      const ev = await closedBefore(h, 730n);
-      // The team rebooked the customer at that hour, then moved the new booking in Google only.
-      const moved = h.fake.addEvent({
-        id: `moved-730-${process.pid}`,
-        summary: "Consulta",
-        start: at("15:00"),
-        end: at("16:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: moved.id,
-        startISO: at("10:00"),
-        summary: "Consulta",
-        calendarId: "primary",
-        contactId: 730n,
-        credentialRef: "vault:1",
-        googleAccount: "clinica@example.com",
-        base: appDb,
-      });
-      const listed = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      expect({
-        standing: (await state(ev.id)).standing,
-        listed: listed.map((e) => e.id).sort(),
-      }).toEqual({ standing: true, listed: [ev.id, moved.id].sort() });
-    });
-
-    // What holds a closed record's start is any live booking of the contact, but only the ones this
-    // integration reaches are asked of Google: an id another system wrote, a calendar off the list
-    // or another account's booking never leaves in a get_event. One that may be on the same calendar holds
-    // the start by its record.
-    describe("a conflicting booking outside this integration", () => {
-      const conflict = (
-        h: Harness,
-        contact: bigint,
-        externalId: string,
-        over: Partial<Parameters<typeof recordAppointment>[0]> = {},
-      ) =>
-        recordAppointment({
-          tenantId,
-          threadId: h.threadId,
-          externalId,
-          startISO: at("10:00"),
-          summary: "Consulta",
-          calendarId: "primary",
-          contactId: contact,
-          credentialRef: "vault:1",
-          googleAccount: "clinica@example.com",
-          base: appDb,
-          ...over,
-        });
-      const asked = (h: Harness) =>
-        h.fake.callsTo("get_event").map((c) => c.args.eventId);
-
-      for (const [key, contact, over] of [
-        [
-          "http-tool",
-          745n,
-          {
-            provider: "feegow",
-            calendarId: null,
-            credentialRef: null,
-            googleAccount: null,
-          },
-        ],
-        [
-          "unplaced, of another account",
-          769n,
-          { calendarId: null, googleAccount: "outra@example.com" },
-        ],
-        ["off-list", 746n, { calendarId: "diretoria@example.com" }],
-        ["other-account", 747n, { googleAccount: "outra@example.com" }],
-      ] as const) {
-        // On a calendar that is known and is another one, it is another appointment.
-        const holds = over.calendarId === null;
-        test(`${key}: its id is never sent to Google, and it ${holds ? "still holds the start" : "holds nothing here"}`, async () => {
-          const h = harness(contact);
-          const ev = await closedBefore(h, contact);
-          const id = `conflict-${key}-${process.pid}`;
-          await conflict(h, contact, id, over);
-          await h.tool("calendar_list_events").invoke({});
-          const s = await state(ev.id);
-          expect({
-            asked: [...new Set(asked(h))],
-            standing: s.standing,
-            marked: s.marked,
-          }).toEqual({ asked: [ev.id], standing: !holds, marked: holds });
-        });
-      }
-
-      test("one that names no account takes the one that reads it, so another account under the credential cannot cancel it", async () => {
-        const h = harness(754n);
-        const ev = await closedBefore(h, 754n);
-        const other = h.fake.addEvent({
-          id: `unbound-754-${process.pid}`,
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-        await conflict(h, 754n, other.id, {
-          credentialRef: null,
-          googleAccount: null,
-        });
-        await h
-          .tool("calendar_confirm_appointment")
-          .invoke({ eventId: ev.id })
-          .catch(() => undefined);
-        const bound = await state(other.id);
-        // The credential is reconnected to an account that does not see the event.
-        h.fake.events.splice(0, h.fake.events.length);
-        const out = await h
-          .tool(
-            "calendar_cancel_event",
-            {},
-            {
-              resolveGoogleAccess: async () => ({
-                token: "tok_live",
-                account: "outra@example.com",
-                subject: null,
-              }),
-            },
-          )
-          .invoke({ eventId: other.id })
-          .then(String, (e: unknown) => String(e));
-        expect({
-          credentialRef: bound.credentialRef,
-          googleAccount: bound.googleAccount,
-          saidCancelled: out.includes("cancelled"),
-          standing: (await state(other.id)).standing,
-        }).toEqual({
-          credentialRef: "vault:1",
-          googleAccount: "clinica@example.com",
-          saidCancelled: false,
-          standing: true,
-        });
-      });
-
-      test("another system's booking holds the start even when it shares the id of a Google one that moved away", async () => {
-        const h = harness(748n);
-        const ev = await closedBefore(h, 748n);
-        const id = `shared-748-${process.pid}`;
-        h.fake.addEvent({ id, start: at("15:00"), end: at("16:00") });
-        await conflict(h, 748n, id);
-        await conflict(h, 748n, id, {
-          provider: "feegow",
-          calendarId: null,
-          credentialRef: null,
-          googleAccount: null,
-        });
-        await h.tool("calendar_list_events").invoke({});
-        expect((await state(ev.id)).standing).toBe(false);
-      });
-
-      test("one that could not be read is a failure to retry, one read standing is another booking", async () => {
-        const run = async (contact: bigint, broken: boolean) => {
-          const h = harness(contact);
-          const ev = await closedBefore(h, contact);
-          const other = h.fake.addEvent({
-            id: `unread-${contact}-${process.pid}`,
-            start: at("10:00"),
-            end: at("11:00"),
-          });
-          await conflict(h, contact, other.id);
-          if (broken)
-            h.fake.refuse = (tool, args) =>
-              tool === "get_event" && args.eventId === other.id
-                ? { http: 503 }
-                : null;
-          const out = await h
-            .tool("calendar_confirm_appointment")
-            .invoke({ eventId: ev.id })
-            .then(String, (e: unknown) => String(e));
-          const s = await state(ev.id);
-          return {
-            another: out.includes("already has another appointment"),
-            retry: out.includes("Try again shortly"),
-            standing: s.standing,
-            marked: s.marked,
-          };
-        };
-        expect({
-          unread: await run(749n, true),
-          standing: await run(750n, false),
-        }).toEqual({
-          unread: {
-            another: false,
-            retry: true,
-            standing: false,
-            marked: true,
-          },
-          standing: {
-            another: true,
-            retry: false,
-            standing: false,
-            marked: true,
-          },
-        });
-      });
-    });
-
-    test("a read Google holds for approval while settling is said as such, never as something to try again", async () => {
-      const run = async (contact: bigint, held: "event" | "conflict") => {
-        const h = harness(contact);
-        const ev = await closedBefore(h, contact);
-        const other = h.fake.addEvent({
-          id: `held-${contact}-${process.pid}`,
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-        await recordAppointment({
-          tenantId,
-          threadId: h.threadId,
-          externalId: other.id,
-          startISO: at("10:00"),
-          calendarId: "primary",
-          contactId: contact,
-          base: appDb,
-        });
-        const id = held === "event" ? ev.id : other.id;
-        h.fake.refuse = (tool, args) =>
-          tool === "get_event" && args.eventId === id ? "approval" : null;
-        // The conflict is a live booking too, so a list that reads it fails as a whole: only the
-        // settling is asked here, with the live read answered.
-        let reads = 0;
-        const refuse = h.fake.refuse;
-        h.fake.refuse = (tool, args) => {
-          if (tool === "get_event" && args.eventId === id && reads++ > 0)
-            return null;
-          return refuse(tool, args);
-        };
-        const list = (await h
-          .tool("calendar_list_events")
-          .invoke({})) as string;
-        h.fake.refuse = refuse;
-        const out = await h
-          .tool("calendar_confirm_appointment")
-          .invoke({ eventId: ev.id })
-          .then(String, (e: unknown) => String(e));
-        const s = await state(ev.id);
-        return {
-          held: out.includes("refused to let this calendar be read"),
-          again: out.includes("Try again shortly"),
-          listHeld: list.includes("calling again gives the same answer"),
-          listAgain: list.includes("Call again shortly"),
-          standing: s.standing,
-          marked: s.marked,
-        };
-      };
-      const want = {
-        held: true,
-        again: false,
-        listHeld: true,
-        listAgain: false,
-        standing: false,
-        marked: true,
-      };
-      expect({
-        event: await run(782n, "event"),
-        conflict: await run(783n, "conflict"),
-      }).toEqual({ event: want, conflict: want });
-    });
-
-    test("a record that kept no title is not reopened on a titled event, only on an untitled one", async () => {
-      const h = harness(731n);
-      const titled = await closedBefore(h, 731n, {
-        key: "titled",
-        summary: null,
-        eventSummary: "Consulta Maria",
-      });
-      const bare = await closedBefore(h, 731n, {
-        key: "bare",
-        summary: null,
-        eventSummary: "",
-        start: at("14:00"),
-        eventStart: at("14:00"),
-      });
-      await h.tool("calendar_list_events").invoke({});
-      expect({
-        titled: (await state(titled.id)).standing,
-        bare: (await state(bare.id)).standing,
-      }).toEqual({ titled: false, bare: true });
-    });
-
-    test("with no contact in scope the by-id tools refuse before touching the credential", async () => {
-      const h = harness(732n);
-      let reads = 0;
-      const over = {
-        contactDbId: null,
-        resolveGoogleAccess: async () => {
-          reads += 1;
-          return { token: "tok_live", account: "clinica@example.com" };
-        },
-      };
-      const outs = await Promise.all(
-        [
-          ["calendar_update_event", { eventId: "x", summary: "y" }],
-          ["calendar_cancel_event", { eventId: "x" }],
-          ["calendar_confirm_appointment", { eventId: "x" }],
-        ].map(([name, args]) =>
-          h
-            .tool(name as string, {}, over)
-            .invoke(args as Record<string, unknown>)
-            .then(String, (e: unknown) => String(e)),
-        ),
-      );
-      expect({
-        reads,
-        refused: outs.every((o) => o.includes("no contact in scope")),
-      }).toEqual({ reads: 0, refused: true });
-    });
-
-    test("a reopen names the credential and the account that read the event", async () => {
-      const h = harness(722n);
-      const ev = await closedBefore(h, 722n);
-      const reopened = await settleLegacyClosedAppointment(
-        tenantId,
-        ev.id,
-        "reopen",
-        { credentialRef: "vault:9", googleAccount: "leu@example.com" },
-        appDb,
-      );
-      const after = await state(ev.id);
-      expect({ reopened, after }).toEqual({
-        reopened: true,
-        after: {
-          rows: 1,
-          standing: true,
-          marked: false,
-          credentialRef: "vault:9",
-          googleAccount: "leu@example.com",
-        },
-      });
-    });
-
-    test("Google failing leaves the mark for the next call, and the list still answers", async () => {
-      const h = harness(715n);
-      const ev = await closedBefore(h, 715n);
-      h.fake.refuse = (tool, args) =>
-        tool === "get_event" && args.eventId === ev.id ? { http: 503 } : null;
-      const first = (await h.tool("calendar_list_events").invoke({})) as string;
-      const during = await state(ev.id);
-      h.fake.refuse = () => null;
-      const again = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      expect({
-        first: JSON.parse(first),
-        during: [during.standing, during.marked],
-        again: again.map((e) => e.id),
-        after: [(await state(ev.id)).standing, (await state(ev.id)).marked],
-      }).toEqual({
-        first: {
-          appointments: [],
-          note: "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
-        },
-        during: [false, true],
-        again: [ev.id],
-        after: [true, false],
-      });
-    });
-
-    test("a call by id on a closed record Google could not read says so, never that the booking is someone else's", async () => {
-      const h = harness(725n);
-      const ev = await closedBefore(h, 725n);
-      const move = () =>
-        h
-          .tool("calendar_update_event", {
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ eventId: ev.id, start: at("14:00"), end: at("15:00") })
-          .then(String, (e: unknown) => String(e));
-      h.fake.refuse = (tool, args) =>
-        tool === "get_event" && args.eventId === ev.id ? { http: 503 } : null;
-      const failing = await move();
-      const disconnected = await h
-        .tool(
-          "calendar_update_event",
-          { slotDurationMinutes: 60, slotGranularityMinutes: 60 },
-          { resolveGoogleAccess: async () => null },
-        )
-        .invoke({ eventId: ev.id, start: at("14:00"), end: at("15:00") })
-        .then(String, (e: unknown) => String(e));
-      h.fake.events.splice(
-        h.fake.events.findIndex((e) => e.id === ev.id),
-        1,
-      );
-      h.fake.refuse = () => null;
-      const deleted = await move();
-      expect({
-        failing: [
-          failing.includes("not associated"),
-          failing.includes("Try again"),
-        ],
-        disconnected: [
-          disconnected.includes("not associated"),
-          disconnected.includes("not connected"),
-        ],
-        deleted: [
-          deleted.includes("not associated"),
-          // The record names no account, so `primary` may be another one's: not proven removed.
-          deleted.includes("no longer exists"),
-          deleted.includes("may still stand"),
-        ],
-        marked: (await state(ev.id)).marked,
-      }).toEqual({
-        failing: [false, true],
-        disconnected: [false, true],
-        deleted: [false, false, true],
-        marked: true,
-      });
-    });
-
-    test("a move by id settles the closed record first, then moves it, on the one row the id names", async () => {
-      const h = harness(716n);
-      const ev = await closedBefore(h, 716n);
-      const out = (await h
-        .tool("calendar_update_event", {
-          slotDurationMinutes: 60,
-          slotGranularityMinutes: 60,
-        })
-        .invoke({
-          eventId: ev.id,
-          start: at("14:00"),
-          end: at("15:00"),
-        })) as string;
-      expect({
-        refused: out.includes("not associated"),
-        movedTo: localHM(
-          String(h.fake.events.find((e) => e.id === ev.id)?.start.dateTime),
-        ),
-        state: await state(ev.id),
-      }).toEqual({
-        refused: false,
-        movedTo: "14:00",
-        state: {
-          rows: 1,
-          standing: true,
-          marked: false,
-          credentialRef: "vault:1",
-          googleAccount: "clinica@example.com",
-        },
-      });
-      // One record per event, by the table's own key: a reopen can never leave a second one.
-      const duplicate = await suDb.appointment
-        .create({
-          data: {
-            tenantId,
-            threadId: h.threadId,
-            externalId: ev.id,
-            startAt: new Date(),
-            startIso: at("10:00"),
-          },
-        })
-        .then(
-          () => "inserted",
-          () => "refused",
-        );
-      expect(duplicate).toBe("refused");
-    });
-
-    test("another contact's closed record is never settled or reopened by this one", async () => {
-      const h = harness(717n);
-      const ev = await closedBefore(h, 717n);
-      const other = sameCalendar(h, 718n);
-      await other.tool("calendar_list_events").invoke({});
-      const moved = (await other.tool("calendar_update_event").invoke({
-        eventId: ev.id,
-        start: at("14:00"),
-        end: at("15:00"),
-      })) as string;
-      expect({
-        refused: moved.includes("not associated"),
-        state: [(await state(ev.id)).standing, (await state(ev.id)).marked],
-      }).toEqual({ refused: true, state: [false, true] });
-    });
-
-    test("after /reset the customer still lists, moves and cancels the appointment", async () => {
-      const h = harness(704n);
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      await cancelThreadAppointments(tenantId, h.threadId, appDb);
-      const listed = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      await h
-        .tool("calendar_update_event", {
-          slotDurationMinutes: 60,
-          slotGranularityMinutes: 60,
-        })
-        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
-      const movedTo = localHM(
-        String(h.fake.events.find((e) => e.id === id)?.start.dateTime),
-      );
-      const cancelled = (await h
-        .tool("calendar_cancel_event")
-        .invoke({ eventId: id })) as string;
-      expect({
-        listed: listed.map((e) => e.id),
-        movedTo,
-        cancelled: cancelled.includes("cancelled"),
-        summary: h.fake.events.find((e) => e.id === id)?.summary,
-      }).toEqual({
-        listed: [id],
-        movedTo: "14:00",
-        cancelled: true,
-        summary: "[CANCELADO] Consulta",
-      });
-    });
-
-    // The same `primary` under another Google account is another calendar.
-    const otherAccount = (h: Harness, name: string) => {
-      const b = fakeGoogleCalendar();
-      return {
-        fake: b,
-        tool: () =>
-          googleCalendarToolpack.build(
-            sel({
-              enabledTools: [name],
-              credentialRef: "vault:2",
-              config: {
-                calendarIds: ["primary"],
-                slotDurationMinutes: 60,
-                slotGranularityMinutes: 60,
-              },
-            }),
-            h.ctx({
-              fetchImpl: b.fetchImpl,
-              account: "outra@example.com",
-            }),
-          )[0] as unknown as ReturnType<Harness["tool"]>,
-      };
-    };
-
-    test("after the integration's credential changes, the old account's records are ignored, never retired", async () => {
-      const h = harness(705n);
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      const list = otherAccount(h, "calendar_list_events");
-      const underB = JSON.parse(
-        (await list.tool().invoke({})) as string,
-      ) as unknown[];
-      const move = otherAccount(h, "calendar_update_event");
-      const moved = (await move.tool().invoke({
-        eventId: id,
-        start: at("14:00"),
-        end: at("15:00"),
-      })) as string;
-      const underA = JSON.parse(
-        (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      expect({
-        underB,
-        bCalls: [...list.fake.calls, ...move.fake.calls].map((c) => c.tool),
-        moveRefused: moved.includes("not associated with this customer"),
-        cancelledAt: (await rowOf(id))?.cancelledAt ?? null,
-        underA: underA.map((e) => e.id),
-      }).toEqual({
-        underB: [],
-        bCalls: [],
-        moveRefused: true,
-        cancelledAt: null,
-        underA: [id],
-      });
-    });
-
-    test("a record from before credentials were recorded is kept when another account cannot find it, and adopted by the one that can", async () => {
-      const h = harness(706n);
-      const ev = h.fake.addEvent({
-        id: `legacy-${process.pid}`,
-        start: at("10:00"),
-        end: at("11:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: h.threadId,
-        externalId: ev.id,
-        startISO: at("10:00"),
-        calendarId: "primary",
-        contactId: 706n,
-        base: appDb,
-      });
-      const b = otherAccount(h, "calendar_list_events");
-      await b.tool().invoke({});
-      const afterB = await suDb.appointment.findFirst({
-        where: { tenantId, externalId: ev.id },
-        select: { cancelledAt: true, credentialRef: true },
-      });
-      await h.tool("calendar_list_events").invoke({});
-      const afterA = await suDb.appointment.findFirst({
-        where: { tenantId, externalId: ev.id },
-        select: { cancelledAt: true, credentialRef: true },
-      });
-      expect({ afterB, afterA }).toEqual({
-        afterB: { cancelledAt: null, credentialRef: null },
-        afterA: { cancelledAt: null, credentialRef: "vault:1" },
-      });
-    });
-
-    test("contact B neither lists, moves, confirms nor cancels contact A's appointment", async () => {
-      const a = harness(CONTACT_A);
-      const created = await book(a);
-      const id = String(created.id);
-      const before = JSON.stringify(a.fake.events.find((e) => e.id === id));
-      // The fake has no extendedProperties at all: ownership can only be the record.
-      expect(before).not.toContain("extendedProperties");
-      const b = sameCalendar(a, CONTACT_B);
-      const list = (await b.tool("calendar_list_events").invoke({})) as string;
-      expect(list).not.toContain(id);
-      for (const [name, args] of [
-        [
-          "calendar_update_event",
-          { eventId: id, start: at("15:00"), end: at("16:00") },
-        ],
-        ["calendar_confirm_appointment", { eventId: id }],
-        ["calendar_cancel_event", { eventId: id }],
-      ] as const) {
-        const out = (await b.tool(name).invoke(args)) as string;
-        expect(out).toContain("not associated with this customer");
-      }
-      expect(JSON.stringify(a.fake.events.find((e) => e.id === id))).toBe(
-        before,
-      );
-      expect(writesTo(a.fake).filter((c) => c.args.eventId === id)).toEqual([]);
-      const row = await rowOf(id);
-      expect(row).toMatchObject({
-        contactId: CONTACT_A,
-        cancelledAt: null,
-        confirmedAt: null,
-      });
-    });
-
-    test("an event with no record (staff, or booked before records) is invisible to every contact", async () => {
-      const a = harness(CONTACT_A);
-      const staff = a.fake.addEvent({
-        id: "staff_1",
-        start: at("09:00"),
-        end: at("10:00"),
-      });
-      expect(
-        (await a.tool("calendar_list_events").invoke({})) as string,
-      ).not.toContain(staff.id);
-      expect(
-        (await a
-          .tool("calendar_cancel_event")
-          .invoke({ eventId: staff.id })) as string,
-      ).toContain("not associated with this customer");
-      expect(writesTo(a.fake)).toEqual([]);
-    });
-
-    test("a record without an owner (thread never matched to a contact) is reachable by nobody", async () => {
-      const a = harness(CONTACT_A);
-      const ev = a.fake.addEvent({
-        id: "legacy_1",
-        start: at("11:00"),
-        end: at("12:00"),
-      });
-      await recordAppointment({
-        tenantId,
-        threadId: `${tenantId}:1:999`,
-        externalId: ev.id,
-        startISO: at("11:00"),
-        calendarId: "primary",
-        base: appDb,
-      });
-      expect(
-        (await a
-          .tool("calendar_confirm_appointment")
-          .invoke({ eventId: ev.id })) as string,
-      ).toContain("not associated with this customer");
-    });
-
-    test("no contact in scope → every per-contact tool refuses before any call", async () => {
-      const h = harness(null);
-      for (const [name, args] of [
-        ["calendar_list_events", {}],
-        [
-          "calendar_create_event",
-          { summary: "x", start: at("10:00"), end: at("11:00") },
-        ],
-        ["calendar_cancel_event", { eventId: "x" }],
-      ] as const) {
-        expect((await h.tool(name).invoke(args)) as string).toContain(
-          "no contact in scope",
-        );
-      }
-      expect(h.fake.calls).toHaveLength(0);
-    });
-
-    test("list shows only this contact's appointments, with their live times", async () => {
-      const a = harness(CONTACT_A);
-      const mine = await book(a, "09:00");
-      const b = sameCalendar(a, CONTACT_B);
-      const theirs = await book(b, "14:00");
-      const out = JSON.parse(
-        (await a.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string; start: string }>;
-      expect(out.map((e) => e.id)).toEqual([String(mine.id)]);
-      expect(out.map((e) => e.id)).not.toContain(String(theirs.id));
-      expect(localHM(out[0]?.start ?? "")).toBe("09:00");
-    });
-  },
-);
-
-describe.skipIf(!dbUp)(
-  "google calendar toolpack — create, invite and the agent policy",
-  () => {
-    test("a create writes the record with the contact and arms nothing else", async () => {
-      const h = harness();
-      const created = await book(h);
-      expect(await rowOf(String(created.id))).toMatchObject({
-        contactId: CONTACT_A,
-        cancelledAt: null,
-      });
-    });
-
-    test("Meet on by default: the reply carries the room", async () => {
-      const h = harness();
-      const out = JSON.parse(
-        (await h.tool("calendar_create_event").invoke({
-          summary: "Call",
-          start: at("10:00"),
-          end: at("11:00"),
-        })) as string,
-      ) as { meetLink?: string };
-      expect(h.fake.callsTo("create_event")[0]?.args.addGoogleMeetUrl).toBe(
-        true,
-      );
-      expect(out.meetLink).toMatch(/^https:\/\/meet\.google\.com\//);
-    });
-
-    test("contact mode: the contact's address is the one attendee, notified", async () => {
-      const h = harness();
-      await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      const args = h.fake.callsTo("create_event")[0]?.args ?? {};
-      expect(args.attendees).toEqual([{ email: "ana@example.com" }]);
-      expect(args.notificationLevel).toBe("ALL");
-    });
-
-    test("an invite Google holds for approval books once more without the guest, and says so", async () => {
-      const h = harness();
-      h.fake.refuse = (tool, args) =>
-        tool === "create_event" && Array.isArray(args.attendees)
-          ? "approval"
-          : null;
-      const out = await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      const creates = h.fake.callsTo("create_event");
-      expect(creates).toHaveLength(2);
-      expect(creates[1]?.args.attendees).toBeUndefined();
-      expect(String(out.inviteNotSent)).toContain(
-        "WITHOUT the calendar invite",
-      );
-      expect(out.invitedEmail).toBeUndefined();
-      // One event, one record: the refused attempt left nothing behind.
-      expect(h.fake.events).toHaveLength(1);
-      expect(await rowOf(String(out.id))).toMatchObject({ cancelledAt: null });
-    });
-
-    test("every change names the Google account it went out as, so its answer reaches that approval", async () => {
-      const h = harness();
-      const who = { subject: "sub-1" };
-      const created = JSON.parse(
-        (await h
-          .tool(
-            "calendar_create_event",
-            { createMeetLink: false, inviteCustomer: "contact" },
-            who,
-          )
-          .invoke({
-            summary: "Consulta",
-            start: at("10:00"),
-            end: at("11:00"),
-          })) as string,
-      ) as { id: string };
-      const id = String(created.id);
-      await h
-        .tool("calendar_confirm_appointment", {}, who)
-        .invoke({ eventId: id });
-      await h
-        .tool("calendar_update_event", {}, who)
-        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
-      await h.tool("calendar_cancel_event", {}, who).invoke({ eventId: id });
-      const changes = h.usage.filter((u) =>
-        ["create_event", "update_event"].includes(u.record.tool),
-      );
-      expect(changes.map((u) => u.record.tool)).toEqual([
-        "create_event",
-        "update_event",
-        "update_event",
-        "update_event",
-      ]);
-      expect(changes.map((u) => u.account)).toEqual(
-        changes.map(() => ({
-          sub: "sub-1",
-          email: "clinica@example.com",
-          clientId: "client",
-        })),
-      );
-    });
-
-    test("a refused invite and the booking without the guest say which is which", async () => {
-      const h = harness();
-      h.fake.refuse = (tool, args) =>
-        tool === "create_event" && Array.isArray(args.attendees)
-          ? "approval"
-          : null;
-      await h
-        .tool(
-          "calendar_create_event",
-          { createMeetLink: false, inviteCustomer: "contact" },
-          { subject: "sub-1" },
-        )
-        .invoke({
-          summary: "Consulta",
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-      expect(
-        h.usage
-          .filter((u) => u.record.tool === "create_event")
-          .map((u) => [u.record.outcome, u.account?.sub, u.guest]),
-      ).toEqual([
-        ["approval_required", "sub-1", "asked"],
-        ["ok", "sub-1", "dropped"],
-      ]);
-    });
-
-    test("a change that changes nothing is marked, since Google never asks about it", async () => {
-      const h = harness();
-      const who = { subject: "sub-1" };
-      const { id } = await book(h);
-      const update = h.tool("calendar_update_event", {}, who);
-      const cancel = h.tool("calendar_cancel_event", {}, who);
-      const eventId = String(id);
-      const summary = String(h.fake.events[0]?.summary);
-      await update.invoke({ eventId, summary });
-      await update.invoke({ eventId, summary: "Outro" });
-      await update.invoke({ eventId, summary: "Outro", description: "Sala 2" });
-      await cancel.invoke({ eventId });
-      expect(
-        h.usage
-          .filter((u) => u.record.tool === "update_event")
-          .map((u) => [u.unchanged ?? false, u.write?.ok]),
-      ).toEqual([
-        [true, undefined],
-        [false, true],
-        [false, true],
-        [false, true],
-      ]);
-    });
-
-    // Measured live: a calendar owned outside the Workspace is held even for a get_event.
-    test("a read Google holds for approval says it could not be read, never that a change was refused", async () => {
-      const h = harness(755n);
-      const { id } = await book(h);
-      h.fake.refuse = (tool) =>
-        tool === "get_event" || tool === "list_events" ? "approval" : null;
-      const say = (name: string, args: Record<string, unknown>) =>
-        h
-          .tool(name)
-          .invoke(args)
-          .then(String, (e: unknown) => String(e));
-      const said = {
-        list: await say("calendar_list_events", {}),
-        cancel: await say("calendar_cancel_event", { eventId: id }),
-        availability: await say("calendar_check_availability", {
-          timeMin: at("00:00"),
-          timeMax: at("23:00"),
-        }),
-      };
-      const got = Object.fromEntries(
-        Object.entries(said).map(([k, v]) => [
-          k,
-          [
-            v.includes("refused to change the calendar"),
-            v.includes("refused to let this calendar be read"),
-          ],
-        ]),
-      );
-      expect(got).toEqual({
-        list: [false, true],
-        cancel: [false, true],
-        availability: [false, true],
-      });
-      expect((await rowOf(String(id)))?.cancelledAt).toBeNull();
-    });
-
-    test("a write refused with no guest at all is a clear failure, recorded as the policy, not retried", async () => {
-      const h = harness();
-      const reported: string[] = [];
-      h.fake.refuse = (tool) => (tool === "create_event" ? "approval" : null);
-      const tool = googleCalendarToolpack.build(
-        sel({
-          enabledTools: ["calendar_create_event"],
-          config: { calendarIds: ["primary"], createMeetLink: false },
-        }),
-        h.ctx({ onSideEffectError: (e) => reported.push(e.phase) }),
-      )[0];
-      const msg = (await tool?.invoke({
-        id: "call_1",
-        name: "calendar_create_event",
-        args: { summary: "x", start: at("10:00"), end: at("11:00") },
-        type: "tool_call",
-      })) as ToolMessage;
-      expect(msg.status).toBe("error");
-      expect(String(msg.content)).toContain("a person can approve it under");
-      expect(h.fake.callsTo("create_event")).toHaveLength(1);
-      expect(h.fake.events).toHaveLength(0);
-      expect(
-        h.usage.find((u) => u.record.tool === "create_event")?.write,
-      ).toEqual({ ok: false, cause: "agent_policy" });
-      expect(
-        await suDb.appointment.count({
-          where: { tenantId, threadId: h.threadId },
-        }),
-      ).toBe(0);
-    });
-
-    test("a refusal of the retry too fails the call once, with no loop and nothing booked", async () => {
-      const h = harness();
-      h.fake.refuse = (tool) => (tool === "create_event" ? "approval" : null);
-      const out = (await h
-        .tool(
-          "calendar_create_event",
-          {
-            createMeetLink: false,
-            inviteCustomer: "contact",
-          },
-          { readContactEmail: async () => "ana@example.com" },
-        )
-        .invoke({
-          summary: "x",
-          start: at("10:00"),
-          end: at("11:00"),
-        })) as string;
-      expect(out).toContain("a person can approve it under");
-      expect(h.fake.callsTo("create_event")).toHaveLength(2);
-      expect(h.fake.events).toHaveLength(0);
-    });
-
-    test("a muted turn invites nobody", async () => {
-      const muted = harness();
-      await muted
-        .tool(
-          "calendar_create_event",
-          { createMeetLink: false, inviteCustomer: "contact" },
-          { muted: true, readContactEmail: async () => "ana@example.com" },
-        )
-        .invoke({ summary: "x", start: at("10:00"), end: at("11:00") });
-      expect(
-        muted.fake.callsTo("create_event")[0]?.args.attendees,
-      ).toBeUndefined();
-    });
-
-    test("a booked time is refused with the day's real alternatives", async () => {
-      const h = harness();
-      h.fake.addEvent({ start: at("10:00"), end: at("11:00") });
-      const out = (await h
-        .tool("calendar_create_event", {
-          createMeetLink: false,
-          slotDurationMinutes: 60,
-          slotGranularityMinutes: 60,
-        })
-        .invoke({
-          summary: "x",
-          start: at("10:00"),
-          end: at("11:00"),
-        })) as string;
-      expect(out).toContain("not a bookable appointment slot");
-      expect(h.fake.callsTo("create_event")).toHaveLength(0);
-    });
-  },
-);
-
-describe.skipIf(!dbUp)(
-  "google calendar toolpack — cancel, confirm and move",
-  () => {
-    test("cancel keeps the event, marks it, frees the slot and removes the guest; never delete_event", async () => {
-      const h = harness();
-      const created = await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      const id = String(created.id);
-      const out = (await h
-        .tool("calendar_cancel_event")
-        .invoke({ eventId: id })) as string;
-      expect(out).toContain("cancelled");
-      const ev = h.fake.events.find((e) => e.id === id);
-      expect(ev?.summary).toBe("[CANCELADO] Consulta");
-      expect(ev?.availability).toBe("AVAILABILITY_FREE");
-      expect(ev?.attendees ?? []).toEqual([]);
-      expect(h.fake.calls.map((c) => c.tool)).not.toContain("delete_event");
-      expect((await rowOf(id))?.cancelledAt).not.toBeNull();
-      // The freed time is offered again.
-      const slots = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
-      ) as { slots: { start: string }[] };
-      expect(slots.slots.map((s) => localHM(s.start))).toContain("10:00");
-    });
-
-    test("a muted turn moves and cancels an invited appointment without emailing the guest", async () => {
-      const h = harness();
-      const created = await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      const id = String(created.id);
-      await h
-        .tool("calendar_update_event", {}, { muted: true })
-        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
-      await h
-        .tool("calendar_cancel_event", {}, { muted: true })
-        .invoke({ eventId: id });
-      const levels = h.fake
-        .callsTo("update_event")
-        .map((c) => c.args.notificationLevel);
-      expect(levels).toEqual(["NONE", "NONE"]);
-      // The same calls in a turn that speaks tell the guest.
-      const loud = harness();
-      const other = String(
-        (await book(loud, "10:00", {}, { inviteCustomer: "contact" })).id,
-      );
-      await loud.tool("calendar_cancel_event").invoke({ eventId: other });
-      expect(
-        loud.fake.callsTo("update_event").map((c) => c.args.notificationLevel),
-      ).toEqual(["ALL"]);
-    });
-
-    test("a muted cancel that has to leave the guest on keeps the guest unemailed", async () => {
-      const h = harness();
-      const created = await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      h.fake.refuse = (tool, args) =>
-        tool === "update_event" && Array.isArray(args.removedAttendeeEmails)
-          ? "approval"
-          : null;
-      await h
-        .tool("calendar_cancel_event", {}, { muted: true })
-        .invoke({ eventId: String(created.id) });
-      expect(
-        h.fake.callsTo("update_event").map((c) => c.args.notificationLevel),
-      ).toEqual(["NONE", "NONE"]);
-    });
-
-    test("a booking whose record could not be written tells the model the customer cannot manage it", async () => {
-      const h = harness();
-      const out = (await h
-        .tool(
-          "calendar_create_event",
-          { createMeetLink: false },
-          { appointmentBooked: async () => false },
-        )
-        .invoke({
-          summary: "Consulta",
-          start: at("10:00"),
-          end: at("11:00"),
-        })) as string;
-      expect(JSON.parse(out).notRecorded).toContain("could not be saved");
-      const moved = await book(h, "14:00");
-      const again = (await h
-        .tool(
-          "calendar_update_event",
-          {},
-          { appointmentBooked: async () => false },
-        )
-        .invoke({
-          eventId: String(moved.id),
-          start: at("16:00"),
-          end: at("17:00"),
-        })) as string;
-      expect(JSON.parse(again).notRecorded).toContain("could not be saved");
-      // The move whose new record could not be written leaves the old one standing: the customer
-      // still owns the appointment the calendar holds.
-      expect((await rowOf(String(moved.id)))?.cancelledAt).toBeNull();
-    });
-
-    test("an accepted invite counts as an accepted write for the credential", async () => {
-      const h = harness();
-      await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      expect(h.usage.some((u) => u.write?.ok === true)).toBe(true);
-    });
-
-    test("cancel of an event the staff deleted in Google retires the record and says so", async () => {
-      const h = harness();
-      const created = await book(h);
-      const id = String(created.id);
-      h.fake.events.splice(0, h.fake.events.length);
-      const out = (await h
-        .tool("calendar_cancel_event")
-        .invoke({ eventId: id })) as string;
-      expect(out).toContain("already cancelled");
-      expect((await rowOf(id))?.cancelledAt).not.toBeNull();
-    });
-
-    // Measured live: on a calendar the account cannot read, get_event answers the same "could not be
-    // found or has been deleted" as for a deleted event. Only list_events tells the two apart.
-    describe("cancelling a booking Google cannot find", () => {
-      const TEAM = "agenda-da-equipe@example.com";
-      const CAL_NOT_FOUND =
-        "The requested calendar could not be found or has been deleted.";
-      const lost = async (
-        h: Harness,
-        contact: bigint,
-        over: Partial<Parameters<typeof recordAppointment>[0]> = {},
-      ) => {
-        const id = `lost-${contact}-${process.pid}`;
-        await recordAppointment({
-          tenantId,
-          threadId: h.threadId,
-          externalId: id,
-          startISO: at("10:00"),
-          summary: "Consulta",
-          calendarId: TEAM,
-          contactId: contact,
-          base: appDb,
-          ...over,
-        });
-        return id;
-      };
-      const cancel = async (
-        h: Harness,
-        id: string,
-        calendarIds = [TEAM],
-        who: { account?: string | null; subject?: string | null } = {},
-      ) => {
-        const out = await h
-          .tool("calendar_cancel_event", { calendarIds }, who)
-          .invoke({ eventId: id })
-          .then(String, (e: unknown) => String(e));
-        return {
-          cancelled: out.includes("already cancelled"),
-          again: out.includes("Try again shortly"),
-          stop: out.includes("Do not call this again"),
-          standing: (await rowOf(id))?.cancelledAt === null,
-        };
-      };
-      const DONE = {
-        cancelled: true,
-        again: false,
-        stop: false,
-        standing: false,
-      };
-      const UNSURE = {
-        cancelled: false,
-        again: false,
-        stop: true,
-        standing: true,
-      };
-      const unreadable = (h: Harness) => {
-        h.fake.refuse = (tool) =>
-          tool === "list_events" ? { isError: CAL_NOT_FOUND } : null;
-      };
-
-      test("booked before accounts were recorded and deleted by the team since: closed, as the calendar can be read", async () => {
-        const h = harness(770n);
-        expect(await cancel(h, await lost(h, 770n))).toEqual(DONE);
-      });
-
-      test("on a calendar the account cannot read: nothing is closed, whether or not the record names the account", async () => {
-        const bare = harness(771n);
-        unreadable(bare);
-        const named = harness(772n);
-        unreadable(named);
-        expect({
-          bare: await cancel(bare, await lost(bare, 771n)),
-          named: await cancel(
-            named,
-            await lost(named, 772n, {
-              credentialRef: "vault:1",
-              googleAccount: "clinica@example.com",
-            }),
-          ),
-        }).toEqual({ bare: UNSURE, named: UNSURE });
-      });
-
-      test("on the old id of a renamed primary calendar: nothing is closed, even if someone else's calendar answers there", async () => {
-        const h = harness(773n);
-        const id = await lost(h, 773n, {
-          calendarId: "antigo@example.com",
-          credentialRef: "vault:1",
-          googleAccount: "antigo@example.com",
-          googleSubject: "S-773",
-        });
-        expect(
-          await cancel(h, id, ["antigo@example.com"], {
-            account: "novo@example.com",
-            subject: "S-773",
-          }),
-        ).toEqual(UNSURE);
-      });
-
-      // The credential still answers with the email of its consent, so nothing says it was renamed, and
-      // the old address is someone else's readable calendar by now. `primary` is always the account's.
-      test("on the account's own email: closed only when the event is not on its primary calendar either", async () => {
-        const own = "clinica@example.com";
-        const run = async (
-          contact: bigint,
-          stands: boolean,
-          over: Partial<Parameters<typeof recordAppointment>[0]>,
-        ) => {
-          const h = harness(contact);
-          const id = await lost(h, contact, { calendarId: own, ...over });
-          if (stands)
-            h.fake.addEvent({
-              id,
-              calendarId: "primary",
-              summary: "Consulta",
-              start: at("10:00"),
-              end: at("11:00"),
-            });
-          return cancel(h, id, [own]);
-        };
-        const named = { credentialRef: "vault:1", googleAccount: own };
-        expect({
-          named: await run(784n, true, named),
-          bare: await run(785n, true, {}),
-          gone: await run(786n, false, named),
-        }).toEqual({ named: UNSURE, bare: UNSURE, gone: DONE });
-      });
-
-      test("an answer about the calendar that cannot be used proves nothing", async () => {
-        const run = async (contact: bigint, answer: unknown) => {
-          const h = harness(contact);
-          h.fake.refuse = (tool) =>
-            tool === "list_events" ? { answer } : null;
-          const got = await cancel(h, await lost(h, contact));
-          return [got.cancelled, got.standing];
-        };
-        expect({
-          none: await run(787n, null),
-          text: await run(788n, "ok"),
-          shape: await run(789n, { events: "x" }),
-          empty: await run(790n, {}),
-        }).toEqual({
-          none: [false, true],
-          text: [false, true],
-          shape: [false, true],
-          empty: [true, false],
-        });
-      });
-
-      test('on "primary", which is another calendar under each account: closed only when the record names this one', async () => {
-        const bare = harness(774n);
-        const named = harness(775n);
-        expect({
-          bare: await cancel(
-            bare,
-            await lost(bare, 774n, { calendarId: "primary" }),
-            ["primary"],
-          ),
-          named: await cancel(
-            named,
-            await lost(named, 775n, {
-              calendarId: "primary",
-              credentialRef: "vault:1",
-              googleAccount: "clinica@example.com",
-            }),
-            ["primary"],
-          ),
-        }).toEqual({ bare: UNSURE, named: DONE });
-      });
-
-      test("Google failing while the calendar is checked is a failure to retry", async () => {
-        const h = harness(776n);
-        h.fake.refuse = (tool) =>
-          tool === "list_events" ? { http: 503 } : null;
-        expect(await cancel(h, await lost(h, 776n))).toEqual({
-          cancelled: false,
-          again: true,
-          stop: false,
-          standing: true,
-        });
-      });
-
-      test("the record left open is not listed, takes no slot and stops no new booking, and is cancelled for good once the calendar is reachable", async () => {
-        const h = harness(777n);
-        const id = await lost(h, 777n);
-        unreadable(h);
-        const first = await cancel(h, id);
-        h.fake.refuse = () => null;
-        const config = { calendarIds: [TEAM], createMeetLink: false };
-        const listed = (await h
-          .tool("calendar_list_events", config)
-          .invoke({})) as string;
-        const free = (await h
-          .tool("calendar_check_availability", {
-            ...config,
-            slotDurationMinutes: 60,
-          })
-          .invoke({ timeMin: at("10:00"), timeMax: at("11:00") })) as string;
-        const rebooked = await book(h, "10:00", {}, config);
-        h.fake.addEvent({
-          id,
-          calendarId: TEAM,
-          summary: "Consulta",
-          start: at("10:00"),
-          end: at("11:00"),
-        });
-        const out = (await h
-          .tool("calendar_cancel_event", config)
-          .invoke({ eventId: id })) as string;
-        expect({
-          first,
-          listed: listed.includes(id),
-          free: (JSON.parse(free) as { slots: unknown[] }).slots.length > 0,
-          rebooked: typeof rebooked.id,
-          cancelled: out.includes("was cancelled"),
-          mark: h.fake.events.find((e) => e.id === id)?.summary,
-          standing: (await rowOf(id))?.cancelledAt === null,
-        }).toEqual({
-          first: UNSURE,
-          listed: false,
-          free: true,
-          rebooked: "string",
-          cancelled: true,
-          mark: "[CANCELADO] Consulta",
-          standing: false,
-        });
-      });
-    });
-
-    test("a guest Google will not let us remove: the slot is freed and the reply says the guest stayed", async () => {
-      const h = harness();
-      const created = await book(h, "10:00", {}, { inviteCustomer: "contact" });
-      h.fake.refuse = (tool, args) =>
-        tool === "update_event" && Array.isArray(args.removedAttendeeEmails)
-          ? "approval"
-          : null;
-      const out = (await h
-        .tool("calendar_cancel_event")
-        .invoke({ eventId: String(created.id) })) as string;
-      expect(out).toContain("guest could not be removed");
-      expect(h.fake.events.find((e) => e.id === created.id)?.availability).toBe(
-        "AVAILABILITY_FREE",
-      );
-    });
-
-    test("confirm and move refuse an appointment already cancelled by marking, and retire its record", async () => {
-      const h = harness();
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      const ev = h.fake.events.find((e) => e.id === id);
-      if (!ev) throw new Error("no event");
-      ev.summary = "[CANCELADO] Consulta";
-      ev.availability = "AVAILABILITY_FREE";
-      const writesBefore = writesTo(h.fake).length;
-      await h.tool("calendar_confirm_appointment").invoke({ eventId: id });
-      await h
-        .tool("calendar_update_event", {
-          slotDurationMinutes: 60,
-          slotGranularityMinutes: 60,
-        })
-        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
-      expect(writesTo(h.fake).length).toBe(writesBefore);
-      expect(ev.summary).toBe("[CANCELADO] Consulta");
-      expect((await rowOf(id))?.cancelledAt).not.toBeNull();
-    });
-
-    test("confirm prefixes the title once and records the confirmation locally", async () => {
-      const h = harness();
-      const created = await book(h);
-      const id = String(created.id);
-      await h.tool("calendar_confirm_appointment").invoke({ eventId: id });
-      await h.tool("calendar_confirm_appointment").invoke({ eventId: id });
-      expect(h.fake.events.find((e) => e.id === id)?.summary).toBe(
-        "[CONFIRMADO] Consulta",
-      );
-      expect(h.fake.callsTo("update_event")).toHaveLength(1);
-      expect((await rowOf(id))?.confirmedAt).not.toBeNull();
-    });
-
-    test("a move is judged and sends both ends; a rename is not judged", async () => {
-      const h = harness();
-      const created = await book(h, "10:00");
-      const id = String(created.id);
-      const cfg = { slotDurationMinutes: 60, slotGranularityMinutes: 60 };
-      await h
-        .tool("calendar_update_event", cfg)
-        .invoke({ eventId: id, start: at("14:00"), end: at("15:00") });
-      const move = h.fake.callsTo("update_event")[0]?.args ?? {};
-      expect(move).toMatchObject({
-        startTime: `${DAY}T14:00:00-03:00`,
-        endTime: `${DAY}T15:00:00-03:00`,
-      });
-      expect(move).not.toHaveProperty("timeZone");
-      expect(localHM((await rowOf(id))?.startIso ?? "")).toBe("14:00");
-      const listsBefore = h.fake.callsTo("list_events").length;
-      await h
-        .tool("calendar_update_event", cfg)
-        .invoke({ eventId: id, summary: "Retorno" });
-      expect(h.fake.callsTo("list_events").length).toBe(listsBefore);
-    });
-  },
-);
-
-describe.skipIf(!dbUp)(
-  "google calendar toolpack — availability over list_events",
-  () => {
-    test("an opaque event takes its slot, a free one does not", async () => {
-      const h = harness();
-      h.fake.addEvent({ start: at("10:00"), end: at("11:00") });
-      h.fake.addEvent({
-        start: at("11:00"),
-        end: at("12:00"),
-        transparency: "transparent",
-      });
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
-      ) as { slots: { start: string }[]; timeZone: string };
-      expect(out.slots.map((s) => localHM(s.start))).toEqual([
-        "09:00",
-        "11:00",
-      ]);
-      expect(out.timeZone).toBe(TZ);
-    });
-
-    test("a blocking calendar blocks with every event, an all-day transparent holiday included", async () => {
-      const h = harness();
-      h.fake.addEvent({
-        calendarId: "feriados",
-        start: DAY,
-        end: "2099-06-23",
-        transparency: "transparent",
-      });
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            blockingCalendarIds: ["feriados"],
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
-      ) as { slots: unknown[] };
-      expect(out.slots).toEqual([]);
-    });
-
-    test("an all-day event is a day of its calendar's zone, not of the integration's", async () => {
-      const h = harness();
-      h.fake.calendars.push({
-        id: "la@example.com",
-        summary: "Los Angeles",
-        timeZone: "America/Los_Angeles",
-      });
-      h.fake.addEvent({
-        calendarId: "la@example.com",
-        start: "2099-06-22",
-        end: "2099-06-23",
-      });
-      // Monday in Los Angeles ends at 03:00 of Tuesday in New York.
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            calendarIds: ["la@example.com"],
-            timeZone: "America/New_York",
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({
-            timeMin: "2099-06-23T00:00:00-04:00",
-            timeMax: "2099-06-23T04:00:00-04:00",
-          })) as string,
-      ) as { slots: { start: string }[] };
-      expect(out.slots.map((x) => new Date(x.start).toISOString())).toEqual([
-        "2099-06-23T07:00:00.000Z",
-      ]);
-    });
-
-    test("a busy working-location block or birthday blocks: every event type is read", async () => {
-      const h = harness();
-      h.fake.addEvent({
-        start: at("10:00"),
-        end: at("11:00"),
-        eventType: "WORKING_LOCATION",
-      });
-      h.fake.addEvent({
-        start: at("11:00"),
-        end: at("12:00"),
-        eventType: "BIRTHDAY",
-      });
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
-      ) as { slots: { start: string }[] };
-      expect(out.slots.map((x) => localHM(x.start))).toEqual(["09:00"]);
-    });
-
-    test("an appointment cancelled by marking does not block another calendar; an unmarked free closure does", async () => {
-      const h = harness();
-      h.fake.addEvent({
-        calendarId: "feriados",
-        summary: "[CANCELADO] Consulta",
-        start: at("10:00"),
-        end: at("11:00"),
-        availability: "AVAILABILITY_FREE",
-      });
-      h.fake.addEvent({
-        calendarId: "feriados",
-        summary: "Fechado",
-        start: at("11:00"),
-        end: at("12:00"),
-        availability: "AVAILABILITY_FREE",
-      });
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            blockingCalendarIds: ["feriados"],
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string,
-      ) as { slots: { start: string }[] };
-      expect(out.slots.map((s) => localHM(s.start))).toEqual([
-        "09:00",
-        "10:00",
-      ]);
-    });
-
-    test("a calendar Google refuses is excluded and named, never treated as free", async () => {
-      const h = harness();
-      h.fake.refuse = (tool, args) =>
-        tool === "list_events" && args.calendarId === "b@example.com"
-          ? { http: 403, body: {} }
-          : null;
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            calendarIds: ["a@example.com", "b@example.com"],
-            calendarLabels: { "b@example.com": "Dr. Bia" },
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("11:00") })) as string,
-      ) as { slots: { calendarId: string }[]; unavailableCalendars?: string[] };
-      expect(out.unavailableCalendars).toEqual(["Dr. Bia"]);
-      expect(out.slots.every((s) => s.calendarId === "a@example.com")).toBe(
-        true,
-      );
-    });
-
-    test("a list Google answers in a shape that cannot be read is unavailable, never free; an empty one is free", async () => {
-      const h = harness();
-      const answer = (structuredContent: unknown, text = "{}") => ({
-        http: 200,
-        body: {
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            content: [{ type: "text", text }],
-            ...(structuredContent === undefined ? {} : { structuredContent }),
-          },
-        },
-      });
-      h.fake.refuse = (tool, args) => {
-        if (tool !== "list_events") return null;
-        if (args.calendarId === "text@example.com")
-          return answer(undefined, "no events here");
-        if (args.calendarId === "notimes@example.com")
-          return answer({ events: [{ id: "x", summary: "Sem horário" }] });
-        if (args.calendarId === "empty@example.com")
-          return answer({ summary: "Vazia", timeZone: TZ });
-        return null;
-      };
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            calendarIds: [
-              "text@example.com",
-              "notimes@example.com",
-              "empty@example.com",
-            ],
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("11:00") })) as string,
-      ) as { slots: { calendarId: string }[]; unavailableCalendars?: string[] };
-      expect({
-        unavailable: [...(out.unavailableCalendars ?? [])].sort(),
-        slotCalendars: [...new Set(out.slots.map((x) => x.calendarId))],
-      }).toEqual({
-        unavailable: ["notimes@example.com", "text@example.com"],
-        slotCalendars: ["empty@example.com"],
-      });
-    });
-
-    test("an event whose time does not parse, or that ends before it starts, makes its calendar unavailable; a zero-length one does not", async () => {
-      const h = harness();
-      const one = (start: string, end: string) => ({
-        http: 200,
-        body: {
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            content: [{ type: "text", text: "{}" }],
-            structuredContent: {
-              timeZone: TZ,
-              events: [
-                { id: "x", start: { dateTime: start }, end: { dateTime: end } },
-              ],
-            },
-          },
-        },
-      });
-      h.fake.refuse = (tool, args) => {
-        if (tool !== "list_events") return null;
-        if (args.calendarId === "garbled@example.com")
-          return one("amanhã cedo", at("10:00"));
-        if (args.calendarId === "reversed@example.com")
-          return one(at("10:00"), at("09:00"));
-        if (args.calendarId === "instant@example.com")
-          return one(at("09:30"), at("09:30"));
-        return null;
-      };
-      const out = JSON.parse(
-        (await h
-          .tool("calendar_check_availability", {
-            calendarIds: [
-              "garbled@example.com",
-              "reversed@example.com",
-              "instant@example.com",
-            ],
-            slotDurationMinutes: 60,
-            slotGranularityMinutes: 60,
-          })
-          .invoke({ timeMin: at("09:00"), timeMax: at("11:00") })) as string,
-      ) as { slots: { calendarId: string }[]; unavailableCalendars?: string[] };
-      expect({
-        unavailable: [...(out.unavailableCalendars ?? [])].sort(),
-        slotCalendars: [...new Set(out.slots.map((x) => x.calendarId))],
-      }).toEqual({
-        unavailable: ["garbled@example.com", "reversed@example.com"],
-        slotCalendars: ["instant@example.com"],
-      });
-    });
-
-    test("a blocking calendar with more pages than can be read refuses", async () => {
-      const h = harness();
-      for (let i = 0; i < 1001; i++) {
-        h.fake.addEvent({
-          calendarId: "feriados",
-          start: at("09:00"),
-          end: at("09:30"),
-        });
-      }
-      const out = (await h
-        .tool("calendar_check_availability", {
-          blockingCalendarIds: ["feriados"],
-        })
-        .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string;
-      expect(out).toContain("more events in this range than can be checked");
-    });
-
-    test("a range over 24h is refused before any call", async () => {
-      const h = harness();
-      const out = (await h.tool("calendar_check_availability").invoke({
-        timeMin: at("00:00"),
-        timeMax: "2099-06-24T00:00:00-03:00",
-      })) as string;
-      expect(out).toContain("24 hours");
-      expect(h.fake.calls).toHaveLength(0);
-    });
-
-    test("Google refusing the token is an error result naming the connection, with no token in it", async () => {
-      const h = harness();
-      h.fake.refuse = () => ({ http: 401, body: {} });
-      const tool = googleCalendarToolpack.build(
-        sel({
-          enabledTools: ["calendar_check_availability"],
-          config: { calendarIds: ["primary"] },
-        }),
-        h.ctx(),
-      )[0];
-      const msg = (await tool?.invoke({
-        id: "c1",
-        name: "calendar_check_availability",
-        args: { timeMin: at("09:00"), timeMax: at("12:00") },
-        type: "tool_call",
-      })) as ToolMessage;
-      expect(msg.status).toBe("error");
-      expect(String(msg.content)).toContain("connection test");
-      expect(String(msg.content)).not.toContain("tok_live");
-    });
-  },
-);
-
-describe.skipIf(!dbUp)(
-  "google calendar toolpack — JSON and text/event-stream answers",
-  () => {
-    async function listIn(transport: "json" | "sse", refuse = false) {
-      const h = harness();
-      await book(h, "10:00");
-      h.fake.transport = transport;
-      if (refuse) {
-        h.fake.refuse = (tool) =>
-          tool === "get_event" ? { isError: "Backend unavailable." } : null;
-      }
-      const tool = googleCalendarToolpack.build(
-        sel({
-          enabledTools: ["calendar_list_events"],
-          config: { calendarIds: ["primary"] },
-        }),
-        h.ctx(),
-      )[0];
-      const msg = (await tool?.invoke({
-        id: "c1",
-        name: "calendar_list_events",
-        args: {},
-        type: "tool_call",
-      })) as ToolMessage;
-      const call = h.fake.callsTo("get_event").at(-1);
-      return { msg, call, id: h.fake.events[0]?.id };
+// An integration with ONE allowed calendar: the <allowed_calendars> block is deliberately suppressed
+// when there is nothing to choose, so the model has no hint of a valid calendarId and may invent one.
+// The single allowed calendar is pinned instead of refusing the invented value.
+describe("google calendar toolpack — a single allowed calendar is pinned", () => {
+  const PINNED = "clinic@group.calendar.google.com";
+  const ONE = {
+    calendarIds: [PINNED],
+    calendarLabels: { [PINNED]: "Clinic" },
+  };
+  const SEVERAL = {
+    calendarIds: [PINNED, "second@group.calendar.google.com"],
+    calendarLabels: { [PINNED]: "Clinic" },
+  };
+  // What a model with no valid value in sight fills the optional arg with.
+  const INVENTED = "My Calendar Integration";
+  const EVERY_TOOL = googleCalendarToolpack.toolSpecs.map((s) => s.name);
+
+  function argsOf(tool: { schema: unknown } | undefined): string[] {
+    const shape = (tool?.schema as { shape?: Record<string, unknown> })?.shape;
+    return Object.keys(shape ?? {});
+  }
+
+  test("no tool offers a calendarId arg: there is nothing to pick", () => {
+    expect(EVERY_TOOL).toHaveLength(6);
+    for (const name of EVERY_TOOL) {
+      expect(argsOf(toolFor(name, ONE, baseCtx()))).not.toContain("calendarId");
     }
+  });
 
-    test("the same event read in either framing gives the same tool result", async () => {
-      const json = await listIn("json");
-      const sse = await listIn("sse");
-      const strip = (m: ToolMessage, id?: string) =>
-        String(m.content).replaceAll(String(id), "<id>");
-      expect(sse.msg.status).not.toBe("error");
-      expect(strip(sse.msg, sse.id)).toBe(strip(json.msg, json.id));
-      expect(String(sse.msg.content)).toContain("Consulta");
+  test("with several allowed calendars every tool keeps the arg", () => {
+    for (const name of EVERY_TOOL) {
+      expect(argsOf(toolFor(name, SEVERAL, baseCtx()))).toContain("calendarId");
+    }
+  });
+
+  test("availability: an invented calendarId is dropped, not refused", async () => {
+    // Google keys the freeBusy response by the calendar it was asked about, so the stub answers for
+    // the pinned one: a response keyed by the invented name would be a fixture the API cannot produce.
+    const { impl, calls } = stubFetch(200, {
+      calendars: { [PINNED]: { busy: [] } },
     });
-
-    test("a tool error is a failed tool call in either framing, never an empty list", async () => {
-      for (const transport of ["json", "sse"] as const) {
-        const { msg } = await listIn(transport, true);
-        expect([transport, msg.status]).toEqual([transport, "error"]);
-        expect(String(msg.content)).not.toBe("[]");
-      }
+    const out = (await toolFor(
+      "calendar_check_availability",
+      ONE,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+      calendarId: INVENTED,
+    })) as string;
+    expect(out).not.toContain("not allowed");
+    expect(calls[0]?.url).toContain("/freeBusy");
+    expect(bodyOf(calls[0] as { init: RequestInit })).toMatchObject({
+      items: [{ id: PINNED }],
     });
+  });
 
-    test("every request carries the bearer, both Accept types and the protocol version", async () => {
-      const { call } = await listIn("sse");
-      const h = call?.headers;
-      expect(h?.get("authorization")).toBe("Bearer tok_live");
-      expect(h?.get("accept")).toContain("application/json");
-      expect(h?.get("accept")).toContain("text/event-stream");
-      expect(h?.get("mcp-protocol-version")).toBeTruthy();
+  test("list: an invented calendarId is dropped, not refused", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    const out = (await toolFor(
+      "calendar_list_events",
+      ONE,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ calendarId: INVENTED })) as string;
+    expect(out).not.toContain("not allowed");
+    expect(calls[0]?.url).toContain(
+      `/calendars/${encodeURIComponent(PINNED)}/events`,
+    );
+  });
+
+  test("the description names the pinned calendar instead of listing options", () => {
+    const pinned = toolFor("calendar_check_availability", ONE, baseCtx());
+    expect(pinned?.description).toContain(`<active_calendar name="Clinic"`);
+    expect(pinned?.description).toContain(`id="${PINNED}"`);
+    expect(pinned?.description).not.toContain("<allowed_calendars>");
+  });
+
+  test("with several allowed calendars the description still lists them", () => {
+    const many = toolFor("calendar_check_availability", SEVERAL, baseCtx());
+    expect(many?.description).toContain("<allowed_calendars>");
+    expect(many?.description).not.toContain("<active_calendar");
+  });
+});
+
+describe("google calendar toolpack — per-contact isolation", () => {
+  test("list fences the query to THIS contact's events (privateExtendedProperty), no free-text q", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({});
+    const u = new URL(calls[0]?.url as string);
+    expect(u.searchParams.get("privateExtendedProperty")).toBe(
+      `secv4Contact=${STAMP}`,
+    );
+    expect(u.searchParams.get("q")).toBeNull();
+  });
+
+  test("list re-verifies each event's stamp client-side: a foreign event is dropped", async () => {
+    const { impl } = stubFetch(200, {
+      items: [
+        {
+          id: "mine",
+          summary: "Mine",
+          start: { dateTime: "2026-06-20T10:00:00-03:00" },
+          extendedProperties: stampedExt,
+        },
+        {
+          id: "theirs",
+          summary: "Theirs",
+          start: { dateTime: "2026-06-20T11:00:00-03:00" },
+          extendedProperties: { private: { secv4Contact: "1:99" } },
+        },
+        { id: "untagged", summary: "Staff event" },
+      ],
     });
-  },
-);
+    const out = (await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({})) as string;
+    const parsed = JSON.parse(out) as Array<Record<string, unknown>>;
+    expect(parsed.map((e) => e.id)).toEqual(["mine"]);
+  });
 
-describe.skipIf(!dbUp)("the Google account behind a credential", () => {
-  test("comes with the token from the same read: the connected email, lowercased, or none", async () => {
-    const entry = async (name: string, kind: string, secret: unknown) =>
-      `vault:${
-        (
-          await suDb.vaultEntry.create({
-            data: { tenantId, name, kind, secret: encryptJson(secret) },
-            select: { id: true },
-          })
-        ).id
-      }`;
-    // Fresh for an hour, so no read reaches Google's token endpoint.
-    const oauth = {
-      clientId: "cid",
-      clientSecret: "cs",
-      accessToken: "fresh-token",
-      refreshToken: "r",
-      expiresAt: Date.now() + 3_600_000,
-    };
-    const refs = {
-      connected: await entry(`acct-1-${process.pid}`, "google_oauth", {
-        ...oauth,
-        email: " Clinica@Example.com ",
-        sub: "1074",
+  test("list with no contact in scope → fails closed, no fetch", async () => {
+    const { impl, calls } = stubFetch(200, { items: [] });
+    const out = (await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl, contactDbId: null }),
+    )?.invoke({})) as string;
+    expect(out).toBe(
+      "This calendar action is only available inside a customer conversation (each customer only ever sees their own appointments). There is no contact in scope right now.",
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  test("create stamps the event with the contact and never sends attendees", async () => {
+    const { impl, calls } = stubWriteFetch({ id: "ev_1" });
+    await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      summary: "Consulta",
+      start: "2099-06-22T14:00:00-03:00",
+      end: "2099-06-22T15:00:00-03:00",
+      // NOTE: attendees is not in the schema; even if passed, it must never reach Google.
+      attendees: ["lead@example.com"],
+    });
+    const body = bodyOf(writeCall(calls));
+    expect(body.extendedProperties).toEqual(stampedExt);
+    expect(body.attendees).toBeUndefined();
+  });
+
+  test("create with no contact in scope → fails closed, no fetch", async () => {
+    const { impl, calls } = stubFetch(200, { id: "ev_1" });
+    const out = (await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl, contactDbId: null }),
+    )?.invoke({
+      summary: "x",
+      start: "2026-06-20",
+      end: "2026-06-21",
+    })) as string;
+    expect(out).toContain("only available inside a customer conversation");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("update refuses an event that is not this contact's (ownership gate), no PATCH", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_x",
+      extendedProperties: { private: { secv4Contact: "1:99" } },
+    });
+    const out = (await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_x", summary: "Hijack" })) as string;
+    expect(out).toContain("not associated with this customer");
+    // Only the ownership GET happened; no PATCH.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.init.method).toBe("GET");
+  });
+
+  test("update refuses an untagged (staff-created) event", async () => {
+    const { impl, calls } = stubFetch(200, { id: "ev_x" });
+    const out = (await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_x", summary: "Hijack" })) as string;
+    expect(out).toContain("not associated with this customer");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("update proceeds for this contact's own event", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_3",
+      summary: "Renamed",
+      extendedProperties: stampedExt,
+    });
+    await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_3", summary: "Renamed" });
+    // calls[0] = ownership GET, calls[1] = the PATCH.
+    expect(calls[0]?.init.method).toBe("GET");
+    expect(calls[1]?.init.method).toBe("PATCH");
+    expect(calls[1]?.url).toContain("/events/ev_3");
+    expect(bodyOf(calls[1] as { init: RequestInit })).toEqual({
+      summary: "Renamed",
+    });
+  });
+
+  test("update with no fields → message before any fetch", async () => {
+    const { impl, calls } = stubFetch(200, {});
+    const out = (await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_3" })) as string;
+    expect(out.toLowerCase()).toContain("at least one");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("cancel deletes this contact's own event (ownership GET then DELETE)", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_9",
+      extendedProperties: stampedExt,
+    });
+    const out = (await toolFor(
+      "calendar_cancel_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_9" })) as string;
+    expect(out.toLowerCase()).toContain("cancelled");
+    // calls[0] = ownership GET, calls[1] = the DELETE.
+    expect(calls[0]?.init.method).toBe("GET");
+    expect(calls[1]?.init.method).toBe("DELETE");
+    expect(calls[1]?.url).toContain("/events/ev_9");
+  });
+
+  test("cancel refuses an event that is not this contact's (no DELETE)", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_x",
+      extendedProperties: { private: { secv4Contact: "1:99" } },
+    });
+    const out = (await toolFor(
+      "calendar_cancel_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_x" })) as string;
+    expect(out).toContain("not associated with this customer");
+    // Only the ownership GET happened; no DELETE.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.init.method).toBe("GET");
+  });
+
+  test("cancel with no contact in scope → fails closed, no fetch", async () => {
+    const { impl, calls } = stubFetch(204, {});
+    const out = (await toolFor(
+      "calendar_cancel_event",
+      {},
+      baseCtx({ fetchImpl: impl, contactDbId: null }),
+    )?.invoke({ eventId: "ev_x" })) as string;
+    expect(out).toContain("only available inside a customer conversation");
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("google calendar toolpack — appointment reminders + confirmation", () => {
+  test("create arms reminders via ctx (eventId + calendarId + startISO)", async () => {
+    const { impl } = stubWriteFetch({
+      id: "ev_1",
+      start: { dateTime: "2099-06-23T10:00:00-03:00" },
+    });
+    const scheduled: Array<{
+      eventId: string;
+      calendarId?: string | null;
+      startISO: string;
+      credentialRef: string | null;
+      reminders: {
+        offsetsHours: number[];
+        askConfirmationOnLast: boolean;
+      } | null;
+    }> = [];
+    await toolFor(
+      "calendar_create_event",
+      {
+        appointmentReminders: {
+          enabled: true,
+          offsetsHours: [24, 1],
+          askConfirmationOnLast: true,
+        },
+      },
+      baseCtx({
+        fetchImpl: impl,
+        appointmentBooked: async (a) => {
+          scheduled.push(a);
+        },
       }),
-      noEmail: await entry(`acct-2-${process.pid}`, "google_oauth", oauth),
-      apiKey: await entry(`acct-3-${process.pid}`, "api_key", "sk-x"),
-    };
-    const read = (ref: string) =>
-      resolveGoogleCredentialAccess(appDb, tenantId, ref);
-    expect({
-      connected: await read(refs.connected),
-      noEmail: await read(refs.noEmail),
-      apiKey: await read(refs.apiKey),
-      missing: await read("vault:999999999"),
-    }).toEqual({
-      connected: {
-        token: "fresh-token",
-        account: "clinica@example.com",
-        subject: "1074",
-        clientId: "cid",
-      },
-      noEmail: {
-        token: "fresh-token",
-        account: null,
-        subject: null,
-        clientId: "cid",
-      },
-      apiKey: null,
-      missing: null,
+    )?.invoke({
+      summary: "Consulta",
+      start: "2099-06-23T10:00:00-03:00",
+      end: "2099-06-23T11:00:00-03:00",
     });
+    expect(scheduled).toHaveLength(1);
+    // The policy (offsets + confirmation) flows from the integration config, not the agent.
+    expect(scheduled[0]).toMatchObject({
+      eventId: "ev_1",
+      calendarId: "primary",
+      startISO: "2099-06-23T10:00:00-03:00",
+      reminders: { offsetsHours: [24, 1], askConfirmationOnLast: true },
+    });
+  });
+
+  // NOTE: the reminder toggle decides the REMINDERS and nothing else: with reminders off the booking
+  // is still reported (follow-up pause, console indicator, the block in the agent's own prompt).
+  // Asserting `reminders: null` rather than "not called" is the whole point of the test.
+  test("create still reports the booking when the integration has reminders disabled, arming none", async () => {
+    const { impl, calls } = stubWriteFetch({
+      id: "ev_2",
+      start: { dateTime: "2099-06-23T10:00:00-03:00" },
+    });
+    const booked: Array<{ eventId: string; reminders: unknown }> = [];
+    await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({
+        fetchImpl: impl,
+        appointmentBooked: async (a) => {
+          booked.push(a);
+        },
+      }),
+    )?.invoke({
+      summary: "Consulta",
+      start: "2099-06-23T10:00:00-03:00",
+      end: "2099-06-23T11:00:00-03:00",
+    });
+    // The create has to LAND, or the assertions below would be true of a refused write too.
+    expect(writeCall(calls)).toBeDefined();
+    expect(booked).toHaveLength(1);
+    expect(booked[0]?.eventId).toBe("ev_2");
+    expect(booked[0]?.reminders).toBeNull();
+  });
+
+  test("cancel retires the appointment via ctx", async () => {
+    const { impl } = stubFetch(200, {
+      id: "ev_9",
+      extendedProperties: stampedExt,
+    });
+    const cancelled: string[] = [];
+    await toolFor(
+      "calendar_cancel_event",
+      {},
+      baseCtx({
+        fetchImpl: impl,
+        cancelAppointment: async (id) => {
+          cancelled.push(id);
+        },
+      }),
+    )?.invoke({ eventId: "ev_9" });
+    expect(cancelled).toEqual(["ev_9"]);
+  });
+
+  // NOTE: 410 Gone is a SUCCESS shape: the event is gone in Google either way, so a record left
+  // behind would keep the follow-up paused and the appointment in the prompt until its start passed
+  // (the record exists even with reminders switched off).
+  test("cancel retires the appointment on 410 Gone too, not only on 204", async () => {
+    const calls: string[] = [];
+    const impl = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push(method);
+      if (method === "DELETE") return new Response("", { status: 410 });
+      return new Response(
+        JSON.stringify({ id: "ev_gone", extendedProperties: stampedExt }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const cancelled: string[] = [];
+    const out = await toolFor(
+      "calendar_cancel_event",
+      {},
+      baseCtx({
+        fetchImpl: impl,
+        cancelAppointment: async (id) => {
+          cancelled.push(id);
+        },
+      }),
+    )?.invoke({ eventId: "ev_gone" });
+    // The DELETE has to have been ATTEMPTED, or "the record was retired" would also be true of a
+    // path that never reached Google.
+    expect(calls).toContain("DELETE");
+    expect(cancelled).toEqual(["ev_gone"]);
+    expect(out).toContain("already cancelled");
+  });
+
+  test("confirm marks [CONFIRMADO] + records secv4Confirmed, keeps the contact stamp", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_3",
+      summary: "Consulta",
+      extendedProperties: stampedExt,
+    });
+    const out = (await toolFor(
+      "calendar_confirm_appointment",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_3" })) as string;
+    expect(out.toLowerCase()).toContain("confirmed");
+    // calls[0] = ownership GET, calls[1] = the PATCH.
+    expect(calls[0]?.init.method).toBe("GET");
+    expect(calls[1]?.init.method).toBe("PATCH");
+    const body = bodyOf(calls[1] as { init: RequestInit });
+    expect(body.summary).toBe("[CONFIRMADO] Consulta");
+    const ext = body.extendedProperties as { private: Record<string, unknown> };
+    expect(typeof ext.private.secv4Confirmed).toBe("string");
+    expect(ext.private.secv4Contact).toBe(STAMP);
+  });
+
+  test("confirm is idempotent on the title prefix", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_3",
+      summary: "[CONFIRMADO] Consulta",
+      extendedProperties: stampedExt,
+    });
+    await toolFor(
+      "calendar_confirm_appointment",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_3" });
+    const body = bodyOf(calls[1] as { init: RequestInit });
+    expect(body.summary).toBe("[CONFIRMADO] Consulta");
+  });
+
+  test("confirm refuses another contact's event (no PATCH)", async () => {
+    const { impl, calls } = stubFetch(200, {
+      id: "ev_x",
+      summary: "X",
+      extendedProperties: { private: { secv4Contact: "1:99" } },
+    });
+    const out = (await toolFor(
+      "calendar_confirm_appointment",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev_x" })) as string;
+    expect(out).toContain("not associated with this customer");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("google calendar toolpack — event date shaping + default timezone", () => {
+  test("create: a timed start/end becomes dateTime + the config timeZone", async () => {
+    const { impl, calls } = stubWriteFetch({
+      id: "ev_1",
+      summary: "Call",
+      start: { dateTime: "2099-06-22T14:00:00-03:00" },
+      end: { dateTime: "2099-06-22T15:00:00-03:00" },
+      htmlLink: "https://cal/ev_1",
+    });
+    const out = (await toolFor(
+      "calendar_create_event",
+      { timeZone: "America/Bahia" },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      summary: "Call",
+      start: "2099-06-22T14:00:00-03:00",
+      end: "2099-06-22T15:00:00-03:00",
+    })) as string;
+    const body = bodyOf(writeCall(calls));
+    expect(body.start).toEqual({
+      dateTime: "2099-06-22T14:00:00-03:00",
+      timeZone: "America/Bahia",
+    });
+    expect(JSON.parse(out)).toMatchObject({
+      id: "ev_1",
+      start: "2099-06-22T14:00:00-03:00",
+      htmlLink: "https://cal/ev_1",
+    });
+  });
+
+  test("create: a bare date is refused — a whole day is never a bookable slot", async () => {
+    const { impl, calls } = stubWriteFetch({ id: "ev_2" });
+    const out = (await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      summary: "Holiday",
+      start: "2099-06-22",
+      end: "2099-06-23",
+    })) as string;
+    expect(writeCall(calls)).toBeUndefined();
+    expect(out).toContain("start and end time");
+  });
+
+  test("create: with no configured timeZone, timed events anchor to São Paulo", async () => {
+    const { impl, calls } = stubWriteFetch({ id: "ev_4" });
+    await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      summary: "Call",
+      start: "2099-06-22T14:00:00-03:00",
+      end: "2099-06-22T15:00:00-03:00",
+    });
+    const body = bodyOf(writeCall(calls));
+    expect(body.start).toEqual({
+      dateTime: "2099-06-22T14:00:00-03:00",
+      timeZone: "America/Sao_Paulo",
+    });
+  });
+
+  // A patch that sets only dateTime leaves the all-day `date` on the event, and Google rejects an
+  // event carrying both (HTTP 400). Both directions must null the field they replace.
+  test("update: all-day → timed nulls the date field", async () => {
+    // An existing all-day event can still be MOVED onto a bookable slot, and the patch has to
+    // clear the `date` it replaces (Google rejects an event carrying both, HTTP 400).
+    const { impl, calls } = stubWriteFetch({
+      id: "ev_5",
+      extendedProperties: stampedExt,
+      start: { date: "2099-06-22" },
+      end: { date: "2099-06-23" },
+    });
+    await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      eventId: "ev_5",
+      start: "2099-06-22T14:00:00-03:00",
+      end: "2099-06-22T15:00:00-03:00",
+    });
+    const body = bodyOf(writeCall(calls));
+    expect(body.start).toEqual({
+      dateTime: "2099-06-22T14:00:00-03:00",
+      timeZone: "America/Sao_Paulo",
+      date: null,
+    });
+    expect(body.end).toEqual({
+      dateTime: "2099-06-22T15:00:00-03:00",
+      timeZone: "America/Sao_Paulo",
+      date: null,
+    });
+  });
+
+  test("update: a move to a whole day is refused, and nothing is patched", async () => {
+    const { impl, calls } = stubWriteFetch({
+      id: "ev_6",
+      extendedProperties: stampedExt,
+      start: { dateTime: "2099-06-22T14:00:00-03:00" },
+      end: { dateTime: "2099-06-22T15:00:00-03:00" },
+    });
+    const out = (await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      eventId: "ev_6",
+      start: "2099-06-22",
+      end: "2099-06-23",
+    })) as string;
+    expect(writeCall(calls)).toBeUndefined();
+    expect(out).toContain("start and end time");
+  });
+});
+
+describe("google calendar toolpack — list + availability", () => {
+  test("list clamps maxResults and projects id/summary/start/end", async () => {
+    const { impl, calls } = stubFetch(200, {
+      items: [
+        {
+          id: "a",
+          summary: "One",
+          start: { dateTime: "2026-06-20T10:00:00-03:00" },
+          end: { dateTime: "2026-06-20T11:00:00-03:00" },
+          extra: "dropped",
+          extendedProperties: stampedExt,
+        },
+        {
+          id: "b",
+          summary: "All day",
+          start: { date: "2026-06-21" },
+          extendedProperties: stampedExt,
+        },
+      ],
+    });
+    const out = (await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ maxResults: 999 })) as string;
+    expect(calls[0]?.url).toContain("maxResults=25");
+    const parsed = JSON.parse(out) as Array<Record<string, unknown>>;
+    expect(parsed).toEqual([
+      {
+        id: "a",
+        summary: "One",
+        start: "2026-06-20T10:00:00-03:00",
+        end: "2026-06-20T11:00:00-03:00",
+        htmlLink: undefined,
+      },
+      {
+        id: "b",
+        summary: "All day",
+        start: "2026-06-21",
+        end: null,
+        htmlLink: undefined,
+      },
+    ]);
+  });
+
+  test("check_availability posts a freeBusy query and defaults the timeZone to São Paulo", async () => {
+    const { impl, calls } = stubFetch(200, {
+      calendars: { primary: { busy: [] } },
+    });
+    await toolFor(
+      "calendar_check_availability",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+    });
+    expect(calls[0]?.url).toContain("/freeBusy");
+    expect(bodyOf(calls[0] as { init: RequestInit })).toMatchObject({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+      timeZone: "America/Sao_Paulo",
+      items: [{ id: "primary" }],
+    });
+  });
+
+  test("availability returns bookable SLOTS honoring business hours, duration, granularity and busy", async () => {
+    const day = spWeekday("2099-06-22T09:00:00-03:00");
+    const busy = [
+      { start: "2099-06-22T10:00:00-03:00", end: "2099-06-22T11:00:00-03:00" },
+    ];
+    const { impl } = stubFetch(200, { calendars: { primary: { busy } } });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {
+        businessHoursId: "5",
+        slotDurationMinutes: 60,
+        slotGranularityMinutes: 60,
+      },
+      baseCtx({
+        fetchImpl: impl,
+        // Morning-only service hours, in the schedule's own timezone.
+        resolveBusinessHours: async () => ({
+          windows: [{ day, start: "09:00", end: "12:00" }],
+          exceptions: [],
+          timezone: TZ,
+        }),
+      }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+    })) as string;
+    const parsed = JSON.parse(out) as {
+      slots: { start: string; end: string; label: string }[];
+      timeZone: string;
+    };
+    // 09:00 free, 10:00 busy (dropped), 11:00 free; afternoon is outside the service hours.
+    expect(parsed.slots.map((s) => localHM(s.start))).toEqual([
+      "09:00",
+      "11:00",
+    ]);
+    expect(parsed.timeZone).toBe(TZ);
+    expect(parsed.slots[0]?.label).toContain("09:00");
+  });
+
+  test("a date exception on the schedule removes that day's slots entirely (issue #129)", async () => {
+    const day = spWeekday("2099-06-22T09:00:00-03:00");
+    const { impl, calls } = stubFetch(200, {
+      calendars: { primary: { busy: [] } },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {
+        businessHoursId: "5",
+        slotDurationMinutes: 60,
+        slotGranularityMinutes: 60,
+      },
+      baseCtx({
+        fetchImpl: impl,
+        resolveBusinessHours: async () => ({
+          // The same morning grid as the test above, so the ONLY difference is the exception.
+          windows: [{ day, start: "09:00", end: "12:00" }],
+          exceptions: [{ date: "2099-06-22", label: "Feriado", ranges: [] }],
+          timezone: TZ,
+        }),
+      }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+    })) as string;
+    const parsed = JSON.parse(out) as { slots: { start: string }[] };
+    expect(parsed.slots).toEqual([]);
+    // The busy lookup still happened: the schedule is what emptied the list, not a short-circuit that
+    // would also hide a real calendar error.
+    expect(calls.length).toBeGreaterThan(0);
+  });
+
+  test("a half-day exception bounds the slots to its own range, not the grid's", async () => {
+    const day = spWeekday("2099-06-22T09:00:00-03:00");
+    const { impl } = stubFetch(200, { calendars: { primary: { busy: [] } } });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {
+        businessHoursId: "5",
+        slotDurationMinutes: 60,
+        slotGranularityMinutes: 60,
+      },
+      baseCtx({
+        fetchImpl: impl,
+        resolveBusinessHours: async () => ({
+          windows: [{ day, start: "09:00", end: "18:00" }],
+          exceptions: [
+            {
+              date: "2099-06-22",
+              label: "Véspera",
+              ranges: [{ start: "09:00", end: "11:00" }],
+            },
+          ],
+          timezone: TZ,
+        }),
+      }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+    })) as string;
+    const parsed = JSON.parse(out) as { slots: { start: string }[] };
+    expect(parsed.slots.map((s) => localHM(s.start))).toEqual([
+      "09:00",
+      "10:00",
+    ]);
+  });
+
+  // NOTE: the spacing between start times is the operator's business rule (a 1h visit offered on the
+  // half hour), so it is not in the schema: a model sending 15 would get 14:15, a slot the operator
+  // does not offer. This pins the strip: a residual key from an older tool definition never reaches
+  // the body, which is why no handler guard is needed.
+  test("availability IGNORES a granularity the model sends", async () => {
+    const day = spWeekday("2099-06-22T14:00:00-03:00");
+    const { impl } = stubFetch(200, { calendars: { primary: { busy: [] } } });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {
+        businessHoursId: "5",
+        slotDurationMinutes: 60,
+        slotGranularityMinutes: 30,
+      },
+      baseCtx({
+        fetchImpl: impl,
+        resolveBusinessHours: async () => ({
+          windows: [{ day, start: "14:00", end: "16:00" }],
+          exceptions: [],
+          timezone: TZ,
+        }),
+      }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+      // NOTE: the pinned 30 must win over the model's 15.
+      granularityMinutes: 15,
+      slotDurationMinutes: 15,
+    })) as string;
+    const parsed = JSON.parse(out) as { slots: { start: string }[] };
+    expect(parsed.slots.map((s) => localHM(s.start))).toEqual([
+      "14:00",
+      "14:30",
+      "15:00",
+    ]);
+  });
+
+  // A config with no slotGranularityMinutes is the case the console cannot produce but the API can:
+  // there is no "let the AI choose" for spacing, so a missing key is an operator who never chose, not
+  // one who delegated. The runtime default must win over the model just the same.
+  test("availability IGNORES a granularity the model sends with NO spacing configured", async () => {
+    const day = spWeekday("2099-06-22T14:00:00-03:00");
+    const { impl } = stubFetch(200, { calendars: { primary: { busy: [] } } });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { businessHoursId: "5", slotDurationMinutes: 60 },
+      baseCtx({
+        fetchImpl: impl,
+        resolveBusinessHours: async () => ({
+          windows: [{ day, start: "14:00", end: "16:00" }],
+          exceptions: [],
+          timezone: TZ,
+        }),
+      }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+      granularityMinutes: 5,
+    })) as string;
+    const parsed = JSON.parse(out) as { slots: { start: string }[] };
+    // The toolpack default (15), not the 5 the model asked for.
+    expect(parsed.slots.map((s) => localHM(s.start))).toEqual([
+      "14:00",
+      "14:15",
+      "14:30",
+      "14:45",
+      "15:00",
+    ]);
+  });
+
+  test("availability never offers granularityMinutes, and hides slotDurationMinutes when pinned", () => {
+    const keysFor = (config: Record<string, unknown>) => {
+      const tool = toolFor("calendar_check_availability", config, baseCtx({}));
+      if (!tool) throw new Error("calendar_check_availability was not built");
+      const { shape } = tool.schema as unknown as {
+        shape: Record<string, unknown>;
+      };
+      return Object.keys(shape);
+    };
+    // The spacing is the operator's at every configuration, so the arg exists in none of them.
+    for (const config of [
+      { slotDurationMinutes: 60, slotGranularityMinutes: 30 },
+      { slotGranularityMinutes: 30 },
+      {},
+    ]) {
+      expect(keysFor(config)).not.toContain("granularityMinutes");
+    }
+    // Pinned length ⇒ the arg is gone, so the model cannot redefine the business rule per call.
+    const pinned = keysFor({
+      slotDurationMinutes: 60,
+      slotGranularityMinutes: 30,
+    });
+    expect(pinned).not.toContain("slotDurationMinutes");
+    expect(pinned).toContain("timeMin");
+    // "Let the AI choose" ⇒ the arg stays and the model picks per request (a clinic whose
+    // appointments genuinely vary).
+    expect(keysFor({ slotGranularityMinutes: 30 })).toContain(
+      "slotDurationMinutes",
+    );
+  });
+
+  test("availability with no schedule configured ⇒ no time-of-day filter (full grid)", async () => {
+    const { impl } = stubFetch(200, { calendars: { primary: { busy: [] } } });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { slotDurationMinutes: 60, slotGranularityMinutes: 60 },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T09:00:00-03:00",
+      timeMax: "2099-06-22T12:00:00-03:00",
+    })) as string;
+    const parsed = JSON.parse(out) as { slots: { start: string }[] };
+    expect(parsed.slots.map((s) => localHM(s.start))).toEqual([
+      "09:00",
+      "10:00",
+      "11:00",
+    ]);
+  });
+
+  test("availability refuses a range longer than 24h, no fetch", async () => {
+    const { impl, calls } = stubFetch(200, {
+      calendars: { primary: { busy: [] } },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-24T00:00:00-03:00",
+    })) as string;
+    expect(out.toLowerCase()).toContain("at most 24 hours");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a non-2xx response surfaces the HTTP status (no token leak)", async () => {
+    const { impl } = stubFetch(403, { error: "forbidden" });
+    const out = (await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl, resolveCredential: async () => "SECRET_TOK" }),
+    )?.invoke({})) as string;
+    expect(out).toContain("403");
+    expect(out).not.toContain("SECRET_TOK");
+  });
+});
+
+// A fetch stub that routes by URL substring (freeBusy vs each blocking calendar's events.list).
+function routedFetch(
+  routes: Array<{ match: string; status?: number; json: unknown }>,
+) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    calls.push({ url: u, init: init ?? {} });
+    const r = routes.find((x) => u.includes(x.match));
+    if (!r) throw new Error(`routedFetch: unrouted request ${u}`);
+    return new Response(JSON.stringify(r.json), {
+      status: r.status ?? 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  return { impl, calls };
+}
+
+describe("google calendar toolpack — blocking calendars (issue #1)", () => {
+  const BLOQ = "bloqueios@group.calendar.google.com";
+  const RANGE = {
+    timeMin: "2099-06-22T09:00:00-03:00",
+    timeMax: "2099-06-22T12:00:00-03:00",
+  };
+  const HOURLY = {
+    slotDurationMinutes: 60,
+    slotGranularityMinutes: 60,
+    blockingCalendarIds: [BLOQ],
+  };
+  const FREE = { calendars: { primary: { busy: [] } } };
+
+  test("reads each blocking calendar via events.list (no contact fence, no titles requested)", async () => {
+    const { impl, calls } = routedFetch([
+      { match: "/freeBusy", json: FREE },
+      { match: "bloqueios%40group", json: { items: [] } },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      HOURLY,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(JSON.parse(out).slots).toHaveLength(3);
+    expect(calls).toHaveLength(2);
+    const evUrl = calls[1]?.url ?? "";
+    expect(evUrl).toContain(
+      "/calendars/bloqueios%40group.calendar.google.com/events",
+    );
+    expect(evUrl).toContain("singleEvents=true");
+    expect(evUrl).toContain("fields=items%28start%2Cend%29%2CnextPageToken");
+    expect(evUrl).not.toContain("privateExtendedProperty");
+  });
+
+  test("fail-closed: a truncated blocking page (nextPageToken) refuses instead of trusting partial data", async () => {
+    const { impl } = routedFetch([
+      { match: "/freeBusy", json: FREE },
+      {
+        match: "bloqueios%40group",
+        json: { items: [], nextPageToken: "tok_more" },
+      },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      HOURLY,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(out).toContain("cannot be verified");
+    expect(out).not.toContain("slots");
+  });
+
+  test("a timed blocking event drops the overlapping slot", async () => {
+    const { impl } = routedFetch([
+      { match: "/freeBusy", json: FREE },
+      {
+        match: "bloqueios%40group",
+        json: {
+          items: [
+            {
+              start: { dateTime: "2099-06-22T10:00:00-03:00" },
+              end: { dateTime: "2099-06-22T11:00:00-03:00" },
+            },
+          ],
+        },
+      },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      HOURLY,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const parsed = JSON.parse(out) as { slots: { start: string }[] };
+    expect(parsed.slots.map((s) => localHM(s.start))).toEqual([
+      "09:00",
+      "11:00",
+    ]);
+  });
+
+  test("an all-day event blocks the whole local day, even marked transparent (the freeBusy blind spot)", async () => {
+    // All-day events default to transparency "transparent" ("Free"), which freeBusy ignores; the
+    // holiday calendar is exactly this shape, so blocking reads events.list instead.
+    const { impl } = routedFetch([
+      { match: "/freeBusy", json: FREE },
+      {
+        match: "bloqueios%40group",
+        json: {
+          items: [
+            {
+              start: { date: "2099-06-22" },
+              end: { date: "2099-06-23" },
+              transparency: "transparent",
+            },
+          ],
+        },
+      },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      HOURLY,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(JSON.parse(out).slots).toEqual([]);
+  });
+
+  test("fail-closed: an unreadable blocking calendar refuses instead of offering slots", async () => {
+    const { impl } = routedFetch([
+      { match: "/freeBusy", json: FREE },
+      { match: "bloqueios%40group", status: 404, json: { error: "notFound" } },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      HOURLY,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(out).toContain("blocking calendar");
+    expect(out).toContain("404");
+    expect(out).not.toContain("slots");
+  });
+
+  test("a blocking id that equals the active booking calendar is ignored (no extra request)", async () => {
+    const { impl, calls } = routedFetch([{ match: "/freeBusy", json: FREE }]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...HOURLY, blockingCalendarIds: ["primary"] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(JSON.parse(out).slots).toHaveLength(3);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("fail-closed: a network failure reading a blocking calendar refuses", async () => {
+    const impl = (async (url: string | URL | Request) => {
+      if (String(url).includes("bloqueios%40group")) {
+        throw new Error("network down");
+      }
+      return new Response(JSON.stringify(FREE), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const out = (await toolFor(
+      "calendar_check_availability",
+      HOURLY,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(out).toContain("Failed to read a blocking calendar");
+    expect(out).not.toContain("slots");
+  });
+
+  test("fail-closed: more blocking calendars than the cap refuses without fanning out", async () => {
+    const many = Array.from({ length: 11 }, (_, i) => `b${i}@demo.local`);
+    const { impl, calls } = routedFetch([{ match: "/freeBusy", json: FREE }]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...HOURLY, blockingCalendarIds: many },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(out).toContain("Too many blocking calendars");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("list_events description warns that blocked/foreign events are never visible", () => {
+    const tool = toolFor("calendar_list_events", {}, baseCtx());
+    expect(tool?.description).toContain("does NOT mean the calendar is free");
+    expect(tool?.description).toContain("calendar_check_availability");
+  });
+});
+
+// NOTE: a booked "call" must hand the customer a real meeting room: without conferenceData the model only
+// ever gets htmlLink, the calendar PAGE of the event. Two API traps pinned here: the Google API
+// honors conferenceData only when the request carries conferenceDataVersion=1 (silently ignored
+// otherwise), and createRequest.requestId must be unique per event (a reused id returns the SAME
+// room, so different leads would share a meeting).
+describe("google calendar toolpack — Meet room on create", () => {
+  const CREATED = {
+    id: "ev9",
+    summary: "Demo",
+    start: { dateTime: "2099-06-22T14:00:00-03:00" },
+    end: { dateTime: "2099-06-22T15:00:00-03:00" },
+    htmlLink: "https://cal/ev9",
+    hangoutLink: "https://meet.google.com/abc-defg-hij",
+  };
+  const INPUT = {
+    summary: "Demo",
+    start: "2099-06-22T14:00:00-03:00",
+    end: "2099-06-22T15:00:00-03:00",
+  };
+
+  test("create asks Google for a Meet room by default (body + conferenceDataVersion=1)", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(INPUT);
+    expect(writeCall(calls).url).toContain("conferenceDataVersion=1");
+    const body = bodyOf(writeCall(calls));
+    const conf = body.conferenceData as {
+      createRequest?: {
+        requestId?: string;
+        conferenceSolutionKey?: { type?: string };
+      };
+    };
+    expect(conf?.createRequest?.conferenceSolutionKey?.type).toBe(
+      "hangoutsMeet",
+    );
+    expect(typeof conf?.createRequest?.requestId).toBe("string");
+  });
+
+  test("each create uses a fresh requestId", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    const tool = toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    );
+    await tool?.invoke(INPUT);
+    await tool?.invoke(INPUT);
+    const rid = (i: number) =>
+      (
+        bodyOf(writeCalls(calls)[i] as { init: RequestInit })
+          .conferenceData as {
+          createRequest?: { requestId?: string };
+        }
+      )?.createRequest?.requestId;
+    expect(rid(0)).toBeTruthy();
+    expect(rid(1)).toBeTruthy();
+    expect(rid(0)).not.toBe(rid(1));
+  });
+
+  test("the returned event exposes meetLink (hangoutLink), the link to hand the customer", async () => {
+    const { impl } = stubWriteFetch(CREATED);
+    const out = (await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(INPUT)) as string;
+    expect(JSON.parse(out)).toMatchObject({
+      id: "ev9",
+      meetLink: "https://meet.google.com/abc-defg-hij",
+    });
+  });
+
+  test("createMeetLink: false keeps today's body and URL (calendar as a pure busy-block)", async () => {
+    const { impl, calls } = stubWriteFetch({ id: "ev9" });
+    await toolFor(
+      "calendar_create_event",
+      { createMeetLink: false },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(INPUT);
+    expect(writeCall(calls).url).not.toContain("conferenceDataVersion");
+    expect(bodyOf(writeCall(calls)).conferenceData).toBeUndefined();
+  });
+
+  test("a pending room is re-read once so the reply still carries meetLink", async () => {
+    // The POST answers without hangoutLink (createRequest still pending); one follow-up GET has it.
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const pending = {
+      ...CREATED,
+      hangoutLink: undefined,
+      conferenceData: {
+        createRequest: { status: { statusCode: "pending" } },
+      },
+    };
+    const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const i = init ?? {};
+      calls.push({ url: u, init: i });
+      const body = u.includes("/freeBusy")
+        ? { calendars: { primary: { busy: [] } } }
+        : i.method === "POST"
+          ? pending
+          : CREATED;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const out = (await toolFor(
+      "calendar_create_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(INPUT)) as string;
+    const after = calls.slice(calls.indexOf(writeCall(calls)));
+    expect(after).toHaveLength(2);
+    expect(after[1]?.init.method).toBe("GET");
+    expect(JSON.parse(out)).toMatchObject({
+      meetLink: "https://meet.google.com/abc-defg-hij",
+    });
+  });
+});
+
+// Integration failures reach the flow log as failures: invoked as a tool_call, a provider/credential
+// failure returns a ToolMessage with status "error" (same friendly content), while bad model input
+// stays a plain success, normal operation, not an outage.
+describe("google calendar toolpack — integration failures are marked (issue #40)", () => {
+  test("a non-2xx and a missing credential return ToolMessage status error", async () => {
+    const { impl } = stubFetch(500, { error: "boom" });
+    const http = (await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      type: "tool_call",
+      id: "call_cal_1",
+      name: "calendar_list_events",
+      args: {},
+    })) as ToolMessage;
+    expect(http.status).toBe("error");
+    expect(String(http.content)).toContain("500");
+
+    const notConnected = (await toolFor(
+      "calendar_list_events",
+      {},
+      baseCtx({ resolveCredential: async () => null }),
+    )?.invoke({
+      type: "tool_call",
+      id: "call_cal_2",
+      name: "calendar_list_events",
+      args: {},
+    })) as ToolMessage;
+    expect(notConnected.status).toBe("error");
+    expect(String(notConnected.content)).toContain("not connected");
+  });
+
+  test("bad model input (range over 24h) is NOT marked as a failure", async () => {
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {},
+      baseCtx(),
+    )?.invoke({
+      type: "tool_call",
+      id: "call_cal_3",
+      name: "calendar_check_availability",
+      args: {
+        timeMin: "2099-06-22T00:00:00-03:00",
+        timeMax: "2099-06-24T00:00:00-03:00",
+      },
+    })) as ToolMessage;
+    expect(out.status).toBe("success");
+    expect(String(out.content).toLowerCase()).toContain("at most 24 hours");
+  });
+});
+
+// A clinic with one calendar per professional: "who can see me first?" is one call, not one per
+// calendar merged by the model (which burns the turn's tool budget and can skip a calendar). freeBusy
+// takes N calendars in ONE request, so aggregating costs a single round trip.
+describe("google calendar toolpack — aggregated availability (issue #100)", () => {
+  const ANA = "ana@group.calendar.google.com";
+  const PAULO = "paulo@group.calendar.google.com";
+  const CLINIC = {
+    calendarIds: [ANA, PAULO],
+    calendarLabels: { [ANA]: "Dra. Ana", [PAULO]: "Dr. Paulo" },
+    slotDurationMinutes: 60,
+    slotGranularityMinutes: 60,
+  };
+  const RANGE = {
+    timeMin: "2099-06-22T09:00:00-03:00",
+    timeMax: "2099-06-22T12:00:00-03:00",
+  };
+  type AggSlot = {
+    start: string;
+    end: string;
+    label: string;
+    calendarId: string;
+    calendarLabel?: string;
+  };
+  const parse = (out: string) =>
+    JSON.parse(out) as {
+      slots: AggSlot[];
+      unavailableCalendars?: string[];
+      coveredUntil?: string;
+    };
+
+  test("no calendarId asks every allowed calendar in ONE freeBusy request", async () => {
+    const { impl, calls } = stubFetch(200, {
+      calendars: { [ANA]: { busy: [] }, [PAULO]: { busy: [] } },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(calls).toHaveLength(1);
+    expect(bodyOf(calls[0] as { init: RequestInit })).toMatchObject({
+      items: [{ id: ANA }, { id: PAULO }],
+    });
+    expect(parse(out).slots.length).toBe(6);
+  });
+
+  test("every slot carries the calendar that can actually take it", async () => {
+    const { impl } = stubFetch(200, {
+      calendars: {
+        [ANA]: {
+          busy: [
+            {
+              start: "2099-06-22T09:00:00-03:00",
+              end: "2099-06-22T10:00:00-03:00",
+            },
+          ],
+        },
+        [PAULO]: { busy: [] },
+      },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const nine = parse(out).slots.filter((s) => localHM(s.start) === "09:00");
+    expect(nine).toHaveLength(1);
+    expect(nine[0]?.calendarId).toBe(PAULO);
+    expect(nine[0]?.calendarLabel).toBe("Dr. Paulo");
+  });
+
+  test("the merged list is chronological across calendars", async () => {
+    const { impl } = stubFetch(200, {
+      calendars: {
+        [ANA]: {
+          busy: [
+            {
+              start: "2099-06-22T09:00:00-03:00",
+              end: "2099-06-22T11:00:00-03:00",
+            },
+          ],
+        },
+        [PAULO]: {
+          busy: [
+            {
+              start: "2099-06-22T10:00:00-03:00",
+              end: "2099-06-22T12:00:00-03:00",
+            },
+          ],
+        },
+      },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    // Paulo is free at 09:00 and Ana at 11:00: the earlier start leads, whichever calendar holds it.
+    expect(parse(out).slots.map((s) => [s.label, s.calendarId])).toEqual([
+      ["seg 22/06 09:00", PAULO],
+      ["seg 22/06 11:00", ANA],
+    ]);
+  });
+
+  test("an explicit calendarId still asks that one calendar only", async () => {
+    const { impl, calls } = stubFetch(200, {
+      calendars: { [ANA]: { busy: [] } },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ ...RANGE, calendarId: "Dra. Ana" })) as string;
+    expect(bodyOf(calls[0] as { init: RequestInit })).toMatchObject({
+      items: [{ id: ANA }],
+    });
+    expect(parse(out).slots.every((s) => s.calendarId === ANA)).toBe(true);
+  });
+
+  test("a calendar freeBusy could not read is EXCLUDED and named, never treated as free", async () => {
+    // Including it with an empty busy list would offer a professional whose bookings we cannot see,
+    // which is a double booking. Dropping it only under-offers.
+    const { impl } = stubFetch(200, {
+      calendars: {
+        [ANA]: { busy: [] },
+        [PAULO]: { errors: [{ domain: "global", reason: "notFound" }] },
+      },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const parsed = parse(out);
+    expect(parsed.slots.map((s) => [s.label, s.calendarId])).toEqual([
+      ["seg 22/06 09:00", ANA],
+      ["seg 22/06 10:00", ANA],
+      ["seg 22/06 11:00", ANA],
+    ]);
+    expect(parsed.unavailableCalendars).toEqual(["Dr. Paulo"]);
+  });
+
+  test("a single calendar is NOT capped, even past the aggregate ceiling", async () => {
+    // At the 5-minute floor a near-24h range yields ~287 starts, past the 250 an aggregate query
+    // is bound to (a small window would never reach the ceiling this claims does not apply).
+    const { impl } = stubFetch(200, { calendars: { [ANA]: { busy: [] } } });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      {
+        ...CLINIC,
+        calendarIds: [ANA],
+        slotDurationMinutes: 5,
+        slotGranularityMinutes: 5,
+      },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T00:00:00-03:00",
+      timeMax: "2099-06-22T23:59:00-03:00",
+    })) as string;
+    const parsed = parse(out);
+    expect(parsed.slots.length).toBeGreaterThan(250);
+    expect(parsed.coveredUntil).toBeUndefined();
+  });
+
+  test("a batch that THROWS costs only its own calendars, like a batch that 500s", async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `c${i}@x`);
+    let n = 0;
+    const impl = (async () => {
+      if (n++ > 0) throw new Error("socket hang up");
+      return new Response(
+        JSON.stringify({
+          calendars: Object.fromEntries(
+            ids.slice(0, 10).map((id) => [id, { busy: [] }]),
+          ),
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: ids, calendarLabels: {} },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const parsed = parse(out);
+    expect(parsed.unavailableCalendars).toEqual(ids.slice(10));
+    expect(parsed.slots.length).toBeGreaterThan(0);
+  });
+
+  test("the calendarId ARG says omitting it searches everyone, not just the prose", async () => {
+    // Where the model actually decides. The tool description says to omit it, but an optional field
+    // is filled or skipped while reading the field, and the shared description ("Which calendar to
+    // act on") argues the other way with a list of valid values in sight.
+    const argDesc = (name: string) => {
+      const tool = toolFor(name, CLINIC, baseCtx());
+      if (!tool) throw new Error(`tool not built: ${name}`);
+      const shape = (
+        tool.schema as { shape: Record<string, { description?: string }> }
+      ).shape;
+      return shape.calendarId?.description ?? "";
+    };
+    const availability = argDesc("calendar_check_availability");
+    expect(availability).toMatch(/omit/i);
+    expect(availability).toMatch(/every calendar/i);
+    // The acting tools must NOT inherit it: there, leaving it out is refused.
+    expect(argDesc("calendar_create_event")).not.toMatch(/omit/i);
+  });
+
+  test("the tool description tells the model what coveredUntil means", async () => {
+    // A field the model is never told about cannot be acted on, and a truncated list read as complete
+    // is the model reporting later times unavailable.
+    const desc = toolFor("calendar_check_availability", CLINIC, baseCtx())
+      ?.description as string;
+    expect(desc).toContain(
+      "If `coveredUntil` comes back, the search stopped early and that timestamp is the FIRST start time it did not cover",
+    );
+    expect(desc).toContain(
+      "call again with timeMin set to that value to continue",
+    );
+  });
+
+  test("an afternoon is still offered: several calendars are not cut to their first few starts", async () => {
+    // At the default 15-minute grain an eight-slot-per-calendar bound would expose under two
+    // hours, so "do you have anything after lunch?" answers no while the afternoon
+    // is free. Nothing may truncate the range.
+    const { impl } = stubFetch(200, {
+      calendars: { [ANA]: { busy: [] }, [PAULO]: { busy: [] } },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, slotDurationMinutes: 30, slotGranularityMinutes: 15 },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T09:00:00-03:00",
+      timeMax: "2099-06-22T18:00:00-03:00",
+    })) as string;
+    const slots = parse(out).slots;
+    const afternoon = slots.filter(
+      (s) => Number(localHM(s.start).slice(0, 2)) >= 14,
+    );
+    expect(afternoon.length).toBeGreaterThan(0);
+    expect(new Set(afternoon.map((s) => s.calendarId))).toEqual(
+      new Set([ANA, PAULO]),
+    );
+  });
+
+  test("the query is BATCHED across every allowed calendar", async () => {
+    // Google's calendarExpansionMax of 50 is a PER-REQUEST ceiling, so batching satisfies it;
+    // trimming the allowlist at 50 would report as unavailable calendars one more batch covers.
+    const many = Array.from({ length: 50 }, (_, i) => `c${i}@x`);
+    const { impl, calls } = stubFetch(200, {
+      calendars: Object.fromEntries(many.map((id) => [id, { busy: [] }])),
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: many, calendarLabels: {} },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const asked = calls.flatMap(
+      (c) => (bodyOf(c) as { items: { id: string }[] }).items,
+    );
+    expect(calls).toHaveLength(5);
+    for (const c of calls) {
+      expect(
+        (bodyOf(c) as { items: unknown[] }).items.length,
+      ).toBeLessThanOrEqual(10);
+    }
+    expect(asked.map((i) => i.id)).toEqual(many);
+    expect(parse(out).unavailableCalendars).toBeUndefined();
+  });
+
+  test("an allowlist too large to aggregate is refused, and one calendar still works", async () => {
+    // The bound sits on the calendar count rather than on each consequence (requests in flight, slot
+    // entries, the always-kept first start time) because they all come from the same arbitrary-length
+    // config array. Refusing names what the operator has to change; an explicit calendarId is
+    // unaffected at any allowlist size.
+    const ids = Array.from({ length: 51 }, (_, i) => `c${i}@x`);
+    const { impl, calls } = stubFetch(200, {
+      calendars: { "c0@x": { busy: [] } },
+    });
+    const refused = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: ids, calendarLabels: {} },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(refused).toContain("the limit is 50");
+    expect(calls).toHaveLength(0);
+
+    const ok = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: ids, calendarLabels: {} },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ ...RANGE, calendarId: "c0@x" })) as string;
+    expect(parse(ok).slots.length).toBeGreaterThan(0);
+  });
+
+  test('a 2xx whose body cannot be parsed is retriable, not "HTTP null"', async () => {
+    const impl = (async () =>
+      new Response("<html>proxy ate it</html>", {
+        status: 200,
+      })) as unknown as typeof fetch;
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(out).toContain("could not be read");
+    expect(out).not.toContain("null");
+  });
+
+  test("one failed batch costs only its own calendars, not the whole answer", async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `c${i}@x`);
+    let n = 0;
+    const impl = (async () => {
+      const first = n++ === 0;
+      return new Response(
+        JSON.stringify(
+          first
+            ? {
+                calendars: Object.fromEntries(
+                  ids.slice(0, 10).map((id) => [id, { busy: [] }]),
+                ),
+              }
+            : {},
+        ),
+        { status: first ? 200 : 500 },
+      );
+    }) as unknown as typeof fetch;
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: ids, calendarLabels: {} },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const parsed = parse(out);
+    expect(parsed.unavailableCalendars).toEqual(ids.slice(10));
+    // Every hour of the range, for each of the ten calendars the first batch read.
+    expect(parsed.slots.map((s) => `${s.label} ${s.calendarId}`)).toEqual(
+      ["09:00", "10:00", "11:00"].flatMap((hm) =>
+        ids.slice(0, 10).map((id) => `seg 22/06 ${hm} ${id}`),
+      ),
+    );
+  });
+
+  test("a calendar listed as BOTH operable and blocking still blocks its siblings", async () => {
+    // freeBusy ignores transparent and all-day events, which is exactly the closure shape, so a
+    // doubly-listed calendar has to be READ as a blocker for the others. Excluding every queried
+    // calendar from the blocking read would make that closure invisible to everyone.
+    const { impl } = routedFetch([
+      {
+        match: "/freeBusy",
+        json: { calendars: { [ANA]: { busy: [] }, [PAULO]: { busy: [] } } },
+      },
+      {
+        match: "ana%40group",
+        json: {
+          items: [
+            {
+              start: { dateTime: "2099-06-22T09:00:00-03:00" },
+              end: { dateTime: "2099-06-22T10:00:00-03:00" },
+            },
+          ],
+        },
+      },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, blockingCalendarIds: [ANA] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    const nine = parse(out).slots.filter((s) => localHM(s.start) === "09:00");
+    // Blocked for Paulo (the sibling), and NOT self-blocked for Ana: her own freeBusy says free.
+    expect(nine.map((s) => s.calendarId)).toEqual([ANA]);
+  });
+
+  test("a blocker whose only sibling went unreadable is not read at all", async () => {
+    // The blocking read is decided from the calendars that ANSWERED, not the ones asked for. A
+    // doubly-listed calendar applies to its siblings only, so with no readable sibling left the
+    // request is pure risk: an error or a truncated page on it would refuse availability that is fine.
+    const { impl, calls } = routedFetch([
+      {
+        match: "/freeBusy",
+        json: {
+          calendars: {
+            [ANA]: { busy: [] },
+            [PAULO]: { errors: [{ domain: "global", reason: "notFound" }] },
+          },
+        },
+      },
+    ]);
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, blockingCalendarIds: [ANA] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(calls).toHaveLength(1);
+    expect(parse(out).slots.length).toBeGreaterThan(0);
+  });
+
+  test("an oversized answer stops at a whole start time and says where to continue", async () => {
+    // 50 calendars over a working day is far past what one tool result can carry. The range must not
+    // be collapsed silently: the caller is told the time to resume from.
+    const ids = Array.from({ length: 50 }, (_, i) => `c${i}@x`);
+    const { impl } = stubFetch(200, {
+      calendars: Object.fromEntries(ids.map((id) => [id, { busy: [] }])),
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: ids, calendarLabels: {} },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({
+      timeMin: "2099-06-22T09:00:00-03:00",
+      timeMax: "2099-06-22T18:00:00-03:00",
+    })) as string;
+    const parsed = parse(out) as {
+      slots: AggSlot[];
+      coveredUntil?: string;
+    };
+    expect(parsed.slots.length).toBeLessThanOrEqual(250);
+    expect(parsed.coveredUntil).toBeTruthy();
+    // Whole start times only: every calendar that answered is present at each time returned.
+    const perTime = new Map<string, number>();
+    for (const s of parsed.slots)
+      perTime.set(s.start, (perTime.get(s.start) ?? 0) + 1);
+    expect([...new Set(perTime.values())]).toEqual([50]);
+  });
+
+  test("when NO calendar could be read it refuses instead of reporting nothing free", async () => {
+    // An empty slot list reads as "this day is fully booked". Saying that because every calendar
+    // failed would send the customer away from a clinic that is in fact open.
+    const { impl } = stubFetch(200, {
+      calendars: {
+        [ANA]: { errors: [{ domain: "global", reason: "notFound" }] },
+        [PAULO]: { errors: [{ domain: "global", reason: "notFound" }] },
+      },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      CLINIC,
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(out).toContain("cannot be verified");
+    expect(out).not.toContain("slots");
+  });
+
+  test("a single allowed calendar keeps the pinned shape, still tagged", async () => {
+    const { impl, calls } = stubFetch(200, {
+      calendars: { [ANA]: { busy: [] } },
+    });
+    const out = (await toolFor(
+      "calendar_check_availability",
+      { ...CLINIC, calendarIds: [ANA] },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(RANGE)) as string;
+    expect(bodyOf(calls[0] as { init: RequestInit })).toMatchObject({
+      items: [{ id: ANA }],
+    });
+    expect(JSON.parse(out)).toEqual({
+      slots: ["09:00", "10:00", "11:00"].map((hm) => ({
+        start: expect.any(String),
+        end: expect.any(String),
+        label: `seg 22/06 ${hm}`,
+        calendarId: ANA,
+        calendarLabel: "Dra. Ana",
+      })),
+      timeZone: "America/Sao_Paulo",
+    });
+  });
+});
+
+describe("google calendar toolpack — inviting the customer (issue #1005)", () => {
+  const CREATED = {
+    id: "ev9",
+    summary: "Demo",
+    start: { dateTime: "2099-06-22T14:00:00-03:00" },
+    end: { dateTime: "2099-06-22T15:00:00-03:00" },
+  };
+  const INPUT = {
+    summary: "Demo",
+    start: "2099-06-22T14:00:00-03:00",
+    end: "2099-06-22T15:00:00-03:00",
+  };
+  const OFF = { createMeetLink: false };
+  const schemaKeys = (t: unknown) =>
+    Object.keys(
+      ((t as { schema: { shape?: Record<string, unknown> } }).schema.shape ??
+        {}) as Record<string, unknown>,
+    );
+
+  test("off by default: no attendees, no sendUpdates, no address arg", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    let read = 0;
+    const tool = toolFor(
+      "calendar_create_event",
+      OFF,
+      baseCtx({
+        fetchImpl: impl,
+        readContactEmail: async () => {
+          read++;
+          return "ana@example.com";
+        },
+      }),
+    );
+    expect(schemaKeys(tool)).not.toContain("attendeeEmail");
+    const out = (await tool?.invoke(INPUT)) as string;
+    expect(writeCall(calls).url).not.toContain("sendUpdates");
+    expect(bodyOf(writeCall(calls)).attendees).toBeUndefined();
+    expect(read).toBe(0);
+    expect(JSON.parse(out).invitedEmail).toBeUndefined();
+  });
+
+  test("contact mode: the address read from Chatwoot at call time is the one attendee, notified", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    const tool = toolFor(
+      "calendar_create_event",
+      { inviteCustomer: "contact" },
+      baseCtx({
+        fetchImpl: impl,
+        resolveContactEmail: async () => "stale@example.com",
+        readContactEmail: async () => "ana@example.com",
+      }),
+    );
+    expect(schemaKeys(tool)).not.toContain("attendeeEmail");
+    const out = (await tool?.invoke(INPUT)) as string;
+    const url = new URL(writeCall(calls).url);
+    expect(url.searchParams.get("sendUpdates")).toBe("all");
+    expect(url.searchParams.get("conferenceDataVersion")).toBe("1");
+    const body = bodyOf(writeCall(calls));
+    expect(body.attendees).toEqual([{ email: "ana@example.com" }]);
+    expect(body.conferenceData).toBeDefined();
+    expect(body.extendedProperties).toEqual(stampedExt);
+    expect(JSON.parse(out).invitedEmail).toBe("ana@example.com");
+  });
+
+  test("contact mode without an email books the slot and says nobody was invited", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    const out = (await toolFor(
+      "calendar_create_event",
+      { ...OFF, inviteCustomer: "contact" },
+      baseCtx({
+        fetchImpl: impl,
+        resolveContactEmail: async () => "mirror@example.com",
+        readContactEmail: async () => null,
+      }),
+    )?.invoke({ ...INPUT, attendeeEmail: "model@example.com" })) as string;
+    expect(bodyOf(writeCall(calls)).attendees).toBeUndefined();
+    expect(writeCall(calls).url).not.toContain("sendUpdates");
+    expect(JSON.parse(out).invitedEmail).toBeUndefined();
+    expect(JSON.parse(out).inviteNotSent).toContain("no email");
+  });
+
+  test("contact mode with a contact email that is not one books the slot without an invite", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    const out = (await toolFor(
+      "calendar_create_event",
+      { ...OFF, inviteCustomer: "contact" },
+      baseCtx({
+        fetchImpl: impl,
+        readContactEmail: async () => "ana at example",
+      }),
+    )?.invoke(INPUT)) as string;
+    expect(writeCalls(calls)).toHaveLength(1);
+    expect(bodyOf(writeCall(calls)).attendees).toBeUndefined();
+    expect(JSON.parse(out).inviteNotSent).toBeTruthy();
+  });
+
+  test("contact mode when Chatwoot cannot be read books the slot without an invite", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    const out = (await toolFor(
+      "calendar_create_event",
+      { ...OFF, inviteCustomer: "contact" },
+      baseCtx({
+        fetchImpl: impl,
+        readContactEmail: async () => {
+          throw new Error("chatwoot down");
+        },
+      }),
+    )?.invoke(INPUT)) as string;
+    expect(bodyOf(writeCall(calls)).attendees).toBeUndefined();
+    expect(JSON.parse(out).inviteNotSent).toBeTruthy();
+  });
+
+  test("agent mode: the address the model passes is the one attendee, notified even without Meet", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    const tool = toolFor(
+      "calendar_create_event",
+      { ...OFF, inviteCustomer: "agent" },
+      baseCtx({ fetchImpl: impl }),
+    );
+    expect(schemaKeys(tool)).toContain("attendeeEmail");
+    const out = (await tool?.invoke({
+      ...INPUT,
+      attendeeEmail: " Ana@Example.com ",
+    })) as string;
+    expect(new URL(writeCall(calls).url).searchParams.get("sendUpdates")).toBe(
+      "all",
+    );
+    expect(bodyOf(writeCall(calls)).attendees).toEqual([
+      { email: "Ana@Example.com" },
+    ]);
+    expect(JSON.parse(out).invitedEmail).toBe("Ana@Example.com");
+  });
+
+  test("agent mode without an address books without an invite", async () => {
+    const { impl, calls } = stubWriteFetch(CREATED);
+    await toolFor(
+      "calendar_create_event",
+      { ...OFF, inviteCustomer: "agent" },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke(INPUT);
+    expect(bodyOf(writeCall(calls)).attendees).toBeUndefined();
+    expect(writeCall(calls).url).not.toContain("sendUpdates");
+  });
+
+  for (const bad of ["not-an-email", "a@x.com, b@y.com", "a@x.com b@y.com"]) {
+    test(`agent mode refuses ${JSON.stringify(bad)} before anything is written`, async () => {
+      const { impl, calls } = stubWriteFetch(CREATED);
+      const out = (await toolFor(
+        "calendar_create_event",
+        { ...OFF, inviteCustomer: "agent" },
+        baseCtx({ fetchImpl: impl }),
+      )?.invoke({ ...INPUT, attendeeEmail: bad })) as string;
+      expect(writeCalls(calls)).toHaveLength(0);
+      expect(String(out)).toContain("one email address");
+    });
+  }
+
+  const owned = (attendees?: unknown) => ({
+    ...CREATED,
+    extendedProperties: stampedExt,
+    ...(attendees ? { attendees } : {}),
+  });
+
+  test("update of an event with a guest notifies, and leaves the guest list alone", async () => {
+    const { impl, calls } = stubWriteFetch(
+      owned([{ email: "ana@example.com" }]),
+    );
+    await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev9", summary: "Novo" });
+    const patch = writeCall(calls);
+    expect(new URL(patch.url).searchParams.get("sendUpdates")).toBe("all");
+    expect(bodyOf(patch).attendees).toBeUndefined();
+    // The owner read asks for the guest list, or the check could not see it.
+    const get = calls.find((c) => c.init.method === "GET") as {
+      url: string;
+    };
+    expect(get.url).toContain("attendees");
+  });
+
+  test("update of an event without a guest sends no notification", async () => {
+    const { impl, calls } = stubWriteFetch(owned());
+    await toolFor(
+      "calendar_update_event",
+      { inviteCustomer: "contact" },
+      baseCtx({ fetchImpl: impl }),
+    )?.invoke({ eventId: "ev9", summary: "Novo" });
+    expect(writeCall(calls).url).not.toContain("sendUpdates");
+  });
+
+  test("cancel of an event with a guest notifies; without one it does not", async () => {
+    for (const [ev, expected] of [
+      [owned([{ email: "ana@example.com" }]), "all"],
+      [owned(), null],
+    ] as const) {
+      const { impl, calls } = stubWriteFetch(ev);
+      await toolFor(
+        "calendar_cancel_event",
+        {},
+        baseCtx({ fetchImpl: impl }),
+      )?.invoke({ eventId: "ev9" });
+      const del = calls.find((c) => c.init.method === "DELETE") as {
+        url: string;
+      };
+      expect(new URL(del.url).searchParams.get("sendUpdates")).toBe(expected);
+      const get = calls.find((c) => c.init.method === "GET") as {
+        url: string;
+      };
+      expect(get.url).toContain("attendees");
+    }
+  });
+
+  // An observer's turn carries a muted client: Google's emails would reach the customer by a door
+  // the Chatwoot mute never sees.
+  const mutedChatwoot = {
+    chatwoot: {
+      client: { muted: true } as unknown as ChatwootClient,
+      conversationId: 77,
+    },
+  };
+
+  test("a muted turn invites nobody and offers no address arg, whatever the mode", async () => {
+    for (const mode of ["contact", "agent"]) {
+      const { impl, calls } = stubWriteFetch(CREATED);
+      let read = 0;
+      const tool = toolFor(
+        "calendar_create_event",
+        { ...OFF, inviteCustomer: mode },
+        baseCtx({
+          fetchImpl: impl,
+          ...mutedChatwoot,
+          readContactEmail: async () => {
+            read++;
+            return "ana@example.com";
+          },
+        }),
+      );
+      expect(schemaKeys(tool)).not.toContain("attendeeEmail");
+      const out = (await tool?.invoke({
+        ...INPUT,
+        attendeeEmail: "ana@example.com",
+      })) as string;
+      expect(bodyOf(writeCall(calls)).attendees).toBeUndefined();
+      expect(writeCall(calls).url).not.toContain("sendUpdates");
+      expect(read).toBe(0);
+      expect(JSON.parse(out).invitedEmail).toBeUndefined();
+    }
+  });
+
+  test("a muted turn moves and cancels a guest's event without notifying", async () => {
+    const ev = owned([{ email: "ana@example.com" }]);
+    const upd = stubWriteFetch(ev);
+    await toolFor(
+      "calendar_update_event",
+      {},
+      baseCtx({ fetchImpl: upd.impl, ...mutedChatwoot }),
+    )?.invoke({ eventId: "ev9", summary: "Novo" });
+    expect(writeCall(upd.calls).url).not.toContain("sendUpdates");
+    const del = stubWriteFetch(ev);
+    await toolFor(
+      "calendar_cancel_event",
+      {},
+      baseCtx({ fetchImpl: del.impl, ...mutedChatwoot }),
+    )?.invoke({ eventId: "ev9" });
+    const d = del.calls.find((c) => c.init.method === "DELETE") as {
+      url: string;
+    };
+    expect(d.url).not.toContain("sendUpdates");
+  });
+
+  test("a guest on a foreign event grants nothing: update and cancel still refuse", async () => {
+    const foreign = {
+      ...CREATED,
+      extendedProperties: { private: { secv4Contact: "1:99" } },
+      attendees: [{ email: "ana@example.com" }],
+    };
+    for (const name of ["calendar_update_event", "calendar_cancel_event"]) {
+      const { impl, calls } = stubWriteFetch(foreign);
+      await toolFor(
+        name,
+        { inviteCustomer: "contact" },
+        baseCtx({
+          fetchImpl: impl,
+          readContactEmail: async () => "ana@example.com",
+        }),
+      )?.invoke({ eventId: "ev9", summary: "x" });
+      expect(
+        calls.filter(
+          (c) => c.init.method !== "GET" && !c.url.includes("freeBusy"),
+        ),
+      ).toHaveLength(0);
+    }
   });
 });

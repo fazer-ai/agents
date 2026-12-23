@@ -3807,7 +3807,12 @@
       },
       "GOOGLE_CALENDAR": {
         "description": "Agendamento em uma conta Google conectada, restrito a uma lista de agendas permitidas.",
-        "hint": "Agendamento nos calendários que você liberar.",
+        "hint": "A integração anterior, pela API do Calendar.",
+        "label": "Google Calendar (legado)"
+      },
+      "GOOGLE_CALENDAR_MCP": {
+        "description": "Agendamento em uma conta Google conectada, pelo servidor MCP do Google para agentes de IA, restrito a uma lista de agendas permitidas.",
+        "hint": "Agendamento nas agendas que você liberar, pelo servidor MCP do Google.",
         "label": "Google Calendar"
       },
       "GOOGLE_DRIVE": {

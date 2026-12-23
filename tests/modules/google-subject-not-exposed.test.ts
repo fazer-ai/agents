@@ -109,7 +109,7 @@ describe.skipIf(!dbUp)("an agent export", () => {
       const inst = await suDb.integrationInstance.create({
         data: {
           tenantId,
-          catalogType: "GOOGLE_CALENDAR",
+          catalogType: "GOOGLE_CALENDAR_MCP",
           name,
           config: { calendarIds: ["primary"] },
           credentialRef: `vault:${id}`,

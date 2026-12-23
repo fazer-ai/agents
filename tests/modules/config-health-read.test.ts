@@ -1369,7 +1369,7 @@ describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
       await suDb.integrationInstance.create({
         data: {
           tenantId: tid,
-          catalogType: "GOOGLE_CALENDAR",
+          catalogType: "GOOGLE_CALENDAR_MCP",
           name: "Agenda da clínica",
           credentialRef: calendarRef,
           config: { calendarIds: ["primary"] },

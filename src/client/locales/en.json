@@ -3689,7 +3689,12 @@
       },
       "GOOGLE_CALENDAR": {
         "description": "Scheduling over a connected Google account, restricted to an allowlist of calendars.",
-        "hint": "Scheduling on the calendars you allow.",
+        "hint": "The previous integration, over the Calendar API.",
+        "label": "Google Calendar (legacy)"
+      },
+      "GOOGLE_CALENDAR_MCP": {
+        "description": "Scheduling over a connected Google account, through Google's MCP server for AI agents, restricted to an allowlist of calendars.",
+        "hint": "Scheduling on the calendars you allow, over Google's MCP server.",
         "label": "Google Calendar"
       },
       "GOOGLE_DRIVE": {

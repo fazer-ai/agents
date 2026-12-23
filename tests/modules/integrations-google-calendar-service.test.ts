@@ -6,10 +6,6 @@ import {
   listCredentialCalendars,
   mapCalendarListResponse,
 } from "@/modules/integrations/google-calendar.service";
-import {
-  type FakeGoogleCalendar,
-  fakeGoogleCalendar,
-} from "../utils/fake-google-calendar-mcp";
 
 const ctx = {
   tenantId: 1n,
@@ -19,17 +15,23 @@ const ctx = {
 
 const noBase = undefined as unknown as PrismaClient;
 
-// Hermetic deps: a connected google_oauth entry, a stub token, the fake Calendar MCP server.
+function jsonFetch(status: number, json: unknown): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify(json), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    })) as unknown as typeof fetch;
+}
+
+// Hermetic deps: a connected google_oauth entry, a stub token, a stub Google response.
 function deps(
-  fake: FakeGoogleCalendar,
-  over: Partial<CalendarListDeps> = {},
+  over: Partial<CalendarListDeps> & { items?: unknown[]; status?: number } = {},
 ): CalendarListDeps {
   return {
     resolveEntry: async () => ({ kind: "google_oauth" }),
     resolveToken: async () => "tok",
     assertSafe: async () => undefined,
-    fetchImpl: fake.fetchImpl,
-    onCall: () => undefined,
+    fetchImpl: jsonFetch(over.status ?? 200, { items: over.items ?? [] }),
     ...over,
   };
 }
@@ -38,14 +40,9 @@ describe("google-calendar.service — mapCalendarListResponse", () => {
   test("maps id/summary/primary/accessRole; summaryOverride wins; bad items skipped", () => {
     const out = mapCalendarListResponse({
       items: [
+        { id: "a@g.com", summary: "Ana", primary: true, accessRole: "owner" },
         {
-          id: "a@example.com",
-          summary: "Ana",
-          primary: true,
-          accessRole: "owner",
-        },
-        {
-          id: "b@example.com",
+          id: "b@g.com",
           summary: "Bruno",
           summaryOverride: "Dr. Bruno",
           accessRole: "writer",
@@ -55,14 +52,9 @@ describe("google-calendar.service — mapCalendarListResponse", () => {
       ],
     });
     expect(out).toEqual([
+      { id: "a@g.com", summary: "Ana", primary: true, accessRole: "owner" },
       {
-        id: "a@example.com",
-        summary: "Ana",
-        primary: true,
-        accessRole: "owner",
-      },
-      {
-        id: "b@example.com",
+        id: "b@g.com",
         summary: "Dr. Bruno",
         primary: false,
         accessRole: "writer",
@@ -77,42 +69,18 @@ describe("google-calendar.service — mapCalendarListResponse", () => {
 });
 
 describe("google-calendar.service — listCredentialCalendars", () => {
-  test("lists through list_calendars on the MCP server, never the Calendar REST API", async () => {
-    const fake = fakeGoogleCalendar({
-      calendars: [
-        { id: "a@example.com", summary: "Me", timeZone: "America/Sao_Paulo" },
-      ],
-    });
-    const calls: string[] = [];
+  test("happy path returns the mapped calendars", async () => {
     const out = await listCredentialCalendars(
       ctx,
       "vault:464",
       noBase,
-      deps(fake, { onCall: (r) => calls.push(`${r.tool}:${r.outcome}`) }),
+      deps({
+        items: [{ id: "primary", summary: "Me", primary: true }],
+      }),
     );
     expect(out).toEqual([
-      { id: "a@example.com", summary: "Me", primary: false, accessRole: "" },
+      { id: "primary", summary: "Me", primary: true, accessRole: "" },
     ]);
-    expect(fake.callsTo("list_calendars")).toHaveLength(1);
-    expect(fake.foreign).toEqual([]);
-    expect(calls).toEqual(["list_calendars:ok"]);
-  });
-
-  test("follows the next page token", async () => {
-    const calendars = Array.from({ length: 260 }, (_, i) => ({
-      id: `c${i}@example.com`,
-      summary: `C${i}`,
-      timeZone: "UTC",
-    }));
-    const fake = fakeGoogleCalendar({ calendars });
-    const out = await listCredentialCalendars(
-      ctx,
-      "vault:464",
-      noBase,
-      deps(fake),
-    );
-    expect(out).toHaveLength(260);
-    expect(fake.callsTo("list_calendars")).toHaveLength(2);
   });
 
   test("a non-google credential is rejected", async () => {
@@ -131,11 +99,9 @@ describe("google-calendar.service — listCredentialCalendars", () => {
     ).rejects.toThrow(/not found/i);
   });
 
-  test("a refusal from Google is surfaced as an error naming what failed", async () => {
-    const fake = fakeGoogleCalendar();
-    fake.refuse = () => ({ http: 403, body: {} });
+  test("an upstream non-2xx is surfaced as an error", async () => {
     await expect(
-      listCredentialCalendars(ctx, "vault:464", noBase, deps(fake)),
-    ).rejects.toThrow(/could not list the calendars \(forbidden\)/);
+      listCredentialCalendars(ctx, "vault:464", noBase, deps({ status: 403 })),
+    ).rejects.toThrow(/HTTP 403/);
   });
 });

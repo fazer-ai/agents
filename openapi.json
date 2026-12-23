@@ -53235,6 +53235,12 @@
                           "label": {
                             "type": "string"
                           },
+                          "legacy": {
+                            "type": "boolean"
+                          },
+                          "replacedBy": {
+                            "type": "string"
+                          },
                           "requiresInboundAuth": {
                             "type": "boolean"
                           },
@@ -53320,6 +53326,18 @@
             "schema": {
               "description": "Vault reference (vault:<id>) of a connected google_oauth credential.",
               "type": "string"
+            }
+          },
+          {
+            "name": "catalogType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GOOGLE_CALENDAR",
+                "GOOGLE_CALENDAR_MCP"
+              ]
             }
           },
           {

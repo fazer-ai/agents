@@ -32,11 +32,12 @@ function sysCtx(tenantId: bigint): TenantContext {
 }
 
 // One WhatsApp number in one spelling: WhatsApp writes some Brazilian and Argentine mobiles without the
-// 9 that others write.
+// 9 that others write, and some Mexican ones with a 1 after the country code.
 function numberKey(digits: string): string {
   return digits
     .replace(/^(55\d{2})9(\d{8})$/, "$1$2")
-    .replace(/^549(\d{10})$/, "54$1");
+    .replace(/^549(\d{10})$/, "54$1")
+    .replace(/^521(\d{10})$/, "52$1");
 }
 
 // Whether a conversation is proven to be of another number than `phone`: a contact that two were merged

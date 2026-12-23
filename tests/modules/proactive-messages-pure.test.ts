@@ -116,6 +116,8 @@ describe("whether a conversation is of another number", () => {
     ["5521999990000", "+552199990000", false],
     ["541155550000", "+5491155550000", false],
     ["5491155550000", "+541155550000", false],
+    ["5215512345678", "+525512345678", false],
+    ["525512345678", "+5215512345678", false],
     // What names no number proves nothing.
     [null, "+5521999990000", false],
     ["BR.1234567890", "+5521999990000", false],

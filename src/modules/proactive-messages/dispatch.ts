@@ -292,7 +292,9 @@ async function createDispatch(
   }
 }
 
-// The inbound row the receptor dispatches, keyed by the event so a replay finds the same one. The
+// The inbound row the receptor dispatches, keyed by the event so a replay finds the same one. An
+// ordinary event received before the `proactive:` prefix was reserved (../integrations/mappers.ts) may
+// own that key, and then the row takes one that names the dispatch too. The
 // phone and the data ride on it, since the dispatch row keeps neither: the customer's number and the
 // business system's data stay where the receptor already keeps a sender's payload.
 async function queueDelivery(
@@ -306,16 +308,33 @@ async function queueDelivery(
   phone: string,
   data: Record<string, unknown>,
 ): Promise<bigint> {
-  const delivery = await p.persistDelivery({
-    externalId: eventId,
-    dedupeKey: `proactive:${eventId}`,
-    payload: {
-      kind: PROACTIVE_MESSAGE_KIND,
-      dispatchId: String(dispatchId),
-      phone,
-      data,
-    },
-  });
+  const carries = async (deliveryId: bigint): Promise<boolean> => {
+    const row = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
+      db.inboundDelivery.findUnique({
+        where: { id: deliveryId },
+        select: { payload: true },
+      }),
+    );
+    const payload = row?.payload as Record<string, unknown> | null | undefined;
+    return (
+      payload?.kind === PROACTIVE_MESSAGE_KIND &&
+      payload.dispatchId === String(dispatchId)
+    );
+  };
+  const persist = (dedupeKey: string) =>
+    p.persistDelivery({
+      externalId: eventId,
+      dedupeKey,
+      payload: {
+        kind: PROACTIVE_MESSAGE_KIND,
+        dispatchId: String(dispatchId),
+        phone,
+        data,
+      },
+    });
+  let delivery = await persist(`proactive:${eventId}`);
+  if (delivery.duplicate && !(await carries(delivery.id)))
+    delivery = await persist(`proactive:${eventId}#${dispatchId}`);
   await runScopedOn(base, sysCtx(p.tenantId), (db) =>
     db.proactiveDispatch.updateMany({
       where: { id: dispatchId, inboundDeliveryId: null },
@@ -1117,8 +1136,8 @@ async function dispatchClaimed(
     };
 
     let over: "breaker" | "limit" | null = null;
-    let unanswered: { error: unknown; settled: SettledSend | null } | null =
-      null;
+    let unsettled: unknown = null;
+    let unanswered: { settled: SettledSend | null } | null = null;
     const verdict = await sendWithinProactiveLimit({
       tenantId: p.tenantId,
       instanceId: conv.chatwootInstanceId,
@@ -1139,27 +1158,32 @@ async function dispatchClaimed(
         try {
           progress.answer = await channel.sendTemplate(conv, payload, sendId);
         } catch (error) {
-          const settled = await settleSending(
-            base,
-            p.tenantId,
-            p.dispatchId,
-            error,
-            p.deps,
-            progress,
-          ).catch((err: unknown) => {
-            logger.warn(
-              { err, dispatchId: String(p.dispatchId) },
-              "proactive message: a send that lost its answer could not be settled",
-            );
-            return null;
-          });
+          const settle = () =>
+            settleSending(
+              base,
+              p.tenantId,
+              p.dispatchId,
+              error,
+              p.deps,
+              progress,
+            ).catch((err: unknown) => {
+              logger.warn(
+                { err, dispatchId: String(p.dispatchId) },
+                "proactive message: a send that lost its answer could not be settled",
+              );
+              unsettled = err;
+              return null;
+            });
+          // Twice, since only what is known in here gives the count back: a read or a write that failed
+          // once must not count a message that the second one proves was never written.
+          const settled = (await settle()) ?? (await settle());
           if (settled === null ? unwritten(error) : !settled.landed)
             throw error;
           logger.warn(
             { err: error, dispatchId: String(p.dispatchId) },
             "proactive message: the send got no answer and was settled without it",
           );
-          unanswered = { error, settled };
+          unanswered = { settled };
         }
       },
     });
@@ -1175,12 +1199,10 @@ async function dispatchClaimed(
     }
 
     const lost = unanswered as {
-      error: unknown;
       settled: SettledSend | null;
     } | null;
     if (lost !== null) {
-      // The row could not be read or written: it is settled again below.
-      if (lost.settled === null) throw lost.error;
+      if (lost.settled === null) throw new LeftOwingError(unsettled);
       if (lost.settled.recordOwed)
         throw new LeftOwingError(lost.settled.recordOwed.error);
       return lost.settled.status;

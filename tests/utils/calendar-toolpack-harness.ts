@@ -119,8 +119,14 @@ export function calendarHarness(opts: {
       appointmentBooked: async (a) => {
         await record(a);
       },
-      cancelAppointment: async (eventId) => {
-        await cancelAppointmentRecord(opts.tenantId, eventId, opts.db);
+      cancelAppointment: async (eventId, o) => {
+        await cancelAppointmentRecord(
+          opts.tenantId,
+          eventId,
+          opts.db,
+          undefined,
+          o?.unconfirmed,
+        );
       },
       ...rest,
     };

@@ -3807,7 +3807,7 @@
       "legacyNotice": "O Google exige que agentes de IA usem os servidores MCP dele e começa a aplicar a exigência em 1º de fevereiro de 2027. A página de cotas do Google descreve um limite para a cota Standard.",
       "loadError": "Não foi possível conferir a troca.",
       "missingApproval": "O Google pode segurar o que o agente agendar, porque falta a permissão de escrita em: {{names}}. Dê a permissão abaixo ou troque mesmo assim.",
-      "movedByTeam": "Na integração legada, um agendamento que a equipe move para outra agenda no Google fica com a equipe: o agente não remarca, não confirma e não cancela.",
+      "movedByTeam": "Se a equipe moveu para outra agenda no Google um agendamento que passou pela integração nova, o agente pode não remarcar, confirmar nem cancelar esse agendamento depois da troca. A equipe cuida dele.",
       "saveFirst": "Salve ou descarte as alterações antes de trocar.",
       "testing": "Testando a conexão com o Google…",
       "together": "Estas integrações trocam juntas, porque um agente usa mais de uma delas: {{names}}.",

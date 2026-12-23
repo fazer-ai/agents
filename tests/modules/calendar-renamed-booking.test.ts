@@ -161,7 +161,7 @@ describe.skipIf(!s.dbUp)("a booking the agent renamed", () => {
     expect(ev.summary).toBe("Consulta - Maria");
   });
 
-  test("at another time as well, the record is still closed for good", async () => {
+  test("at another time as well, the record keeps its mark and the list says so", async () => {
     const h = s.harness(4n);
     const ev = h.fake.addEvent({
       summary: "Outra",
@@ -169,10 +169,12 @@ describe.skipIf(!s.dbUp)("a booking the agent renamed", () => {
       end: at("16:00"),
     });
     await s.closedBefore(h, ev, { summary: "Consulta", startISO: at("10:00") });
-    await h.tool("calendar_list_events").invoke({});
+    expect(await h.tool("calendar_list_events").invoke({})).toContain(
+      "another title or another time",
+    );
     expect(await s.row(ev.id)).toMatchObject({
       standing: false,
-      marked: false,
+      marked: true,
     });
   });
 });

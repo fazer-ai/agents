@@ -1189,7 +1189,9 @@ describe.skipIf(!dbUp)(
         (await h.tool("calendar_list_events").invoke({})) as string,
       ) as { appointments: unknown[]; note: string };
       // The record names no account, so nothing proves which `primary` it was booked on.
-      expect(listed.note).toContain("most likely cancelled");
+      expect(listed.note).toContain(
+        "Whether it still stands could not be checked",
+      );
       expect({
         listed: listed.appointments,
         state: await state(ev.id),
@@ -1205,40 +1207,43 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    test("an event the staff moved or renamed since is not taken back: moved, the record stays closed for good, and renamed alone, it keeps its mark", async () => {
-      const h = harness(712n);
-      const moved = await closedBefore(h, 712n, { eventStart: at("15:00") });
-      const h2 = harness(713n);
-      const renamed = await closedBefore(h2, 713n, {
-        eventSummary: "Reunião interna",
-      });
-      const h3 = harness(714n);
-      const confirmed = await closedBefore(h3, 714n, {
-        eventSummary: "[CONFIRMADO] Consulta",
-      });
-      for (const x of [h, h2, h3])
-        await x.tool("calendar_list_events").invoke({});
-      expect({
-        moved: await state(moved.id),
-        renamed: await state(renamed.id),
-        confirmed: (await state(confirmed.id)).standing,
-      }).toEqual({
-        moved: {
-          rows: 1,
-          standing: false,
-          marked: false,
-          credentialRef: null,
-          googleAccount: null,
-        },
-        renamed: {
-          rows: 1,
-          standing: false,
-          marked: true,
-          credentialRef: null,
-          googleAccount: null,
-        },
-        confirmed: true,
-      });
+    // The team moves and renames bookings in Google, and nothing on the event says whether it is still
+    // the customer's. Closing the record on that lost a standing booking without a word, so the mark
+    // stays and the team is asked. An event the agent cancelled is the one closed for good, in silence.
+    test("an event the staff moved or renamed since is not taken back but told, and one cancelled here is closed for good without a word", async () => {
+      const seen: unknown[] = [];
+      for (const [i, [name, over]] of (
+        [
+          ["moved", { eventStart: at("15:00") }],
+          ["renamed", { eventSummary: "Reunião interna" }],
+          ["confirmed", { eventSummary: "[CONFIRMADO] Consulta" }],
+          ["cancelled", { eventSummary: "[CANCELADO] Consulta" }],
+          [
+            "cancelled, moved",
+            { eventSummary: "[CANCELADO] Consulta", eventStart: at("15:00") },
+          ],
+        ] as const
+      ).entries()) {
+        const contact = 7120n + BigInt(i);
+        const h = harness(contact);
+        const ev = await closedBefore(h, contact, over);
+        const out = String(await h.tool("calendar_list_events").invoke({}));
+        const { standing, marked } = await state(ev.id);
+        seen.push([
+          name,
+          out === "[]",
+          out.includes("another title or another time"),
+          standing,
+          marked,
+        ]);
+      }
+      expect(seen).toEqual([
+        ["moved", false, true, false, true],
+        ["renamed", false, true, false, true],
+        ["confirmed", false, false, true, false],
+        ["cancelled", true, false, false, false],
+        ["cancelled, moved", true, false, false, false],
+      ]);
     });
 
     test("an event marked cancelled here is never taken back, even on a record that kept no title", async () => {

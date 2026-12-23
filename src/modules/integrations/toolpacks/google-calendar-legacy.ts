@@ -56,9 +56,9 @@ const RATE_LIMITED = new Set([
 const UNREACHED =
   "Failed to reach Google Calendar. Try again shortly, and do not say the customer has nothing booked.";
 const UNCHECKED_LIST =
-  "One of this customer's recorded appointments was moved by the team to another calendar, or could not be checked with the connected Google account, so this list may be missing it. It may still stand: do not say the customer has nothing booked, and do not book it again. If the one the customer means is not in this list, tell them the team has to confirm it.";
+  "One of this customer's recorded appointments was changed by the team in Google, or could not be checked with the connected Google account, so this list may be missing it. It may still stand: do not say the customer has nothing booked, and do not book it again. If the one the customer means is not in this list, tell them the team has to confirm it.";
 const UNCHECKED_ONE =
-  "That appointment was moved by the team to another calendar, or could not be checked with the connected Google account. It may still stand, and nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it.";
+  "That appointment was changed by the team in Google, or could not be checked with the connected Google account. It may still stand, and nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it.";
 
 type Ev = Record<string, unknown>;
 // "brought": the legacy pack can take it from here. "cancelled": the booking was cancelled. "gone": no
@@ -142,6 +142,17 @@ const isMissing = (res: { status: number }) =>
 const hasLeft = (res: { status: number; json: Ev | null }) =>
   res.status === 200 && res.json?.status === "cancelled";
 
+const titledCancelled = (ev: Ev) =>
+  typeof ev.summary === "string" &&
+  ev.summary.trim().startsWith(CANCELLED_PREFIX.trim());
+// An event that is the booking, seen with its title and not cancelled.
+const stands = (ev: Ev | null) =>
+  ev !== null &&
+  isEventItself(ev) &&
+  ev.status !== "cancelled" &&
+  typeof ev.summary === "string" &&
+  !titledCancelled(ev);
+
 // Brings one record's event up to date with the legacy pack.
 async function bring(
   ctx: ToolpackCtx,
@@ -159,8 +170,20 @@ async function bring(
   if (!row.reachable || !recorded) return missed;
   const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
   const res = await get(recorded);
+  const elsewhere = !isEventItself(res.json) || isMissing(res);
+  // Cancelled, and not on its calendar: only the team brings such an event back, on another one.
+  if (row.cancelled && (elsewhere || hasLeft(res))) {
+    const reads = await mapPool(
+      allowed.filter((id) => id !== recorded),
+      CONCURRENCY,
+      get,
+    );
+    return reads.some((r) => r.status === 200 && stands(r.json))
+      ? "unchecked"
+      : "cancelled";
+  }
   // A guest's copy says the event is on some other calendar, and a 404 nothing about where it is.
-  if (!isEventItself(res.json) || isMissing(res)) return missed;
+  if (elsewhere) return missed;
   if (hasLeft(res)) {
     // Deleted, or moved by the team to another calendar, which keeps the id. One that was moved is not
     // followed: the legacy pack reads the calendar the model names, which is the recorded one, so the
@@ -177,8 +200,8 @@ async function bring(
     );
     if (answers.some(mayPass)) return "unreached";
     if (answers.some((r) => r.status !== 200)) return missed;
-    if (!row.cancelled && !row.reset)
-      await ctx.cancelAppointment?.(row.externalId);
+    if (!row.reset)
+      await ctx.cancelAppointment?.(row.externalId, { unconfirmed: true });
     return "gone";
   }
   if (mayPass(res)) return "unreached";
@@ -188,10 +211,9 @@ async function bring(
   if (held !== null && held !== stamp) return missed;
   // Seen without its details: whose it is, and whether it was cancelled, cannot be told.
   if (typeof ev.summary !== "string" && row.summary !== null) return missed;
-  const gone =
-    row.cancelled ||
-    (typeof ev.summary === "string" &&
-      ev.summary.startsWith(CANCELLED_PREFIX.trim()));
+  const gone = titledCancelled(ev);
+  // The team brought it back in Google.
+  if (row.cancelled && !gone) return "unchecked";
   const patch = async (value: string | null) => {
     const out = await call(ctx, token, "PATCH", recorded, row.externalId, {
       extendedProperties: {
@@ -367,11 +389,21 @@ function around(
           (r, i) =>
             got.settled[i] === "unchecked" && r.startAt.getTime() > Date.now(),
         );
-      if (!unchecked || typeof out !== "string") return out;
+      if (got.rows.length === 0 || typeof out !== "string") return out;
       try {
-        const appointments = JSON.parse(out);
-        if (Array.isArray(appointments))
+        const listed = JSON.parse(out);
+        if (!Array.isArray(listed)) return out;
+        // One the MCP integration cancelled on a calendar the team had moved it to keeps the stamp there,
+        // and the pack takes it for an appointment.
+        const mine = new Set(got.rows.map((r) => r.externalId));
+        const appointments = listed.filter((e) => {
+          const ev = asRecord(e);
+          return !(ev && mine.has(String(ev.id)) && titledCancelled(ev));
+        });
+        if (unchecked)
           return acted(JSON.stringify({ appointments, note: UNCHECKED_LIST }));
+        if (appointments.length < listed.length)
+          return acted(JSON.stringify(appointments));
       } catch {
         // A refusal in words, which says why there is no list.
       }

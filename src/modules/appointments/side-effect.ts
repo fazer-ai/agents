@@ -72,7 +72,12 @@ export interface AppointmentSideEffects {
   booked: (a: AppointmentBookedNotice) => Promise<boolean>;
   cancel: (
     eventId: string,
-    opts?: { provider?: string; tool?: string; sensitive?: boolean },
+    opts?: {
+      provider?: string;
+      tool?: string;
+      sensitive?: boolean;
+      unconfirmed?: boolean;
+    },
   ) => Promise<void>;
 }
 
@@ -226,6 +231,7 @@ export function appointmentSideEffects(
           eventId,
           deps.base,
           opts?.provider ?? GOOGLE_CALENDAR_PROVIDER,
+          opts?.unconfirmed,
         );
       } catch (e) {
         logger.warn(

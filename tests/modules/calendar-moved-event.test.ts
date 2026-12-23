@@ -180,10 +180,10 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
         });
       await close();
       const out = await list(m, A);
-      expect([listedIds(out), out.includes("most likely cancelled")]).toEqual([
-        [],
-        true,
-      ]);
+      expect([
+        listedIds(out),
+        out.includes("Whether it still stands could not be checked"),
+      ]).toEqual([[], true]);
       expect(await m.call("calendar_cancel_event")).toContain(
         "may still stand",
       );
@@ -344,7 +344,7 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
         how,
         listedIds(out).length,
         out.includes("may still stand"),
-        out.includes("most likely cancelled"),
+        out.includes("Whether it still stands could not be checked"),
         out.includes("stands on another calendar"),
       ]);
     }
@@ -409,7 +409,7 @@ describe.skipIf(!s.dbUp)("an event the team titled as cancelled", () => {
         (await s.row(ev.id))?.standing,
       ]);
     }
-    const gone = expect.stringContaining("no longer exists");
+    const gone = expect.stringContaining("already cancelled");
     expect(seen).toEqual([
       [[], 0, false],
       [gone, 0, false],
@@ -421,7 +421,12 @@ describe.skipIf(!s.dbUp)("an event the team titled as cancelled", () => {
   test("is one on the calendar it was moved to as well", async () => {
     const { h, ev, call } = await moved(40n, B);
     ev.summary = "[CANCELADO] Consulta";
-    expect(await call("calendar_cancel_event")).toContain("no longer stands");
+    expect(await call("calendar_confirm_appointment")).toContain(
+      "already cancelled",
+    );
+    expect(await call("calendar_cancel_event")).toBe(
+      "The appointment was already cancelled.",
+    );
     expect(h.fake.callsTo("update_event")).toEqual([]);
     expect((await s.row(ev.id))?.standing).toBe(false);
   });

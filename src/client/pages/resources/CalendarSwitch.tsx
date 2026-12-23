@@ -304,7 +304,7 @@ export function CalendarSwitchModal({
             <p className="text-text-secondary text-sm">
               {t(
                 "integrations.calendarSwitch.movedByTeam",
-                "With the legacy integration, an appointment the team moves to another calendar in Google is left to the team: the agent does not reschedule, confirm or cancel it.",
+                "If the team moved an appointment that went through the new integration to another calendar in Google, the agent may not reschedule, confirm or cancel it after the switch. The team takes care of it.",
               )}
             </p>
           )}

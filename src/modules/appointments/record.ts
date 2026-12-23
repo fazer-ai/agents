@@ -147,7 +147,11 @@ export async function cancelAppointmentRecord(
   externalId: string,
   base: PrismaClient = basePrisma,
   provider: string = GOOGLE_CALENDAR_PROVIDER,
+  // No calendar holds the event any more, which does not say it was cancelled: the record keeps the
+  // mark of a /reset, so an event that comes back is not taken for a cancelled one.
+  unconfirmed = false,
 ): Promise<void> {
+  const now = new Date();
   await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.appointment.updateMany({
       where: {
@@ -157,7 +161,7 @@ export async function cancelAppointmentRecord(
         // One a /reset closed still stands in the calendar until this: from here on it is a cancel.
         OR: [{ cancelledAt: null }, { legacyResetAt: { not: null } }],
       },
-      data: { cancelledAt: new Date(), legacyResetAt: null },
+      data: { cancelledAt: now, legacyResetAt: unconfirmed ? now : null },
     }),
   );
 }
@@ -256,9 +260,10 @@ export async function googlePathOf(
 
 // A record the MCP integration last wrote, which the legacy one has to bring its event up to date with.
 export interface McpWrittenAppointment extends OwnedAppointment {
-  // Cancelled for real, as opposed to closed by a /reset, which leaves the booking standing.
+  // Cancelled for real, as opposed to `reset`.
   cancelled: boolean;
-  // Closed by a /reset of the legacy integration.
+  // Closed without a cancel: by a /reset of the legacy integration, which leaves the booking standing,
+  // or because no calendar held the event.
   reset: boolean;
   startAt: Date;
   // Whether this caller's account is the one that booked it (reachedBy).
@@ -542,25 +547,34 @@ export async function ownedAppointment(
   );
 }
 
-// The ids of the records of these events that the MCP integration would reach as this caller, whoever
-// the customer is: the standing ones, and those a /reset closed, which it settles.
+// The records of these events that the MCP integration reads as this caller, whoever the customer is:
+// the standing ones, and those closed with the mark while their start is ahead (`marked`), which it
+// takes back only when the event is still as it was booked.
 export async function reachableAppointments(
   db: ScopedDb,
   externalIds: string[],
   caller: CalendarCaller,
-): Promise<bigint[]> {
+): Promise<Array<LegacyClosedAppointment & { id: bigint; marked: boolean }>> {
   const rows = await db.appointment.findMany({
     where: {
       provider: GOOGLE_CALENDAR_PROVIDER,
       externalId: { in: externalIds },
       AND: [
-        { OR: [{ cancelledAt: null }, { legacyResetAt: { not: null } }] },
+        {
+          OR: [
+            { cancelledAt: null },
+            { legacyResetAt: { not: null }, startAt: { gt: new Date() } },
+          ],
+        },
         reachedBy(caller),
       ],
     },
-    select: { id: true },
+    select: { ...LEGACY_SELECT, id: true, cancelledAt: true },
   });
-  return rows.map((r) => r.id);
+  return rows.map(({ cancelledAt, ...r }) => ({
+    ...r,
+    marked: cancelledAt !== null,
+  }));
 }
 
 // How many appointments ahead, recorded on these calendars, were cancelled through the MCP integration.
@@ -657,8 +671,9 @@ export async function adoptAppointmentCredential(
   });
 }
 
-// A record the previous release closed while its start was ahead, and that this contact still has
-// to have settled (legacy_reset_at, set by the ownership migration). Read only by the Calendar tools,
+// A record closed while its start was ahead with nothing saying it was cancelled, and that this contact
+// still has to have settled (legacy_reset_at: set by the ownership migration, by a /reset on the legacy
+// integration, and by a close whose event no calendar held). Read only by the Calendar tools,
 // which settle it against the live event.
 export interface LegacyClosedAppointment {
   externalId: string;
@@ -738,6 +753,46 @@ export async function legacyClosedAppointment(
     db.appointment.findFirst({
       where: { ...legacyWhere(tenantId, contactId, caller, now), externalId },
       select: LEGACY_SELECT,
+    }),
+  );
+}
+
+// This contact's records that were really cancelled: the one an id names, or the nearest `limit` ahead on
+// one calendar, the same calendar rule as ownedAppointments. The team can bring such an event back in
+// Google, and the record alone would then say it does not stand.
+export async function cancelledAppointments(
+  tenantId: bigint,
+  contactId: bigint,
+  which:
+    | { externalId: string }
+    | { calendarId: string; includeUnplaced: boolean; limit: number },
+  caller: CalendarCaller,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<LegacyClosedAppointment[]> {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.findMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        contactId,
+        cancelledAt: { not: null },
+        legacyResetAt: null,
+        AND: [reachedBy(caller)],
+        ...("externalId" in which
+          ? { externalId: which.externalId }
+          : {
+              startAt: { gt: now },
+              OR: [
+                { calendarId: which.calendarId },
+                ...(which.includeUnplaced ? [{ calendarId: null }] : []),
+                ...onRenamedPrimary(db, [which.calendarId], caller),
+              ],
+            }),
+      },
+      select: LEGACY_SELECT,
+      orderBy: { startAt: "asc" },
+      take: "limit" in which ? which.limit : 1,
     }),
   );
 }

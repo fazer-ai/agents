@@ -338,26 +338,28 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     ]);
   });
 
-  test("a booking of another account, or closed with no mark, counts as not found, and a cancelled one does not", async () => {
+  test("a booking of another account, closed with no mark, or closed by a /reset and changed in Google since, counts as not found, and a cancelled one does not", async () => {
     const i = await integration(LEGACY, { credentialId: await credential() });
     const t = s.tenantId();
     const booked = async (
       name: string,
       over: Partial<Parameters<typeof recordAppointment>[0]>,
       closed: { cancelledAt: Date; legacyResetAt?: Date } | null = null,
-      summary = "Consulta",
+      event: Parameters<typeof rest.add>[0] | object = {},
     ) => {
       const externalId = `${name}${t}`;
       rest.add({
         id: externalId,
-        summary,
+        summary: "Consulta",
         extendedProperties: { private: { secv4Contact: `${t}:7` } },
+        ...event,
       });
       await recordAppointment({
         tenantId: t,
         threadId: `${t}:1:6`,
         externalId,
         startISO: "2099-06-22T10:00:00-03:00",
+        summary: "Consulta",
         contactId: 7n,
         googleAccount: "clinica@example.com",
         base: s.app,
@@ -383,10 +385,31 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     seen.push(await count());
     await booked("closed", {}, { cancelledAt: at });
     seen.push(await count());
-    await booked("marked", {}, { cancelledAt: at }, "[CANCELADO] Consulta");
+    await booked(
+      "marked",
+      {},
+      { cancelledAt: at },
+      {
+        summary: "[CANCELADO] Consulta",
+      },
+    );
+    seen.push(await count());
+    const reset = { cancelledAt: at, legacyResetAt: at };
+    await booked("resettime", {}, reset, {
+      start: { dateTime: "2099-06-22T15:00:00-03:00" },
+    });
+    seen.push(await count());
+    await booked("resettitle", {}, reset, { summary: "Outra" });
+    seen.push(await count());
+    await booked("resetplace", { calendarId: "sala" }, reset);
+    seen.push(await count());
+    // Moved while the record stands, the tools still reach it.
+    await booked("time", {}, null, {
+      start: { dateTime: "2099-06-22T15:00:00-03:00" },
+    });
     seen.push(await count());
     rest.events.length = 0;
-    expect(seen).toEqual([0, 1, 1, 2, 2]);
+    expect(seen).toEqual([0, 1, 1, 2, 2, 3, 4, 5, 5]);
   });
 
   test("an account whose address was stored with capitals reaches its bookings in the count", async () => {

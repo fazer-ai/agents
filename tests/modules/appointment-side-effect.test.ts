@@ -136,6 +136,13 @@ describe("appointment side effects: what the report names", () => {
     ]);
   });
 
+  test("a close whose event no calendar held says so, and any other is a cancel", async () => {
+    const h = harness();
+    await h.fx.cancel("ev_1", { unconfirmed: true });
+    await h.fx.cancel("ev_2");
+    expect(h.cancelCalls.map((c) => c[4] ?? false)).toEqual([true, false]);
+  });
+
   test("a cancel with no tool named is the Calendar toolpack", async () => {
     const h = harness({
       cancel: async () => {

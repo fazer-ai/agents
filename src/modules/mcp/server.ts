@@ -3065,7 +3065,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "integration_switch",
       {
         description:
-          "Switch a Google Calendar integration to the other type, `to`, with every one of its type that shares an agent. Towards GOOGLE_CALENDAR_MCP the connection test has to pass. When missingApproval is not empty, applying needs confirm_missing_permission. On GOOGLE_CALENDAR the team handles bookings moved in Google. Previews and applies NOTHING unless dry_run is false.",
+          "Switch a Google Calendar integration to the other type, `to`, with every one of its type that shares an agent. Towards GOOGLE_CALENDAR_MCP the connection test has to pass. When missingApproval is not empty, applying needs confirm_missing_permission. Towards GOOGLE_CALENDAR, MCP bookings moved go to the team. Previews and applies NOTHING unless dry_run is false.",
         inputSchema: {
           integration_id: z.string(),
           to: z.enum([LEGACY_CALENDAR_TYPE, MCP_CALENDAR_TYPE]),

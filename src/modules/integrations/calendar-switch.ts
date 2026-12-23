@@ -8,6 +8,7 @@ import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
   type CalendarCaller,
+  calendarOf,
   cancelledOverMcp,
   reachableAppointments,
 } from "@/modules/appointments/record";
@@ -33,7 +34,10 @@ import {
   type GoogleConnectionStep,
   testGoogleConnection,
 } from "./google-mcp/connection-test";
-import { CANCELLED_PREFIX } from "./toolpacks/google-calendar-mcp";
+import {
+  CANCELLED_PREFIX,
+  stillAsBooked,
+} from "./toolpacks/google-calendar-mcp";
 
 // Turning a Google Calendar integration into the other one, in either direction. The row keeps its
 // id, so the tools granted to each agent and the whole configuration stay. An agent uses one of the
@@ -323,19 +327,28 @@ async function fillContacts(db: ScopedDb): Promise<void> {
 
 // The events ahead that carry the legacy integration's stamp and that the MCP tools would not reach for
 // any customer: no record names one, the record was closed, or it is another Google account's.
+interface Stamped {
+  ev: Record<string, unknown>;
+  calendarId: string;
+}
+
 async function countWithoutCustomer(
   ctx: TenantContext,
   rows: { row: Row; entryId: bigint; caller: CalendarCaller }[],
   base: PrismaClient,
   deps: CalendarSwitchDeps,
 ): Promise<number | null> {
-  const seen: { caller: CalendarCaller; ids: Set<string> }[] = [];
+  const seen: {
+    caller: CalendarCaller;
+    allowed: string[];
+    ids: Map<string, Stamped>;
+  }[] = [];
   try {
     for (const { row, entryId, caller } of rows) {
-      const stamped = new Set<string>();
-      seen.push({ caller, ids: stamped });
+      const stamped = new Map<string, Stamped>();
       const { calendarIds } = (row.config ?? {}) as Record<string, unknown>;
       const ids = configuredCalendars({ calendarIds });
+      seen.push({ caller, allowed: ids.map((c) => c.id), ids: stamped });
       if (ids.length === 0) continue;
       const token = deps.resolveToken
         ? await deps.resolveToken(entryId)
@@ -350,7 +363,7 @@ async function countWithoutCustomer(
               timeMin: new Date().toISOString(),
               maxResults: "2500",
               fields:
-                "nextPageToken,items(id,summary,extendedProperties/private)",
+                "nextPageToken,items(id,summary,start,visibility,extendedProperties/private)",
               ...(pageToken ? { pageToken } : {}),
             },
           )}`;
@@ -377,6 +390,8 @@ async function countWithoutCustomer(
             items?: {
               id?: string;
               summary?: string;
+              start?: unknown;
+              visibility?: string;
               extendedProperties?: { private?: { secv4Contact?: string } };
             }[];
           };
@@ -389,7 +404,7 @@ async function countWithoutCustomer(
                 `${ctx.tenantId}:`,
               )
             )
-              stamped.add(ev.id);
+              stamped.set(ev.id, { ev, calendarId: id });
           pageToken = page.nextPageToken;
           if (!pageToken) break;
         }
@@ -399,11 +414,24 @@ async function countWithoutCustomer(
     logger.warn({ err }, "calendar switch: counting the bookings failed");
     return null;
   }
-  const missing = new Set(seen.flatMap((s) => [...s.ids]));
+  const missing = new Set(seen.flatMap((s) => [...s.ids.keys()]));
   await runScopedOn(base, ctx, async (db) => {
-    for (const { caller, ids } of seen) {
+    for (const { caller, allowed, ids } of seen) {
       if (ids.size === 0) continue;
-      const reached = await reachableAppointments(db, [...ids], caller);
+      const reached = (await reachableAppointments(db, [...ids.keys()], caller))
+        // One closed with the mark comes back only as it was booked, where it was booked. The tools leave
+        // any other to the team.
+        .filter((r) => {
+          if (!r.marked) return true;
+          const at = ids.get(r.externalId);
+          const recorded = calendarOf(r, caller, allowed);
+          return (
+            at !== undefined &&
+            (recorded === null || recorded === at.calendarId) &&
+            stillAsBooked(at.ev, r) === "stands"
+          );
+        })
+        .map((r) => r.id);
       // One whose contact the switch itself fills in (fillContacts) is not missing.
       const known = await db.$queryRaw<{ external_id: string }[]>`
         SELECT a."external_id" FROM "appointments" AS a

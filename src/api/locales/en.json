@@ -114,6 +114,7 @@
     "dataTableNotBoolean": "\"{{value}}\" is neither yes nor no; write true or false",
     "dataTableNotDate": "\"{{value}}\" is not a date; write it as year-month-day, like 2026-12-31",
     "dataTableNotFound": "Table not found.",
+    "dataTableNothingVisible": "Every column is hidden from agents, so there is nothing to look up.",
     "dataTableNotNumber": "\"{{value}}\" is not a number; write it like 1234.56, with no currency or thousands separator",
     "dataTableNotOption": "\"{{value}}\" is not one of the options: {{options}}",
     "dataTableNumberTooLong": "a number has at most 15 digits; use a text column for codes and long identifiers",

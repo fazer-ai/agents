@@ -505,6 +505,15 @@ export interface DataTableReferences {
   mentions: { id: string; name: string }[];
 }
 
+// Each text on its own: serialized, a line break before a name reads as the letter "n".
+function textIn(value: unknown, pattern: RegExp): boolean {
+  if (typeof value === "string") return pattern.test(value);
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(
+    ([key, inner]) => pattern.test(key) || textIn(inner, pattern),
+  );
+}
+
 async function referencesOf(
   db: ScopedDb,
   id: bigint,
@@ -529,11 +538,7 @@ async function referencesOf(
       name: agent.name,
     })),
     mentions: agents
-      .filter(
-        (a) =>
-          named.test(a.systemPrompt) ||
-          named.test(JSON.stringify(a.settings ?? {})),
-      )
+      .filter((a) => named.test(a.systemPrompt) || textIn(a.settings, named))
       .map((a) => ({ id: String(a.id), name: a.name })),
   };
 }

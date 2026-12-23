@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
+import { AppError } from "@/lib/errors";
 import {
   runScopedOn,
   SCOPED_SNAPSHOT_TX_OPTIONS,
@@ -153,6 +154,13 @@ export async function testLookup(
         select: TABLE,
       });
       if (!table) throw tableNotFound();
+      if (agentColumns(readColumns(table.columns)).length === 0) {
+        throw new AppError(
+          "Every column is hidden from agents, so there is nothing to look up.",
+          409,
+          "errors.dataTableNothingVisible",
+        );
+      }
       const answer = await runLookup(db, table, args);
       return { ...answer, text: lookupText(answer) };
     },

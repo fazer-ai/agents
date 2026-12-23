@@ -30,7 +30,12 @@ import {
   isMcpStdioLauncher,
   stdioCommandLauncher,
 } from "@/lib/mcp-launchers";
-import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import {
+  runScopedOn,
+  SCOPED_SNAPSHOT_TX_OPTIONS,
+  type ScopedDb,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { auditSafe } from "@/modules/agents/audit-projection";
 import {
@@ -924,7 +929,7 @@ export async function exportAgent(
   } = {},
 ): Promise<AgentExport> {
   requireTenant(ctx);
-  const data = await runScopedOn(base, ctx, async (db) => {
+  const read = async (db: ScopedDb) => {
     const agent = await db.agent.findUnique({
       where: { id },
       select: {
@@ -1477,7 +1482,9 @@ export async function exportAgent(
       },
       ...(components ? { components } : {}),
     } satisfies AgentExport;
-  });
+  };
+  // One snapshot, so the rows of a table are of the columns the file declares.
+  const data = await runScopedOn(base, ctx, read, SCOPED_SNAPSHOT_TX_OPTIONS);
 
   // Belt-and-suspenders: refuse to emit if any concrete secret-shaped value slipped in (a stray
   // apiKey in modelConfig, etc.). credentialRef values are vault NAMES, which the scanner allows.

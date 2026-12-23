@@ -189,6 +189,19 @@ describe.skipIf(!dbUp)("a table granted to an agent", () => {
       })),
     });
     expect(await ask(tool, { filters: [cost] })).toContain('no column "Preço"');
+    await change({
+      columns: PRICES.columns.map((c) => ({ ...c, agentVisible: false })),
+    });
+    expect(await ask(tool, {})).toContain("not available right now");
+    expect(
+      (await refusal(testLookup(own, tableId, {}, appDb))).translationKey,
+    ).toBe("errors.dataTableNothingVisible");
+    await change({
+      columns: PRICES.columns.map((c) => ({
+        ...c,
+        agentVisible: c.name === "Produto",
+      })),
+    });
     await change({ enabled: false });
     expect(await ask(tool, {})).toContain("not available right now");
     expect(await toolsOf(own, agentId)).toEqual([]);
@@ -274,6 +287,13 @@ describe.skipIf(!dbUp)("a table granted to an agent", () => {
       agents: [{ name: "Atendente" }],
       mentions: [{ name: "Citador" }],
     });
+    const inSettings = {
+      handoff: { instruction: "Regras:\nquery_precos antes de responder" },
+    };
+    await suDb.$executeRaw`UPDATE agents SET system_prompt = '', settings = ${JSON.stringify(inSettings)}::jsonb WHERE tenant_id = ${own.tenantId} AND name = 'Citador'`;
+    expect(
+      (await dataTableReferences(own, tableId, appDb)).mentions,
+    ).toMatchObject([{ name: "Citador" }]);
     const e = await refusal(deleteDataTable(own, tableId, appDb));
     expect([e.statusCode, e.translationKey, e.field]).toEqual([
       409,

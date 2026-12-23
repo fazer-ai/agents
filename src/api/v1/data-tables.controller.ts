@@ -78,6 +78,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableExpectsBoolean', 'it takes true or false')
 // translate('errors.dataTableExpectsNumber', 'it takes a number')
 // translate('errors.dataTableExpectsText', 'it takes text')
+// translate('errors.dataTableNothingVisible', 'Every column is hidden from agents, so there is nothing to look up.')
 // translate('errors.dataTableInUse', 'These agents look this table up: {{agents}}. Nothing was deleted. Confirm to delete it anyway.')
 // translate('errors.dataTableInvalidCell', 'Column "{{column}}": {{reason}}.')
 // translate('errors.dataTableInvalidCellAt', 'Row {{row}}, column "{{column}}": {{reason}}.')

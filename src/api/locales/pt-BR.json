@@ -114,6 +114,7 @@
     "dataTableNotBoolean": "\"{{value}}\" não é sim nem não. Escreva sim ou não",
     "dataTableNotDate": "\"{{value}}\" não é uma data. Escreva no formato ano-mês-dia, como 2026-12-31",
     "dataTableNotFound": "Tabela não encontrada.",
+    "dataTableNothingVisible": "Todas as colunas estão ocultas para os agentes, então não há o que consultar.",
     "dataTableNotNumber": "\"{{value}}\" não é um número. Escreva como 1234.56, sem moeda nem separador de milhar",
     "dataTableNotOption": "\"{{value}}\" não é uma das opções: {{options}}",
     "dataTableNumberTooLong": "um número tem no máximo 15 dígitos. Para códigos e identificadores longos, use uma coluna de texto",

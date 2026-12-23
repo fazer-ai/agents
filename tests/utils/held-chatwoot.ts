@@ -1,13 +1,15 @@
 import {
   ChatwootApiError,
   type ChatwootClient,
+  ChatwootMissingTokenError,
   ChatwootStatusConflictError,
 } from "@/modules/chatwoot/client";
 
 // A Chatwoot that keeps the state of its conversations, for the tests about who holds one. It answers
 // a conditional toggle the way the fork does (409 when the status moved) and an assignment the way
 // the fork does today (unconditional: it takes whoever was there out). `writes` is what was asked, in
-// order, with the token it was asked with.
+// order, with the token it was asked with. A call without the token it needs is refused, as Chatwoot does:
+// the accounts of these tests have the admin token `ADMIN` and the bots' `BOT-<id>`.
 export interface HeldConversationState {
   status: string;
   assigneeType: "User" | "AgentBot" | null;
@@ -51,9 +53,17 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     clock += 1;
     Object.assign(of(id), next, { updatedAt: clock });
   };
-  const client = (token: string) =>
-    ({
+  const client = (adminToken: string, token: string) => {
+    const signed = (opts: { asAdmin?: boolean } = {}) => {
+      const used = opts.asAdmin ? adminToken : token;
+      if (used === "") throw new ChatwootMissingTokenError("the fake Chatwoot");
+      if (!(opts.asAdmin ? /^ADMIN$/ : /^BOT-\d+$/).test(used))
+        throw new ChatwootApiError(401, "Invalid Access Token");
+    };
+    const asAdmin = { asAdmin: true };
+    return {
       getConversation: async (id: number) => {
+        signed(asAdmin);
         if (failing.has(id)) throw new Error("chatwoot is down");
         if (gone.has(id)) throw new ChatwootApiError(404, "not found");
         await onRead?.(id);
@@ -74,18 +84,24 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
           updated_at: c.updatedAt,
         };
       },
-      getMessages: async (id: number) => ({ payload: messages.get(id) ?? [] }),
+      getMessages: async (id: number) => {
+        signed(asAdmin);
+        return { payload: messages.get(id) ?? [] };
+      },
       sendMessage: async (id: number, content: string) => {
+        signed();
         await onSend?.();
         writes.push({ call: "send", id, content, as: token });
         return { id: 990_000 + writes.length };
       },
       getAccountName: async () => "Fake",
       inboxAgentBotId: async (inboxId: number) => {
+        signed(asAdmin);
         if (inboxRead) throw inboxRead;
         return attached.get(inboxId) ?? null;
       },
       setInboxAgentBot: async (inboxId: number, botId: number | null) => {
+        signed(asAdmin);
         writes.push({ call: "attach", inboxId, botId, token });
         attached.set(inboxId, botId);
         await onAttach?.();
@@ -101,6 +117,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         status: string,
         opts: { asAdmin?: boolean; expectedStatus?: string } = {},
       ) => {
+        signed(opts);
         beforeWrite?.(id);
         const c = of(id);
         if (opts.expectedStatus && c.status !== opts.expectedStatus)
@@ -128,6 +145,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
           assigneeId: number | null;
         },
       ) => {
+        signed(asAdmin);
         beforeWrite?.(id);
         if (!opts.conditionalTransfer) return false;
         const c = of(id);
@@ -146,7 +164,12 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         await onTransfer?.();
         return true;
       },
-      assignAgentBot: async (id: number, botId: number) => {
+      assignAgentBot: async (
+        id: number,
+        botId: number,
+        opts: { asAdmin?: boolean } = {},
+      ) => {
+        signed(opts);
         beforeWrite?.(id);
         writes.push({ call: "assign", id, botId });
         move(id, {
@@ -156,17 +179,23 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         });
         return "bot" as const;
       },
-      unassignConversation: async (id: number) => {
+      unassignConversation: async (
+        id: number,
+        opts: { asAdmin?: boolean } = {},
+      ) => {
+        signed(opts);
         writes.push({ call: "unassign", id });
         move(id, { assigneeType: null, assigneeId: null });
         return {};
       },
       toggleTyping: async () => ({}),
       sendPrivateNote: async (id: number, content: string) => {
+        signed();
         notes.push({ id, content });
         return { id: 1 };
       },
-    }) as unknown as ChatwootClient;
+    } as unknown as ChatwootClient;
+  };
   return {
     writes,
     notes,
@@ -186,8 +215,8 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     },
     attached,
     messages,
-    makeClient: async (cfg: { botToken?: string }) =>
-      client(cfg.botToken ?? ""),
+    makeClient: async (cfg: { adminToken?: string; botToken?: string }) =>
+      client(cfg.adminToken ?? "", cfg.botToken ?? ""),
     put: (id: number, c: Omit<HeldConversationState, "updatedAt">) => {
       clock += 1;
       conversations.set(id, { ...c, updatedAt: clock });

@@ -19,6 +19,7 @@ import {
   type InboxResponder,
   inboxResponder,
   ourBotIds,
+  owesOpening,
   unansweredSince,
 } from "./held";
 import {
@@ -73,13 +74,15 @@ interface Held {
   destination: HeldDestination;
   // Its message waited too long for the inbox's agent to answer it now.
   waited: boolean;
+  // A turn the change stopped had already written outside, so the team gets it, with a note.
+  acted: boolean;
 }
 
 async function readHeld(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
-  answersFrom: Date | undefined,
+  p: { answersFrom?: Date; acted?: boolean },
 ): Promise<Held | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
@@ -109,11 +112,13 @@ async function readHeld(
       return null;
     const responder = await inboxResponder(db, conv.inbox);
     const destination = heldDestination(holderBotId, responder);
+    const acted = p.acted || (await owesOpening(db, conv.inbox.id, conv.id));
     const waited =
+      !acted &&
       destination === "agent" &&
-      answersFrom !== undefined &&
+      p.answersFrom !== undefined &&
       (await db.conversation.count({
-        where: { id: conv.id, ...unansweredSince(db, answersFrom) },
+        where: { id: conv.id, ...unansweredSince(db, p.answersFrom) },
       })) > 0;
     return {
       id: conv.id,
@@ -123,8 +128,9 @@ async function readHeld(
       threadId: conv.threadId,
       holder: { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId },
       responder,
-      destination: waited ? "team" : destination,
+      destination: acted || waited ? "team" : destination,
       waited,
+      acted,
     };
   });
 }
@@ -168,7 +174,8 @@ async function readBack(
     });
 }
 
-// Best-effort: the conversation is already the team's, and running this again would find it open.
+// Best-effort: the conversation is already the team's, and running this again would find it open. Signed
+// by the inbox's bot, or by the one that had the conversation: a note goes out on a bot's token only.
 async function noteCutTurn(
   tenantId: bigint,
   held: Held,
@@ -176,8 +183,13 @@ async function noteCutTurn(
   base: PrismaClient,
 ): Promise<void> {
   try {
+    let token: string | null = null;
+    for (const botId of [held.responder?.botId, held.holder.assigneeId])
+      if (token === null && botId != null)
+        token = await botToken(tenantId, held.chatwootInstanceId, botId, base);
     const client = await loadChatwootClient(tenantId, held.chatwootInstanceId, {
       ...deps,
+      ...(token === null ? {} : { botToken: token }),
       base,
     });
     await client.sendPrivateNote(held.chatwootConversationId, CUT_TURN_NOTE);
@@ -231,15 +243,10 @@ export async function releaseHeldConversation(p: {
     ? { makeClient: p.makeClient }
     : {};
   const read = async (): Promise<Held | null> => {
-    const held = await readHeld(
-      tenantId,
-      p.conversationDbId,
-      base,
-      p.answersFrom,
-    );
+    const held = await readHeld(tenantId, p.conversationDbId, base, p);
     return held !== null &&
-      (p.acted ||
-        (p.refused && held.holder.assigneeId === held.responder?.botId))
+      p.refused &&
+      held.holder.assigneeId === held.responder?.botId
       ? { ...held, destination: "team" }
       : held;
   };
@@ -248,7 +255,7 @@ export async function releaseHeldConversation(p: {
   for (let attempt = 0; attempt < 2; attempt++) {
     const held = await read();
     if (held === null || held.destination === "stays") return "stays";
-    let reason = p.acted
+    let reason = held.acted
       ? "turn_cut_after_action"
       : held.waited
         ? "unanswered_too_long"
@@ -311,7 +318,7 @@ export async function releaseHeldConversation(p: {
         },
       );
       record(tenantId, held, base, { outcome: "opened_for_team", reason });
-      if (p.acted) await noteCutTurn(tenantId, held, deps, base);
+      if (held.acted) await noteCutTurn(tenantId, held, deps, base);
       return "team";
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) {
@@ -336,7 +343,7 @@ export async function releaseHeldConversation(p: {
 
 // For work of an agent that starts away from the pass (a debounce flush, a document's outcome): a
 // conversation still held by a bot of ours that no longer answers the inbox is moved first, so the work
-// is done as the agent that took over. The bot of the inbox's agent now, or null without one. A failure
+// is done as the agent that took over, and one the pass owes to the team is opened first. The bot of the inbox's agent now, or null without one. A failure
 // is the caller's to retry.
 export async function settleHolder(p: {
   tenantId: bigint;
@@ -359,20 +366,27 @@ export async function settleHolder(p: {
         status: true,
         assigneeType: true,
         assigneeId: true,
-        inbox: { select: { agentId: true, chatwootInstanceId: true } },
+        inbox: {
+          select: { id: true, agentId: true, chatwootInstanceId: true },
+        },
       },
     });
     if (!conv?.inbox) return null;
-    return { conv, responder: await inboxResponder(db, conv.inbox) };
+    return {
+      conv,
+      responder: await inboxResponder(db, conv.inbox),
+      acted: await owesOpening(db, conv.inbox.id, conv.id),
+    };
   });
   if (at?.responder == null) return null;
-  const { conv, responder } = at;
+  const { conv, responder, acted } = at;
   if (
     conv.status === "pending" &&
-    conv.assigneeType === "AgentBot" &&
-    conv.assigneeId !== null &&
-    responder.botId !== null &&
-    conv.assigneeId !== responder.botId
+    (acted ||
+      (conv.assigneeType === "AgentBot" &&
+        conv.assigneeId !== null &&
+        responder.botId !== null &&
+        conv.assigneeId !== responder.botId))
   )
     await releaseHeldConversation({
       tenantId: p.tenantId,

@@ -7,6 +7,7 @@ import { isMonitoring } from "@/modules/agents/mode";
 import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import { BINDING_CLOCK_SKEW_MS } from "@/modules/chatwoot/responder-coverage";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
@@ -37,8 +38,6 @@ const MAX_RESTARTS = 3;
 const PASS_RETRY_MS = 60_000;
 // How long the flushes already armed get to answer on their own.
 const ANSWER_DELAY_MS = 30_000;
-// The mirror's clock is Chatwoot's, and the change's is ours.
-const CLOCK_SLACK_MS = 5_000;
 
 // `actorType`: the audit rows these moves write are the system's, not an unnamed person's.
 function sysCtx(tenantId: bigint): TenantContext {
@@ -388,7 +387,7 @@ async function answerCaught(a: {
           {
             lastInboundAt: {
               gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
-              lte: new Date(until.getTime() + CLOCK_SLACK_MS),
+              lte: new Date(until.getTime() + BINDING_CLOCK_SKEW_MS),
             },
           },
           { id: { in: Object.keys(p.cut ?? {}).map(BigInt) } },
@@ -399,6 +398,7 @@ async function answerCaught(a: {
         id: true,
         chatwootConversationId: true,
         lastInboundMessageId: true,
+        lastInboundAt: true,
         lastHandledMessageId: true,
         lastRepliedMessageId: true,
       },
@@ -417,12 +417,18 @@ async function answerCaught(a: {
     // The one whose turn had acted is the release's, and it is tried again there.
     if (cut === "open") continue;
     // A gate can have marked the message of a cut turn; only a reply settles that one.
-    const settled = cut ? conv.lastRepliedMessageId : conv.lastHandledMessageId;
+    const settled =
+      cut === "answer" ? conv.lastRepliedMessageId : conv.lastHandledMessageId;
     if (settled !== null && (conv.lastInboundMessageId ?? 0) <= settled)
       continue;
+    // The release only sees what another bot holds, and this one can be on the agent's already.
+    const tooOld =
+      cut === "missed" &&
+      (conv.lastInboundAt?.getTime() ?? 0) <
+        since.getTime() - ANSWER_LOOKBACK_MS;
     try {
       const { outcome, refusal } =
-        silent || (await agentCannotAnswer(tenantId, conv.id, base))
+        silent || tooOld || (await agentCannotAnswer(tenantId, conv.id, base))
           ? { outcome: "agent-unavailable", refusal: "team" }
           : await reengageConversation(sysCtx(tenantId), conv.id, a.deps, base);
       // As the bot: a customer wrote and got no answer, so the team is told.

@@ -1,4 +1,5 @@
 import type { Prisma } from "@/../generated/prisma/client";
+import { withEntityLock } from "@/lib/locks";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isMonitoring, normalizeAgentMode } from "@/modules/agents/mode";
 import { upsertJobRow } from "@/modules/scheduler/service";
@@ -190,8 +191,29 @@ export function heldConversationsKey(inboxId: bigint): string {
 
 // The turns the change stopped before their reply, by conversation row: "answer", and the inbox's agent
 // answers the message; "open", because a tool that writes outside had already run and running the turn
-// again could repeat it, so the team decides.
-export type CutTurns = Record<string, "answer" | "open">;
+// again could repeat it, so the team decides. "missed" is no turn: a message only the previous agent's
+// route received, which the inbox's agent answers unless something already decided about it.
+export type CutTurns = Record<string, "missed" | "answer" | "open">;
+const CUT_RANK = { missed: 0, answer: 1, open: 2 };
+
+// Whether a pass still owes this conversation its opening, after a turn that had acted. Whoever gets
+// here before that pass must not have the message answered again.
+export async function owesOpening(
+  db: ScopedDb,
+  inboxId: bigint,
+  conversationDbId: bigint,
+): Promise<boolean> {
+  const job = await db.schedulerJob.findFirst({
+    where: {
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: heldConversationsKey(inboxId),
+      status: { in: ["PENDING", "CLAIMED"] },
+    },
+    select: { payload: true },
+  });
+  const cut = (job?.payload as { cut?: CutTurns } | undefined)?.cut;
+  return cut?.[String(conversationDbId)] === "open";
+}
 
 // The private note of a turn stopped after a tool had already written outside.
 export const CUT_TURN_NOTE =
@@ -275,6 +297,8 @@ export async function armHeldConversations(
   },
 ): Promise<void> {
   const dedupeKey = heldConversationsKey(params.inboxId);
+  // Two arms at once, with no open row to lock below, would each write a payload without the other's.
+  await withEntityLock(db, dedupeKey, async () => {});
   const [open] = await db.$queryRaw<
     Array<{ since: string | null; until: string | null; cut: CutTurns | null }>
   >`
@@ -291,8 +315,10 @@ export async function armHeldConversations(
   const until = now ?? open?.until ?? since;
   const cut = { ...open?.cut };
   // A turn that acted stays one that acted, whatever cuts the same conversation again.
-  for (const [id, what] of Object.entries(params.cut ?? {}))
-    if (cut[id] !== "open") cut[id] = what;
+  for (const [id, what] of Object.entries(params.cut ?? {})) {
+    const was = cut[id];
+    if (!was || CUT_RANK[was] < CUT_RANK[what]) cut[id] = what;
+  }
   await upsertJobRow(db, {
     tenantId: params.tenantId,
     kind: "HELD_CONVERSATIONS",

@@ -9,7 +9,11 @@ import { encryptJson } from "@/api/lib/crypto";
 import { isNudgeTurn } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import type { TenantContext } from "@/lib/tenancy";
-import { ChatwootStatusConflictError } from "@/modules/chatwoot/client";
+import {
+  ChatwootApiError,
+  ChatwootMissingTokenError,
+  ChatwootStatusConflictError,
+} from "@/modules/chatwoot/client";
 import { asRendered, literalForChatwoot } from "@/modules/chatwoot/liquid";
 import {
   approveDocumentRequest,
@@ -86,14 +90,29 @@ const ARGS = {
 
 type Call = [string, ...unknown[]];
 
+// What Chatwoot takes on the bot's token only.
+const ON_BOT_TOKEN = [
+  "sendMessage",
+  "sendPrivateNote",
+  "sendFileAttachment",
+  "sendTemplate",
+];
+
+type Tokens = { adminToken: string; botToken: string };
+
 function recordingClient() {
   const calls: Call[] = [];
+  let cfg: Tokens | undefined;
   const client = new Proxy(
     {},
     {
       get(_t, name: string) {
         if (name === "then" || name === "muted") return undefined;
         return async (...args: unknown[]) => {
+          if (cfg?.adminToken !== "ADMIN")
+            throw new ChatwootApiError(401, "Invalid Access Token");
+          if (ON_BOT_TOKEN.includes(name) && cfg.botToken !== "BOT")
+            throw new ChatwootMissingTokenError(name);
           calls.push([name, ...args]);
           if (name === "getConversationLabels" || name.startsWith("list"))
             return [];
@@ -122,7 +141,12 @@ function recordingClient() {
       },
     },
   );
-  return { calls, makeClient: async () => client as never };
+  // `wrap`: a test's own client around this one, built with the same tokens.
+  const wrap = (c: unknown) => async (tokens: Tokens) => {
+    cfg = tokens;
+    return c as never;
+  };
+  return { calls, client: client as object, wrap, makeClient: wrap(client) };
 }
 
 const named = (calls: Call[], name: string) =>
@@ -400,9 +424,9 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
   test("a decision taken while the opening note waits on Chatwoot leaves that note unwritten", async () => {
     const { requestId } = await conversationWithRequest({});
     const rec = recordingClient();
-    const decidedMeanwhile = async () => {
+    const decidedMeanwhile = async (tokens: Tokens) => {
       await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
-      return rec.makeClient();
+      return rec.makeClient(tokens);
     };
     expect(
       await runApprovalOpened(tenantId, requestId, appDb, {
@@ -842,7 +866,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     const { requestId } = await conversationWithRequest({});
     await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     const held = new Proxy(client as object, {
       get(t, name: string) {
         if (name === "getConversation") {
@@ -859,7 +883,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       },
     });
     const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-      makeClient: async () => held as never,
+      makeClient: rec.wrap(held),
       nudgeDeps: { makeModel: noModel },
     });
     expect(outcome).toBe("noted");
@@ -875,7 +899,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     const { requestId } = await conversationWithRequest({});
     await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     let failing = true;
     const flaky = new Proxy(client as object, {
       get(t, name: string) {
@@ -889,7 +913,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     });
     const run = () =>
       runApprovalOutcome(tenantId, requestId, appDb, {
-        makeClient: async () => flaky as never,
+        makeClient: rec.wrap(flaky),
         nudgeDeps: { makeModel: noModel },
       });
     await expect(run()).rejects.toThrow("chatwoot 502");
@@ -1114,7 +1138,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     });
     try {
       const rec = recordingClient();
-      const client = await rec.makeClient();
+      const client = rec.client;
       const noteFails = new Proxy(client as object, {
         get(t, name: string) {
           if (name === "sendPrivateNote") {
@@ -1126,7 +1150,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
         },
       });
       const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-        makeClient: async () => noteFails as never,
+        makeClient: rec.wrap(noteFails),
         storageDir: DIR,
         nudgeDeps: {
           makeModel: tripping(),
@@ -1156,7 +1180,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     });
     try {
       const rec = recordingClient();
-      const client = await rec.makeClient();
+      const client = rec.client;
       const offAfterSend = new Proxy(client as object, {
         get(t, name: string) {
           if (name === "sendMessage") {
@@ -1175,7 +1199,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
         },
       });
       const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-        makeClient: async () => offAfterSend as never,
+        makeClient: rec.wrap(offAfterSend),
         storageDir: DIR,
         nudgeDeps: {
           makeModel: tripping(),
@@ -1322,7 +1346,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       storageDir: DIR,
     });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     const ahead = new Proxy(client as object, {
       get(t, name: string) {
         if (name === "getConversation") {
@@ -1336,7 +1360,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       },
     });
     const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-      makeClient: async () => ahead as never,
+      makeClient: rec.wrap(ahead),
       storageDir: DIR,
       nudgeDeps: { makeModel: noModel, checkpointer: new MemorySaver() },
     });
@@ -1356,7 +1380,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       storageDir: DIR,
     });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     // The fourth read is the one right before the send: the team revokes while it is pending.
     let reads = 0;
     const revokedDuringProbe = new Proxy(client as object, {
@@ -1377,7 +1401,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       },
     });
     const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-      makeClient: async () => revokedDuringProbe as never,
+      makeClient: rec.wrap(revokedDuringProbe),
       storageDir: DIR,
       nudgeDeps: {
         makeModel: () =>
@@ -1406,7 +1430,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       storageDir: DIR,
     });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     // Chatwoot is asked four times on the way to the send: before the turn, at the turn's own
     // gate, after the model, and right before the send. Only the last one sees the person.
     let reads = 0;
@@ -1428,7 +1452,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       },
     });
     const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-      makeClient: async () => takenDuringCheck as never,
+      makeClient: rec.wrap(takenDuringCheck),
       storageDir: DIR,
       nudgeDeps: {
         makeModel: () =>
@@ -1738,7 +1762,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     );
     await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     const handedBack = new Proxy(client as object, {
       get(t, name: string) {
         if (name === "getConversation") {
@@ -1748,7 +1772,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       },
     });
     const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-      makeClient: async () => handedBack as never,
+      makeClient: rec.wrap(handedBack),
       nudgeDeps: { makeModel: noModel },
     });
     expect(outcome).toBe("handed");
@@ -1768,7 +1792,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     );
     await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
     const rec = recordingClient();
-    const client = await rec.makeClient();
+    const client = rec.client;
     const resolvedMeanwhile = new Proxy(client as object, {
       get(t, name: string) {
         if (name === "toggleStatus") {
@@ -1785,7 +1809,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       },
     });
     const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
-      makeClient: async () => resolvedMeanwhile as never,
+      makeClient: rec.wrap(resolvedMeanwhile),
       nudgeDeps: { makeModel: noModel },
     });
     expect(outcome).toBe("noted");
@@ -1822,7 +1846,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
         base: appDb,
       });
       const ok = recordingClient();
-      const okClient = await ok.makeClient();
+      const okClient = ok.client;
       // Chatwoot answers the status this run's own toggle set.
       let opened = false;
       const opening = new Proxy(okClient as object, {
@@ -1846,7 +1870,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
         },
       });
       await runApprovalOutcome(tenantId, control.requestId, appDb, {
-        makeClient: async () => opening as never,
+        makeClient: ok.wrap(opening),
         nudgeDeps: { makeModel: noModel },
       });
       expect(named(ok.calls, "assignTeam")).toHaveLength(1);
@@ -1854,7 +1878,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       const { requestId } = await conversationWithRequest({});
       await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
       const rec = recordingClient();
-      const client = await rec.makeClient();
+      const client = rec.client;
       // A person takes the conversation after the first read, leaving it pending.
       let reads = 0;
       const takenAfterRead = new Proxy(client as object, {
@@ -1875,7 +1899,7 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
         },
       });
       await runApprovalOutcome(tenantId, requestId, appDb, {
-        makeClient: async () => takenAfterRead as never,
+        makeClient: rec.wrap(takenAfterRead),
         nudgeDeps: { makeModel: noModel },
       });
       expect(named(rec.calls, "assignTeam")).toHaveLength(0);

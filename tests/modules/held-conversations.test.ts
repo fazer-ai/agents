@@ -17,6 +17,7 @@ import { deleteAgent, updateAgent } from "@/modules/agents/service";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { bindInbox } from "@/modules/chatwoot/management";
 import {
+  armHeldConversations,
   heldConversationsKey,
   passCutTurnOn,
 } from "@/modules/conversations/held";
@@ -1246,6 +1247,160 @@ describe.skipIf(!dbUp)(
           NOTE.content,
           expect.stringContaining("Ele já tinha executado uma ação"),
         ]);
+      });
+    }
+
+    for (const holder of [BOT_A, BOT_B])
+      test(`a turn that had acted and failed, tried again before the pass (held by bot ${holder}): the team gets it, with one note`, async () => {
+        const id = await caughtTurn(722);
+        script = [calling("private_note", NOTE)];
+        duringModel = async (n) => {
+          if (n !== 2) return;
+          await bind(agentB);
+          modelDown = true;
+        };
+        await expect(turnOfA(id, 722)).rejects.toThrow("provider error");
+        modelDown = false;
+        const spent = turns;
+        await suDb.schedulerJob.deleteMany({
+          where: { tenantId, kind: "DEBOUNCE" },
+        });
+        cw.move(id, { assigneeId: holder });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: id },
+          data: { assigneeId: holder },
+        });
+        await turnOfA(id, 722);
+        await runPass(inboxId);
+        expect(turns).toBe(spent);
+        expect(sends()).toEqual([]);
+        expect(cw.at(id).status).toBe("open");
+        expect(cw.notes.map((n) => n.content)).toEqual([
+          NOTE.content,
+          expect.stringContaining("Ele já tinha executado uma ação"),
+        ]);
+      });
+
+    const guardrailTrips = async () => {
+      await suDb.agent.update({
+        where: { id: agentA },
+        data: {
+          settings: {
+            guardrails: {
+              enabled: true,
+              provider: "openai-compatible",
+              model: "m",
+              baseURL: "https://llm.held.example/v1",
+              input: {
+                enabled: true,
+                action: "handoff",
+                checks: { toxicity: true },
+              },
+              output: { enabled: false },
+            },
+          },
+        },
+      });
+      script = [
+        new AIMessage(
+          JSON.stringify({
+            violated: true,
+            categories: ["toxicity"],
+            rationale: "fora da política",
+          }),
+        ),
+      ];
+    };
+    test("a change while the previous agent's input guardrail sends the message to a person: the new one answers", async () => {
+      const id = await caughtTurn(723);
+      await guardrailTrips();
+      changeAt(1);
+      await turnOfA(id, 723);
+      expect(cw.at(id).assigneeId).toBe(BOT_B);
+      expect(sends()).toEqual([]);
+      expect(await handledOf(id)).toBeNull();
+      await runPass(inboxId);
+      expect(sends().map((w) => w.as)).toEqual([`BOT-${BOT_B}`]);
+    });
+
+    test("off and on again while the input guardrail sends the message to a person: the same agent answers", async () => {
+      const id = await caughtTurn(727);
+      await guardrailTrips();
+      duringModel = async () => {
+        duringModel = null;
+        await off();
+      };
+      await turnOfA(id, 727);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("pending");
+      await suDb.agent.update({
+        where: { id: agentA },
+        data: { enabled: true, settings: {} },
+      });
+      await runPass(inboxId);
+      expect(sends().map((w) => w.as)).toEqual([`BOT-${BOT_A}`]);
+    });
+
+    test("two turns of one inbox cut at once: neither is lost", async () => {
+      const ids = [await caughtTurn(724), await caughtTurn(725)];
+      await suDb.inbox.update({
+        where: { id: inboxId },
+        data: { agentId: agentB },
+      });
+      // Both hold their transaction open until the other has read, or is waiting for it.
+      let arrived = 0;
+      await Promise.all(
+        ids.map((id) =>
+          runScopedOn(appDb, ctx, async (db) => {
+            await db.$queryRaw`SELECT 1`;
+            arrived += 1;
+            while (arrived < 2) await new Promise((r) => setImmediate(r));
+            await passCutTurnOn(db, {
+              tenantId,
+              instanceId,
+              conversationId: id,
+              agentId: agentA,
+              acted: true,
+              silenced: false,
+            });
+            await db.$executeRaw`SELECT pg_sleep(0.2)`;
+          }),
+        ),
+      );
+      const job = await jobOf(inboxId);
+      expect(
+        Object.values((job?.payload as { cut?: object })?.cut ?? {}),
+      ).toEqual(["open", "open"]);
+    });
+
+    for (const [what, minutesAgo, handled, ends] of [
+      ["answered by the new agent", 0, null, "answered"],
+      ["too old, opened for the team", 30, null, "team"],
+      ["already decided on its route, left alone", 0, 726, "kept"],
+    ] as const) {
+      test(`a message only the previous route got, after the pass ended: ${what}`, async () => {
+        await bind(agentB);
+        await runPass(inboxId);
+        const id = await caughtTurn(726, minutesAgo);
+        cw.move(id, { assigneeId: BOT_B });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: id },
+          data: { assigneeId: BOT_B, lastHandledMessageId: handled },
+        });
+        const row = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: id },
+        });
+        await runScopedOn(appDb, ctx, (db) =>
+          armHeldConversations(db, {
+            tenantId,
+            inboxId,
+            answerSince: new Date(),
+            cut: { [String(row.id)]: "missed" },
+          }),
+        );
+        await runPass(inboxId);
+        expect(sends()).toHaveLength(ends === "answered" ? 1 : 0);
+        expect(cw.at(id).status).toBe(ends === "team" ? "open" : "pending");
       });
     }
 

@@ -1072,12 +1072,20 @@ function channelCanReadReceipt(channelType: string | null): boolean {
 async function runTurnBody(
   params: RunTurnBodyParams,
 ): Promise<RunAgentTurnOutcome> {
+  const cut = { settled: false };
   const outcome = await withLateSensitiveScope((bindSensitive) =>
-    runScopedTurnBody(params, bindSensitive),
+    runScopedTurnBody(params, bindSensitive, cut),
   );
-  // NOTE: Stopped before the model, so nothing ran and nothing holds the thread.
-  return outcome === "taken-over-unread" &&
-    (await cutTurn(params, { acted: false, silenced: false })) === "owed"
+  // NOTE: Whatever stood down without asking did it before the agent's model (a gate, the turn limit,
+  // the input guardrail), so no tool ran and nothing holds the thread.
+  return !cut.settled &&
+    (outcome === "taken-over-unread" ||
+      outcome === "taken-over" ||
+      outcome === "agent-unavailable") &&
+    (await cutTurn(params, {
+      acted: false,
+      silenced: outcome === "agent-unavailable",
+    })) === "owed"
     ? "agent-changed"
     : outcome;
 }
@@ -1101,6 +1109,8 @@ function cutTurn(
 async function runScopedTurnBody(
   params: RunTurnBodyParams,
   bindSensitive: (sensitive: () => boolean) => void,
+  // Set once the turn asked what a change of agent leaves of it.
+  cut: { settled: boolean },
 ): Promise<RunAgentTurnOutcome> {
   // The turn's wall time starts here, before the config is read.
   const turnStartedAt = performance.now();
@@ -1626,6 +1636,7 @@ async function runScopedTurnBody(
     acted: boolean,
     silenced: boolean,
   ): Promise<boolean> => {
+    cut.settled = true;
     const left = await cutTurn(params, { acted, silenced });
     if (left === "opened")
       await client

@@ -158,6 +158,7 @@ import {
 import {
   armHeldConversations,
   ourBotIds,
+  owesOpening,
   passCutTurnOn,
 } from "@/modules/conversations/held";
 import { releaseHeldConversation } from "@/modules/conversations/held-release";
@@ -1759,16 +1760,29 @@ interface HeldState {
 }
 
 // Asked of every new customer message on a route that answers: is the conversation held by a bot of ours
-// that will not answer it? Null is the ordinary message, for a price of one indexed read. "other-route"
+// that will not answer it? Null is the ordinary message, for a price of two indexed reads. "other-route"
 // stands this delivery down: the conversation is held by this route's bot, or by the inbox's already,
-// and the inbox's own route has the message. Otherwise the conversation is not where it was (moved to the
+// and the inbox's own route has the message, or the pass armed here owes it to the inbox's agent when
+// Chatwoot chose the recipients before the change. Otherwise the conversation is not where it was (moved to the
 // inbox's agent or to the team, or taken by a person meanwhile), and where it is now is the answer.
 async function answerHeldConversation(p: {
   tenantId: bigint;
   instanceId: bigint;
   routeBotId: number | null;
   conversationDbId: bigint | null;
-  responder: { agentId: bigint; inboxId: bigint; enabled: boolean } | null;
+  responder: {
+    agentId: bigint;
+    inboxId: bigint;
+    enabled: boolean;
+    responderBoundAt: Date | null;
+  } | null;
+  // This delivery's message, as the ledger names it, and when Chatwoot emitted it.
+  delivery: {
+    rowId: bigint;
+    conversationId: number | null;
+    messageId: number | null;
+    emittedAt: Date | null;
+  };
   holder: HeldState;
   base: PrismaClient;
   makeClient?: RuntimeDeps["makeClient"];
@@ -1790,18 +1804,47 @@ async function answerHeldConversation(p: {
   // brings it, and answered by none.
   if (conversationDbId === null || holder.status !== "pending") return null;
   if (
+    responder !== null &&
     responderBot !== null &&
     p.routeBotId !== null &&
     p.routeBotId !== responderBot &&
     (heldBy === p.routeBotId || heldBy === responderBot)
-  )
-    return "other-route";
+  ) {
+    const covered = await responderCoversMessage(
+      tenantId,
+      p.instanceId,
+      p.delivery.rowId,
+      responder.responderBoundAt,
+      responderBot,
+      p.delivery.conversationId,
+      p.delivery.messageId === null
+        ? null
+        : { id: p.delivery.messageId, column: "inbound" },
+      p.delivery.emittedAt,
+      base,
+    );
+    if (!covered && responder.enabled)
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        armHeldConversations(db, {
+          tenantId,
+          inboxId: responder.inboxId,
+          answerSince: new Date(),
+          cut: { [String(conversationDbId)]: "missed" },
+        }),
+      );
+    // An agent that is off answers nothing: this route opens the conversation, as the inbox's would.
+    if (covered || responder.enabled) return "other-route";
+  }
   const mustMove =
     responder === null
       ? // Without an agent on the inbox, only the holder's own route gets here; a message nobody holds
         // is an inbox to bind (`emitUnroutedMessage`), and waits for it.
         heldBy !== null && heldBy === p.routeBotId
-      : !responder.enabled || (heldBy !== null && heldBy !== responderBot);
+      : !responder.enabled ||
+        (heldBy !== null && heldBy !== responderBot) ||
+        (await runScopedOn(base, sysCtx(tenantId), (db) =>
+          owesOpening(db, responder.inboxId, conversationDbId),
+        ));
   if (!mustMove) return null;
   // Another vendor's bot has it by the payload's word. The mirror can still name ours (an assignment
   // event late or lost), and what it says must not free the conversation for our agent.
@@ -5621,6 +5664,15 @@ async function processDelivery(
           routeBotId: params.agentBotId,
           conversationDbId: mirror.conversationRowId,
           responder: rt,
+          delivery: {
+            rowId: params.deliveryRowId,
+            conversationId: n.conversationId,
+            messageId: n.message?.id ?? null,
+            emittedAt:
+              n.lastActivityAt == null
+                ? null
+                : new Date(n.lastActivityAt * 1000),
+          },
           holder: {
             status: effectiveStatus,
             assigneeType: effectiveAssigneeType,

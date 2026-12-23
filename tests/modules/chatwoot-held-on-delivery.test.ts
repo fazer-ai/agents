@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -13,8 +14,10 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { runScopedOn } from "@/lib/tenancy";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { armHeldConversations } from "@/modules/conversations/held";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -228,6 +231,7 @@ describe.skipIf(!dbUp)(
       suDb.conversation.findFirstOrThrow({
         where: { tenantId, chatwootConversationId: conv },
         select: {
+          id: true,
           status: true,
           assigneeType: true,
           assigneeId: true,
@@ -339,6 +343,7 @@ describe.skipIf(!dbUp)(
     }
 
     test("after a change of agent, the previous one's route leaves the message to the inbox's", async () => {
+      await suDb.schedulerJob.deleteMany({ where: { tenantId } });
       await bound(agentB, BOT_B);
       hold(bot(BOT_A));
       await write([BOT_A]);
@@ -354,6 +359,7 @@ describe.skipIf(!dbUp)(
         status: "PROCESSED",
         owesMemoryOnly: null,
       });
+      expect(await pass()).toBeNull();
       expect(
         await suDb.schedulerJob.count({
           where: { tenantId, dedupeKey: { contains: String(210_000 + conv) } },
@@ -365,6 +371,66 @@ describe.skipIf(!dbUp)(
       suDb.schedulerJob.findFirst({
         where: { tenantId, kind: "HELD_CONVERSATIONS" },
       });
+
+    // Chatwoot chose the recipients before the change, so the inbox's route never gets this one.
+    describe("a message sent before the change, on the previous one's route", () => {
+      beforeEach(async () => {
+        await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+        await bound(agentB, BOT_B);
+        await suDb.inbox.update({
+          where: { id: inboxDbId },
+          data: { responderBoundAt: new Date(Date.now() + 60_000) },
+        });
+      });
+      afterEach(async () => {
+        await suDb.inbox.update({
+          where: { id: inboxDbId },
+          data: { responderBoundAt: null },
+        });
+      });
+
+      for (const holder of [BOT_A, BOT_B])
+        test(`held by bot ${holder}: the pass owes it to the new agent`, async () => {
+          hold(bot(holder));
+          await write([BOT_A]);
+          expect((await row()).lastHandledMessageId).toBeNull();
+          expect((await pass())?.payload).toMatchObject({
+            answerSince: expect.any(String),
+            cut: { [String((await row()).id)]: "missed" },
+          });
+        });
+
+      test("the inbox's agent is off: the team gets it at once, told by the bot", async () => {
+        await off(agentB);
+        hold(bot(BOT_B));
+        await write([BOT_A]);
+        expect(toggles()).toEqual([
+          { call: "toggle", id: conv, status: "open", as: `BOT-${BOT_B}` },
+        ]);
+      });
+    });
+
+    test("a new message where a turn was cut after an action: the team gets it, and nobody answers", async () => {
+      await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+      hold(bot(BOT_B));
+      await bound(agentB, BOT_B);
+      await write([BOT_B], "conversation_updated");
+      const { id } = await row();
+      await runScopedOn(
+        appDb,
+        { tenantId, userId: null, role: "TENANT_ADMIN" },
+        (db) =>
+          armHeldConversations(db, {
+            tenantId,
+            inboxId: inboxDbId,
+            cut: { [String(id)]: "open" },
+          }),
+      );
+      await write([BOT_B]);
+      expect(cw.at(conv).status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(await flushes()).toHaveLength(0);
+    });
 
     // Out of the pass's reach when the agent changed, and back in the previous one's name later.
     for (const [path, away] of [

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
@@ -9,6 +10,8 @@ import { runInPoolClass } from "@/lib/pool-class";
 import { isTransactionNeverStarted } from "@/lib/pool-retry";
 import { isDraining, trackWork } from "@/lib/shutdown";
 import { asSuperAdminOn } from "@/lib/tenancy";
+import { runWithWorkLabel } from "@/lib/work-label";
+import { type DeliverySlot, runInDeliverySlot } from "./delivery-slot";
 import { normalizeChatwootEvent } from "./normalize";
 import { handToRecovery, processRecordedChatwootDelivery } from "./webhook";
 
@@ -35,6 +38,8 @@ const DRAIN_BATCH = 500;
 // How many deliveries may wait in memory, in each lane. Past it a customer message goes to the
 // recovery and anything else stays a PENDING row with its body for the drain.
 export const ADMISSION_MAX_WAITING = 5_000;
+
+const RETURN_DRAIN_POLL_MS = 250;
 
 // Two lanes with the same limits each: customer messages the recovery can rebuild, which may hold
 // a slot for a whole model call, and everything else, which includes what tells a running turn it lost
@@ -77,6 +82,10 @@ interface Pending {
 interface Lane {
   running: number;
   waiting: Pending[];
+  // Deliveries under way that left their slot (./delivery-slot.ts), and the ones of them that want one
+  // back, served before anything in `waiting`: their customer has waited longest.
+  away: number;
+  returning: Array<() => void>;
 }
 
 interface Admission {
@@ -111,8 +120,8 @@ function fresh(limit: number, retry?: Partial<RetryTiming>): Admission {
     },
     limit,
     lanes: {
-      turn: { running: 0, waiting: [] },
-      meta: { running: 0, waiting: [] },
+      turn: { running: 0, waiting: [], away: 0, returning: [] },
+      meta: { running: 0, waiting: [], away: 0, returning: [] },
     },
     held: new Map(),
     failed: new Map(),
@@ -128,7 +137,9 @@ function admission(): Admission {
     !(held.failed instanceof Map) ||
     !held.retry ||
     !Array.isArray(held.lanes?.turn?.waiting) ||
-    !Array.isArray(held.lanes?.meta?.waiting)
+    !Array.isArray(held.lanes?.meta?.waiting) ||
+    !Array.isArray(held.lanes.turn.returning) ||
+    !Array.isArray(held.lanes.meta.returning)
   ) {
     g[KEY] = fresh(config.chatwoot.deliveryConcurrency);
   }
@@ -140,16 +151,18 @@ const waitingCount = (a: Admission) =>
 
 const failedBound = 2 * ADMISSION_MAX_WAITING;
 
-// Totals over both lanes; `limit` is each lane's.
+// Totals over both lanes; `limit` is each lane's. `away` counts deliveries under way that hold no slot.
 export function chatwootAdmissionState(): {
   running: number;
   waiting: number;
+  away: number;
   limit: number;
 } {
   const a = admission();
   return {
     running: a.lanes.turn.running + a.lanes.meta.running,
     waiting: waitingCount(a),
+    away: a.lanes.turn.away + a.lanes.meta.away,
     limit: a.limit,
   };
 }
@@ -213,13 +226,64 @@ function readmitLater(a: Admission, laneName: AdmissionLane, p: Pending): void {
   }, wait);
 }
 
+// One delivery's slot, held from the start. `release` ends it however the work left it.
+function laneSlot(
+  a: Admission,
+  laneName: AdmissionLane,
+): DeliverySlot & { release: () => void } {
+  const lane = a.lanes[laneName];
+  // The next delivery starts from the queue's own context, not from inside the work that left.
+  const outside = AsyncLocalStorage.snapshot();
+  let holds = true;
+  // Whatever outlives the delivery and still sees its slot neither leaves nor takes one.
+  let ended = false;
+  return {
+    leave() {
+      // As many away as may wait: past it the work keeps its slot, and what waits behind it is bounded.
+      if (ended || !holds || lane.away >= ADMISSION_MAX_WAITING) return;
+      holds = false;
+      lane.running--;
+      lane.away++;
+      outside(() => pump(a, laneName));
+    },
+    async retake() {
+      if (ended || holds) return;
+      await new Promise<void>((resolve) => {
+        // A lane that starts nothing more when the process stops still lets these finish.
+        const poll = runWithWorkLabel("chatwoot delivery slot", () =>
+          setInterval(() => {
+            if (isDraining()) outside(() => pump(a, laneName));
+          }, RETURN_DRAIN_POLL_MS),
+        );
+        lane.returning.push(() => {
+          clearInterval(poll);
+          holds = true;
+          lane.running++;
+          lane.away--;
+          resolve();
+        });
+        outside(() => pump(a, laneName));
+      });
+    },
+    release() {
+      ended = true;
+      if (holds) lane.running--;
+      else lane.away--;
+      holds = false;
+    },
+  };
+}
+
 function pump(a: Admission, laneName: AdmissionLane): void {
   const lane = a.lanes[laneName];
+  while (lane.returning.length > 0 && (lane.running < a.limit || isDraining()))
+    lane.returning.shift()?.();
   // NOTE: A draining process starts nothing new. What waits is a PENDING row with its body, which the
   // next boot or another replica drains; finishing it here would only race the shutdown bound.
   while (lane.running < a.limit && lane.waiting.length > 0 && !isDraining()) {
     const next = lane.waiting.shift() as Pending;
     lane.running++;
+    const slot = laneSlot(a, laneName);
     let retrying = false;
     const receivedAt = next.receivedAt;
     const work =
@@ -236,7 +300,9 @@ function pump(a: Admission, laneName: AdmissionLane): void {
     // NOTE: Every delivery runs on the main pool, whoever admitted it: a customer message is a turn,
     // and the slot that frees here starts the next delivery from this callback's context, which may be
     // the delivery sweep's (background) and not the live webhook that queued it.
-    void trackWork("chatwoot_delivery", () => runInPoolClass("main", work))
+    void trackWork("chatwoot_delivery", () =>
+      runInDeliverySlot(slot, () => runInPoolClass("main", work)),
+    )
       .then(
         () => {
           a.failed.delete(next.rowId);
@@ -261,7 +327,7 @@ function pump(a: Admission, laneName: AdmissionLane): void {
         },
       )
       .finally(() => {
-        lane.running--;
+        slot.release();
         if (!retrying) a.held.delete(next.rowId);
         pump(a, laneName);
       });

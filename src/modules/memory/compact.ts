@@ -14,6 +14,7 @@ import {
 import { owesHandbackNote } from "@/graph/handback";
 import { drainPendingIngest } from "@/graph/ingest-drain";
 import {
+  isProactiveRecord,
   memoryHeadMessage,
   proactiveRecordOpen,
   stampedConversationId,
@@ -43,9 +44,11 @@ import {
 } from "@/modules/scheduler/worker";
 import {
   MEMORY_HEAD_MAX_ATTENDANCES,
+  RETAINED_SLOT_KEY,
   renderEmptyMemoryHead,
   renderMemoryHead,
   selectClosedPrefix,
+  summaryBoundaryId,
 } from "./cut";
 import { readMemoryConfig } from "./settings";
 import { summarizeAttendance } from "./summarize";
@@ -62,10 +65,6 @@ const GRACE_ON_RESOLVE_MS = 15 * 60_000;
 // being waited on is one generation finishing, and the deferred attempt costs a handful of reads: the
 // summary row is already durable by then, so nothing is generated twice.
 const DEFER_ON_TURN_MS = 60_000;
-
-// Marks a send record a rewrite kept under another message's id (the slot it took to stay in order).
-// That id can be the one the summary ends at, so the owed-rewrite check skips a message carrying it.
-export const RETAINED_SLOT_KEY = "proactive_record_retained";
 
 function deferForTurn(graphThreadId: string, where: string): JobResult {
   logger.info(
@@ -362,14 +361,8 @@ export async function runCompaction(
       select: { lastMessageId: true, conversationId: true },
     }),
   );
-  // A send record a rewrite kept took a slot's id, maybe the very id the summary ends at, and is never
-  // that summary's unapplied boundary.
   const owedIndex = owed
-    ? messages.findIndex(
-        (m) =>
-          m.id === owed.lastMessageId &&
-          m.additional_kwargs?.[RETAINED_SLOT_KEY] !== true,
-      )
+    ? messages.findIndex((m) => summaryBoundaryId(m) === owed.lastMessageId)
     : -1;
   const headOffset = natural.head ? 1 : 0;
   const owedIsPending =
@@ -415,7 +408,8 @@ export async function runCompaction(
   const summarized = cut.closed.filter(
     (m) => m.id === undefined || !keptIds.has(m.id),
   );
-  const lastMessageId = summarized.at(-1)?.id;
+  const last = summarized.at(-1);
+  const lastMessageId = last && summaryBoundaryId(last);
   if (!lastMessageId) return { outcome: "done" };
   // Dated by the SEGMENT's conversation, not the job's clock (it can run months later) nor the
   // payload's conversation.
@@ -444,9 +438,22 @@ export async function runCompaction(
   const existing = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.attendanceSummary.findUnique({
       where: summaryKey,
-      select: { summary: true },
+      select: { summary: true, messageCount: true },
     }),
   );
+  // A summary written by a pass whose rewrite did not land may have left out a record that was still
+  // open then and is closed now. Which one is not known, so every record of the stretch but the one the
+  // summary ends at stays, for the next compaction to summarize.
+  if (existing && cut.closed.length - existing.messageCount > keptIds.size)
+    for (const m of cut.closed)
+      if (
+        m.id !== undefined &&
+        isProactiveRecord(m) &&
+        summaryBoundaryId(m) !== lastMessageId
+      )
+        keptIds.add(m.id);
+  // How many messages the summary describes, which a pass that reuses it does not change.
+  const messageCount = existing?.messageCount ?? summarized.length;
   // Whether the folded stretch, or the head it rewrites, holds a sensitive tool's call or result (its
   // mark, or a name the agent flags now). The head stays out of the transcript, but a reply in the
   // stretch can quote what a marked head held. The transcript flattens it into plain text the
@@ -542,13 +549,13 @@ export async function runCompaction(
             conversationId: segmentConversationId,
             lastMessageId,
             summary,
-            messageCount: summarized.length,
+            messageCount,
             attendanceAt: segmentAt,
             sensitive: stretchSensitive,
           },
           update: {
             summary,
-            messageCount: summarized.length,
+            messageCount,
             ...(stretchSensitive ? { sensitive: true } : {}),
           },
         });
@@ -653,7 +660,7 @@ export async function runCompaction(
       const slot = slots[stays.length];
       if (slot === undefined) break;
       stays.push(
-        slot === m.id
+        slot === m.id && m.additional_kwargs?.[RETAINED_SLOT_KEY] === true
           ? m
           : new HumanMessage({
               id: slot,

@@ -76,3 +76,8 @@ export type ActivityNoteKind = (typeof ACTIVITY_NOTE_KINDS)[number];
 // The ceiling for a REPLY on WhatsApp. NINETY MINUTES is policy: a WhatsApp customer writes for an
 // answer now, and one that arrives hours later lands after they gave up or a person answered them.
 export const WHATSAPP_RECOVERY_AGE_MS = 90 * 60 * 1000;
+
+// The scheduler key of one lost delivery's recovery.
+export function deliveryRecoveryDedupeKey(deliveryRowId: bigint): string {
+  return `delivery-recovery:${deliveryRowId}`;
+}

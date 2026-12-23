@@ -15,6 +15,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { currentPoolClass, runInPoolClass } from "@/lib/pool-class";
 import { isTransactionNeverStarted } from "@/lib/pool-retry";
 import { drainInFlight, resetShutdownForTest } from "@/lib/shutdown";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   ADMISSION_MAX_WAITING,
   admissionHolds,
@@ -31,10 +32,7 @@ import {
   STALE_AFTER_MS,
 } from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import {
-  deliveryRecoveryDedupeKey,
-  MAX_RECOVERY_AGE_MS,
-} from "@/modules/chatwoot/recover-delivery";
+import { MAX_RECOVERY_AGE_MS } from "@/modules/chatwoot/recover-delivery";
 import { invalidateRouteTokenCache } from "@/modules/chatwoot/route-token-cache";
 import {
   handToRecovery,

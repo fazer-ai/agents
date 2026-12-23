@@ -28,11 +28,11 @@ import {
 } from "@/graph/inflight";
 import * as prepare from "@/graph/prepare";
 import * as tenancy from "@/lib/tenancy";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import * as humanTakeover from "@/modules/chatwoot/human-takeover";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import {
   announceUnanswered,
-  deliveryRecoveryDedupeKey,
   RECOVERY_GAVE_UP,
 } from "@/modules/chatwoot/recover-delivery";
 import {

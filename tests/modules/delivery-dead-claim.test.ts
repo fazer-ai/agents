@@ -27,13 +27,13 @@ import {
   ChatwootApiError,
   type ChatwootClient,
 } from "@/modules/chatwoot/client";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   finish,
   runDeadClaimPass,
   sweepDeadClaims,
 } from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/recover-delivery";
 import { recordAndProcessChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";

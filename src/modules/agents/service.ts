@@ -66,6 +66,11 @@ import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import { renameAgentBots } from "@/modules/chatwoot/provisioning";
 import { invalidateRouteTokenCache } from "@/modules/chatwoot/route-token-cache";
 import { invalidContactAuthRule } from "@/modules/contact-auth/settings";
+import {
+  armHeldByAgent,
+  lockAccountsOfAgent,
+  retireAgent,
+} from "@/modules/conversations/held";
 import { sampleArgsUnfit } from "@/modules/decisions/arguments";
 import { isNativeDecisionTool } from "@/modules/decisions/config";
 import {
@@ -2679,6 +2684,10 @@ export async function updateAgentAndGrants(
       }
       throw new NotFoundError("agent not found");
     }
+    // Switched off: what its bot was holding goes to the team, armed with the switch so neither
+    // happens without the other. Switching on arms nothing: what the team got stays with the team.
+    if (before?.enabled && rest.enabled === false && ctx.tenantId !== null)
+      await armHeldByAgent(db, { tenantId: ctx.tenantId, agentId: id });
     const view =
       grants && tenantId !== null
         ? await writeGrantSet(db, ctx, tenantId, id, grants)
@@ -2992,6 +3001,8 @@ export async function deleteAgent(
     // OF, and after the statement there is nothing left to name it with. Unlocked, a rename that
     // commits between this read and the delete leaves an `agent.update` saying A→B followed by an
     // `agent.delete` claiming A was what went.
+    // The Chatwoot accounts its bots live on come before its own row (see `lockAccountsOfAgent`).
+    await lockAccountsOfAgent(db, id);
     const doomedRows = await db.$queryRaw<Array<{ name: string }>>`
       SELECT name FROM agents WHERE id = ${id} FOR UPDATE`;
     const doomed = doomedRows[0];
@@ -3032,6 +3043,10 @@ export async function deleteAgent(
         "errors.agentClientTurnRunning",
       );
     }
+    // The conversations its bot holds go to the team (modules/conversations/held.ts). Before the
+    // binding and the bot rows go, which are what says where they are.
+    if (ctx.tenantId !== null)
+      await retireAgent(db, { tenantId: ctx.tenantId, agentId: id });
     // Inbox.agentId and Experiment.agentId are plain references (no FK cascade) — null them so a
     // deleted agent leaves no dangling binding. AgentToolSelection cascades via its FK.
     await db.inbox.updateMany({

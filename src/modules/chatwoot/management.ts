@@ -28,6 +28,7 @@ import {
   type WidgetHealth,
   type WidgetHealthStatus,
 } from "@/modules/channel-redirect/link";
+import { armHeldConversations } from "@/modules/conversations/held";
 import type { TemplateDefinition } from "@/modules/service-window/service";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
@@ -3485,6 +3486,14 @@ export async function bindInbox(
           target: `inbox:${inboxId}`,
           before: { agentId: wasBoundTo === null ? null : String(wasBoundTo) },
           after: { agentId: dto.agentId },
+        });
+        // What the previous agent was holding goes to the new one, or to the team when there is none
+        // or it cannot answer (modules/conversations/held.ts). Armed with the binding, so a bind that
+        // rolls back moves nobody's conversations.
+        await armHeldConversations(db, {
+          tenantId,
+          inboxId,
+          ...(agentId !== null ? { answerSince: new Date() } : {}),
         });
       }
       return { dto, retiredObserverBotId };

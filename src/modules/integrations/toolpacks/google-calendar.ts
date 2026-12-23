@@ -934,7 +934,7 @@ function stillAsBooked(
   const title = typeof ev.summary === "string" ? ev.summary : "";
   // NOTE: The cancel mark on the title is enough here, busy or not: reopening is the one direction
   // that must not guess.
-  if (title.trim().startsWith(CANCELLED_PREFIX.trim())) return "changed";
+  if (titledCancelled(ev)) return "changed";
   // NOTE: A record that kept no title can only be matched on an event that has none either: a titled
   // one may be the same slot given to someone else.
   if (row.summary === null) return title.trim() === "" ? "stands" : "retitled";
@@ -979,7 +979,8 @@ async function holdingStart(
         const ev = eventOf(res.data, o.externalId);
         if (!ev) return "unread";
         await adoptCredential(ctx, access.caller, ev, o);
-        if (ev.status === "cancelled" || cancelledHere(ev)) return "elsewhere";
+        if (ev.status === "cancelled" || titledCancelled(ev))
+          return "elsewhere";
         const start = timePoint(ev.start, "UTC");
         if (start === null) return "unread";
         return start === row.startAt.getTime() ? "holds" : "elsewhere";
@@ -1041,7 +1042,6 @@ async function settleLegacy(
           if (!res.ok && res.kind === "approval_required") return "held";
           return !res.ok && isNotFound(res) ? "not-found" : "failed";
         }
-        // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
         const read =
           ev.status === "cancelled" ? "changed" : stillAsBooked(ev, row);
         if (read === "unreadable" || read === "retitled") {
@@ -1223,9 +1223,9 @@ async function readOwnedEvent(
   if (ev && hiddenFromOther(ev, owned, caller))
     return { ok: false, gone: false, failure: toolFailure(HIDDEN_EVENT) };
   if (ev) await adoptCredential(ctx, caller, ev, owned);
-  // NOTE: An appointment the cancel tool already marked and freed is as gone as a deleted one: a
+  // NOTE: An appointment titled as cancelled is as gone as a deleted one, whoever wrote the mark: a
   // confirm or a move on it would bring back a time the customer gave up.
-  if (!ev || ev.status === "cancelled" || cancelledHere(ev)) {
+  if (!ev || ev.status === "cancelled" || titledCancelled(ev)) {
     if (ev) {
       await ctx.cancelAppointment?.(eventId);
       return { ok: false, gone: true, cancelled: true };
@@ -1323,7 +1323,7 @@ async function findMovedEvent(
         if (res.ok) {
           const ev = eventOf(res.data, eventId);
           if (!ev) return "unsure";
-          if (ev.status === "cancelled" || cancelledHere(ev)) return "none";
+          if (ev.status === "cancelled" || titledCancelled(ev)) return "none";
           // Without its title it cannot be told from one already cancelled.
           if (typeof ev.summary !== "string") return "unsure";
           const organizer = asRecord(ev.organizer);
@@ -1544,7 +1544,7 @@ function buildListEventsTool(
             if (ev) await adoptCredential(ctx, caller, ev, r);
             // NOTE: Another event, or none, in the answer: the list has to say one is missing.
             else unusable = true;
-            if (!ev || (ev.status !== "cancelled" && !cancelledHere(ev)))
+            if (!ev || (ev.status !== "cancelled" && !titledCancelled(ev)))
               return ev;
           } else if (!isNotFound(res)) {
             throw res;
@@ -1744,6 +1744,16 @@ function cancelledHere(ev: Record<string, unknown>): boolean {
     ev.summary.startsWith(CANCELLED_PREFIX) &&
     (ev.availability === "AVAILABILITY_FREE" ||
       ev.transparency === "transparent")
+  );
+}
+
+// The mark on the title alone, busy or not: for the customer's own booking it is the cancellation, as
+// it is for the reminder. Staff may write it by hand and leave the event busy, and then the calendar
+// still shows the time taken, so what frees an hour stays cancelledHere.
+function titledCancelled(ev: Record<string, unknown>): boolean {
+  return (
+    typeof ev.summary === "string" &&
+    ev.summary.trim().startsWith(CANCELLED_PREFIX.trim())
   );
 }
 

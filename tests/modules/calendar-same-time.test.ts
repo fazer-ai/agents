@@ -80,6 +80,28 @@ describe.skipIf(!s.dbUp)(
       }
     });
 
+    test("one the team titled as cancelled and left busy holds the time no longer", async () => {
+      const h = s.harness(7n);
+      const time = { calendarId: A, start: at("10:00"), end: at("11:00") };
+      const standing = h.fake.addEvent({
+        id: `titled-${process.pid}`,
+        summary: "Consulta",
+        ...time,
+      });
+      await h.own(standing);
+      standing.summary = "[CANCELADO] Consulta";
+      const closed = h.fake.addEvent({
+        id: `closed-${process.pid}`,
+        summary: "Consulta",
+        ...time,
+      });
+      await s.closedBefore(h, closed);
+      const out = await h
+        .tool("calendar_cancel_event", { calendarIds: [A] })
+        .invoke({ eventId: closed.id });
+      expect(said(out)).toBe("The appointment was cancelled.");
+    });
+
     test("on one calendar, the second one still waits", async () => {
       const p = await pair(4n, A);
       expect((await p.list(A)).length).toBe(1);

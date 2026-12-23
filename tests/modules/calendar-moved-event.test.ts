@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { at, calendarSuite, said } from "../utils/calendar-suite";
+import { at, calendarSuite, listedIds, said } from "../utils/calendar-suite";
 
 // The team moves a booking to another professional's calendar: same event id, another calendar. The
 // recorded one misses it, which is not yet the event being gone.
@@ -145,5 +145,49 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
     }
     expect(h.fake.callsTo("update_event")).toEqual([]);
     expect((await s.row(ev.id))?.standing).toBe(true);
+  });
+});
+
+// The staff may write the mark by hand and leave the event busy.
+describe.skipIf(!s.dbUp)("an event the team titled as cancelled", () => {
+  test("is a cancellation on its own calendar, busy or not, and closes the record", async () => {
+    const seen: unknown[] = [];
+    for (const [i, [tool, args]] of (
+      [
+        ["calendar_list_events", {}],
+        ["calendar_update_event", { start: at("14:00"), end: at("15:00") }],
+        ["calendar_confirm_appointment", {}],
+        ["calendar_cancel_event", {}],
+      ] as const
+    ).entries()) {
+      const { h, ev, call } = await moved(BigInt(30 + i), A);
+      ev.summary = "[CANCELADO]Consulta";
+      const out =
+        tool === "calendar_list_events"
+          ? listedIds(await h.tool(tool, config).invoke({ calendarId: A }))
+          : await call(tool, args);
+      seen.push([
+        out,
+        h.fake.callsTo("update_event").length,
+        (await s.row(ev.id))?.standing,
+      ]);
+    }
+    const gone = expect.stringContaining("no longer exists");
+    expect(seen).toEqual([
+      [[], 0, false],
+      [gone, 0, false],
+      [gone, 0, false],
+      ["The appointment was already cancelled.", 0, false],
+    ]);
+  });
+
+  test("is one on the calendar it was moved to as well", async () => {
+    const { h, ev, call } = await moved(40n, B);
+    ev.summary = "[CANCELADO] Consulta";
+    expect(await call("calendar_cancel_event")).toBe(
+      "The appointment was already cancelled.",
+    );
+    expect(h.fake.callsTo("update_event")).toEqual([]);
+    expect((await s.row(ev.id))?.standing).toBe(false);
   });
 });

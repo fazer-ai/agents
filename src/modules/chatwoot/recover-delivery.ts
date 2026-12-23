@@ -738,27 +738,27 @@ async function runRecovery(params: {
     // already ran and carried its own text only, so the replay would spend a model call, post nothing
     // and close the loss falsely. Asked HERE, before the claim, as `unrecoverable` (a newer message
     // never un-arrives), through the delivery path's own predicate: an away message, an operator's
-    // note or a tap on a fixed action moves the conversation forward without answering anything. A
-    // stranded tap is behind any later one: owed, it was let through above, and otherwise the later
-    // tap is the customer's last word.
-    const newestOfAny = maxIncomingId(recent, messageId);
-    const newest = chatwootTapOf(recent.find((m) => m.id === messageId) ?? null)
-      ? newestOfAny
-      : await newestAnswering({
-          tenantId: params.tenantId,
-          conversation: {
-            chatwootInstanceId: instanceId,
-            chatwootConversationId: conversationId,
-          },
-          page: recent,
-          messageId,
-          base,
-        });
-    // Only taps came after it, and one of them closed the conversation: no turn runs on a closed one,
-    // and replayed into memory the question would be reported as recovered with nobody answering it.
-    if (newestOfAny > newest && state.status === "resolved") {
+    // note or a tap on a fixed action moves the conversation forward without answering anything.
+    const newest = await newestAnswering({
+      tenantId: params.tenantId,
+      conversation: {
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: conversationId,
+      },
+      page: recent,
+      messageId,
+      base,
+    });
+    // Only taps came after it, and the conversation left the bot, as an action's hand-over or closing
+    // does: no turn runs there, and replayed into memory the question would be reported as recovered
+    // with nobody answering it.
+    if (
+      newest === messageId &&
+      maxIncomingId(recent, messageId) > messageId &&
+      state.status !== "pending"
+    ) {
       logger.info(
-        "chatwoot recovery: %s is behind a tap whose action closed conversation %d; not answered",
+        "chatwoot recovery: %s is behind a tap, and conversation %d is no longer the bot's; not answered",
         row.deliveryId,
         conversationId,
       );

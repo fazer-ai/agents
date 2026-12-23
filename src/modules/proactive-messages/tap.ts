@@ -307,6 +307,7 @@ export async function closedByAction(p: {
       where: {
         chatwootMessageId: { gt: p.messageId },
         behavior: "action",
+        outcome: "succeeded",
         dispatch: p.conversation,
       },
       select: {
@@ -376,8 +377,9 @@ async function deliveryMayRun(
   return recovery !== null;
 }
 
-// The newest customer message above this one whose own turn will answer, or this one's id when there is
-// none. A tap on a fixed action runs no turn, so it answers nothing the customer wrote before it.
+// The newest customer message above this one that settles it, or this one's id when there is none. A tap
+// on a fixed action runs no turn, so it answers nothing the customer wrote before it, except an earlier
+// tap on the same message: the later choice replaces that one.
 export async function newestAnswering(p: {
   tenantId: bigint;
   conversation: TapConversation;
@@ -391,8 +393,13 @@ export async function newestAnswering(p: {
     page: later,
     initiatedBy: "automatic",
   });
+  const own = chatwootTapOf(p.page.find((m) => m.id === p.messageId) ?? null);
   return maxIncomingId(
-    later.filter((m) => !taps.has(m.id)),
+    later.filter(
+      (m) =>
+        !taps.has(m.id) ||
+        (own !== null && chatwootTapOf(m)?.inReplyTo === own.inReplyTo),
+    ),
     p.messageId,
   );
 }

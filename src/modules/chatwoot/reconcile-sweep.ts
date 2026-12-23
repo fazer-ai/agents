@@ -540,12 +540,7 @@ async function judgeConversation(
       inbox.managedBotIds,
       passed,
     );
-    if (
-      !message?.createdAt ||
-      message.createdAt < since ||
-      message.createdAt >= settledBefore
-    )
-      return;
+    if (!message?.createdAt || message.createdAt < since) return;
     // A message from before the responder was bound was received for another role (an observer
     // promoted since keeps its bot), and the row written here would name today's binding.
     // NOTE: Chatwoot's `created_at` is whole seconds and the binding is stamped in milliseconds, so the
@@ -566,8 +561,20 @@ async function judgeConversation(
       initiatedBy: "automatic",
       base,
     });
+    const isTap = taps.has(message.id);
+    // Too young to be called lost. What a tap leaves behind is judged now all the same: the next pass
+    // may start past it.
+    const settled = message.createdAt < settledBefore;
     if (
-      await handOver(base, tenantId, instanceId, inbox, conversationId, message)
+      settled &&
+      (await handOver(
+        base,
+        tenantId,
+        instanceId,
+        inbox,
+        conversationId,
+        message,
+      ))
     ) {
       counts.handedToRecovery += 1;
       await lineFor(
@@ -579,7 +586,7 @@ async function judgeConversation(
         message.id,
       );
     }
-    if (!taps.has(message.id)) return;
+    if (!isTap) return;
     passed.add(message.id);
   }
 }

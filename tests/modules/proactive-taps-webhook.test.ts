@@ -626,7 +626,12 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
 
   // A tap whose delivery died with the process, recovered once the conversation moved on. The tool is a
   // real definition, so what ran is counted at the provider.
-  const tapRan = (dispatchId: bigint, messageId: number, text: string) =>
+  const tapRan = (
+    dispatchId: bigint,
+    messageId: number,
+    text: string,
+    outcome = "succeeded",
+  ) =>
     suDb.proactiveTap.create({
       data: {
         tenantId,
@@ -636,7 +641,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         optionIndex: 0,
         optionText: text,
         behavior: text === "Remarcar" ? "agent" : "action",
-        outcome: text === "Remarcar" ? "agent" : "succeeded",
+        outcome: text === "Remarcar" ? "agent" : outcome,
         runKey: text === "Remarcar" ? null : `${dispatchId}:${text}`,
       },
     });
@@ -648,8 +653,10 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       tap?: string;
       text?: string;
       otherTemplate?: boolean;
-      // Its fixed action already ran.
-      ran?: boolean;
+      // On a second proactive message of ours, whose dispatch is on this conversation too.
+      onAnother?: boolean;
+      // Its fixed action already ran, and how it ended.
+      ran?: "succeeded" | "failed";
     }>;
     // How the conversation stands when the recovery reads it.
     status?: string;
@@ -731,7 +738,9 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         incoming(
           tapId + 1 + i,
           m.tap ?? m.text ?? "",
-          m.tap ? d.templateMessageId + (m.otherTemplate ? 5 : 0) : null,
+          m.tap
+            ? d.templateMessageId + (m.otherTemplate || m.onAnother ? 5 : 0)
+            : null,
         ),
       ),
       ...Array.from({ length: p.outgoing ?? 0 }, (_, i) => ({
@@ -740,6 +749,16 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         sender: { id: OUR_BOT, name: "bot", type: "agent_bot" },
       })),
     ];
+    if (p.later.some((m) => m.onAnother)) {
+      const other = await seedDispatch(open(), String(tool.id));
+      await suDb.proactiveDispatch.update({
+        where: { id: other.dispatchId },
+        data: {
+          chatwootConversationId: d.convId,
+          chatwootMessageId: d.templateMessageId + 5,
+        },
+      });
+    }
     const conv = await suDb.conversation.create({
       data: {
         tenantId,
@@ -768,7 +787,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         },
       });
     for (const [i, m] of p.later.entries())
-      if (m.ran) await tapRan(d.dispatchId, tapId + 1 + i, m.tap as string);
+      if (m.ran)
+        await tapRan(d.dispatchId, tapId + 1 + i, m.tap as string, m.ran);
     const row = await suDb.chatwootWebhookDelivery.create({
       data: {
         tenantId,
@@ -1019,24 +1039,57 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
   );
 
   test("a stranded tap stays given up once the action of another button of the same message ran", async () => {
-    const r = await recoverTap({ later: [{ tap: "Cancelar", ran: true }] });
+    const r = await recoverTap({
+      later: [{ tap: "Cancelar", ran: "succeeded" }],
+    });
     expect(r.outcome).toBe("unrecoverable");
     expect(r.urls).toEqual([]);
     expect(r.sent).toEqual([]);
   });
 
+  test("a stranded tap left to the agent is answered when what followed is another message's action", async () => {
+    const r = await recoverTap({
+      text: "Remarcar",
+      later: [{ tap: "Confirmar", onAnother: true }],
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sent).toEqual(["Certo!"]);
+  });
+
+  test("a lost tap replaced by a later one does not send the conversation to the team", async () => {
+    const r = await recoverTap({
+      later: [{ tap: "Cancelar", ran: "succeeded" }],
+    });
+    expect(r.outcome).toBe("unrecoverable");
+    expect(r.statuses).toEqual([]);
+  });
+
   test.each([
-    [true, ["unanswered"]],
-    [false, ["superseded"]],
+    ["closed by its action", "resolved", true, "succeeded", ["unanswered"]],
+    [
+      "handed to a team by its action",
+      "open",
+      false,
+      "succeeded",
+      ["unanswered"],
+    ],
+    ["closed by a person", "resolved", false, "succeeded", ["superseded"]],
+    [
+      "closed by a person after it failed",
+      "resolved",
+      true,
+      "failed",
+      ["superseded"],
+    ],
   ] as const)(
-    "a stranded question behind a tap, the conversation closed (by the tap's action: %s)",
-    async (resolve, said) => {
+    "a stranded question behind a tap, the conversation %s",
+    async (_n, status, resolve, ranAs, said) => {
       const r = await recoverTap({
         text: "que horas abre?",
         typed: true,
-        later: [{ tap: "Confirmar", ran: true }],
+        later: [{ tap: "Confirmar", ran: ranAs }],
         resolve,
-        status: "resolved",
+        status,
       });
       expect(r.outcome).toBe("unrecoverable");
       expect(r.status).toBe("DEAD");
@@ -1069,7 +1122,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     "the hand-over of a question whose flush died, followed by %s",
     async (_n, later, opened) => {
       const d = await seedDispatch(open());
-      const id = 495_000 + ++seq * 1000;
+      const id = 495_500 + ++seq * 1000;
       const last = id + later.length;
       await suDb.conversation.create({
         data: {
@@ -1126,13 +1179,15 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
   );
 
   test.each([
-    ["its action ran", true, ["question"]],
-    ["its delivery was lost too", false, ["tap", "question"]],
+    ["its action ran", true, 24, ["question"]],
+    ["its action ran a moment ago", true, 1, ["question"]],
+    ["its delivery was lost too", false, 24, ["tap", "question"]],
+    ["it was sent a moment ago", false, 1, ["question"]],
   ] as const)(
     "a question whose webhook never arrived, behind a tap, when %s: the reconciliation finds it",
-    async (_n, ran, found) => {
+    async (_n, ran, tapMinutes, found) => {
       const d = await seedDispatch(open());
-      const id = 498_000 + ++seq * 1000;
+      const id = 498_700 + ++seq * 1000;
       const at = (minutes: number) =>
         Math.floor((Date.now() - minutes * 60_000) / 1000);
       if (ran) {
@@ -1185,7 +1240,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         ...m,
         message_type: 0,
         private: false,
-        created_at: at(25 - i),
+        created_at: at(i === 0 ? 25 : tapMinutes),
       }));
       await reconcileFromChatwoot({
         tenantId,
@@ -1198,7 +1253,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
                     id: d.convId,
                     status: "pending",
                     assigneeType: "AgentBot",
-                    lastActivityAt: new Date(Date.now() - 24 * 60_000),
+                    lastActivityAt: new Date(Date.now() - tapMinutes * 60_000),
                   },
                 ]
               : [],
@@ -1245,7 +1300,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
           lastEventAt: new Date(),
         },
       });
-      const id = 490_000 + ++seq * 1000;
+      const id = 490_300 + ++seq * 1000;
       const item = (n: number, content: string, attrs: object) => ({
         id: n,
         content,

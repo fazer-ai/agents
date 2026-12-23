@@ -43,20 +43,30 @@ function connected(scopes: string[], tools: object[] = []) {
 }
 const text = () => document.body.textContent ?? "";
 
-test("a connected credential with the calendar shows the mark's step and the approval", async () => {
-  connected(["https://www.googleapis.com/auth/calendar"]);
-  const link = await screen.findByRole("link", {
-    name: "Open the clients in Google Cloud",
-  });
-  expect(link.getAttribute("href")).toBe(
-    "https://console.cloud.google.com/auth/clients",
-  );
-  expect(text()).toContain("Use this client for an AI-powered agent");
-  await waitFor(() => expect(text()).toContain("Calendar permissions"));
-});
+// The second is the write scope Google's own guide for the Calendar MCP server asks for.
+test.each([
+  "https://www.googleapis.com/auth/calendar",
+  "https://www.googleapis.com/auth/calendar.events",
+])(
+  "a connected credential that writes to the calendar shows the mark's step and the approval: %s",
+  async (scope) => {
+    connected([scope]);
+    const link = await screen.findByRole("link", {
+      name: "Open the clients in Google Cloud",
+    });
+    expect(link.getAttribute("href")).toBe(
+      "https://console.cloud.google.com/auth/clients",
+    );
+    expect(text()).toContain("Use this client for an AI-powered agent");
+    await waitFor(() => expect(text()).toContain("Calendar permissions"));
+  },
+);
 
-test("one that reaches only Drive shows neither", async () => {
-  connected(["https://www.googleapis.com/auth/drive.file"]);
+test.each([
+  "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/calendar.events.readonly",
+])("one that cannot write to the calendar shows neither: %s", async (scope) => {
+  connected([scope]);
   await waitFor(() => expect(text()).toContain("Connected as a@example.com"));
   expect(text()).not.toContain("Open the clients in Google Cloud");
   expect(text()).not.toContain("Calendar permissions");

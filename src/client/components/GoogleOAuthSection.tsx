@@ -87,6 +87,13 @@ const PREDEFINED_SCOPES: {
   },
 ];
 
+// The scopes the calendar tools can book with. Google's guide for its Calendar MCP server asks for the
+// second.
+const CALENDAR_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar",
+  "https://www.googleapis.com/auth/calendar.events",
+];
+
 // Google's "enable these APIs" flow, which takes a comma-separated list and asks for the project.
 const OAUTH_CLIENTS_URL = "https://console.cloud.google.com/auth/clients";
 const ENABLE_API_URL =
@@ -471,8 +478,8 @@ export function GoogleOAuthSection({
 
   const isConnected = !!status?.connected;
   const personalAccount = isPersonalGoogleDomain(emailDomain(status?.email));
-  const hasCalendar = !!status?.scopes?.includes(
-    "https://www.googleapis.com/auth/calendar",
+  const writesCalendar = !!status?.scopes?.some((s) =>
+    CALENDAR_WRITE_SCOPES.includes(s),
   );
 
   return (
@@ -538,7 +545,7 @@ export function GoogleOAuthSection({
             </div>
           )}
 
-          {hasCalendar && (
+          {writesCalendar && (
             <p className="text-text-muted text-xs">
               {t(
                 "vault.googleOAuth.agentFlagConnected",
@@ -564,7 +571,7 @@ export function GoogleOAuthSection({
               personalAccount={personalAccount}
             />
           )}
-          {entryId && hasCalendar && (
+          {entryId && writesCalendar && (
             <GoogleApproval
               entryId={entryId}
               personalAccount={personalAccount}

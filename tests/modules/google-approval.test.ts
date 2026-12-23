@@ -650,6 +650,35 @@ describe.skipIf(!dbUp)("approving Google's booking tool", () => {
     });
   });
 
+  test("a token Google could not be asked to renew sends nothing, and it says so", async () => {
+    const warn = spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const q = await question();
+      const before = google.state.calls.length;
+      await expect(
+        answerGoogleApproval(
+          ctx(),
+          entryId,
+          { envelope: q.envelope, choice: "always" },
+          appDb,
+          {
+            ...deps(),
+            resolveAccess: async () => {
+              throw new TypeError("fetch failed");
+            },
+          },
+        ),
+      ).rejects.toMatchObject({
+        statusCode: 504,
+        translationKey: "errors.googleApprovalTooSlow",
+      });
+      expect(google.state.calls.length).toBe(before);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test("the title of the event is told before anything is sent, and is the one used", async () => {
     const shown = await status();
     expect(shown.eventTitle).toMatch(/^\[CANCELADO\] .*\([2-9A-Z]{5}\)$/);

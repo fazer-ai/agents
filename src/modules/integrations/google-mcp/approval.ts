@@ -6,7 +6,6 @@ import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
-import { OutboundTimeoutError } from "@/lib/outbound";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { isNotFound } from "@/modules/integrations/toolpacks/google-calendar";
@@ -322,8 +321,11 @@ async function openCall(
       ? await deps.resolveAccess()
       : await ensureFreshGoogleAccess(ctx, entryId, base);
   } catch (err) {
-    // Google's token endpoint not answering. Nothing was sent to the calendar.
-    throw err instanceof OutboundTimeoutError ? tooSlow() : err;
+    if (err instanceof AppError) throw err;
+    // Google's token endpoint not answering. Nothing was sent to the calendar, and a bare 500 would
+    // read on the screen as a call that may have run.
+    logger.warn({ err }, "google approval: no token from Google");
+    throw tooSlow();
   }
   return {
     left: () => BUDGET_MS - (tick() - from),

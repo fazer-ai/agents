@@ -29,6 +29,14 @@ export interface LocatedConversation {
   opened: boolean;
 }
 
+// A send that failed before any request went out: nothing can reach the customer from it.
+export class SendNotStartedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "SendNotStartedError";
+  }
+}
+
 export interface ProactiveChannel {
   // Whether this inbox can send an approved template. Asked with no network.
   supportsTemplates(inbox: ProactiveInbox): boolean;
@@ -44,7 +52,7 @@ export interface ProactiveChannel {
   templates(inbox: ProactiveInbox): Promise<TemplateDefinition[]>;
   // Sends the template under the dispatch's send id, which the channel keeps on the message and
   // returns with every report about it, and answers the id the channel gave the message (null when it
-  // named none).
+  // named none). Throws `SendNotStartedError` when it could not even make the request.
   sendTemplate(
     conversation: LocatedConversation,
     payload: TemplatePayload,

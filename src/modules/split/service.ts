@@ -627,7 +627,7 @@ async function accountForRejectedSend(
 // answers a statement timeout with. A timeout on our side, a dropped connection, or a 5xx a proxy made
 // up can leave the original still running, and it can commit after any number of read-backs; the
 // send id is a label the fork stores, not an idempotency key, so a resend there can write it twice.
-function requestEnded(err: unknown): boolean {
+export function requestEnded(err: unknown): boolean {
   return (
     err instanceof ChatwootApiError && err.status === 503 && err.retryAfter
   );

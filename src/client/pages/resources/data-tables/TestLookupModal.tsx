@@ -16,6 +16,7 @@ import {
   cellText,
   parseCell,
 } from "@/modules/data-tables/columns";
+import { unambiguous } from "@/modules/data-tables/csv";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { type LookupOp, OPS_BY_TYPE } from "@/modules/data-tables/lookup";
 import type { DataTable, TableColumn } from "./types";
@@ -132,7 +133,10 @@ function LookupForm({ table }: { table: DataTable }) {
   const sent = ({ column, op, value }: Condition) => {
     if (op === "is_empty") return { column, op };
     const cell = isNumber(column) ? parseCell(NUMBER, value) : null;
-    const read = cell?.ok && cell.value !== null ? cellText(cell.value) : value;
+    const read =
+      cell?.ok && cell.value !== null
+        ? unambiguous(cellText(cell.value))
+        : value;
     return { column, op, value: read };
   };
 

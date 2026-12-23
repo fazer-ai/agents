@@ -284,6 +284,13 @@ test("a number is typed as the language writes it, and goes out with a point", a
     expect(writes()[0]?.body).toEqual({
       filters: [{ column: "Price", op: "eq", value: "14.5" }],
     });
+
+    // The spelling the refusal above tells to write.
+    look("1,2340");
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]?.body).toEqual({
+      filters: [{ column: "Price", op: "eq", value: "1.2340" }],
+    });
   } finally {
     await i18n.changeLanguage("en");
   }

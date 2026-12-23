@@ -165,7 +165,7 @@ export function inferDecimal(texts: string[]): CsvDecimal | null {
 }
 
 // A decimal text `parseCell` cannot take for thousands: 1.125 is written 1.1250.
-const unambiguous = (text: string) =>
+export const unambiguous = (text: string) =>
   AMBIGUOUS_NUMBER.test(text) ? `${text}0` : text;
 
 function numberText(raw: string, decimal: CsvDecimal | null): string {

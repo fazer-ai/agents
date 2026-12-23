@@ -21,8 +21,8 @@ import {
   legacyClosedAppointments,
   legacyConflicts,
   markAppointmentConfirmed,
-  onSharedCalendar,
   type OwnedAppointment,
+  onSharedCalendar,
   ownedAppointment,
   ownedAppointments,
   renameAppointment,
@@ -1773,8 +1773,11 @@ function takesTime(ev: Record<string, unknown>): boolean {
 
 // The availability read, shared by the tool that answers "when can I come?" and the tools that
 // WRITE the answer down, so both judge a requested time against the same busy windows.
+// `timeZone` is the calendar's own, which its all-day events are days of.
+type ReadCalendar = CalendarSource & { timeZone: string };
+
 type BusySources =
-  | { ok: true; sources: CalendarSource[]; unreadable: string[] }
+  | { ok: true; sources: ReadCalendar[]; unreadable: string[] }
   | { ok: false; refusal: string | ToolFailure };
 
 async function readBusySources(
@@ -1807,7 +1810,7 @@ async function readBusySources(
       };
     }
   });
-  const sources: CalendarSource[] = [];
+  const sources: ReadCalendar[] = [];
   const unreadable: string[] = [];
   let firstFailure: GoogleMcpFailure | null = null;
   for (const [i, r] of reads.entries()) {
@@ -1823,7 +1826,12 @@ async function readBusySources(
       const w = eventBusyWindow(ev, r.timeZone);
       if (w) busy.push(w);
     }
-    sources.push({ calendarId: id, calendarLabel: labels[id] ?? null, busy });
+    sources.push({
+      calendarId: id,
+      calendarLabel: labels[id] ?? null,
+      busy,
+      timeZone: r.timeZone,
+    });
   }
   // NOTE: Nothing readable at all: an empty slot list would read as "fully booked", which sends the
   // customer away from a clinic that is open. Say we could not check instead, with Google's reason.
@@ -2123,7 +2131,8 @@ async function judgeWrite(opts: {
   schedule: Schedule;
   start: string;
   end: string;
-  excludeBusy: BusyWindow | null;
+  // The appointment being moved, whose own time is not in its way.
+  moving: Record<string, unknown> | null;
 }): Promise<{ ok: true } | { ok: false; refusal: string | ToolFailure }> {
   const startMs = timedInstantMs(opts.start, opts.schedule.timezone);
   const endMs = timedInstantMs(opts.end, opts.schedule.timezone);
@@ -2180,9 +2189,17 @@ async function judgeWrite(opts: {
   if (!blocked.ok) {
     return { ok: false, refusal: unverifiableMessage(blocked.refusal) };
   }
-  const source = read.sources[0] as CalendarSource;
+  const source = read.sources[0] as ReadCalendar;
   const busy = busyForSource(
-    { ...source, busy: subtractWindow(source.busy, opts.excludeBusy) },
+    {
+      ...source,
+      // NOTE: In the zone its busy window was built in: an all-day event is a day of the calendar's
+      // zone, and read in another one it would leave part of itself behind.
+      busy: subtractWindow(
+        source.busy,
+        opts.moving && eventBusyWindow(opts.moving, source.timeZone),
+      ),
+    },
     blocked.windows,
   );
   const verdict = judgeBooking({
@@ -2388,7 +2405,7 @@ function buildCreateEventTool(
         schedule,
         start: input.start,
         end: input.end,
-        excludeBusy: null,
+        moving: null,
       });
       if (!judged.ok) return refusedAs(judged.refusal);
       const at = instantsOf(input.start, input.end, schedule.timezone);
@@ -2678,7 +2695,7 @@ function buildUpdateEventTool(
           // The appointment being moved: its own booking comes back as busy, and leaving it in
           // place would make every reschedule collide with itself. Read from the EVENT, not from
           // the request, so a legacy all-day appointment contributes the days it really occupies.
-          excludeBusy: eventBusyWindow(ownerEv, timeZone),
+          moving: ownerEv,
         });
         if (!judged.ok) return refusedAs(judged.refusal);
         const next = instantsOf(nextStart, nextEnd, schedule.timezone);

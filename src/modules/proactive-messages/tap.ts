@@ -11,6 +11,8 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText, makeStorable } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import { WHATSAPP_RECOVERY_AGE_MS } from "@/modules/chatwoot/constants";
+import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import {
   type ActionRun,
@@ -24,7 +26,7 @@ import type {
   ProactiveTapSignal,
   TapConversation,
 } from "./channel";
-import { chatwootConversationActions } from "./chatwoot-channel";
+import { chatwootConversationActions, chatwootTapOf } from "./chatwoot-channel";
 import {
   optionForTap,
   optionKey,
@@ -74,21 +76,17 @@ function plainObject(raw: unknown): Record<string, unknown> {
     : {};
 }
 
-export async function handleProactiveTap(p: {
+// The dispatch, option and conversation a tap answers, or null when it is an ordinary message
+// (docs/proactive-messages.md, "Recognizing a tap").
+async function resolveTap(p: {
   tenantId: bigint;
   conversation: TapConversation;
   tap: ProactiveTapSignal;
-  // The delivery itself says a person holds the conversation (its `meta.assignee_type`). The mirror
-  // may not know it yet: an existing row does not take an incoming message's assignee snapshot.
-  heldByPerson?: boolean;
-  base?: PrismaClient;
-  deps?: TapDeps;
-}): Promise<TapVerdict> {
-  const base = p.base ?? basePrisma;
-  const now = p.deps?.now ?? (() => new Date());
+  base: PrismaClient;
+  now: Date;
+}) {
   const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
-    runScopedOn(base, sysCtx(p.tenantId), fn);
-
+    runScopedOn(p.base, sysCtx(p.tenantId), fn);
   const dispatch = await scoped((db) =>
     db.proactiveDispatch.findFirst({
       where: {
@@ -123,23 +121,23 @@ export async function handleProactiveTap(p: {
       },
     }),
   );
-  if (!dispatch?.definition) return "none";
+  if (!dispatch?.definition) return null;
   if (dispatch.chatwootConversationId !== p.conversation.chatwootConversationId)
-    return "none";
+    return null;
   // Past the answer window the tap is an ordinary message: the record the agent reads says until when
   // a reply counts as an answer, and an action long after it would act on a stale offer.
-  if (!dispatch.answerUntil || now() > dispatch.answerUntil) return "none";
+  if (!dispatch.answerUntil || p.now > dispatch.answerUntil) return null;
   const def = dispatch.definition;
   const option = optionForTap(
     readProactiveOptions(def.options),
     p.tap.buttonId,
   );
-  if (!option) return "none";
+  if (!option) return null;
   const agent = def.agent;
-  if (!agent.enabled || isMonitoring(agent.mode)) return "none";
+  if (!agent.enabled || isMonitoring(agent.mode)) return null;
   // The definition's inbox, still this agent's: a definition moved off it, or an inbox rebound to
   // another agent, no longer answers for taps there.
-  if (def.inboxId === null || def.inbox?.agentId !== agent.id) return "none";
+  if (def.inboxId === null || def.inbox?.agentId !== agent.id) return null;
 
   const conv = await scoped((db) =>
     db.conversation.findUnique({
@@ -155,15 +153,150 @@ export async function handleProactiveTap(p: {
         contactInboxId: true,
         testActivatedAt: true,
         assigneeType: true,
+        resetAtMessageId: true,
       },
     }),
   );
-  if (!conv) return "none";
+  if (!conv) return null;
   // The conversation is on the inbox the definition sends from.
-  if (conv.inboxId !== def.inboxId) return "none";
+  if (conv.inboxId !== def.inboxId) return null;
   // The same gate the rest of a test agent answers by: a conversation not under test is not served.
-  if (isTestSilenced(agent.mode, conv.testActivatedAt)) return "none";
+  if (isTestSilenced(agent.mode, conv.testActivatedAt)) return null;
+  return {
+    dispatch: {
+      ...dispatch,
+      answerUntil: dispatch.answerUntil,
+      definition: def,
+    },
+    option,
+    conv,
+  };
+}
 
+// The messages on a page that are a fixed action's to answer: its tap has a row, or still owes one.
+// No turn reads them as text nor waits for them, and a turn's settlement leaves them out, since it
+// would close a lost delivery its recovery still has to run. A tap already handed to the agent stays
+// the agent's, whatever the option says now. An operator's click answers over an action that ran,
+// and over one the recovery will no longer run.
+export async function fixedActionTaps(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  page: readonly ChatwootMessageRow[];
+  initiatedBy: "automatic" | "operator";
+  base: PrismaClient;
+}): Promise<Set<number>> {
+  const ids = new Set<number>();
+  const now = new Date();
+  const byOperator = p.initiatedBy === "operator";
+  const { chatwootInstanceId, chatwootConversationId } = p.conversation;
+  for (const row of p.page) {
+    const tap = chatwootTapOf(row);
+    if (tap === null) continue;
+    const { handled, passedOn } = await runScopedOn(
+      p.base,
+      sysCtx(p.tenantId),
+      async (db) => ({
+        handled: await db.proactiveTap.findFirst({
+          where: { chatwootInstanceId, chatwootMessageId: row.id },
+          select: { behavior: true },
+        }),
+        // The responder's delivery of it, over: whatever it decided, no action is coming.
+        passedOn: await db.chatwootWebhookDelivery.findFirst({
+          where: {
+            chatwootInstanceId,
+            conversationId: chatwootConversationId,
+            inboundMessageId: row.id,
+            event: "message_created",
+            status: "PROCESSED",
+            routeObserved: false,
+          },
+          select: { id: true },
+        }),
+      }),
+    );
+    if (handled) {
+      if (handled.behavior === "action" && !byOperator) ids.add(row.id);
+      continue;
+    }
+    if (passedOn) continue;
+    const age = now.getTime() - (row.createdAt?.getTime() ?? now.getTime());
+    if (byOperator && age > WHATSAPP_RECOVERY_AGE_MS) continue;
+    const target = await resolveTap({ ...p, tap, now });
+    if (target?.option.behavior.type === "action") ids.add(row.id);
+  }
+  return ids;
+}
+
+// Whether a proactive message of ours on this conversation can still be tapped: the cheap question a
+// caller with no page asks before it reads one.
+export async function hasOpenDispatch(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const open = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveDispatch.findFirst({
+      where: {
+        ...p.conversation,
+        status: { in: SENT_STATUSES },
+        answerUntil: { gt: new Date() },
+      },
+      select: { id: true },
+    }),
+  );
+  return open !== null;
+}
+
+// Whether a tap that reached no route yet is still owed its fixed action: the recovery asks before it
+// gives up on a message the customer has written past. Not when the tap has its row, nor when a
+// `/reset` came after it.
+export async function owesFixedAction(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  tap: ProactiveTapSignal;
+  base: PrismaClient;
+  now: Date;
+}): Promise<boolean> {
+  const target = await resolveTap(p);
+  if (target?.option.behavior.type !== "action") return false;
+  const { resetAtMessageId } = target.conv;
+  if (resetAtMessageId !== null && resetAtMessageId > p.tap.messageId)
+    return false;
+  const taken = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveTap.findFirst({
+      where: {
+        chatwootInstanceId: p.conversation.chatwootInstanceId,
+        chatwootMessageId: p.tap.messageId,
+      },
+      select: { id: true },
+    }),
+  );
+  return taken === null;
+}
+
+export async function handleProactiveTap(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  tap: ProactiveTapSignal;
+  // The delivery itself says a person holds the conversation (its `meta.assignee_type`). The mirror
+  // may not know it yet: an existing row does not take an incoming message's assignee snapshot.
+  heldByPerson?: boolean;
+  // The customer wrote again after this tap: the conversation is about something else by now, and
+  // the action does not close it.
+  passed?: boolean;
+  base?: PrismaClient;
+  deps?: TapDeps;
+}): Promise<TapVerdict> {
+  const base = p.base ?? basePrisma;
+  const now = p.deps?.now ?? (() => new Date());
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
+    runScopedOn(base, sysCtx(p.tenantId), fn);
+
+  const target = await resolveTap({ ...p, base, now: now() });
+  if (!target) return "none";
+  const { dispatch, option, conv } = target;
+  const def = dispatch.definition;
+  const agent = def.agent;
   const data = dispatch.inboundDeliveryId
     ? plainObject(
         plainObject(
@@ -189,10 +322,11 @@ export async function handleProactiveTap(p: {
 
   const behavior = option.behavior.type;
   if (behavior === "action") await p.deps?.dispense?.();
-  let tapId: bigint;
-  try {
-    tapId = (
-      await scoped((db) =>
+  // The button, not its position: a template edited after the send can give the index to another one.
+  const runKey = `${dispatch.id}:${optionKey(option.text)}`;
+  const insert = async (key: string | null): Promise<bigint | null> => {
+    try {
+      const row = await scoped((db) =>
         db.proactiveTap.create({
           data: {
             tenantId: p.tenantId,
@@ -202,18 +336,27 @@ export async function handleProactiveTap(p: {
             optionIndex: option.index,
             optionText: option.text,
             behavior,
+            runKey: key,
             outcome: behavior === "agent" ? "agent" : "running",
           },
           select: { id: true },
         }),
-      )
-    ).id;
-  } catch (err) {
-    if (!isUniqueViolation(err)) throw err;
-    // Another delivery of this same message (Chatwoot sends one per bot route) took it: its route
-    // answers it, and this one only stays out of the way.
-    return behavior === "agent" ? "agent" : "consumed";
-  }
+      );
+      return row.id;
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      return null;
+    }
+  };
+  // The row and the claim that lets it run in one write: apart, a stop between them leaves a row that
+  // every later delivery of this message takes as answered. Refused with the key, either the option
+  // already ran for this dispatch, and the row goes in without it, or this message has its row.
+  const claimed = behavior === "action" ? await insert(runKey) : null;
+  const owner = claimed !== null;
+  const tapId = claimed ?? (await insert(null));
+  // Another delivery of this same message (Chatwoot sends one per bot route) took it: its route
+  // answers it, and this one only stays out of the way.
+  if (tapId === null) return behavior === "agent" ? "agent" : "consumed";
 
   // Whether the record carries a sensitive tool's run: set once the run says so (or, for a repeated
   // tap, once the first run's row does).
@@ -252,18 +395,6 @@ export async function handleProactiveTap(p: {
     tenantId: p.tenantId,
     agentId: agent.id,
   });
-  // The button, not its position: a template edited after the send can give the index to another one.
-  const runKey = `${dispatch.id}:${optionKey(option.text)}`;
-  let owner = true;
-  try {
-    await scoped((db) =>
-      db.proactiveTap.update({ where: { id: tapId }, data: { runKey } }),
-    );
-  } catch (err) {
-    if (!isUniqueViolation(err)) throw err;
-    owner = false;
-  }
-
   if (!owner) {
     await repeatTap({
       base,
@@ -340,7 +471,9 @@ export async function handleProactiveTap(p: {
   const effects = await afterRun(
     actions,
     p.conversation,
-    run.ok ? action : { ...action.onFailure, resolve: false },
+    run.ok
+      ? { ...action, resolve: action.resolve && p.passed !== true }
+      : { ...action.onFailure, resolve: false },
     p.heldByPerson === true || conv.assigneeType === "User",
   );
   const detail = tapDetail(run, sent, attempts);

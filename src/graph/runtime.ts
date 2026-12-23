@@ -106,6 +106,7 @@ import {
   otherInboxesFlowEvent,
   withOtherInboxesContext,
 } from "@/modules/other-inboxes/context";
+import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import { signatureFor } from "@/modules/signature/service";
 import { deliverReply, type ReplyDelivery } from "@/modules/split/service";
 import type { transcribeInboundAudio } from "@/modules/stt/service";
@@ -3955,7 +3956,7 @@ export async function runAgentTurn(
               messageIds: pendingIncoming(latest, null).map((m) => m.id),
               base,
             });
-            const open = selectOpenMessages({
+            const above = selectOpenMessages({
               page: latest,
               scalarFloor: null,
               state,
@@ -3966,10 +3967,21 @@ export async function runAgentTurn(
               // NOTE: A reply typed on the paired phone has no sender; only the provider says whether
               // it is an agent or the echo of our own reply.
               whatsappProvider: loaded.whatsappProvider,
+            }).filter((m) => m.id > triggerId);
+            // A tap on a proactive message's fixed action runs no turn, so there is nothing to defer to.
+            const taps = await fixedActionTaps({
+              tenantId,
+              conversation: {
+                chatwootInstanceId: instanceId,
+                chatwootConversationId: conversationId,
+              },
+              page: above,
+              initiatedBy: "automatic",
+              base,
             });
             // NOTE: `openAbove` wins when both hold: the newer message's turn still decides the
             // whole burst, while a person's answer has nobody coming after it.
-            if (open.some((m) => m.id > triggerId)) {
+            if (above.some((m) => !taps.has(m.id))) {
               logger.info(
                 "direct turn: superseded mid-turn (conv=%s), deferring",
                 String(conversationId),

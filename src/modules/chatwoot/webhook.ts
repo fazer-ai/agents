@@ -1771,6 +1771,8 @@ export interface ProcessChatwootParams {
   // the append. `act` itself stays as derived, so a fact that silences the reply never hides in the
   // word meaning "the bot holds this conversation".
   owesMemoryOnly?: boolean;
+  // The recovery of a tap the customer has written past (`handleProactiveTap`, `passed`).
+  passedTap?: boolean;
   // How wide that pass would have settled, from the ledger's `settleScopedToThisDelivery`. The scope
   // derives from who held the conversation (this delivery beside another AgentBot, the whole
   // conversation behind a person or gate); re-derived on a replay after ownership came back, it would
@@ -6371,6 +6373,7 @@ async function processDelivery(
       },
       tap,
       heldByPerson: n.assigneeType === "User",
+      passed: params.passedTap,
       base,
       deps: {
         ...params.tapDeps,

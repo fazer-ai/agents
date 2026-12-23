@@ -1217,6 +1217,7 @@ export async function processInboundDelivery(
     const status = await runProactiveDispatch({
       tenantId: params.tenantId,
       dispatchId: plan.dispatchId,
+      deliveryId: params.deliveryId,
       phone: plan.phone,
       data: plan.data,
       base,

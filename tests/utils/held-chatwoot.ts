@@ -22,6 +22,8 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   const conversations = new Map<number, HeldConversationState>();
   const attached = new Map<number, number | null>();
   const writes: Array<Record<string, unknown>> = [];
+  // The private notes, apart from the writes that move a conversation.
+  const notes: Array<{ id: number; content: string }> = [];
   const failing = new Set<number>();
   // Deleted in Chatwoot, while the mirror still has them.
   const gone = new Set<number>();
@@ -37,6 +39,8 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   let onRead: ((id: number) => Promise<void>) | null = null;
   // Runs right after a conditional hand-over to a bot.
   let onTransfer: (() => Promise<void>) | null = null;
+  // Runs as a message is being sent.
+  let onSend: (() => Promise<void>) | null = null;
   let clock = Math.floor(Date.now() / 1000);
   const of = (id: number): HeldConversationState => {
     const c = conversations.get(id);
@@ -72,6 +76,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
       },
       getMessages: async (id: number) => ({ payload: messages.get(id) ?? [] }),
       sendMessage: async (id: number, content: string) => {
+        await onSend?.();
         writes.push({ call: "send", id, content, as: token });
         return { id: 990_000 + writes.length };
       },
@@ -157,10 +162,14 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         return {};
       },
       toggleTyping: async () => ({}),
-      sendPrivateNote: async () => ({ id: 1 }),
+      sendPrivateNote: async (id: number, content: string) => {
+        notes.push({ id, content });
+        return { id: 1 };
+      },
     }) as unknown as ChatwootClient;
   return {
     writes,
+    notes,
     failing,
     gone,
     failInboxRead: (err: Error | null) => {
@@ -168,6 +177,9 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     },
     onTransfer: (fn: (() => Promise<void>) | null) => {
       onTransfer = fn;
+    },
+    onSend: (fn: (() => Promise<void>) | null) => {
+      onSend = fn;
     },
     onAttach: (fn: (() => Promise<void>) | null) => {
       onAttach = fn;

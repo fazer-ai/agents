@@ -7472,8 +7472,9 @@ describe.skipIf(!dbUp)("debounce", () => {
         await suDb.conversation.updateMany({
           where: { tenantId, chatwootConversationId: 845 },
           // Still `pending`, and assigned to a bot that is not the 9 this job runs as: the state
-          // `describeClosedGate` calls `ownership_lost` rather than `taken_over`.
-          data: { assigneeType: "AgentBot", assigneeId: 77 },
+          // `describeClosedGate` calls `ownership_lost` rather than `taken_over`. Not one of ours
+          // either: those change hands with the inbox (held-conversations.test.ts).
+          data: { assigneeType: "AgentBot", assigneeId: 78 },
         });
         return new Response(JSON.stringify({ authorized: true }), {
           status: 200,

@@ -6329,6 +6329,12 @@
     },
     "HeldPreview": {
       "properties": {
+        "answers": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "count": {
           "type": "number"
         },

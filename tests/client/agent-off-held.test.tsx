@@ -185,3 +185,13 @@ test("where they go to two places, both are said, and the button only says they 
   await screen.findByRole("button", { name: "Release them" });
   expect(page().includes("6 conversations are still waiting")).toBe(true);
 });
+
+test("an agent in monitoring says what its switch does only when an inbox has it as its agent", async () => {
+  const watcher = { ...AGENT, mode: "monitoring", enabled: false };
+  renderEditor(watcher, 1, { answers: true });
+  await waitFor(() => expect(page().includes("While it is off")).toBe(true));
+  cleanup();
+  renderEditor(watcher, 1);
+  await screen.findByRole("button", { name: "Open for the team" });
+  expect(page().includes("While it is off")).toBe(false);
+});

@@ -1925,7 +1925,8 @@ describe.skipIf(!dbUp)(
         }
       }
       // The first switch-and-mode read after the flip is the send fence's (which stands the turn
-      // down); the second is the observer's, and that is the one made to fail.
+      // down) and the second the stopped turn's (`passCutTurnOn`). The third is the observer's, and
+      // that is the one made to fail.
       const failing = appDb.$extends({
         query: {
           agent: {
@@ -1937,7 +1938,7 @@ describe.skipIf(!dbUp)(
                 .join(",");
               if (armed.on && keys === "enabled,mode") {
                 armed.reads += 1;
-                if (armed.reads === 2) {
+                if (armed.reads === 3) {
                   throw new Error("injected: agent unreadable");
                 }
               }
@@ -1961,7 +1962,7 @@ describe.skipIf(!dbUp)(
           }),
         ).rejects.toThrow("hand-over failed");
         expect(s.sent).toEqual([]);
-        expect(armed.reads).toBe(2);
+        expect(armed.reads).toBe(3);
         const keys = (await ingestJobs()).map((j) => j.dedupeKey);
         expect(ingestedIds(keys, 94_300)).toEqual([]);
         expect(await watermarkOf(CONV_TURN_UNREADABLE)).toBeNull();

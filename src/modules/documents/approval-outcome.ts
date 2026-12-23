@@ -23,6 +23,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import { settleHolder } from "@/modules/conversations/held-release";
 import { readDebugModes } from "@/modules/flowlog/debug-mode";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import { assignPinnedTarget } from "@/modules/handoff/assign-pinned";
@@ -267,6 +268,14 @@ export async function runApprovalOutcome(
     );
     return "no-agent";
   }
+  if (request.status !== "EXPIRED")
+    await settleHolder({
+      tenantId,
+      instanceId: target.conv.chatwootInstanceId,
+      conversationId: target.conv.chatwootConversationId,
+      base,
+      makeClient: deps.makeClient,
+    });
   const title = titleOf(request.title);
   // An aborted run has been failed and its retry owns the outcome, so it writes nothing more, unless
   // it already wrote something the retry cannot take back: then the outcome is this run's to finish.

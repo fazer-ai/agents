@@ -10,6 +10,8 @@ import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
+  ANSWER_LOOKBACK_MS,
+  type CutTurns,
   heldMoves,
   type InboxResponder,
   inboxResponder,
@@ -23,7 +25,7 @@ import { reengageConversation } from "./reengage";
 //
 // 1. RELEASE: every conversation a bot of ours still holds goes where the inbox says now.
 // 2. ANSWER, after a change of agent only: a message the change caught in the middle, which nothing has
-//    decided about, is answered by the new one. The older backlog is the team's to look at.
+//    decided about, is answered by the new one, or opened for the team when that one will not.
 //
 // Together they are one pass, and the next one tries what either left (docs/chatwoot.md).
 
@@ -33,9 +35,7 @@ const RUN_BUDGET_MS = 60_000;
 const MAX_PASSES = 5;
 const MAX_RESTARTS = 3;
 const PASS_RETRY_MS = 60_000;
-// How far before the change a message still counts as caught by it, and how long the flushes already
-// armed get to answer on their own.
-const ANSWER_LOOKBACK_MS = 10 * 60_000;
+// How long the flushes already armed get to answer on their own.
 const ANSWER_DELAY_MS = 30_000;
 // The mirror's clock is Chatwoot's, and the change's is ours.
 const CLOCK_SLACK_MS = 5_000;
@@ -55,6 +55,7 @@ type PassPayload = {
   answerSince?: string;
   // The last change of agent the span covers; the first is `answerSince`.
   answerUntil?: string;
+  cut?: CutTurns;
   phase?: "answer";
   cursor?: string;
   // Conversations this pass could not finish (Chatwoot did not answer, or a turn was running).
@@ -78,7 +79,7 @@ export async function heldConversationsHandler(
   deps: RuntimeDeps = {},
   now: () => Date = () => new Date(),
 ): Promise<JobResult> {
-  const p = readPayload(job.payload);
+  let p = readPayload(job.payload);
   const inboxId = p ? parseDbId(p.inboxId) : null;
   if (p === null || inboxId === null) return { outcome: "done" };
   const tenantId = job.tenantId;
@@ -142,6 +143,34 @@ export async function heldConversationsHandler(
       );
     }
 
+  // The turns that had acted first, wherever their conversation is now.
+  for (const [id, what] of Object.entries(p.cut ?? {})) {
+    const conversationDbId = parseDbId(id);
+    if (what !== "open" || conversationDbId === null) continue;
+    try {
+      await releaseHeldConversation({
+        tenantId,
+        conversationDbId,
+        base,
+        makeClient: deps.makeClient,
+        announceAs: responder?.botId ?? null,
+        acted: true,
+      });
+      const { [id]: _done, ...cut } = p.cut ?? {};
+      p = { ...p, cut };
+    } catch (err) {
+      unfinished += 1;
+      logger.warn(
+        "held conversations: could not open one whose turn was cut (conversation row %s, inbox=%s): %s",
+        id,
+        String(inboxId),
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+  const answersFrom = new Date(
+    (p.answerSince ? spanOf(p).since : now()).getTime() - ANSWER_LOOKBACK_MS,
+  );
   const { where } = heldMoves(inboxId, state.bots, responder);
   const deadline = now().getTime() + RUN_BUDGET_MS;
   let cursor = p.cursor;
@@ -162,12 +191,19 @@ export async function heldConversationsHandler(
         ended = false;
         break;
       }
+      const cut = p.cut?.[String(conv.id)];
+      // Counted above.
+      if (cut === "open") {
+        cursor = String(conv.id);
+        continue;
+      }
       try {
         const went = await releaseHeldConversation({
           tenantId,
           conversationDbId: conv.id,
           base,
           makeClient: deps.makeClient,
+          ...(cut === "answer" ? {} : { answersFrom }),
         });
         if (went !== "stays") moved += 1;
       } catch (err) {
@@ -191,10 +227,14 @@ export async function heldConversationsHandler(
         payload: { ...fresh(p), restarts: restarts + 1 },
       };
     // The answers are tried in the same run: a run of their own would clear the attempts.
-    let answers = await answerCaught({ ...answering, cursor: undefined });
+    let answers = await answerCaught({ ...answering, p, cursor: undefined });
     let left = unfinished + (ended ? 0 : 1) + answers.unfinished;
     while (!answers.ended && now().getTime() < deadline) {
-      answers = await answerCaught({ ...answering, cursor: answers.cursor });
+      answers = await answerCaught({
+        ...answering,
+        p,
+        cursor: answers.cursor,
+      });
       left += answers.unfinished;
     }
     if (left > 0 || !answers.ended)
@@ -230,6 +270,7 @@ function fresh(p: PassPayload): PassPayload {
     inboxId: p.inboxId,
     ...(p.answerSince ? { answerSince: p.answerSince } : {}),
     ...(p.answerUntil ? { answerUntil: p.answerUntil } : {}),
+    ...(p.cut && Object.keys(p.cut).length > 0 ? { cut: p.cut } : {}),
     ...(p.restarts ? { restarts: p.restarts } : {}),
   };
 }
@@ -326,11 +367,13 @@ async function answerCaught(a: {
     !p.answerSince ||
     responder === null ||
     !responder.enabled ||
-    responder.botId === null ||
-    isMonitoring(responder.mode) ||
-    (await outOfHours(tenantId, responder.agentId, base, now()))
+    responder.botId === null
   )
     return { ended: true, cursor: undefined, unfinished: 0 };
+  // Put to watch since, or outside its hours: nothing would come back for a message already here.
+  const silent =
+    isMonitoring(responder.mode) ||
+    (await outOfHours(tenantId, responder.agentId, base, now()));
   const { since, until } = spanOf(p);
   const startedAt = now().getTime();
   const page = await runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -341,10 +384,15 @@ async function answerCaught(a: {
         assigneeType: "AgentBot",
         assigneeId: responder.botId,
         lastInboundMessageId: { not: null },
-        lastInboundAt: {
-          gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
-          lte: new Date(until.getTime() + CLOCK_SLACK_MS),
-        },
+        OR: [
+          {
+            lastInboundAt: {
+              gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
+              lte: new Date(until.getTime() + CLOCK_SLACK_MS),
+            },
+          },
+          { id: { in: Object.keys(p.cut ?? {}).map(BigInt) } },
+        ],
         ...after(a.cursor),
       },
       select: {
@@ -352,6 +400,7 @@ async function answerCaught(a: {
         chatwootConversationId: true,
         lastInboundMessageId: true,
         lastHandledMessageId: true,
+        lastRepliedMessageId: true,
       },
       orderBy: { id: "asc" },
       take: PAGE,
@@ -364,18 +413,18 @@ async function answerCaught(a: {
     if (now().getTime() - startedAt > RUN_BUDGET_MS) break;
     cursor = String(conv.id);
     handled += 1;
-    const owed =
-      conv.lastHandledMessageId === null ||
-      (conv.lastInboundMessageId ?? 0) > conv.lastHandledMessageId;
-    if (!owed) continue;
+    const cut = p.cut?.[String(conv.id)];
+    // The one whose turn had acted is the release's, and it is tried again there.
+    if (cut === "open") continue;
+    // A gate can have marked the message of a cut turn; only a reply settles that one.
+    const settled = cut ? conv.lastRepliedMessageId : conv.lastHandledMessageId;
+    if (settled !== null && (conv.lastInboundMessageId ?? 0) <= settled)
+      continue;
     try {
-      const { outcome, refusal } = (await agentCannotAnswer(
-        tenantId,
-        conv.id,
-        base,
-      ))
-        ? { outcome: "agent-unavailable", refusal: "team" }
-        : await reengageConversation(sysCtx(tenantId), conv.id, a.deps, base);
+      const { outcome, refusal } =
+        silent || (await agentCannotAnswer(tenantId, conv.id, base))
+          ? { outcome: "agent-unavailable", refusal: "team" }
+          : await reengageConversation(sysCtx(tenantId), conv.id, a.deps, base);
       // As the bot: a customer wrote and got no answer, so the team is told.
       if (refusal === "team")
         await releaseHeldConversation({
@@ -408,8 +457,7 @@ async function answerCaught(a: {
   };
 }
 
-// Outside its Availability the agent does not answer, and the re-engage does not ask: the message stays
-// for the next opening, like any other that arrives then.
+// Outside its Availability the agent does not answer, and the re-engage does not ask.
 async function outOfHours(
   tenantId: bigint,
   agentId: bigint,

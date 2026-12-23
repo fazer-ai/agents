@@ -12,6 +12,8 @@ export interface HeldPreview {
   toAgent?: number;
   // Being moved already, so the number is on its way down.
   underway?: true;
+  // Of an agent: some inbox has it as its agent, so its switch is what opens the customers' messages there.
+  answers?: true;
 }
 
 export async function agentStopPreview(

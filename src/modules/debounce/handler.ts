@@ -81,8 +81,7 @@ import {
   recordConversationError,
 } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
-import { inboxResponder } from "@/modules/conversations/held";
-import { releaseHeldConversation } from "@/modules/conversations/held-release";
+import { settleHolder } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
@@ -1364,13 +1363,15 @@ export async function coalesceAndRunTurn(
   // the watermark advances and the next flush cannot re-answer it. The list is by EXCLUSION: a new
   // outcome advances by default. Excluded: `superseded` (the re-armed flush answers the full burst),
   // `stale` (withdrawn with the cleared thread, never answered), `agent-unavailable` (the rolled-back
-  // turn left it in nobody's memory; the caller re-reads the agent), and `thread-busy` and
+  // turn left it in nobody's memory; the caller re-reads the agent), `agent-changed` (the pass over
+  // the inbox owes it, ../conversations/held.ts), and `thread-busy` and
   // `taken-over-unread` (the turn stood down before the invoke, so nothing has seen these messages).
   if (
     outcome !== "superseded" &&
     outcome !== "stale" &&
     outcome !== "thread-busy" &&
     outcome !== "taken-over-unread" &&
+    outcome !== "agent-changed" &&
     outcome !== "agent-unavailable"
   ) {
     await advanceHandledWatermark({
@@ -1982,53 +1983,6 @@ async function ingestObservedBurst(args: {
   return "handed";
 }
 
-async function settleHolderBeforeFlush(p: {
-  tenantId: bigint;
-  instanceId: bigint;
-  conversationId: number;
-  base: PrismaClient;
-  makeClient?: RuntimeDeps["makeClient"];
-}): Promise<number | null> {
-  const at = await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
-    const conv = await db.conversation.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootConversationId: {
-          tenantId: p.tenantId,
-          chatwootInstanceId: p.instanceId,
-          chatwootConversationId: p.conversationId,
-        },
-      },
-      select: {
-        id: true,
-        status: true,
-        assigneeType: true,
-        assigneeId: true,
-        inbox: { select: { agentId: true, chatwootInstanceId: true } },
-      },
-    });
-    if (!conv?.inbox) return null;
-    return { conv, responder: await inboxResponder(db, conv.inbox) };
-  });
-  if (at?.responder == null) return null;
-  const { conv, responder } = at;
-  if (
-    conv.status === "pending" &&
-    conv.assigneeType === "AgentBot" &&
-    conv.assigneeId !== null &&
-    responder.botId !== null &&
-    conv.assigneeId !== responder.botId
-  )
-    // A failure is the job's: its retry decides again, and the burst is still owed.
-    await releaseHeldConversation({
-      tenantId: p.tenantId,
-      conversationDbId: conv.id,
-      base: p.base,
-      makeClient: p.makeClient,
-      announceAs: responder.botId,
-    });
-  return responder.botId;
-}
-
 export async function flushDebounceJob(
   params: FlushDebounceParams,
 ): Promise<JobResult> {
@@ -2050,7 +2004,7 @@ export async function flushDebounceJob(
   // (../conversations/held.ts), so the burst is answered by the agent that took over instead of being
   // marked as handled by nobody.
   const agentBotId =
-    (await settleHolderBeforeFlush({
+    (await settleHolder({
       tenantId,
       instanceId,
       conversationId,
@@ -2745,6 +2699,25 @@ export async function flushDebounceJob(
       agentBotId,
       base,
     });
+    if (!recheck.ours && recheck.heldByAnotherBot) {
+      // A change of agent during the call: the next run loads the one the inbox has now.
+      const botNow = await settleHolder({
+        tenantId,
+        instanceId,
+        conversationId,
+        base,
+        makeClient: deps?.makeClient,
+      });
+      const now = await conversationStillOurs({
+        tenantId,
+        instanceId,
+        conversationId,
+        agentBotId: botNow,
+        base,
+      });
+      if (botNow !== null && now.ours)
+        return { outcome: "reschedule", runAt: new Date() };
+    }
     if (!recheck.ours) {
       // NOTE: The same exit as the gate on the way in, so it writes the same line: in those seconds
       // Chatwoot can also escalate the conversation out of `pending` with nobody on it.

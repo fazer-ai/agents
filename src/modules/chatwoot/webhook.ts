@@ -155,7 +155,11 @@ import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
-import { armHeldConversations, ourBotIds } from "@/modules/conversations/held";
+import {
+  armHeldConversations,
+  ourBotIds,
+  passCutTurnOn,
+} from "@/modules/conversations/held";
 import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { retireNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
@@ -4439,6 +4443,17 @@ async function maybeConsumeCommandOrGate(params: {
             { stage: "handoff", status: "ok", detail: now.closed },
           );
         }
+        // A change of agent during the call: nothing ran for this message, so the new agent answers it.
+        await runScopedOn(base, sysCtx(tenantId), (db) =>
+          passCutTurnOn(db, {
+            tenantId,
+            instanceId,
+            conversationId,
+            agentId,
+            acted: false,
+            silenced: false,
+          }),
+        );
         logger.info(
           "chatwoot: contact-auth allowed but the conversation is no longer the bot's (conv=%s reason=%s)",
           String(conversationId),

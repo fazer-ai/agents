@@ -5,6 +5,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
 import {
+  ANSWER_LOOKBACK_MS,
   armHeldByAgent,
   heldConversationsKey,
   heldMoves,
@@ -12,6 +13,7 @@ import {
   inboxesHeldByAgent,
   inboxResponder,
   ourBotIds,
+  unansweredSince,
 } from "./held";
 import { whyNotRunnable } from "./runnable";
 
@@ -22,21 +24,25 @@ export interface HeldPreview {
   count: number;
   // "team": opened for people. "agent": taken over by the inbox's agent. "none": the change moves nobody.
   goesTo: "team" | "agent" | "none";
-  // Of an agent that also holds conversations in an inbox another one answers now: how many go there,
-  // besides `count`.
+  // Besides `count`, how many go to the agent of their inbox, when the change sends them to both.
   toAgent?: number;
   // These conversations are being moved already.
   underway?: true;
+  // Of an agent: it is the one on some inbox, so while it is off a customer's message there opens the
+  // conversation, whatever its mode.
+  answers?: true;
 }
 
-// The count, and where they go: to the agent only if it can run, which is what the move itself asks
-// before handing a conversation over.
+// How many go to each side. To the agent only if it can run, and only the ones whose customer is not
+// waiting since long before: what the move itself asks before handing a conversation over. `binding`
+// says the change is the bind of this responder, which gives it a bot on the account if it has none.
 async function countHeldMoves(
   db: ScopedDb,
   tenantId: bigint,
   inbox: { id: bigint; chatwootInstanceId: bigint },
   responder: InboxResponder | null,
-): Promise<{ count: number; goesTo: "team" | "agent" }> {
+  binding = false,
+): Promise<{ team: number; agent: number }> {
   const { where, goesTo } = heldMoves(
     inbox.id,
     await ourBotIds(db, inbox.chatwootInstanceId),
@@ -44,13 +50,13 @@ async function countHeldMoves(
   );
   const count = await db.conversation.count({ where });
   if (goesTo === "team" || responder === null || count === 0)
-    return { count, goesTo };
+    return { team: count, agent: 0 };
   const one = await db.conversation.findFirst({
     where,
     select: { chatwootConversationId: true, threadId: true },
   });
   const stopped =
-    responder.botId === null ||
+    (responder.botId === null && !binding) ||
     (one !== null &&
       (await whyNotRunnable(db, {
         tenantId,
@@ -59,7 +65,26 @@ async function countHeldMoves(
         agentId: responder.agentId,
         threadId: one.threadId,
       })) !== null);
-  return { count, goesTo: stopped ? "team" : "agent" };
+  if (stopped) return { team: count, agent: 0 };
+  const waited = await db.conversation.count({
+    where: {
+      AND: [
+        where,
+        unansweredSince(db, new Date(Date.now() - ANSWER_LOOKBACK_MS)),
+      ],
+    },
+  });
+  return { team: waited, agent: count - waited };
+}
+
+function asPreview(split: { team: number; agent: number }): HeldPreview {
+  if (split.team === 0 && split.agent > 0)
+    return { count: split.agent, goesTo: "agent" };
+  return {
+    count: split.team,
+    goesTo: "team",
+    ...(split.agent > 0 ? { toAgent: split.agent } : {}),
+  };
 }
 
 // What switching this agent off, or deleting it, gives away: to the team in the inboxes it answers, and
@@ -69,19 +94,25 @@ async function countHeldByAgent(
   db: ScopedDb,
   tenantId: bigint,
   agentId: bigint,
-): Promise<{ team: number; agent: number; underway: boolean }> {
+): Promise<{
+  team: number;
+  agent: number;
+  underway: boolean;
+  answers: boolean;
+}> {
   const { bound, former } = await inboxesHeldByAgent(db, agentId);
   const total = { team: 0, agent: 0 };
   for (const inbox of bound)
-    total.team += (await countHeldMoves(db, tenantId, inbox, null)).count;
+    total.team += (await countHeldMoves(db, tenantId, inbox, null)).team;
   for (const inbox of former) {
-    const { count, goesTo } = await countHeldMoves(
+    const split = await countHeldMoves(
       db,
       tenantId,
       inbox,
       await inboxResponder(db, inbox),
     );
-    total[goesTo] += count;
+    total.team += split.team;
+    total.agent += split.agent;
   }
   const armed = await db.schedulerJob.count({
     where: {
@@ -92,7 +123,7 @@ async function countHeldByAgent(
       status: { in: ["PENDING", "CLAIMED"] },
     },
   });
-  return { ...total, underway: armed > 0 };
+  return { ...total, underway: armed > 0, answers: bound.length > 0 };
 }
 
 async function heldByAgent(
@@ -100,20 +131,15 @@ async function heldByAgent(
   tenantId: bigint,
   agentId: bigint,
 ): Promise<HeldPreview> {
-  const { team, agent, underway } = await countHeldByAgent(
+  const { underway, answers, ...split } = await countHeldByAgent(
     db,
     tenantId,
     agentId,
   );
   return {
-    ...(team === 0 && agent > 0
-      ? { count: agent, goesTo: "agent" as const }
-      : {
-          count: team,
-          goesTo: "team" as const,
-          ...(agent > 0 ? { toAgent: agent } : {}),
-        }),
+    ...asPreview(split),
     ...(underway ? { underway: true as const } : {}),
+    ...(answers ? { answers: true as const } : {}),
   };
 }
 
@@ -158,7 +184,9 @@ export async function previewInboxChange(
       throw new NotFoundError("agent not found", "errors.agentNotFound");
     if (inbox.agentId === nextAgentId || inbox.instance.disconnectedAt !== null)
       return { count: 0, goesTo: "none" };
-    return countHeldMoves(db, requireTenant(ctx), inbox, next);
+    return asPreview(
+      await countHeldMoves(db, requireTenant(ctx), inbox, next, true),
+    );
   });
 }
 

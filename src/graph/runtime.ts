@@ -53,6 +53,7 @@ import {
   TurnErrors,
 } from "@/modules/conversation-notes/turn-errors";
 import { recordConversationError } from "@/modules/conversations/error";
+import { CUT_TURN_NOTE, passCutTurnOn } from "@/modules/conversations/held";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
   type ObservedConversation,
@@ -192,6 +193,7 @@ import {
   rollBackRefusedTurn,
   type Settled,
   settlement,
+  turnActed,
   turnActedBeforeItsReply,
   undoRefusedTurn,
   writeUnwrittenReplacements,
@@ -240,6 +242,7 @@ import {
   turnDeliveredToCustomer,
   turnReachedTheCustomer,
 } from "./tools/native";
+import { isReadOnlyTool } from "./tools/reads";
 import type { ReplyChoice } from "./tools/reply-as-text";
 import { sensitiveToolNames, TurnValueLog } from "./tools/sensitive";
 import { turnInputId } from "./turn-input-id";
@@ -297,6 +300,11 @@ export type RunAgentTurnOutcome =
   // no memory yet: so this word stays out of the watermark advance, and the receiver treats it like
   // the observer (no settlement at the gate, ingestion takes the message, then the row closes).
   | "taken-over-unread"
+  // The inbox changed agents while the turn worked and the conversation left this one, for either of
+  // the two words above. The message is owed by the background pass over the inbox, armed before this
+  // is said (`passCutTurnOn`): the new agent answers it, or the team gets it when a tool that writes
+  // outside had already run. So it stays out of the watermark advance.
+  | "agent-changed"
   | "superseded"
   // Someone other than us answered the burst. Shaped like `superseded` (nothing posted, turn
   // undone) with the opposite bookkeeping: nobody comes after, so leaving the ledger `PROCESSING`
@@ -314,6 +322,7 @@ type TurnRefusalOnly =
   | "stale"
   | "agent-unavailable"
   | "taken-over"
+  | "agent-changed"
   | "superseded"
   | "answered-elsewhere"
   | "blocked";
@@ -1060,9 +1069,32 @@ function channelCanReadReceipt(channelType: string | null): boolean {
 // The whole turn runs inside a sensitive scope that asks its TurnValueLog once one exists, so an error
 // the process log writes after the turn read a sensitive call or result keeps no text, wherever in the
 // turn it is written (the audio reply's speech rewrite included).
-function runTurnBody(params: RunTurnBodyParams): Promise<RunAgentTurnOutcome> {
-  return withLateSensitiveScope((bindSensitive) =>
+async function runTurnBody(
+  params: RunTurnBodyParams,
+): Promise<RunAgentTurnOutcome> {
+  const outcome = await withLateSensitiveScope((bindSensitive) =>
     runScopedTurnBody(params, bindSensitive),
+  );
+  // NOTE: Stopped before the model, so nothing ran and nothing holds the thread.
+  return outcome === "taken-over-unread" &&
+    (await cutTurn(params, { acted: false, silenced: false })) === "owed"
+    ? "agent-changed"
+    : outcome;
+}
+
+// `passCutTurnOn` for this turn.
+function cutTurn(
+  params: RunTurnBodyParams,
+  how: { acted: boolean; silenced: boolean },
+): ReturnType<typeof passCutTurnOn> {
+  return runScopedOn(params.base ?? basePrisma, sysCtx(params.tenantId), (db) =>
+    passCutTurnOn(db, {
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      conversationId: params.conversationId,
+      agentId: params.loaded.agentId,
+      ...how,
+    }),
   );
 }
 
@@ -1580,13 +1612,31 @@ async function runScopedTurnBody(
   const invokeSetup: {
     toolLogger?: ToolFlowLogger;
     acknowledged?: Promise<void>;
-  } = {};
+    readOnlyTools: string[];
+  } = { readOnlyTools: [] };
   // The tools and graph, built once and only by a turn the claim read ahead of the model let through:
   // building them asks every MCP server for its tools. See docs/graph.md, "The reply claim".
   let setUp: ReturnType<typeof buildInvoke> | null = null;
   const setUpInvoke = () => {
     setUp ??= buildInvoke();
     return setUp;
+  };
+  // True: the message is the new agent's to answer, or the team's.
+  const settleCutTurn = async (
+    acted: boolean,
+    silenced: boolean,
+  ): Promise<boolean> => {
+    const left = await cutTurn(params, { acted, silenced });
+    if (left === "opened")
+      await client
+        .sendPrivateNote(conversationId, CUT_TURN_NOTE)
+        .catch((err: unknown) =>
+          logger.warn(
+            { err, conv: conversationId },
+            "turn: could not leave the note of a turn cut after an action",
+          ),
+        );
+    return left === "owed";
   };
   const buildInvoke = async () => {
     const tools = await loadTools();
@@ -1609,6 +1659,7 @@ async function runScopedTurnBody(
       ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
     });
     invokeSetup.toolLogger = toolLogger;
+    invokeSetup.readOnlyTools = tools.filter(isReadOnlyTool).map((t) => t.name);
     return { graph, callbacks: callbacksFor(tools), toolLogger };
   };
 
@@ -3509,7 +3560,22 @@ async function runScopedTurnBody(
       });
       return settled("posted");
     };
-    const ended = await afterGeneration();
+    const reached = await afterGeneration();
+    // Asked before the claims are released: the new agent's answer waits on them, so the pass already
+    // knows about this turn when it can start.
+    const ended =
+      (reached.outcome === "taken-over" ||
+        reached.outcome === "agent-unavailable") &&
+      (await settleCutTurn(
+        !handoffState.completed &&
+          turnActed(
+            result.messages,
+            new Set([...inertTools, ...invokeSetup.readOnlyTools]),
+          ),
+        reached.outcome === "agent-unavailable",
+      ))
+        ? refused("agent-changed")
+        : reached;
     if (!ended.undo && sentInDraftsPlace !== null)
       replacedProduced = result.messages as BaseMessage[];
     // NOTE: A record for whoever reads the conversation, at `info`: the next turn tells the customer
@@ -3537,6 +3603,22 @@ async function runScopedTurnBody(
     return queuedRollback;
   } catch (err) {
     turnThrew = true;
+    // A failed turn leaves its message owed, and after a change of agent that is the new one's to
+    // answer, unless a tool already wrote outside.
+    const readOnly = new Set([
+      ...inertToolsFor(loaded),
+      ...invokeSetup.readOnlyTools,
+    ]);
+    if (
+      !handoffState.completed &&
+      invokeSetup.toolLogger?.calledTools().some((c) => !readOnly.has(c.name))
+    )
+      await settleCutTurn(true, false).catch((e: unknown) =>
+        logger.error(
+          { err: e, conv: conversationId },
+          "turn: could not leave to the team a turn that failed after an action",
+        ),
+      );
     throw err;
   } finally {
     clearTurnInFlight(threadId);
@@ -4123,6 +4205,7 @@ export async function runAgentTurn(
   if (
     outcome !== "superseded" &&
     outcome !== "taken-over-unread" &&
+    outcome !== "agent-changed" &&
     n.message?.id != null &&
     loaded.conversationDbId !== null
   ) {

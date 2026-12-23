@@ -4946,9 +4946,12 @@ function AgentEditor() {
     : null;
   const stillHeld =
     !enabled && savedOn === false ? stillHeldText(t, stopPreview) : null;
-  // Only for an agent that answers messages: a watcher's or a voice agent's switch opens nothing.
+  // Not for a voice agent, nor for one that only watches: their switch opens nothing. An agent in
+  // monitoring can still be the one an inbox has, and there it does.
   const offNote =
-    enabled || voiceAgent || agentMode === "monitoring"
+    enabled ||
+    voiceAgent ||
+    (agentMode === "monitoring" && !stopPreview?.answers)
       ? null
       : t(
           "editor.offNote",

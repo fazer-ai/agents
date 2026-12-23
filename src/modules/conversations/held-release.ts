@@ -13,11 +13,13 @@ import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import {
+  CUT_TURN_NOTE,
   type HeldDestination,
   heldDestination,
   type InboxResponder,
   inboxResponder,
   ourBotIds,
+  unansweredSince,
 } from "./held";
 import {
   handoffConversation,
@@ -69,12 +71,15 @@ interface Held {
   holder: { assigneeType: string | null; assigneeId: number | null };
   responder: InboxResponder | null;
   destination: HeldDestination;
+  // Its message waited too long for the inbox's agent to answer it now.
+  waited: boolean;
 }
 
 async function readHeld(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
+  answersFrom: Date | undefined,
 ): Promise<Held | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
@@ -103,6 +108,13 @@ async function readHeld(
     )
       return null;
     const responder = await inboxResponder(db, conv.inbox);
+    const destination = heldDestination(holderBotId, responder);
+    const waited =
+      destination === "agent" &&
+      answersFrom !== undefined &&
+      (await db.conversation.count({
+        where: { id: conv.id, ...unansweredSince(db, answersFrom) },
+      })) > 0;
     return {
       id: conv.id,
       chatwootInstanceId: conv.chatwootInstanceId,
@@ -111,7 +123,8 @@ async function readHeld(
       threadId: conv.threadId,
       holder: { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId },
       responder,
-      destination: heldDestination(holderBotId, responder),
+      destination: waited ? "team" : destination,
+      waited,
     };
   });
 }
@@ -155,6 +168,28 @@ async function readBack(
     });
 }
 
+// Best-effort: the conversation is already the team's, and running this again would find it open.
+async function noteCutTurn(
+  tenantId: bigint,
+  held: Held,
+  deps: LoadChatwootClientDeps,
+  base: PrismaClient,
+): Promise<void> {
+  try {
+    const client = await loadChatwootClient(tenantId, held.chatwootInstanceId, {
+      ...deps,
+      base,
+    });
+    await client.sendPrivateNote(held.chatwootConversationId, CUT_TURN_NOTE);
+  } catch (err) {
+    logger.warn(
+      "conversations: could not leave the note of a turn cut after an action (conv=%s): %s",
+      String(held.chatwootConversationId),
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
 // False when Chatwoot could not be asked, so the caller's own error is the one that is reported.
 async function isGone(
   tenantId: bigint,
@@ -185,6 +220,10 @@ export async function releaseHeldConversation(p: {
   announceAs?: number | null;
   // The inbox's own agent holds it and will not answer it: it goes to the team all the same.
   refused?: boolean;
+  // Going to the inbox's agent, a message from before this that nobody answered goes to the team instead.
+  answersFrom?: Date;
+  // A turn the change stopped had already written outside: the team gets it, with a note saying so.
+  acted?: boolean;
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
@@ -192,10 +231,15 @@ export async function releaseHeldConversation(p: {
     ? { makeClient: p.makeClient }
     : {};
   const read = async (): Promise<Held | null> => {
-    const held = await readHeld(tenantId, p.conversationDbId, base);
+    const held = await readHeld(
+      tenantId,
+      p.conversationDbId,
+      base,
+      p.answersFrom,
+    );
     return held !== null &&
-      p.refused &&
-      held.holder.assigneeId === held.responder?.botId
+      (p.acted ||
+        (p.refused && held.holder.assigneeId === held.responder?.botId))
       ? { ...held, destination: "team" }
       : held;
   };
@@ -204,12 +248,15 @@ export async function releaseHeldConversation(p: {
   for (let attempt = 0; attempt < 2; attempt++) {
     const held = await read();
     if (held === null || held.destination === "stays") return "stays";
-    let reason =
-      held.responder === null
-        ? "no_agent"
-        : held.responder.enabled
-          ? "agent_cannot_answer"
-          : "agent_off";
+    let reason = p.acted
+      ? "turn_cut_after_action"
+      : held.waited
+        ? "unanswered_too_long"
+        : held.responder === null
+          ? "no_agent"
+          : held.responder.enabled
+            ? "agent_cannot_answer"
+            : "agent_off";
     try {
       if (held.destination === "agent") {
         try {
@@ -264,6 +311,7 @@ export async function releaseHeldConversation(p: {
         },
       );
       record(tenantId, held, base, { outcome: "opened_for_team", reason });
+      if (p.acted) await noteCutTurn(tenantId, held, deps, base);
       return "team";
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) {
@@ -284,6 +332,56 @@ export async function releaseHeldConversation(p: {
     }
   }
   return "stays";
+}
+
+// For work of an agent that starts away from the pass (a debounce flush, a document's outcome): a
+// conversation still held by a bot of ours that no longer answers the inbox is moved first, so the work
+// is done as the agent that took over. The bot of the inbox's agent now, or null without one. A failure
+// is the caller's to retry.
+export async function settleHolder(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<number | null> {
+  const at = await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId: p.tenantId,
+          chatwootInstanceId: p.instanceId,
+          chatwootConversationId: p.conversationId,
+        },
+      },
+      select: {
+        id: true,
+        status: true,
+        assigneeType: true,
+        assigneeId: true,
+        inbox: { select: { agentId: true, chatwootInstanceId: true } },
+      },
+    });
+    if (!conv?.inbox) return null;
+    return { conv, responder: await inboxResponder(db, conv.inbox) };
+  });
+  if (at?.responder == null) return null;
+  const { conv, responder } = at;
+  if (
+    conv.status === "pending" &&
+    conv.assigneeType === "AgentBot" &&
+    conv.assigneeId !== null &&
+    responder.botId !== null &&
+    conv.assigneeId !== responder.botId
+  )
+    await releaseHeldConversation({
+      tenantId: p.tenantId,
+      conversationDbId: conv.id,
+      base: p.base,
+      makeClient: p.makeClient,
+      announceAs: responder.botId,
+    });
+  return responder.botId;
 }
 
 // Whether the inbox's agent would refuse THIS conversation for a reason that waiting does not change: a

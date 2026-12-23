@@ -97,6 +97,7 @@ function recordingClient() {
           calls.push([name, ...args]);
           if (name === "getConversationLabels" || name.startsWith("list"))
             return [];
+          if (name === "inboxAgentBotId") return 9;
           // NOTE: Chatwoot's live answer is the mirror's row, so a test that hands the conversation to
           // a person in the row hands it over live too.
           if (name === "getConversation") {
@@ -688,6 +689,45 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
       (files[0]?.[5] as { caption?: string } | undefined)?.caption,
     ).toContain("aprovado pela equipe");
   });
+
+  // Decided right after a change of agent, before the pass over the inbox moved the conversation.
+  for (const decided of ["approved", "rejected"] as const) {
+    test(`${decided} while the previous agent's bot still has the conversation: the inbox's agent settles it`, async () => {
+      const { requestId, conversationId } = await conversationWithRequest({});
+      await suDb.chatwootInstance.update({
+        where: { id: instanceId },
+        data: { retiredBotIds: [8] },
+      });
+      await suDb.conversation.update({
+        where: { id: conversationId },
+        data: { assigneeType: "AgentBot", assigneeId: 8 },
+      });
+      await (decided === "approved"
+        ? approveDocumentRequest
+        : rejectDocumentRequest)({
+        ctx: ctx(),
+        requestId,
+        base: appDb,
+        storageDir: DIR,
+      });
+      const rec = recordingClient();
+      const model = new ScriptedCaptureModel([{ reply: "Segue em anexo." }]);
+      const outcome = await runApprovalOutcome(tenantId, requestId, appDb, {
+        makeClient: rec.makeClient,
+        storageDir: DIR,
+        nudgeDeps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        },
+      });
+      await suDb.chatwootInstance.update({
+        where: { id: instanceId },
+        data: { retiredBotIds: [] },
+      });
+      expect(outcome).toBe(decided === "approved" ? "delivered" : "handed");
+    });
+  }
 
   test("a person taking the conversation while the agent writes gets the note, not the agent's text", async () => {
     const { requestId, chatwootConversationId } = await conversationWithRequest(

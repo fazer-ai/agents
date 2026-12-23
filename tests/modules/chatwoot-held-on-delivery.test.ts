@@ -6,11 +6,17 @@ import {
   expect,
   test,
 } from "bun:test";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage } from "@langchain/core/messages";
+import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/../generated/prisma/client";
+import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
+import type { RuntimeDeps } from "@/graph/runtime";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { heldConversationsHandler } from "@/modules/conversations/held-job";
+import type { ClaimedJob } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { heldChatwoot } from "../utils/held-chatwoot";
@@ -154,40 +160,54 @@ describe.skipIf(!dbUp)(
     let messageId = 0;
     // One customer message, on the routes named: Chatwoot sends the same event to the inbox's bot and to
     // the bot holding the conversation.
-    async function write(routes: number[]) {
+    async function write(
+      routes: number[],
+      event: "message_created" | "conversation_updated" = "message_created",
+      deps: RuntimeDeps = {},
+    ) {
       messageId = 910_000 + ++seq;
       const c = cw.at(conv);
       for (const route of routes) {
-        const n = normalizeChatwootEvent({
-          event: "message_created",
-          id: messageId,
-          private: false,
-          content: "oi, continua aí?",
-          message_type: "incoming",
-          sender: { id: 77, name: "Cliente", type: null },
-          conversation: {
-            id: conv,
-            inbox_id: INBOX,
-            status: c.status,
-            contact_inbox: { id: 210_000 + conv },
-            meta: {
-              assignee_type: c.assigneeType,
-              assignee:
-                c.assigneeId === null ? null : { id: c.assigneeId, name: "h" },
-              sender: { id: 77, name: "Cliente" },
-            },
-            channel: "Channel::Api",
-            last_activity_at: Math.floor(c.updatedAt),
-            updated_at: c.updatedAt,
+        const conversation = {
+          id: conv,
+          inbox_id: INBOX,
+          status: c.status,
+          contact_inbox: { id: 210_000 + conv },
+          meta: {
+            assignee_type: c.assigneeType,
+            assignee:
+              c.assigneeId === null ? null : { id: c.assigneeId, name: "h" },
+            sender: { id: 77, name: "Cliente", phone_number: "+5511999990000" },
           },
-        });
+          channel: "Channel::Api",
+          last_activity_at: Math.floor(c.updatedAt),
+          updated_at: c.updatedAt,
+        };
+        const n = normalizeChatwootEvent(
+          event === "message_created"
+            ? {
+                event,
+                id: messageId,
+                private: false,
+                content: "oi, continua aí?",
+                message_type: "incoming",
+                sender: {
+                  id: 77,
+                  name: "Cliente",
+                  phone_number: "+5511999990000",
+                  type: null,
+                },
+                conversation,
+              }
+            : { event, ...conversation },
+        );
         if (!n) throw new Error("payload did not normalize");
         const row = await suDb.chatwootWebhookDelivery.create({
           data: {
             tenantId,
             chatwootInstanceId: instanceId,
             deliveryId: `held-${process.pid}-${seq}-${route}`,
-            event: "message_created",
+            event,
             status: "PENDING",
           },
           select: { id: true },
@@ -199,7 +219,7 @@ describe.skipIf(!dbUp)(
           agentBotId: route,
           normalized: n,
           base: appDb,
-          deps: { makeClient: cw.makeClient as never },
+          deps: { makeClient: cw.makeClient as never, ...deps },
         });
       }
     }
@@ -345,6 +365,125 @@ describe.skipIf(!dbUp)(
       suDb.schedulerJob.findFirst({
         where: { tenantId, kind: "HELD_CONVERSATIONS" },
       });
+
+    // Out of the pass's reach when the agent changed, and back in the previous one's name later.
+    for (const [path, away] of [
+      ["resolved, and the customer reopens it", { status: "resolved" }],
+      ["snoozed, and it comes back", { status: "snoozed" }],
+      [
+        "with a person, who gives it back to the bot",
+        { status: "open", assigneeType: "User" as const, assigneeId: 5 },
+      ],
+    ] as const) {
+      test(`${path}: after a change of agent the new one takes it and answers`, async () => {
+        hold(bot(BOT_A));
+        await write([BOT_A]);
+        cw.move(conv, away);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: conv },
+          data: away,
+        });
+        await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+        await bound(agentB, BOT_B);
+        cw.move(conv, {
+          status: "pending",
+          assigneeType: "AgentBot",
+          assigneeId: BOT_A,
+        });
+        // Chatwoot tells the change itself first: a message says nothing about who holds it.
+        await write([BOT_B], "conversation_updated");
+        await write([BOT_B, BOT_A]);
+        expect(await row()).toMatchObject({
+          status: "pending",
+          assigneeId: BOT_B,
+        });
+        expect(await flushes()).toHaveLength(1);
+      });
+    }
+
+    // Without debounce the delivery runs the turn itself, and the change lands in one of its waits.
+    for (const wait of ["the model", "the contact gate"] as const) {
+      test(`a change of agent while the previous one waits for ${wait}: the new one answers, once`, async () => {
+        await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+        const settings = {
+          debounce: { enabled: false },
+          contactAuth: {
+            enabled: wait === "the contact gate",
+            // An address, so the SSRF guard has no name to resolve.
+            url: "https://203.0.113.9:9443/check",
+          },
+        };
+        const was = await suDb.agent.findUniqueOrThrow({
+          where: { id: agentA },
+        });
+        await suDb.agent.update({ where: { id: agentA }, data: { settings } });
+        let changed = false;
+        const change = async (now: string) => {
+          if (changed || now !== wait) return;
+          changed = true;
+          await bound(agentB, BOT_B);
+          cw.move(conv, { assigneeId: BOT_B });
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: conv },
+            data: { assigneeId: BOT_B },
+          });
+        };
+        const model = {
+          invoke: async () => {
+            await change("the model");
+            return new AIMessage("Oi, sou a Bia.");
+          },
+          bindTools: () => model,
+        } as unknown as BaseChatModel;
+        const deps: RuntimeDeps = {
+          makeModel: () => model,
+          makeClient: cw.makeClient as never,
+          checkpointer: new MemorySaver(),
+          contactAuthFetch: (async () => {
+            await change("the contact gate");
+            return new Response(JSON.stringify({ authorized: true }));
+          }) as unknown as typeof fetch,
+        };
+        hold(bot(BOT_A));
+        cw.messages.set(conv, [
+          {
+            id: 910_000 + seq + 1,
+            content: "oi, continua aí?",
+            message_type: 0,
+            private: false,
+            created_at: Math.floor(Date.now() / 1000),
+          },
+        ]);
+        try {
+          await write([BOT_A], "message_created", deps);
+          expect(changed).toBe(true);
+          expect(cw.writes).toEqual([]);
+          if (wait === "the model")
+            expect((await row()).lastHandledMessageId).toBeNull();
+          for (let i = 0; i < 2; i++) {
+            const job = await pass();
+            const res = await heldConversationsHandler(
+              job as unknown as ClaimedJob,
+              appDb,
+              deps,
+            );
+            if (res.outcome === "reschedule")
+              await suDb.schedulerJob.update({
+                where: { id: job?.id },
+                data: { payload: res.payload as Prisma.InputJsonValue },
+              });
+          }
+        } finally {
+          await suDb.agent.update({
+            where: { id: agentA },
+            data: { settings: was.settings as Prisma.InputJsonValue },
+          });
+        }
+        expect(cw.writes.map((w) => [w.call, w.id, w.as])).toEqual([
+          ["send", conv, `BOT-${BOT_B}`],
+        ]);
+      });
+    }
 
     test("off, and Chatwoot does not answer: the message settles and the background pass is armed", async () => {
       await suDb.schedulerJob.deleteMany({ where: { tenantId } });

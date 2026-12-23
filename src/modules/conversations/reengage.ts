@@ -91,7 +91,8 @@ function incomingAfterLastOutgoing(
 }
 
 export type ReengageOutcome =
-  | RunAgentTurnOutcome
+  // Said as "taken-over" here: for whoever pressed the button it is the same event.
+  | Exclude<RunAgentTurnOutcome, "agent-changed">
   | "empty"
   | "gate-closed"
   | "not-authorized"
@@ -621,7 +622,7 @@ export async function reengageConversation(
         });
       }
     }
-    return { outcome };
+    return { outcome: outcome === "agent-changed" ? "taken-over" : outcome };
   } finally {
     clearFlushHold(graphThreadId);
   }

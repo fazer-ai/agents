@@ -63,6 +63,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableCsvKeyRepeated', 'the key "{{value}}" is already on line {{line}}')
 // translate('errors.dataTableCsvMoved', 'The table changed since the preview. Preview the file again.')
 // translate('errors.dataTableCsvProblems', 'The file has problems ({{count}}) and nothing was imported. Preview it to see each one.')
+// translate('errors.dataTableCsvNothingKept', 'all it has is in columns left out of the import')
 // translate('errors.dataTableCsvRequired', 'it is required and is empty')
 // translate('errors.dataTableCsvRevisionMissing', 'To replace the rows, send the revision the preview answered with.')
 // translate('errors.dataTableCsvRowTooBig', 'the row would take {{bytes}} bytes and the limit is {{max}}')

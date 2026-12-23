@@ -85,6 +85,7 @@
     "dataTableCsvKeyNotUnique": "more than one row of the table has the key \"{{value}}\"",
     "dataTableCsvKeyRepeated": "the key \"{{value}}\" is already on line {{line}}",
     "dataTableCsvMoved": "The table changed since the preview. Preview the file again.",
+    "dataTableCsvNothingKept": "all it has is in columns left out of the import",
     "dataTableCsvProblems": "The file has problems ({{count}}) and nothing was imported. Preview it to see each one.",
     "dataTableCsvRequired": "it is required and is empty",
     "dataTableCsvRevisionMissing": "To replace the rows, send the revision the preview answered with.",

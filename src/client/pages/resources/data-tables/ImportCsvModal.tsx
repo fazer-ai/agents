@@ -13,6 +13,7 @@ import {
 } from "@/client/components";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
+import { readRefusal } from "@/client/lib/fieldRefusal";
 import type {
   CsvDateOrder,
   CsvDecimal,
@@ -120,6 +121,9 @@ function ImportForm({
     preview: CsvPreview;
   } | null>(null);
   const [failed, setFailed] = useState(false);
+  // The revision of an import whose answer never came: it may have been stored. The next preview
+  // knows by the table having moved, and sending the file again would then repeat every row.
+  const [unanswered, setUnanswered] = useState<number | null>(null);
   const refusal = useFieldRefusal(
     open && choices.mode === "update" ? FIELDS : [],
     open ? FIELDS : [],
@@ -127,10 +131,11 @@ function ImportForm({
   const { capture, clear } = refusal;
   const change = (patch: Partial<Choices>) =>
     setChoices((now) => ({ ...now, ...patch }));
-  const file = useCsvFile(({ text }) =>
+  const file = useCsvFile(({ text }) => {
+    if (text !== choices.text) setUnanswered(null);
     // The columns and the marks belong to the file they were chosen for.
-    change({ text, mapping: [], delimiter: "", decimal: "", dates: "" }),
-  );
+    change({ text, mapping: [], delimiter: "", decimal: "", dates: "" });
+  });
 
   const latest = useRef(choices);
   latest.current = choices;
@@ -176,9 +181,16 @@ function ImportForm({
     if (!current) return;
     const sent = choices;
     const refused = (e: unknown) => {
+      const lost = readRefusal(e) === null;
+      if (lost) setUnanswered(current.revision);
       refusal.capture(
         e,
-        t("dataTables.importError", "Could not import the file."),
+        lost
+          ? t(
+              "dataTables.importLost",
+              "The answer did not arrive, so it is not known whether the file was imported. Preview it again to find out.",
+            )
+          : t("dataTables.importError", "Could not import the file."),
         { ...sent },
         { ...latest.current },
       );
@@ -216,6 +228,8 @@ function ImportForm({
   const moves = current
     ? current.created + current.updated + current.removed
     : 0;
+  const maybeIn =
+    current !== null && unanswered !== null && current.revision !== unanswered;
   const unplaced = refusal.field === null ? refusal.message : null;
 
   return (
@@ -337,6 +351,17 @@ function ImportForm({
               isEmpty={false}
               onRetry={() => void load(choices)}
             >
+              {maybeIn && (
+                <p
+                  role="alert"
+                  className="border-warning bg-warning-soft text-text-primary rounded-lg border px-3 py-2 text-sm"
+                >
+                  {t(
+                    "dataTables.importMaybeIn",
+                    "The table changed since the import whose answer did not arrive, so this file may already be in it. Check the rows before importing again.",
+                  )}
+                </p>
+              )}
               {current && (
                 <PreviewOf
                   table={table}

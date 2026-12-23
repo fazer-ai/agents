@@ -269,6 +269,13 @@ describe("what a file would do", () => {
     expect([...update("Texto,Número\na,").updates]).toEqual([[1n, { t: "a" }]]);
   });
 
+  test("a line with content only in left-out columns is refused, a blank row is not", () => {
+    const mapping = [{ header: "Nota", column: null }];
+    const p = plan('Texto,Nota\na,x\n,Total: 2\n"",', { mapping });
+    expect(problems(p)).toEqual([[3, null, "errors.dataTableCsvNothingKept"]]);
+    expect(plan('Texto\n""').inserts).toEqual([{}]);
+  });
+
   test("a repeated header can be left out, and an undecided one is told apart", () => {
     const p = plan("Texto,Custo,custo,Extra\na,1,2,3", {
       mapping: [{ header: "Custo", column: null }],

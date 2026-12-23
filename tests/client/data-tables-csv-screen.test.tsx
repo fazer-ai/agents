@@ -245,6 +245,34 @@ test("a table that moved since the preview is previewed again before it is impor
   expect(sent("/import/preview")).toHaveLength(2);
 });
 
+test("an import whose answer was lost is never offered again as a new one", async () => {
+  let stored = false;
+  await openImport((c) => {
+    if (c.path.endsWith("/import/preview"))
+      return json({ ...PREVIEW, revision: stored ? 10 : 9 });
+    if (!c.path.endsWith("/import")) return null;
+    stored = true;
+    return new Response("Bad gateway", { status: 502 });
+  });
+  await waitFor(() => expect(enabled("Import")).toBe(true));
+  fireEvent.click(button("Import"));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "it is not known whether the file was imported",
+  );
+  fireEvent.click(button("Preview again"));
+  await waitFor(() => expect(enabled("Import")).toBe(true));
+  expect(screen.getByRole("alert").textContent).toContain(
+    "this file may already be in it",
+  );
+});
+
+test("a file with a quote left open names its line", async () => {
+  open("/resources/tables");
+  await screen.findByText("No tables yet");
+  await pick('Product;Size\nPipe;"3/4\nB;1');
+  await screen.findByText(/quote opened on line 2/);
+});
+
 test("a new table from a file starts with its columns and goes on to its rows", async () => {
   open("/resources/tables");
   await screen.findByText("No tables yet");

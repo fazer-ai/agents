@@ -255,6 +255,22 @@ export function planCsv(input: CsvPlanInput): CsvPlan {
       );
       continue;
     }
+    // All the line has is in columns left out of the import: a row of it would be blank.
+    if (
+      !row &&
+      Object.keys(next).length === 0 &&
+      fields.some((f) => f.trim() !== "")
+    ) {
+      refuse(
+        line,
+        null,
+        phrase(
+          "errors.dataTableCsvNothingKept",
+          "all it has is in columns left out of the import",
+        ),
+      );
+      continue;
+    }
     if (!row) plan.inserts.push(next);
     else if (sameData(row.data, next)) plan.unchanged++;
     else plan.updates.set(row.id, next);

@@ -328,6 +328,12 @@ const YES_NO = new Set([
   "falso",
 ]);
 
+// The line of the quote that never closes, which leaves a file with no columns to suggest.
+export function openQuoteLine(text: string): number | null {
+  const read = parseCsv(text, detectDelimiter(text));
+  return "unclosedAt" in read ? read.unclosedAt : null;
+}
+
 // The columns a new table needs to hold the file. A type is suggested only when every value of the
 // column reads as it, and codes (a leading zero, too many digits) stay text.
 export function suggestColumns(text: string): SuggestedColumn[] {

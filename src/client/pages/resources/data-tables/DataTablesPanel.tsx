@@ -17,6 +17,7 @@ import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { afterTrapRelease } from "@/client/lib/unsavedGuard";
 import {
+  openQuoteLine,
   repeatedHeader,
   shortened,
   suggestColumns,
@@ -49,6 +50,18 @@ export function DataTablesPanel() {
   // The file a new table is being made from, which its rows come from once it exists.
   const source = useRef<string | null>(null);
   const csvFile = useCsvFile((file) => {
+    const openQuote = openQuoteLine(file.text);
+    if (openQuote !== null) {
+      showToast(
+        t(
+          "dataTables.csvOpenQuote",
+          "The quote opened on line {{line}} of the file never closes. Fix it there and choose the file again.",
+          { line: openQuote },
+        ),
+        "error",
+      );
+      return;
+    }
     const columns = suggestColumns(file.text);
     if (columns.length === 0) {
       showToast(

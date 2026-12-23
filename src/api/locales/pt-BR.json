@@ -85,6 +85,7 @@
     "dataTableCsvKeyNotUnique": "mais de uma linha da tabela tem a chave \"{{value}}\"",
     "dataTableCsvKeyRepeated": "a chave \"{{value}}\" já está na linha {{line}}",
     "dataTableCsvMoved": "A tabela mudou desde a prévia. Veja a prévia do arquivo de novo.",
+    "dataTableCsvNothingKept": "tudo o que ela tem está em colunas deixadas de fora da importação",
     "dataTableCsvProblems": "O arquivo tem problemas ({{count}}) e nada foi importado. Veja cada um na prévia.",
     "dataTableCsvRequired": "é obrigatória e está vazia",
     "dataTableCsvRevisionMissing": "Para substituir as linhas, envie a revisão que a prévia respondeu.",

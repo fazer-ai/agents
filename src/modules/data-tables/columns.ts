@@ -281,13 +281,14 @@ export function numberSpellings(typed: string): string[] {
 }
 
 // The same for a date, whole or without its year: `31/01/2027`, `1/31/27`, `31/01`. Both orders of
-// day and month, since the text alone does not say which one the reader sees.
+// day and month, since the text alone does not say which one the reader sees. The search finds a part
+// of the stored text, so two digits of a year stand for every century.
 export function dateSpellings(typed: string): string[] {
   const m = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?$/.exec(typed);
   if (!m) return [];
   const [, a = "", b = "", year] = m;
   const two = (n: string) => n.padStart(2, "0");
-  const head = year === undefined ? "" : year.length === 2 ? `20${year}` : year;
+  const head = year ?? "";
   const orders = [
     [b, a],
     [a, b],

@@ -631,11 +631,17 @@ function unwritten(err: unknown): boolean {
   return err instanceof SendNotStartedError || sendProvenUnwritten(err);
 }
 
+// How far this run got with the send: whether the request was made, and what the channel answered.
+interface SendProgress {
+  posted: boolean;
+  answer: { messageId: number | null } | null;
+}
+
 // Ends a dispatch left `sending` by a throw (`err`) or by a run that died (`err` null). Nothing posted
-// the template unless the send id was written, so without one it failed. With one, the conversation
-// is read back for it, unless the channel proved it wrote nothing. Not finding it settles nothing while
-// the request may still be running on the other side (`posted`, and an error that does not prove it
-// ended). The channel's own report on the send may end the row at any point here, and then that is the
+// the template unless the send id was written, so without one it failed. With one, a send the channel
+// answered is sent, one this run never made or the channel proved unwritten failed, and for any other
+// the conversation is read back. Not finding it settles nothing while the request may still be running
+// on the other side (an error that does not prove it ended). The channel's own report on the send may end the row at any point here, and then that is the
 // answer.
 async function settleSending(
   base: PrismaClient,
@@ -643,7 +649,7 @@ async function settleSending(
   dispatchId: bigint,
   err: unknown,
   deps?: ProactiveDispatchDeps,
-  posted = false,
+  progress: SendProgress = { posted: false, answer: null },
 ): Promise<SettledSend> {
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.proactiveDispatch.findUnique({
@@ -695,10 +701,15 @@ async function settleSending(
     row.recordSecret === null ||
     row.chatwootInstanceId === null ||
     row.chatwootConversationId === null ||
-    (err !== null && unwritten(err))
+    (err !== null && (!progress.posted || unwritten(err)))
   )
     return end(reason);
   const draft = decryptJson<PendingRecord>(row.recordSecret);
+  if (progress.answer !== null) {
+    const { messageId } = progress.answer;
+    await markSent(base, tenantId, dispatchId, messageId, draft, ["sending"]);
+    return reported();
+  }
   const found = await channelFor(
     base,
     tenantId,
@@ -716,7 +727,7 @@ async function settleSending(
     await markSent(base, tenantId, dispatchId, found.id, draft, ["sending"]);
     return reported();
   }
-  return found.known && (!posted || requestEnded(err))
+  return found.known && (err === null || requestEnded(err))
     ? end(reason)
     : end("send_unconfirmed", { keepRecord: true });
 }
@@ -1032,7 +1043,7 @@ async function dispatchClaimed(
     if (Date.now() >= deadline) return end("not_sent", "turn_in_flight");
   }
   const held: TurnHold = hold;
-  let posted = false;
+  const progress: SendProgress = { posted: false, answer: null };
   const sendHeld = async (): Promise<DispatchStatus> => {
     if (p.signal?.aborted) return end("not_sent", "deadline");
     const timezone = await scoped(async (db) => {
@@ -1106,7 +1117,6 @@ async function dispatchClaimed(
     };
 
     let over: "breaker" | "limit" | null = null;
-    let messageId: number | null = null;
     let unanswered: { error: unknown; settled: SettledSend | null } | null =
       null;
     const verdict = await sendWithinProactiveLimit({
@@ -1125,10 +1135,9 @@ async function dispatchClaimed(
       // one that landed, or may have, counts against the limits, and a customer's reply waits for the
       // record.
       send: async () => {
-        posted = true;
+        progress.posted = true;
         try {
-          const sent = await channel.sendTemplate(conv, payload, sendId);
-          messageId = sent.messageId;
+          progress.answer = await channel.sendTemplate(conv, payload, sendId);
         } catch (error) {
           const settled = await settleSending(
             base,
@@ -1136,7 +1145,7 @@ async function dispatchClaimed(
             p.dispatchId,
             error,
             p.deps,
-            posted,
+            progress,
           ).catch((err: unknown) => {
             logger.warn(
               { err, dispatchId: String(p.dispatchId) },
@@ -1144,7 +1153,8 @@ async function dispatchClaimed(
             );
             return null;
           });
-          if (settled?.landed === false) throw error;
+          if (settled === null ? unwritten(error) : !settled.landed)
+            throw error;
           logger.warn(
             { err: error, dispatchId: String(p.dispatchId) },
             "proactive message: the send got no answer and was settled without it",
@@ -1176,12 +1186,12 @@ async function dispatchClaimed(
       return lost.settled.status;
     }
     // Only from `sending`: a report of the channel matched by the send id before this landed has already
-    // moved the row. A write that fails here is settled below, by reading the conversation back.
+    // moved the row. A write that fails here is tried again below.
     await markSent(
       base,
       p.tenantId,
       p.dispatchId,
-      messageId as number | null,
+      (progress.answer as SendProgress["answer"])?.messageId ?? null,
       draft as unknown as PendingRecord,
       ["sending"],
     );
@@ -1209,7 +1219,7 @@ async function dispatchClaimed(
           p.dispatchId,
           err,
           p.deps,
-          posted,
+          progress,
         ),
       );
     } catch (owed) {

@@ -2018,6 +2018,28 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(later.armed[0]).toMatchObject({ messageId: landed?.messageId });
   });
 
+  // Runs `run` with the writes `when` describes refused by the database, all of them or only the first.
+  const refusingWrites = async (
+    table: string,
+    when: string,
+    run: () => unknown,
+    opts?: { once?: boolean },
+  ) => {
+    await suDb.$executeRawUnsafe("CREATE SEQUENCE refused_writes");
+    await suDb.$executeRawUnsafe("GRANT USAGE ON refused_writes TO PUBLIC");
+    await suDb.$executeRawUnsafe(
+      `CREATE FUNCTION refuse_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('refused_writes') <= ${opts?.once ? 1 : 1_000_000} THEN RAISE EXCEPTION 'write refused'; END IF; RETURN NEW; END $$`,
+    );
+    await suDb.$executeRawUnsafe(
+      `CREATE TRIGGER refuse_write BEFORE UPDATE ON ${table} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION refuse_write()`,
+    );
+    try {
+      await run();
+    } finally {
+      await suDb.$executeRawUnsafe("DROP FUNCTION refuse_write() CASCADE");
+      await suDb.$executeRawUnsafe("DROP SEQUENCE refused_writes");
+    }
+  };
   const LIMIT_ONE = { limits: { maxProactivePerDay: 1 } };
   const withSettings = async (settings: object, run: () => Promise<void>) => {
     await suDb.agent.update({ where: { id: agentId }, data: { settings } });
@@ -2209,7 +2231,8 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(held).toEqual([true, true, false]);
   });
 
-  // The first attempt at settling the send fails, by either road, and the second one finds it.
+  // The first attempt at ending the send fails, by either road. The second one reads a lost answer
+  // back, and needs no read for one that came.
   test.each([
     ["its lost answer could not be settled", "hang up"],
     ["the write of its answer failed", null],
@@ -2218,8 +2241,8 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     async (_, lands) => {
       cw = fakeChatwoot();
       cw.state.sendLandsThenThrows = lands;
-      const held: boolean[] = [];
-      const look = async () => {
+      const seen: string[] = [];
+      const look = async (at: string) => {
         const contactInboxId = cw.state.pairings.values().next()
           .value as number;
         const graphThreadId = contactInboxThreadId(
@@ -2228,39 +2251,64 @@ describe.skipIf(!dbUp)("proactive messages", () => {
           contactInboxId,
         );
         const owner = { tenantId, instanceId, contactInboxId, graphThreadId };
-        held.push((await readTurnClaim(owner, appDb)).held);
+        const { held } = await readTurnClaim(owner, appDb);
+        seen.push(`${at} ${held ? "held" : "free"}`);
       };
-      let looks = 0;
       const channel = (p: { tenantId: bigint; agentId: bigint }) => ({
         ...channelFor(p),
-        sendTemplate: async (
-          ...a: Parameters<ProactiveChannel["sendTemplate"]>
-        ) => {
-          await channelFor(p).sendTemplate(...a);
-          // An id the column cannot hold: the write of the answer is what fails.
-          return { messageId: 2 ** 40 };
-        },
         findSent: async (...a: Parameters<ProactiveChannel["findSent"]>) => {
-          await look();
-          looks += 1;
-          if (lands !== null && looks === 1)
-            throw new Error("the database is gone");
+          await look("read");
+          if (seen.length === 1) throw new Error("the database is gone");
           return channelFor(p).findSent(...a);
         },
       });
       const id = `ev-held-again-${lands === null}`;
       const phone = `+552199999007${lands === null ? 2 : 3}`;
-      await fire(event(id, { to: { phone } }), { channel, arm: look });
+      const send = () =>
+        fire(event(id, { to: { phone } }), {
+          channel,
+          arm: () => look("record"),
+        });
+      if (lands === null)
+        await refusingWrites(
+          "proactive_dispatches",
+          "NEW.status = 'sent'",
+          send,
+          { once: true },
+        );
+      else await send();
       expect(await dispatchOf(id)).toMatchObject({
         status: "sent",
         chatwootMessageId: cw.state.sent[0]?.messageId,
       });
-      await look();
-      expect(held).toEqual(
-        lands === null ? [true, true, false] : [true, true, true, false],
-      );
+      await look("after");
+      expect(seen).toEqual([
+        ...(lands === null ? [] : ["read held", "read held"]),
+        "record held",
+        "after free",
+      ]);
     },
   );
+
+  test("a refused send gives its count back also when its end could not be written at first", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendFails = new ChatwootApiError(422, "/messages");
+    const phone = "+5521999990079";
+    await withSettings(LIMIT_ONE, async () => {
+      await refusingWrites(
+        "proactive_dispatches",
+        "NEW.status = 'failed'",
+        () => fire(event("ev-refused-a", { to: { phone } })),
+        { once: true },
+      );
+      expect((await dispatchOf("ev-refused-a")).reason).toMatch(
+        /^channel_error: .*422/,
+      );
+      cw.state.sendFails = null;
+      await fire(event("ev-refused-b", { to: { phone } }));
+      expect((await dispatchOf("ev-refused-b")).status).toBe("sent");
+    });
+  });
 
   test("a send that timed out is unconfirmed too when it is the second attempt that does not find it", async () => {
     cw = fakeChatwoot();
@@ -2299,7 +2347,25 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       fire(event("ev-twice", { to: { phone: "+5521999990074" } }), { channel }),
     ).rejects.toThrow("the database is gone");
     expect(looks).toBe(2);
-    expect((await dispatchOf("ev-twice")).status).toBe("sending");
+    const row = await dispatchOf("ev-twice");
+    expect(row.status).toBe("sending");
+    // By then the request is long over, so not finding the message is enough to say it failed.
+    const status = await runProactiveDispatch({
+      tenantId,
+      dispatchId: row.id,
+      deliveryId: row.inboundDeliveryId as bigint,
+      phone: "+5521999990074",
+      data: {},
+      base: appDb,
+      deps: dispatchDeps({
+        channel: (p) => ({
+          ...channelFor(p),
+          findSent: async () => ({ known: true as const, id: null }),
+        }),
+      }),
+    });
+    expect(status).toBe("failed");
+    expect((await dispatchOf("ev-twice")).reason).toBe("interrupted");
   });
 
   test("a thread that could not be released does not have the send settled a third time", async () => {
@@ -2314,21 +2380,16 @@ describe.skipIf(!dbUp)("proactive messages", () => {
         return { known: true as const, id: null };
       },
     });
-    await suDb.$executeRawUnsafe(
-      `CREATE FUNCTION refuse_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no release'; END $$`,
+    await refusingWrites(
+      "agent_threads",
+      "NEW.turn_holders < OLD.turn_holders",
+      () =>
+        expect(
+          fire(event("ev-no-release", { to: { phone: "+5521999990077" } }), {
+            channel,
+          }),
+        ).rejects.toThrow("the database is gone"),
     );
-    await suDb.$executeRawUnsafe(
-      `CREATE TRIGGER refuse_release BEFORE UPDATE ON agent_threads FOR EACH ROW WHEN (NEW.turn_holders < OLD.turn_holders) EXECUTE FUNCTION refuse_release()`,
-    );
-    try {
-      await expect(
-        fire(event("ev-no-release", { to: { phone: "+5521999990077" } }), {
-          channel,
-        }),
-      ).rejects.toThrow("the database is gone");
-    } finally {
-      await suDb.$executeRawUnsafe("DROP FUNCTION refuse_release() CASCADE");
-    }
     expect(looks).toBe(2);
     expect((await dispatchOf("ev-no-release")).status).toBe("sending");
   });
@@ -2357,17 +2418,13 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     const phone = "+5521999990075";
     await withSettings(LIMIT_ONE, async () => {
       await fire(event("ev-over-a", { to: { phone } }));
-      await suDb.$executeRawUnsafe(
-        `CREATE FUNCTION refuse_not_sent() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no write'; END $$`,
+      // Nothing was posted, so nothing depends on reading the conversation.
+      cw.state.readFails = true;
+      await refusingWrites(
+        "proactive_dispatches",
+        "NEW.status = 'not_sent'",
+        () => fire(event("ev-over-b", { to: { phone } })),
       );
-      await suDb.$executeRawUnsafe(
-        `CREATE TRIGGER refuse_not_sent BEFORE UPDATE ON proactive_dispatches FOR EACH ROW WHEN (NEW.status = 'not_sent') EXECUTE FUNCTION refuse_not_sent()`,
-      );
-      try {
-        await fire(event("ev-over-b", { to: { phone } }));
-      } finally {
-        await suDb.$executeRawUnsafe("DROP FUNCTION refuse_not_sent() CASCADE");
-      }
       expect(cw.state.sent).toHaveLength(1);
       expect((await dispatchOf("ev-over-b")).reason).toStartWith(
         "channel_error: ",

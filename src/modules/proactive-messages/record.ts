@@ -146,6 +146,15 @@ export function renderSendRecord(r: SendRecordInput): string {
   return [...head, ...middle, ...tail].join("\n");
 }
 
+// What takes the send record's place when the channel refused the message after it was recorded.
+export function renderRefusedRecord(r: { name: string; key: string }): string {
+  return [
+    "(Registro do sistema: o canal recusou uma mensagem automática do sistema da empresa. O cliente não a recebeu.)",
+    `Tipo: ${inline(r.name, 120)} (${inline(r.key, 64)})`,
+    "Não diga ao cliente que ela foi enviada, nem leia o que ele escrever como resposta a ela.",
+  ].join("\n");
+}
+
 export interface TapRecordInput {
   name: string;
   key: string;

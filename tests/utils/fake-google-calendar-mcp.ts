@@ -16,11 +16,19 @@ export interface FakeEvent {
   status?: string;
   transparency?: "transparent" | "opaque";
   availability?: string;
-  attendees?: Array<{ email: string; self?: boolean; organizer?: boolean }>;
+  attendees?: Array<{
+    email: string;
+    self?: boolean;
+    organizer?: boolean;
+    responseStatus?: string;
+  }>;
   conferenceData?: Record<string, unknown>;
   conferenceUrl?: string;
   recurringEventId?: string;
   eventType?: string;
+  created?: string;
+  creator?: { email: string };
+  organizer?: { email: string; self?: boolean };
 }
 
 export interface FakeCall {
@@ -33,9 +41,14 @@ export interface FakeCall {
 
 // What a test can make Google answer instead of doing the call. `approval` is the measured
 // `-32021` MissingRequiredClientCapability; `isError` is a tool error with that text; `answer` is a
-// successful result carrying that object, whatever the call asked for.
+// successful result carrying that object, whatever the call asked for. `lost` does the call and then
+// drops the connection; `garbled` does it and answers what no client can read. `admin` is a Workspace
+// administrator's policy refusing the action.
 export type FakeRefusal =
   | "approval"
+  | "admin"
+  | "lost"
+  | "garbled"
   | { isError: string }
   | { http: number; body?: unknown }
   | { answer: unknown };
@@ -44,6 +57,10 @@ export interface FakeGoogleCalendar {
   fetchImpl: typeof fetch;
   calls: FakeCall[];
   foreign: string[];
+  // The account the events it creates are made by, as Google names it in `creator`.
+  account: string;
+  // Ids of the events it creates start with this: Google's are unique across calendars.
+  idPrefix: string;
   events: FakeEvent[];
   calendars: Array<{ id: string; summary: string; timeZone?: string }>;
   addEvent(e: Partial<FakeEvent> & { start: string; end: string }): FakeEvent;
@@ -116,6 +133,8 @@ export function fakeGoogleCalendar(
   const fake: FakeGoogleCalendar = {
     calls: [],
     foreign: [],
+    account: "clinica@example.com",
+    idPrefix: "ev_",
     events: [],
     calendars: init.calendars ?? [{ id: "primary", summary: "Agenda" }],
     refuse: () => null,
@@ -177,6 +196,32 @@ export function fakeGoogleCalendar(
           },
           { status: 400 },
         );
+      }
+      if (refusal === "admin")
+        return frame(
+          rpcResult(
+            {
+              content: [
+                {
+                  type: "text",
+                  text: "Action could not be completed. Your administrator has blocked third-party agents from performing this action.",
+                },
+              ],
+              _meta: {
+                "google.com/error": {
+                  details: [{ reason: "AdminPolicyBlock" }],
+                },
+              },
+              isError: true,
+              resultType: "complete",
+            },
+            body.id,
+          ),
+        );
+      if (refusal === "lost" || refusal === "garbled") {
+        answer(tool, args, body.id);
+        if (refusal === "lost") throw new Error("socket hang up");
+        return new Response("<html>", { status: 200 });
       }
       if (refusal && "isError" in refusal)
         return frame(toolError(refusal.isError, body.id));
@@ -276,10 +321,12 @@ export function fakeGoogleCalendar(
         seq += 1;
         const tz = args.timeZone;
         const ev: FakeEvent = {
-          id: `ev_${seq}`,
+          id: `${fake.idPrefix}${seq}`,
           calendarId:
             typeof args.calendarId === "string" ? args.calendarId : "primary",
           summary: String(args.summary ?? ""),
+          created: new Date().toISOString(),
+          creator: { email: fake.account },
           start: {
             dateTime: instant(args.startTime, tz) ?? String(args.startTime),
             timeZone: typeof tz === "string" ? tz : DEFAULT_TZ,

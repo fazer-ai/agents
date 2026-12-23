@@ -6,6 +6,12 @@ import { failableTool, ToolFailure, toolFailure } from "@/graph/tools/failure";
 import { clipText } from "@/lib/text";
 import { xmlAttr } from "@/lib/xml";
 import {
+  type CreateAttempt,
+  closeCreateAttempt,
+  openCreateAttempt,
+  unclaimedEvents,
+} from "@/modules/appointments/create-attempts";
+import {
   adoptAppointmentCredential,
   type CalendarCaller,
   calendarOf,
@@ -596,6 +602,10 @@ const READ_NEEDS_APPROVAL =
 // Not found, on a calendar this account cannot tell about: the event may still stand there.
 const CANCEL_UNSURE =
   "Google did not find that appointment, but the connected account cannot tell whether it was removed: it may be on a calendar this account does not reach, or under a calendar id that has changed. It may still stand, so nothing was cancelled. Do not call this again for it now, the answer would be the same. Tell the customer the team will confirm the cancellation. The operator fixes it by checking which Google account is connected and which calendars are selected in the integration.";
+
+// A create whose answer was lost and whose event could not be told apart from any other's.
+const CREATE_UNSURE =
+  "Google Calendar did not confirm this appointment: it may or may not have been booked. Do not call this tool again for it, and do not tell the customer that it was booked or that it failed. Tell the customer the team will check the calendar and confirm.";
 
 const INVITE_NEEDS_APPROVAL =
   "Google requires a person's approval to invite this address, so the appointment was booked WITHOUT the calendar invite. Tell the customer no invite email is coming.";
@@ -1985,6 +1995,90 @@ async function judgeWrite(opts: {
   return { ok: false, refusal: notBookableMessage(verdict.alternatives) };
 }
 
+// Whether a create that did not answer with an event may have made one all the same. A refusal Google
+// gave, or a request that never left, made nothing.
+function mayHaveBooked(res: GoogleMcpResult): boolean {
+  if (res.ok) return eventOf(res.data) === null;
+  if (res.unsent) return false;
+  if (res.kind === "unavailable") return true;
+  return (
+    res.kind === "protocol" &&
+    !(res.httpStatus !== null && res.httpStatus >= 400 && res.httpStatus < 500)
+  );
+}
+
+// One name per calendar, whoever calls: a primary calendar's id is its account's email. Null when the
+// account of a `primary` is not known.
+function calendarKeyOf(
+  calendarId: string,
+  caller: CalendarCaller,
+): string | null {
+  const id = calendarId === "primary" ? caller.googleAccount : calendarId;
+  return id?.toLowerCase() ?? null;
+}
+
+// The event a create made when its answer was lost, or null when that cannot be told. An event carries
+// nothing that says which create made it, so it is taken only when it is the one event at that time
+// with that title, made by this account since the request left, that no record names, and with no
+// other create of the platform open or unsettled there. Finding none proves nothing: Google may
+// still be making it.
+async function findLostCreate(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  access: { token: string; caller: CalendarCaller },
+  attempt: CreateAttempt,
+  want: {
+    calendarId: string;
+    summary: string;
+    startMs: number;
+    endMs: number;
+    sentAt: number;
+    timeZone: string;
+  },
+): Promise<Record<string, unknown> | null> {
+  try {
+    const read = await listRange(
+      sel,
+      ctx,
+      access.token,
+      want.calendarId,
+      new Date(want.startMs).toISOString(),
+      new Date(want.endMs).toISOString(),
+      want.timeZone,
+    );
+    if (!read.ok) return null;
+    // Google writes `created` in whole seconds.
+    const since = Math.floor(want.sentAt / 1000) * 1000;
+    const like = read.events.filter((ev) => {
+      const creator = asRecord(ev.creator)?.email;
+      return (
+        typeof ev.id === "string" &&
+        ev.status !== "cancelled" &&
+        typeof ev.summary === "string" &&
+        ev.summary.trim() === want.summary.trim() &&
+        timePoint(ev.start, "UTC") === want.startMs &&
+        timePoint(ev.end, "UTC") === want.endMs &&
+        typeof ev.created === "string" &&
+        Date.parse(ev.created) >= since &&
+        (typeof creator !== "string" ||
+          access.caller.googleAccount === null ||
+          creator.toLowerCase() === access.caller.googleAccount.toLowerCase())
+      );
+    });
+    if (like.length === 0) return null;
+    const free = await unclaimedEvents(
+      attempt,
+      like.map((ev) => ev.id as string),
+      ctx.base,
+    );
+    if (free?.length !== 1) return null;
+    return like.find((ev) => ev.id === free[0]) ?? null;
+  } catch (err) {
+    logger.warn({ err }, "gcal: looking for a lost create failed");
+    return null;
+  }
+}
+
 // The address the create invites, or why none. A missing or unreadable address never blocks the
 // booking: the slot is what the customer asked for, and the reply says nobody was invited so the
 // agent does not promise an email that will not come.
@@ -2106,7 +2200,16 @@ function buildCreateEventTool(
       };
       let invitedEmail = invite.email;
       let inviteNotSent = invite.notSent;
-      let res: GoogleMcpResult;
+      let res: GoogleMcpResult | null = null;
+      const attempt = await openCreateAttempt(
+        {
+          tenantId: ctx.tenantId,
+          calendarKey: calendarKeyOf(calendarId, caller),
+          startAt: new Date(at.startMs),
+        },
+        ctx.base,
+      );
+      const sentAt = Date.now();
       try {
         res = invite.email
           ? await gcal(
@@ -2153,14 +2256,34 @@ function buildCreateEventTool(
         }
       } catch (err) {
         logger.warn({ err }, "gcal: create event request failed");
-        return toolFailure(
-          "Failed to reach Google Calendar. Try again shortly.",
-        );
       }
-      if (!res.ok) return failureFor(res, "create the appointment", "write");
-      let data = eventOf(res.data);
+      let data = res?.ok ? eventOf(res.data) : null;
+      if (!data && res && !res.ok && !mayHaveBooked(res)) {
+        await closeCreateAttempt(attempt, ctx.base);
+        return failureFor(res, "create the appointment", "write");
+      }
       if (!data) {
-        return toolFailure("Google Calendar returned an unexpected response.");
+        data = await findLostCreate(sel, ctx, { token, caller }, attempt, {
+          calendarId,
+          summary: input.summary,
+          startMs: at.startMs,
+          endMs: at.endMs,
+          sentAt,
+          timeZone: schedule.timezone,
+        });
+        // NOTE: The attempt stays open on purpose: the event may still appear, and until this create
+        // is too old for that, no other one may take what shows up here for its own.
+        if (!data) {
+          ctx.onSideEffectError?.({
+            tool: "calendar_create_event",
+            phase: "create_unconfirmed",
+            detail: { calendarId, start: args.startTime },
+            err: new Error(
+              "Google did not confirm the appointment, so it may or may not be in the calendar; check it and tell the customer",
+            ),
+          });
+          return toolFailure(CREATE_UNSURE);
+        }
       }
       const eventId = data.id as string;
       // NOTE: room creation is usually synchronous, but Google may answer with it still pending;
@@ -2204,6 +2327,8 @@ function buildCreateEventTool(
             calendarLabel: labels[calendarId] ?? null,
           })) !== false;
       }
+      // NOTE: An event with no record still reads as nobody's, so its attempt stays for its hour.
+      if (recorded) await closeCreateAttempt(attempt, ctx.base);
       return acted(
         JSON.stringify({
           ...projectEvent(data, schedule.timezone),

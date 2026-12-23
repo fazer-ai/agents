@@ -72,6 +72,9 @@ export interface GoogleMcpFailure {
   reason?: string;
   // Set on `approval_required` when the caller can show the question to a person.
   prompt?: GoogleApprovalPrompt;
+  // Set when the request never left, so Google cannot have run it. Absent, an `unavailable` or an
+  // unreadable answer says nothing about whether it did.
+  unsent?: true;
 }
 
 export interface GoogleMcpSuccess {
@@ -456,11 +459,14 @@ export async function callGoogleMcpTool(
   } catch (err) {
     // NOTE: Nothing was sent, so nothing is counted. Returned rather than thrown so a caller in
     // the middle of a sequence (the connection test's cleanup) can still say what it left behind.
-    return fail(
-      "unavailable",
-      `could not reach Google: ${(err as Error)?.message ?? String(err)}`,
-      null,
-    );
+    return {
+      ...fail(
+        "unavailable",
+        `could not reach Google: ${(err as Error)?.message ?? String(err)}`,
+        null,
+      ),
+      unsent: true,
+    };
   }
   const cap = opts.cap ?? DEFAULT_CAP;
   let res: Response;
@@ -485,7 +491,8 @@ export async function callGoogleMcpTool(
       err instanceof RequestNotSentError ||
       (err instanceof OutboundTimeoutError &&
         err.cause instanceof RequestNotSentError);
-    if (!unsent) record(out.kind, out.reason);
+    if (unsent) return { ...out, unsent: true };
+    record(out.kind, out.reason);
     return out;
   }
   if (body.chars > cap) {

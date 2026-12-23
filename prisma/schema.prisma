@@ -191,6 +191,7 @@ model Tenant {
   mcpOAuthRefreshTokens         McpOAuthRefreshToken[]
   mcpOAuthPendingAuthorizations McpOAuthPendingAuthorization[]
   appointments                  Appointment[]
+  calendarCreateAttempts        CalendarCreateAttempt[]
   googleMcpCallCounts           GoogleMcpCallCount[]
   googleToolApprovals           GoogleToolApproval[]
   externalUsers                 ExternalUser[]
@@ -2363,22 +2364,22 @@ model McpServerConnection {
 // NULL on rows created before this column existed → the editor offers a rotation instead.
 // The inbound auth secret itself lives in the vault by reference. See docs/integrations.md.
 model IntegrationInstance {
-  id                  BigInt              @id @default(autoincrement())
-  tenantId            BigInt              @map("tenant_id")
-  catalogType         String              @map("catalog_type")
-  name                String
-  enabled             Boolean             @default(true)
-  config              Json                @default("{}")
-  credentialRef       String?             @map("credential_ref")
-  inboundAuthStrategy InboundAuthStrategy @default(NONE) @map("inbound_auth_strategy")
-  inboundSecretRef    String?             @map("inbound_secret_ref")
-  routeTokenHash      String?             @unique @map("route_token_hash")
-  routeToken          String?             @map("route_token")
+  id                   BigInt              @id @default(autoincrement())
+  tenantId             BigInt              @map("tenant_id")
+  catalogType          String              @map("catalog_type")
+  name                 String
+  enabled              Boolean             @default(true)
+  config               Json                @default("{}")
+  credentialRef        String?             @map("credential_ref")
+  inboundAuthStrategy  InboundAuthStrategy @default(NONE) @map("inbound_auth_strategy")
+  inboundSecretRef     String?             @map("inbound_secret_ref")
+  routeTokenHash       String?             @unique @map("route_token_hash")
+  routeToken           String?             @map("route_token")
   // For how many days the content of what it received is kept; null keeps it. See
   // src/modules/webhooks/content-retention.ts.
-  contentRetentionDays Int?            @map("content_retention_days")
-  createdAt           DateTime            @default(now()) @map("created_at")
-  updatedAt           DateTime            @updatedAt @map("updated_at")
+  contentRetentionDays Int?                @map("content_retention_days")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
 
   tenant               Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   toolSelections       AgentToolSelection[]
@@ -2616,29 +2617,29 @@ model ConversionEvent {
 // ──────────────────────────────────────────────── webhooks (out) ──
 
 model WebhookSubscription {
-  id        BigInt   @id @default(autoincrement())
-  tenantId  BigInt   @map("tenant_id")
-  url       String
-  secretRef String?  @map("secret_ref")
-  events    String[]
+  id                   BigInt    @id @default(autoincrement())
+  tenantId             BigInt    @map("tenant_id")
+  url                  String
+  secretRef            String?   @map("secret_ref")
+  events               String[]
   // Extra request headers sent on every delivery, [{ name, value } | { name, secretRef }]. A secret
   // one is a `vault:<id>` reference, read at send time. See src/modules/webhooks/outbound/headers.ts.
-  headers   Json     @default("[]")
-  enabled   Boolean  @default(true)
+  headers              Json      @default("[]")
+  enabled              Boolean   @default(true)
   // When the retries of a delivery end, whichever comes first: this many attempts, or this long since
   // the first one.
-  maxAttempts        Int       @default(8) @map("max_attempts")
-  retryWindowMinutes Int       @default(60) @map("retry_window_minutes")
+  maxAttempts          Int       @default(8) @map("max_attempts")
+  retryWindowMinutes   Int       @default(60) @map("retry_window_minutes")
   // Consecutive 401/403 answers, and until when they paused the subscription. `authEpoch` moves on
   // every resume. See src/modules/webhooks/outbound/pause.ts.
-  authRefusals       Int       @default(0) @map("auth_refusals")
-  authEpoch          Int       @default(0) @map("auth_epoch")
-  pausedUntil        DateTime? @map("paused_until")
+  authRefusals         Int       @default(0) @map("auth_refusals")
+  authEpoch            Int       @default(0) @map("auth_epoch")
+  pausedUntil          DateTime? @map("paused_until")
   // For how many days the payload of a finished delivery is kept; null keeps it. See
   // src/modules/webhooks/content-retention.ts.
-  contentRetentionDays Int?     @map("content_retention_days")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  contentRetentionDays Int?      @map("content_retention_days")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
 
   tenant     Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   deliveries OutboundWebhookDelivery[]
@@ -2648,18 +2649,18 @@ model WebhookSubscription {
 }
 
 model OutboundWebhookDelivery {
-  id             BigInt                @id @default(autoincrement())
-  tenantId       BigInt                @map("tenant_id")
-  subscriptionId BigInt                @map("subscription_id")
-  event          String
-  payload        Json                  @default("{}")
-  status         WebhookDeliveryStatus @default(PENDING)
-  attempts       Int                   @default(0)
-  nextAttemptAt  DateTime?             @map("next_attempt_at")
+  id               BigInt                @id @default(autoincrement())
+  tenantId         BigInt                @map("tenant_id")
+  subscriptionId   BigInt                @map("subscription_id")
+  event            String
+  payload          Json                  @default("{}")
+  status           WebhookDeliveryStatus @default(PENDING)
+  attempts         Int                   @default(0)
+  nextAttemptAt    DateTime?             @map("next_attempt_at")
   // When the first request of the current run went out; a requeue clears it.
-  firstAttemptAt DateTime?             @map("first_attempt_at")
-  deliveredAt    DateTime?             @map("delivered_at")
-  lastError      String?               @map("last_error")
+  firstAttemptAt   DateTime?             @map("first_attempt_at")
+  deliveredAt      DateTime?             @map("delivered_at")
+  lastError        String?               @map("last_error")
   // Set when the delivery went out UNSIGNED although a secret was configured (issue #724): a
   // sentence a person can act on, because "the credential was deleted" and "it was never filled"
   // are different errands. It sits next to `lastError` and not inside it because the delivery
@@ -2667,11 +2668,11 @@ model OutboundWebhookDelivery {
   // Null is the quiet case and covers two of them: the send was signed, or no secret was ever
   // configured. Marking the second would put a warning on every unsigned-by-design subscription,
   // which is the most expensive noise available -- an operator who learns to skip the mark.
-  unsignedReason String?               @map("unsigned_reason")
+  unsignedReason   String?               @map("unsigned_reason")
   // When the content retention cleared `payload`; such a delivery can no longer be requeued.
-  contentClearedAt DateTime?           @map("content_cleared_at")
-  createdAt      DateTime              @default(now()) @map("created_at")
-  updatedAt      DateTime              @updatedAt @map("updated_at")
+  contentClearedAt DateTime?             @map("content_cleared_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
 
   tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   subscription WebhookSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
@@ -2753,6 +2754,23 @@ model Appointment {
   @@index([tenantId, threadId])
   @@index([tenantId, contactId])
   @@map("appointments")
+}
+
+// A Calendar create on its way to Google, removed once its answer is recorded (modules/appointments/
+// create-attempts.ts). A row that stays is a create nobody knows the outcome of.
+model CalendarCreateAttempt {
+  id          BigInt   @id @default(autoincrement())
+  tenantId    BigInt   @map("tenant_id")
+  // The calendar, named the same way for every caller. NULL when the caller could not name it.
+  calendarKey String?  @map("calendar_key")
+  startAt     DateTime @map("start_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([startAt])
+  @@index([tenantId, createdAt])
+  @@map("calendar_create_attempts")
 }
 
 // Calls this deployment made to Google's MCP servers with one google_oauth credential, per UTC day.

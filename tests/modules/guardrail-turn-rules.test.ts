@@ -2689,13 +2689,13 @@ describe("the rules in the graph", () => {
           ],
           [
             "Google could not be reached",
-            "Failed to reach",
+            "may or may not have been booked",
             t({ answers: { create_event: "throw" } }),
             call,
           ],
           [
             "Google answered with no event",
-            "unexpected response",
+            "may or may not have been booked",
             t({
               answers: {
                 create_event: {

@@ -542,6 +542,30 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     expect(next.refreshToken).not.toBe(fresh.refreshToken);
   });
 
+  test("revoking the same token again, or disconnecting again, ends a refresh token the first time missed", async () => {
+    const operator = { tenantId: null, userId, role: "SUPER_ADMIN" } as const;
+    const person = { tenantId, userId, role: "TENANT_ADMIN" } as const;
+    const jtiOf = async (refreshToken: string) =>
+      (await rowOf(refreshToken)).jti;
+    const first = await grant();
+    const jti = await jtiOf(first.refreshToken);
+    // The revocation that missed the rotation: the access token is gone, its successor is live.
+    const missed = await refresh(first.refreshToken);
+    await suDb.mcpOAuthAccessToken.updateMany({
+      where: { jti },
+      data: { revokedAt: new Date() },
+    });
+    await revokeToken(operator, jti, suDb);
+    await expect(refresh(missed.refreshToken)).rejects.toThrow();
+
+    // No remembered approval for this person and client.
+    const second = await grant();
+    const result = await disconnectClient(person, CLIENT, suDb);
+    expect(result.removedApproval).toBe(false);
+    await expect(refresh(second.refreshToken)).rejects.toThrow();
+    expect(await verifyAccessToken(second.accessToken, suDb)).toBeNull();
+  });
+
   test("a refresh waits for a disconnect that takes no grant lock but deletes the approval", async () => {
     const first = await grant();
     await suDb.mcpOAuthClientApproval.create({

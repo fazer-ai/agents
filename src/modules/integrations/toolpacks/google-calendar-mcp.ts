@@ -597,6 +597,11 @@ const FOREIGN_EVENT =
 const RETITLED_EVENT =
   "That appointment has another title in the calendar than the one this customer booked, so it could not be checked that it is still theirs. Nothing was changed, and calling this again gives the same answer. Tell the customer the team will check it.";
 
+// None of the calendars the integration allows holds the event any more. It was deleted, or moved to one
+// it does not read, and Google answers the same for both.
+export const NO_LONGER_STANDS =
+  "That appointment no longer stands in the calendars this assistant reads, so there was nothing to change there. Whether it was cancelled is not known: do not tell the customer that it was. Say that it is no longer in the calendar and that the team will confirm it if they have any doubt.";
+
 const GONE_EVENT =
   "That appointment no longer exists in the calendar (it was removed there), so there is nothing to change.";
 
@@ -1448,7 +1453,7 @@ async function movedHere(
 }
 
 // What to answer when a move, a confirmation or an older booking's check does not find its event:
-// that it was removed, only when that is proven.
+// that it no longer stands, only when that is proven.
 async function answerMissing(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -1471,7 +1476,7 @@ async function answerMissing(
   if (moved !== "none")
     return moved !== "unsure" && moved.restRead ? MOVED_EVENT : MISS_UNSURE;
   const gone = await missIsProof(sel, ctx, token, calendarId, owned, caller);
-  if (gone === "proof") return GONE_EVENT;
+  if (gone === "proof") return NO_LONGER_STANDS;
   return gone === "unsure" ? MISS_UNSURE : gone.failure;
 }
 
@@ -3172,7 +3177,11 @@ function buildCancelEventTool(
           if (gone !== "proof") return gone.failure;
         }
         await ctx.cancelAppointment?.(input.eventId);
-        return acted("The appointment was already cancelled.");
+        return acted(
+          cur.cancelled
+            ? "The appointment was already cancelled."
+            : NO_LONGER_STANDS,
+        );
       }
       // The event is kept, marked and freed: the slot opens for availability, the history stays
       // in the calendar, and Google's v1self server has no delete_event to call anyway.

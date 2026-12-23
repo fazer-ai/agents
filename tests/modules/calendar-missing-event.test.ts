@@ -30,7 +30,7 @@ describe.skipIf(!s.dbUp)("an appointment Google does not find", () => {
       h.fake.events.splice(0, 1);
       expect(
         said(await h.tool(tool, config).invoke({ eventId: ev.id, ...args })),
-      ).toContain("no longer exists");
+      ).toContain("no longer stands");
     }
   });
 
@@ -49,7 +49,7 @@ describe.skipIf(!s.dbUp)("an appointment Google does not find", () => {
         const out = said(
           await h.tool(tool, config).invoke({ eventId: ev.id, ...args }),
         );
-        expect(out).not.toContain("no longer exists");
+        expect(out).not.toContain("no longer stands");
         expect(out).toContain("may still stand");
       }
     }

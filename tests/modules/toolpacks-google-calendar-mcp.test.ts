@@ -412,8 +412,8 @@ describe.skipIf(!dbUp)(
       ) as Array<{ id: string }>;
       expect({
         listed,
-        movedGone: moved.includes("no longer exists"),
-        confirmedGone: confirmed.includes("no longer exists"),
+        movedGone: moved.includes("no longer stands"),
+        confirmedGone: confirmed.includes("no longer stands"),
         standing,
         back: back.map((e) => e.id),
       }).toEqual({
@@ -1919,7 +1919,7 @@ describe.skipIf(!dbUp)(
         deleted: [
           deleted.includes("not associated"),
           // The record names no account, so `primary` may be another one's: not proven removed.
-          deleted.includes("no longer exists"),
+          deleted.includes("no longer stands"),
           deleted.includes("may still stand"),
         ],
         marked: (await state(ev.id)).marked,
@@ -2607,7 +2607,8 @@ describe.skipIf(!dbUp)(
       const out = (await h
         .tool("calendar_cancel_event")
         .invoke({ eventId: id })) as string;
-      expect(out).toContain("already cancelled");
+      expect(out).toContain("no longer stands");
+      expect(out).not.toContain("already cancelled");
       expect((await rowOf(id))?.cancelledAt).not.toBeNull();
     });
 
@@ -2647,7 +2648,7 @@ describe.skipIf(!dbUp)(
           .invoke({ eventId: id })
           .then(String, (e: unknown) => String(e));
         return {
-          cancelled: out.includes("already cancelled"),
+          cancelled: out.includes("no longer stands"),
           again: out.includes("Try again shortly"),
           stop: out.includes("Do not call this again"),
           standing: (await rowOf(id))?.cancelledAt === null,

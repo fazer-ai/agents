@@ -37,6 +37,7 @@ export interface FakeRestCalendar {
 }
 
 const ORIGIN = "https://www.googleapis.com/calendar/v3/calendars/";
+const FREE_BUSY = "https://www.googleapis.com/calendar/v3/freeBusy";
 
 export function fakeGoogleCalendarRest(): FakeRestCalendar {
   const fake: FakeRestCalendar = {
@@ -69,6 +70,15 @@ export function fakeGoogleCalendarRest(): FakeRestCalendar {
         ?.extendedProperties?.private.secv4Contact ?? null,
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const href = String(input instanceof Request ? input.url : input);
+      // Nobody is busy: what a move is judged by is not what this fake is for.
+      if (href === FREE_BUSY) {
+        const { items } = JSON.parse(String(init?.body)) as {
+          items: { id: string }[];
+        };
+        return Response.json({
+          calendars: Object.fromEntries(items.map((i) => [i.id, { busy: [] }])),
+        });
+      }
       if (!href.startsWith(ORIGIN))
         throw new Error(`not the REST API: ${href}`);
       const url = new URL(href);

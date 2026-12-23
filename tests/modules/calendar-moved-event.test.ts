@@ -45,11 +45,9 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
     expect((await s.row(ev.id))?.standing).toBe(false);
   });
 
-  test("with every allowed calendar read and none holding it, it was already cancelled", async () => {
+  test("with every allowed calendar read and none holding it, it no longer stands", async () => {
     const { ev, call } = await moved(2n, null);
-    expect(await call("calendar_cancel_event")).toBe(
-      "The appointment was already cancelled.",
-    );
+    expect(await call("calendar_cancel_event")).toContain("no longer stands");
     expect((await s.row(ev.id))?.standing).toBe(false);
   });
 
@@ -423,9 +421,7 @@ describe.skipIf(!s.dbUp)("an event the team titled as cancelled", () => {
   test("is one on the calendar it was moved to as well", async () => {
     const { h, ev, call } = await moved(40n, B);
     ev.summary = "[CANCELADO] Consulta";
-    expect(await call("calendar_cancel_event")).toBe(
-      "The appointment was already cancelled.",
-    );
+    expect(await call("calendar_cancel_event")).toContain("no longer stands");
     expect(h.fake.callsTo("update_event")).toEqual([]);
     expect((await s.row(ev.id))?.standing).toBe(false);
   });

@@ -3689,6 +3689,7 @@
       "legacyNotice": "Google requires AI agents to use its MCP servers and starts enforcing it on February 1, 2027. Google's quota page describes a limit on the Standard quota.",
       "loadError": "Could not review the switch.",
       "missingApproval": "Google may hold what the agent books, because the write permission was not given for: {{names}}. Give it below, or switch anyway.",
+      "movedByTeam": "With the legacy integration, an appointment the team moves to another calendar in Google is left to the team: the agent does not reschedule, confirm or cancel it.",
       "saveFirst": "Save or discard your changes before switching.",
       "testing": "Testing the connection with Google…",
       "together": "These integrations switch together, because an agent uses more than one of them: {{names}}.",

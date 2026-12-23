@@ -22,6 +22,7 @@ import { googleCalendarToolpack } from "./google-calendar";
 import {
   CANCELLED_PREFIX,
   mapPool,
+  NO_LONGER_STANDS,
   resolveAllowedCalendarIds,
 } from "./google-calendar-mcp";
 import {
@@ -55,16 +56,18 @@ const RATE_LIMITED = new Set([
 const UNREACHED =
   "Failed to reach Google Calendar. Try again shortly, and do not say the customer has nothing booked.";
 const UNCHECKED_LIST =
-  "One of this customer's recorded appointments could not be checked with the connected Google account, so this list may be missing it. It may still stand: do not say the customer has nothing booked, and do not book it again. If the one the customer means is not in this list, tell them the team has to confirm it.";
+  "One of this customer's recorded appointments was moved by the team to another calendar, or could not be checked with the connected Google account, so this list may be missing it. It may still stand: do not say the customer has nothing booked, and do not book it again. If the one the customer means is not in this list, tell them the team has to confirm it.";
 const UNCHECKED_ONE =
-  "That appointment could not be checked with the connected Google account. It may still stand, and nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it.";
+  "That appointment was moved by the team to another calendar, or could not be checked with the connected Google account. It may still stand, and nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it.";
 
 type Ev = Record<string, unknown>;
-// "brought": the legacy pack can take it from here. "cancelled": the booking no longer stands.
+// "brought": the legacy pack can take it from here. "cancelled": the booking was cancelled. "gone": no
+// allowed calendar holds it any more, and nothing says whether it was cancelled.
 // "elsewhere": recorded on a calendar this integration does not have, so it may be another agent's.
 type Settled =
   | "brought"
   | "cancelled"
+  | "gone"
   | "elsewhere"
   | "unchecked"
   | "unreached";
@@ -155,44 +158,28 @@ async function bring(
     return row.cancelled ? "cancelled" : "elsewhere";
   if (!row.reachable || !recorded) return missed;
   const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
-  let at = recorded;
-  let res = await get(recorded);
-  const copy = !isEventItself(res.json);
-  if (copy || isMissing(res) || hasLeft(res)) {
-    // The team may have moved it to another professional's calendar, which keeps the id.
+  const res = await get(recorded);
+  // A guest's copy says the event is on some other calendar, and a 404 nothing about where it is.
+  if (!isEventItself(res.json) || isMissing(res)) return missed;
+  if (hasLeft(res)) {
+    // Deleted, or moved by the team to another calendar, which keeps the id. One that was moved is not
+    // followed: the legacy pack reads the calendar the model names, which is the recorded one, so the
+    // team has to confirm it. It left for good only when every allowed calendar says it does not hold
+    // the event. A 404 says it too on a calendar this account cannot see, so that one has to answer for
+    // itself.
     const others = allowed.filter((id) => id !== recorded);
     const reads = await mapPool(others, CONCURRENCY, get);
     if (reads.some(mayPass)) return "unreached";
-    const found = reads.flatMap((r, i) =>
-      r.status === 200 &&
-      r.json?.status !== "cancelled" &&
-      isEventItself(r.json)
-        ? [{ r, id: others[i] as string }]
-        : [],
+    if (!reads.every((r) => isMissing(r) || hasLeft(r))) return missed;
+    const silent = others.filter((_, i) => isMissing(reads[i] as typeof res));
+    const answers = await mapPool(silent, CONCURRENCY, (id) =>
+      call(ctx, token, "GET", id, null),
     );
-    if (found.length === 1 && found[0]) {
-      res = found[0].r;
-      at = found[0].id;
-    } else {
-      // Removed for good only when every allowed calendar says it does not hold the event. A 404 says
-      // it too on a calendar this account cannot see, so that one has to answer for itself. A guest's
-      // copy says the event is on some other calendar, whatever became of the copy.
-      if (
-        copy ||
-        !hasLeft(res) ||
-        !reads.every((r) => isMissing(r) || hasLeft(r))
-      )
-        return missed;
-      const silent = others.filter((_, i) => isMissing(reads[i] as typeof res));
-      const answers = await mapPool(silent, CONCURRENCY, (id) =>
-        call(ctx, token, "GET", id, null),
-      );
-      if (answers.some(mayPass)) return "unreached";
-      if (answers.some((r) => r.status !== 200)) return missed;
-      if (!row.cancelled && !row.reset)
-        await ctx.cancelAppointment?.(row.externalId);
-      return "cancelled";
-    }
+    if (answers.some(mayPass)) return "unreached";
+    if (answers.some((r) => r.status !== 200)) return missed;
+    if (!row.cancelled && !row.reset)
+      await ctx.cancelAppointment?.(row.externalId);
+    return "gone";
   }
   if (mayPass(res)) return "unreached";
   const ev = res.status === 200 ? res.json : null;
@@ -206,7 +193,7 @@ async function bring(
     (typeof ev.summary === "string" &&
       ev.summary.startsWith(CANCELLED_PREFIX.trim()));
   const patch = async (value: string | null) => {
-    const out = await call(ctx, token, "PATCH", at, row.externalId, {
+    const out = await call(ctx, token, "PATCH", recorded, row.externalId, {
       extendedProperties: {
         private: {
           [CONTACT_KEY]: value,
@@ -353,6 +340,10 @@ function around(
         const [one] = got.settled;
         if (one === "unchecked" || one === "elsewhere")
           return didNothing(UNCHECKED_ONE);
+        if (one === "gone")
+          return inner.name === "calendar_cancel_event"
+            ? acted(NO_LONGER_STANDS)
+            : didNothing(NO_LONGER_STANDS);
         if (one === "cancelled")
           return inner.name === "calendar_cancel_event"
             ? acted("The appointment was already cancelled.")

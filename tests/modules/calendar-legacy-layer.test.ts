@@ -363,22 +363,10 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
     expect(await pathOf(ev)).toBe("mcp");
   });
 
-  test("one moved to another allowed calendar is followed there", async () => {
-    const contact = contactOf(9);
-    const ev = id("moved");
-    await record(ev, { contactId: contact });
-    const rest = fakeGoogleCalendarRest();
-    rest.add({ id: ev, calendarId: ROOM_CALENDAR });
-    await run(rest, "calendar_list_events", {}, {
-      contactDbId: contact,
-      calendarIds: ["primary", ROOM_CALENDAR],
-    } as never);
-    expect(rest.stampOf(ev)).toBe(stamp(contact));
-  });
-
-  // By Google's reference, the calendar an event left still answers for it, as cancelled.
+  // The calendar an event left still answers for it, as cancelled. What each answer leads to, over every
+  // tool, is in calendar-event-states.test.ts.
   for (const [what, where, refuse, expected] of [
-    ["moved to another allowed calendar", ROOM_CALENDAR, null, "standing"],
+    ["moved to another allowed calendar", ROOM_CALENDAR, null, "unchecked"],
     ["deleted", null, null, "closed"],
     ["moved, and the other calendar down", ROOM_CALENDAR, 503, "unreached"],
     ["moved, and the other calendar denied", ROOM_CALENDAR, 403, "unchecked"],
@@ -411,102 +399,23 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
           { ...ctx, cancelAppointment: async (e) => void cancelled.push(e) },
         ),
       );
-      const said_ = cancel.includes("already cancelled")
+      const said_ = cancel.includes("no longer stands")
         ? "closed"
         : cancel.includes("could not be checked")
           ? "unchecked"
           : cancel.includes("Failed to reach")
             ? "unreached"
-            : "standing";
+            : cancel;
       expect({
         said: said_,
-        retired: expected === "standing" ? [] : [...cancelled],
-        deleted: rest.calls.some((c) => c.method === "DELETE"),
+        retired: [...cancelled],
+        written: rest.calls.some((c) => c.method !== "GET"),
       }).toEqual({
         said: expected,
         retired: expected === "closed" ? [ev] : [],
-        deleted: expected === "standing",
+        written: false,
       });
     });
-
-  // The team moved the booking away and the recorded calendar kept a guest's copy of it, which has the
-  // same id. Cancelling the copy would leave the real event standing.
-  for (const [what, held, expected] of [
-    ["the event is on another allowed calendar", "standing", "followed"],
-    ["no allowed calendar has the event", "standing", "unchecked"],
-    ["the copy was removed too", "cancelled", "unchecked"],
-  ] as const)
-    test(`a guest's copy on the recorded calendar is not the booking: ${what}`, async () => {
-      const contact = contactOf(260 + ++seq);
-      const ev = id("copy");
-      await record(ev, { contactId: contact });
-      const rest = fakeGoogleCalendarRest();
-      const copy = rest.add({
-        id: ev,
-        organizer: { email: ROOM_CALENDAR },
-        ...(held === "cancelled" ? { status: "cancelled" } : {}),
-      });
-      if (expected === "followed")
-        rest.add({ id: ev, calendarId: ROOM_CALENDAR });
-      const before = structuredClone(copy);
-      cancelled.length = 0;
-      const ctx = {
-        contactDbId: contact,
-        calendarIds: ["primary", ROOM_CALENDAR],
-      };
-      const list = said(
-        await run(rest, "calendar_list_events", { calendarId: "primary" }, ctx),
-      );
-      const cancel = said(
-        await run(
-          rest,
-          "calendar_cancel_event",
-          { eventId: ev, calendarId: ROOM_CALENDAR },
-          ctx,
-        ),
-      );
-      const onRoom = rest.events.find((e) => e.calendarId === ROOM_CALENDAR);
-      expect({
-        listSays: list.includes("could not be checked"),
-        cancelSays: cancel.includes("could not be checked"),
-        copy,
-        retired: cancelled.length > 0,
-        original: onRoom?.status ?? null,
-      }).toEqual({
-        listSays: expected === "unchecked",
-        cancelSays: expected === "unchecked",
-        copy: before,
-        retired: expected === "followed",
-        original: expected === "followed" ? "cancelled" : null,
-      });
-    });
-
-  test("a guest's copy beside the event that moved does not hide where it went", async () => {
-    const contact = contactOf(16);
-    const ev = id("beside");
-    await record(ev, { contactId: contact });
-    const rest = fakeGoogleCalendarRest();
-    rest.add({ id: ev });
-    rest.move(ev, ROOM_CALENDAR);
-    const copy = rest.add({
-      id: ev,
-      calendarId: HOUSE_CALENDAR,
-      organizer: { email: ROOM_CALENDAR },
-    });
-    await run(
-      rest,
-      "calendar_list_events",
-      {},
-      {
-        contactDbId: contact,
-        calendarIds: ["primary", ROOM_CALENDAR, HOUSE_CALENDAR],
-      },
-    );
-    expect([rest.stampOf(ev), copy.extendedProperties]).toEqual([
-      stamp(contact),
-      undefined,
-    ]);
-  });
 
   test("an event the recorded calendar does not know, and no other holds, is not proof it is gone", async () => {
     const contact = contactOf(15);
@@ -612,16 +521,14 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
       });
     });
 
-  // Moved, but where to cannot be said: nothing is stamped, and what the list answers tells the two
-  // apart, a refusal that may pass and one that will not.
-  for (const [what, set, answer] of [
+  // The recorded calendar does not know it, or does not say which one it is.
+  for (const [what, set] of [
     [
       "copied on two allowed calendars",
       (rest: FakeRestCalendar, ev: string) => {
         rest.add({ id: ev, calendarId: ROOM_CALENDAR });
         rest.add({ id: ev, calendarId: HOUSE_CALENDAR });
       },
-      "could not be checked",
     ],
     [
       "a guest's copy",
@@ -632,23 +539,12 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
           organizer: { email: HOUSE_CALENDAR },
         });
       },
-      "could not be checked",
-    ],
-    [
-      "one calendar that did not answer",
-      (rest: FakeRestCalendar, ev: string) => {
-        rest.add({ id: ev, calendarId: ROOM_CALENDAR });
-        rest.refuse = (c) =>
-          c.eventId && c.calendarId === HOUSE_CALENDAR ? { status: 503 } : null;
-      },
-      "Failed to reach Google Calendar",
     ],
     [
       "an event seen without its title",
       (rest: FakeRestCalendar, ev: string) => {
         rest.add({ id: ev, summary: undefined });
       },
-      "could not be checked",
     ],
   ] as const)
     test(`${what}: nothing is stamped, and the list says so`, async () => {
@@ -666,7 +562,7 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
           calendarIds: ["primary", ROOM_CALENDAR, HOUSE_CALENDAR],
         },
       );
-      expect(said(out)).toContain(answer);
+      expect(said(out)).toContain("could not be checked");
       expect(rest.calls.filter((c) => c.method === "PATCH")).toEqual([]);
     });
 

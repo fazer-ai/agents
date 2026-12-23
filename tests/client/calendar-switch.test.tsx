@@ -219,8 +219,17 @@ test("the way back says how many cancelled appointments keep their time closed, 
   const confirm = await button("Switch");
   await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
   expect(text()).toContain("time on the others: 2.");
+  expect(text()).toContain("moves to another calendar in Google");
   expect(text()).toContain("delete these events in Google Calendar");
   expect(reviews).toEqual(["GOOGLE_CALENDAR"]);
+});
+
+test("only the way back says that an appointment the team moves is left to the team", async () => {
+  render(<Harness />);
+  fireEvent.click(await button("Switch to the new integration"));
+  const confirm = await button("Switch");
+  await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+  expect(text()).not.toContain("moves to another calendar in Google");
 });
 
 test("a review that answers after its integration was closed does not fill the next one", async () => {

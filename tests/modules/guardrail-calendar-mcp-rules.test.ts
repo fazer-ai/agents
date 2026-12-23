@@ -625,7 +625,7 @@ describe("the turn rules over the Google Calendar MCP tools", () => {
           ],
           [
             "the event was removed in Google",
-            "no longer exists",
+            "no longer stands",
             t({ setup: (fake) => fake.events.splice(0) }),
             call,
           ],

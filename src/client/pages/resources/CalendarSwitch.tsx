@@ -300,6 +300,14 @@ export function CalendarSwitchModal({
               </Warning>
             )
           )}
+          {!toMcp && (
+            <p className="text-text-secondary text-sm">
+              {t(
+                "integrations.calendarSwitch.movedByTeam",
+                "With the legacy integration, an appointment the team moves to another calendar in Google is left to the team: the agent does not reschedule, confirm or cancel it.",
+              )}
+            </p>
+          )}
           {plan.cancelledStillBlocking > 0 && (
             <Warning>
               <p>

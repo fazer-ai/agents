@@ -22,6 +22,8 @@ import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
 import { readRefusal } from "@/client/lib/fieldRefusal";
 import { COLUMN_TYPES, type ColumnType } from "@/modules/data-tables/columns";
+import type { SuggestedColumn } from "@/modules/data-tables/csv";
+import type { CsvHeader } from "@/modules/data-tables/csv-plan";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import type { DataTable } from "./types";
 
@@ -32,12 +34,16 @@ import type { DataTable } from "./types";
 export interface TableModalPayload {
   // Absent: a new table.
   table?: DataTable;
+  // What a file suggests for a new one.
+  draft?: { name: string; columns: SuggestedColumn[] };
 }
 
 interface ColumnDraft {
   // Of this form only; a column that already exists also carries its `id`.
   key: number;
   id?: string;
+  // The column of the file it came from.
+  header?: string;
   name: string;
   type: ColumnType;
   required: boolean;
@@ -60,7 +66,8 @@ export function TableModal({
   onSaved,
 }: {
   modal: ModalController<TableModalPayload>;
-  onSaved: (table: DataTable) => void;
+  // `headers` pairs each column of the draft that was kept with the one it became.
+  onSaved: (table: DataTable, headers: CsvHeader[]) => void;
 }) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
@@ -79,11 +86,12 @@ export function TableModal({
       <TableForm
         open={modal.isOpen}
         table={table}
+        draft={modal.payload?.draft}
         saving={saving}
         setSaving={setSaving}
-        onSaved={(saved) => {
+        onSaved={(saved, headers) => {
           modal.close();
-          onSaved(saved);
+          onSaved(saved, headers);
         }}
       />
     </Modal>
@@ -93,15 +101,17 @@ export function TableModal({
 function TableForm({
   open,
   table,
+  draft,
   saving,
   setSaving,
   onSaved,
 }: {
   open: boolean;
   table: DataTable | undefined;
+  draft: TableModalPayload["draft"];
   saving: boolean;
   setSaving: (saving: boolean) => void;
-  onSaved: (table: DataTable) => void;
+  onSaved: (table: DataTable, headers: CsvHeader[]) => void;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -115,7 +125,7 @@ function TableForm({
     options: "",
     agentVisible: true,
   });
-  const [name, setName] = useState(table?.name ?? "");
+  const [name, setName] = useState(table?.name ?? draft?.name ?? "");
   const [description, setDescription] = useState(table?.description ?? "");
   const [enabled, setEnabled] = useState(table?.enabled ?? true);
   const [sensitive, setSensitive] = useState(table?.sensitive ?? false);
@@ -131,7 +141,9 @@ function TableForm({
           options: c.options.join("\n"),
           agentVisible: c.agentVisible,
         }))
-      : [blank()],
+      : draft
+        ? draft.columns.map((c) => ({ ...blank(), ...c }))
+        : [blank()],
   );
   const confirm = useModalController<ConfirmPayload>();
   const refusal = useFieldRefusal(open ? FIELDS : []);
@@ -204,9 +216,18 @@ function TableForm({
         enabled,
         sensitive,
       };
+      // An edit sends only what moved: a form opened before someone else's change must not undo it.
+      const moved = {
+        ...(name !== table?.name ? { name } : {}),
+        ...(description !== (table?.description ?? "")
+          ? { description: fields.description }
+          : {}),
+        ...(enabled !== table?.enabled ? { enabled } : {}),
+        ...(sensitive !== table?.sensitive ? { sensitive } : {}),
+      };
       const { data, error } = table
         ? await api.api.v1["data-tables"]({ id: table.id }).patch({
-            ...fields,
+            ...moved,
             ...(columnsMoved
               ? { columns: sentColumns, schemaVersion: table.schemaVersion }
               : {}),
@@ -226,7 +247,13 @@ function TableForm({
           : t("dataTables.created", "Table created."),
         "success",
       );
-      onSaved(data.table);
+      onSaved(
+        data.table,
+        (draft?.columns ?? []).map(({ header }) => ({
+          header,
+          column: columns.find((c) => c.header === header)?.name ?? null,
+        })),
+      );
     } catch (e) {
       failed(e);
     } finally {
@@ -241,6 +268,14 @@ function TableForm({
 
   return (
     <div className="flex flex-col gap-4">
+      {draft && (
+        <p className="text-text-muted text-sm">
+          {t(
+            "dataTables.draftHint",
+            "Check the columns read from the file. The rows come next, and you see them before anything is imported.",
+          )}
+        </p>
+      )}
       <FormField
         label={t("dataTables.name", "Name")}
         error={nameError}
@@ -348,7 +383,11 @@ function TableForm({
         <Button
           onClick={() => save()}
           loading={saving}
-          disabled={!name.trim() || columns.some((c) => !c.name.trim())}
+          disabled={
+            (table !== undefined && !isDirty) ||
+            !name.trim() ||
+            columns.some((c) => !c.name.trim())
+          }
         >
           {t("common.save", "Save")}
         </Button>

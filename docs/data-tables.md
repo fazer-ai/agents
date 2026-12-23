@@ -13,6 +13,9 @@ Two models: `DataTable` (name, slug, columns, switches) and `DataTableRow` (the 
 | `store.ts` | the locks, the size checks and the batch writes |
 | `service.ts` | the table: list, get, create, update, delete |
 | `rows.ts` | the rows: list, add, edit, delete |
+| `csv.ts` | reading and writing CSV text, pure and imported by the console |
+| `csv-plan.ts` | what a file would do to a table, pure |
+| `csv-transfer.ts` | the import, its preview and the export |
 
 REST is `/v1/data-tables`, MCP the `data_table_*` tools, the console Components → Tables. All three call the same functions and are TENANT_ADMIN to write.
 
@@ -52,6 +55,18 @@ A slug is derived from the name at creation and never changes, because the agent
 
 The names are held by the tables that exist, not by the prefix. An HTTP tool called `query_orders` is fine while no table has the slug `orders`. No built-in tool may start with `query_` or `insert_`, and `tests/modules/data-table-columns.test.ts` refuses a new one that starts with `update_`.
 
+## CSV
+
+The file travels as text in JSON, up to 5 MB, through REST, MCP and the console alike. The console decodes it (UTF-8, UTF-16 by its mark, otherwise Windows-1252, which is what Excel saves) and the server never sees bytes.
+
+An import has three modes. `append` adds every line. `replace` swaps all the rows, and requires the `revision` the preview answered with. `update` finds the row by `keyColumn`, adds the lines that match none, and leaves alone the cells of columns the file does not have. A cell the file has and leaves empty is emptied. A text key matches without case or accents, and one repeated in the file or in the table is refused.
+
+It is whole or nothing: one line with a problem refuses the file. The preview is the import run to the end and rolled back, so the two cannot disagree. It answers how every header and value was read, the counts, and up to 50 problems by line, column and reason. A header that matches no column is a problem until `mapping` gives it a column or leaves it out, so no data is dropped in silence.
+
+**What the file leaves open is refused, not guessed.** The delimiter is the one that splits every line like the header. The decimal mark and the order of day and month are taken from values only one reading allows (`1.234,56`, `31/12/2026`), across all the number or date columns. With no such value, `1.234` and `5/4/2026` are problems, and `decimal` or `dates` settles them.
+
+**An export reads back to the same values.** A number that would be ambiguous is written with one more zero (`1.1250`), and a row with every cell empty is written as `""` so it is not taken for a blank line. A text a spreadsheet would run as a formula (one that starts with `=`, `+`, `-`, `@`, a tab or a carriage return) goes out behind an apostrophe, and so does one that already has apostrophes there. The import takes exactly one off the same texts, and `'90s` is touched by neither. The preview counts the cells that lose one.
+
 ## The audit trail
 
-Creating, editing and deleting a table, and adding, editing and deleting rows, each write a line with who did it, the table and how many rows or which columns moved. No cell value is ever in it, and neither is a description, only the fact that it changed.
+Creating, editing and deleting a table, and adding, editing and deleting rows, each write a line with who did it, the table and how many rows or which columns moved. An import writes one line, with its mode and its counts. No cell value is ever in it, and neither is a description, only the fact that it changed.

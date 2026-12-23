@@ -2844,11 +2844,6 @@ model DocumentTemplate {
   @@map("document_templates")
 }
 
-// One rendered document. `snapshot` freezes the blocks, style, company profile and values AS
-// RENDERED, so editing the template afterwards cannot change a PDF the customer already holds —
-// which is also why templateId is nullable and SetNull: the row renders from itself, and the
-// foreign key is provenance, not a dependency. Restrict would make a template with one issued
-// document undeletable forever.
 // Rows an operator defines (a price list, delivery fees, opening stock) that an agent can look up
 // exactly. `columns` is validated by modules/data-tables/columns.ts; a row's `data` is keyed by the
 // column's fixed id, so renaming a column touches no row.
@@ -2897,6 +2892,11 @@ model DataTableRow {
   @@map("data_table_rows")
 }
 
+// One rendered document. `snapshot` freezes the blocks, style, company profile and values AS
+// RENDERED, so editing the template afterwards cannot change a PDF the customer already holds —
+// which is also why templateId is nullable and SetNull: the row renders from itself, and the
+// foreign key is provenance, not a dependency. Restrict would make a template with one issued
+// document undeletable forever.
 model IssuedDocument {
   id                 BigInt   @id @default(autoincrement())
   tenantId           BigInt   @map("tenant_id")

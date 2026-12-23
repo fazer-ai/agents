@@ -18,8 +18,11 @@ import {
 import { auditMutation } from "@/modules/audit/service";
 import {
   type Cell,
+  type ColumnType,
   type DataTableColumn,
+  dateSpellings,
   foldText,
+  numberSpellings,
   parseCell,
   type RowData,
   readColumns,
@@ -199,14 +202,27 @@ export function orderSql(
     : Prisma.sql`${cell} ASC NULLS LAST, "id" ASC`;
 }
 
-function searchSql(search: string | undefined): Prisma.Sql {
+function searchSql(
+  columns: DataTableColumn[],
+  search: string | undefined,
+): Prisma.Sql {
   const folded = foldText(search ?? "");
   if (folded === "") return Prisma.sql`true`;
+  // A number and a date are shown the way the reader's language writes them, and stored one way.
+  const shownAs = (type: ColumnType, spellings: string[]) => {
+    const ids = columns.filter((c) => c.type === type).map((c) => c.id);
+    if (ids.length === 0 || spellings.length === 0) return Prisma.sql`false`;
+    return Prisma.sql`EXISTS (
+      SELECT 1 FROM jsonb_each_text("data") d, unnest(${spellings}::text[]) t(stored)
+       WHERE d.key = ANY(${ids}::text[]) AND strpos(d.value, t.stored) > 0)`;
+  };
   return Prisma.sql`(
     EXISTS (SELECT 1 FROM jsonb_each_text("search") s WHERE strpos(s.value, ${folded}) > 0)
     OR EXISTS (SELECT 1 FROM jsonb_each("data") d
                 WHERE jsonb_typeof(d.value) <> 'boolean'
-                  AND strpos(d.value #>> '{}', ${folded}) > 0))`;
+                  AND strpos(d.value #>> '{}', ${folded}) > 0)
+    OR ${shownAs("number", numberSpellings(folded))}
+    OR ${shownAs("date", dateSpellings(folded))})`;
 }
 
 function pageBounds(query: RowListQuery): { limit: number; offset: number } {
@@ -267,10 +283,10 @@ export async function listDataTableRows(
           "orderBy",
         );
       }
-      const where = Prisma.sql`"data_table_id" = ${tableId} AND ${searchSql(query.search)}`;
+      const where = Prisma.sql`"data_table_id" = ${tableId} AND ${searchSql(columns, query.search)}`;
       const [count] = await db.$queryRaw<{ total: number; matched: number }[]>`
         SELECT count(*)::int AS total,
-               (count(*) FILTER (WHERE ${searchSql(query.search)}))::int AS matched
+               (count(*) FILTER (WHERE ${searchSql(columns, query.search)}))::int AS matched
           FROM "data_table_rows" WHERE "data_table_id" = ${tableId}`;
       const rows = await db.$queryRaw<StoredRow[]>`
         SELECT "id", "data", "version",

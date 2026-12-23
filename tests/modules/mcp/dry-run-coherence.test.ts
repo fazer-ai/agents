@@ -226,7 +226,7 @@ const TABLE: Record<string, Row> = {
     args: { table_id: NOPE },
     why: "table does not exist",
     pastOwnership:
-      "read: the preview runs the apply's own service call in a transaction rolled back at the end, here and on the five rows below, so past ownership there is no second judgement to diverge.",
+      "read: the preview runs the apply's own service call in a transaction rolled back at the end, here and on the six rows below, so past ownership there is no second judgement to diverge.",
   },
   data_table_update: {
     args: { table_id: NOPE, name: "x" },
@@ -242,6 +242,12 @@ const TABLE: Record<string, Row> = {
     args: { table_id: NOPE, row_id: NOPE, version: 1, values: {} },
     why: "table does not exist",
     pastOwnership: "read: the same service call, rolled back.",
+  },
+  data_table_import: {
+    args: { table_id: NOPE, csv: "a\n1", mode: "append" },
+    why: "table does not exist",
+    pastOwnership:
+      "read: the same import, rolled back; only a missing revision on a replace is left to the apply, since the preview is what answers it.",
   },
   data_table_rows_delete: {
     args: { table_id: NOPE, row_ids: [NOPE] },

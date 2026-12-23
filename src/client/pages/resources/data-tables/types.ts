@@ -6,6 +6,13 @@ type Tables = Awaited<
 export type DataTable = NonNullable<Tables>["tables"][number];
 export type TableColumn = DataTable["columns"][number];
 
+type Preview = Awaited<
+  ReturnType<
+    ReturnType<(typeof api.api.v1)["data-tables"]>["import"]["preview"]["post"]
+  >
+>["data"];
+export type CsvPreview = NonNullable<Preview>;
+
 type Rows = Awaited<
   ReturnType<ReturnType<(typeof api.api.v1)["data-tables"]>["rows"]["get"]>
 >["data"];

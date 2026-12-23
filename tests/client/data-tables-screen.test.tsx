@@ -187,18 +187,13 @@ test("removing a filled column is saved only after the loss the server counted i
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-test("an edit of the switches alone sends no columns", async () => {
+test("an edit of the switches alone sends nothing else", async () => {
   await open();
   click("Edit table");
   fireEvent.click(await screen.findByLabelText("Sensitive content"));
   click("Save");
   await waitFor(() => expect(writes()).toHaveLength(1));
-  expect(writes()[0]?.body).toEqual({
-    name: "Prices",
-    description: null,
-    enabled: true,
-    sensitive: true,
-  });
+  expect(writes()[0]?.body).toEqual({ sensitive: true });
 });
 
 test("the selected rows are deleted together, after a confirmation", async () => {

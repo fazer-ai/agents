@@ -45,6 +45,14 @@ function translatedPhrase(locale: Locale, p: TranslatedParam): string {
   return translateWithLocale(locale, p.key, p.message, params);
 }
 
+// A reason that is data in an answer rather than the refusal itself, such as each problem of a file.
+export function phraseIn(
+  acceptLanguage: string | null,
+  p: TranslatedParam,
+): string {
+  return translatedPhrase(getLocaleFromHeader(acceptLanguage), p);
+}
+
 export function refusalBody(
   error: AppError,
   acceptLanguage: string | null,

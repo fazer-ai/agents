@@ -54,7 +54,7 @@ export const MAX_NUMBER = 999_999_999_999_999;
 const NUMBER_TEXT = /^[+-]?\d+(?:[.,]\d+)?$/;
 // One to three digits, a separator, three digits: "1.234" is a thousand in one country and a bit
 // more than one in another, and nothing in the text says which.
-const AMBIGUOUS_NUMBER = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
+export const AMBIGUOUS_NUMBER = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
 
 // A number a double holds exactly as written and that prints without an exponent.
 function isPlainNumber(n: number): boolean {
@@ -106,8 +106,8 @@ function parseNumber(raw: string | number): CellResult {
   return { ok: true, value: n === 0 ? 0 : n };
 }
 
-const YES = new Set(["true", "sim", "yes", "s", "y", "1"]);
-const NO = new Set(["false", "nao", "no", "n", "0"]);
+const YES = new Set(["true", "sim", "yes", "verdadeiro", "s", "y", "1"]);
+const NO = new Set(["false", "nao", "no", "falso", "n", "0"]);
 
 function parseBoolean(raw: string | boolean): CellResult {
   if (typeof raw === "boolean") return { ok: true, value: raw };
@@ -256,4 +256,47 @@ export function rowValues(
   data: RowData,
 ): Record<string, Cell | null> {
   return Object.fromEntries(columns.map((c) => [c.name, data[c.id] ?? null]));
+}
+
+// How a number typed as some language writes it may be stored: `18,9` as 18.9, and `1.234,5` and
+// `1,234.5` as 1234.5. Thousands marks count only where they can stand.
+export function numberSpellings(typed: string): string[] {
+  const out: string[] = [];
+  for (const [group, decimal] of [
+    [".", ","],
+    [",", "."],
+  ] as const) {
+    const [whole = "", fraction, ...rest] = typed.split(decimal);
+    if (rest.length > 0 || !/^\d*$/.test(fraction ?? "")) continue;
+    const parts = whole.split(group);
+    const grouped = parts.every((p, i) =>
+      i === 0 ? /^-?\d{1,3}$/.test(p) : /^\d{3}$/.test(p),
+    );
+    if (!grouped && !/^-?\d+$/.test(whole)) continue;
+    out.push(
+      `${parts.join("")}${fraction === undefined ? "" : `.${fraction}`}`,
+    );
+  }
+  return [...new Set(out)].filter((s) => s !== typed);
+}
+
+// The same for a date, whole or without its year: `31/01/2027`, `1/31/27`, `31/01`. Both orders of
+// day and month, since the text alone does not say which one the reader sees.
+export function dateSpellings(typed: string): string[] {
+  const m = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?$/.exec(typed);
+  if (!m) return [];
+  const [, a = "", b = "", year] = m;
+  const two = (n: string) => n.padStart(2, "0");
+  const head = year === undefined ? "" : year.length === 2 ? `20${year}` : year;
+  const orders = [
+    [b, a],
+    [a, b],
+  ] as const;
+  return [
+    ...new Set(
+      orders
+        .filter(([month]) => Number(month) <= 12)
+        .map(([month, day]) => `${head}-${two(month)}-${two(day)}`),
+    ),
+  ];
 }

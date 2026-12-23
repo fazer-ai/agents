@@ -29,6 +29,14 @@ import {
 import { exportAgent } from "@/modules/agents/transfer";
 import { listConversations } from "@/modules/conversations/service";
 import { COLUMN_TYPES } from "@/modules/data-tables/columns";
+import {
+  CSV_DATE_ORDERS,
+  CSV_DECIMALS,
+  CSV_DELIMITERS,
+  type CsvDecimal,
+  type CsvDelimiter,
+} from "@/modules/data-tables/csv";
+import { CSV_MODES } from "@/modules/data-tables/csv-plan";
 import { DATA_TABLE_VERSION_RANGE } from "@/modules/data-tables/limits";
 import { NEXT_NUMBER_RANGE } from "@/modules/documents/numbering";
 import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
@@ -55,11 +63,14 @@ import {
   WEBHOOK_RETRY_WINDOW_MINUTES_RANGE,
 } from "@/modules/webhooks/outbound/limits";
 import {
+  type DataTableImportArgs,
   type DataTableRowsListArgs,
   type DataTableWriteArgs,
   dataTableCreate,
   dataTableDelete,
+  dataTableExport,
   dataTableGet,
+  dataTableImport,
   dataTableList,
   dataTableRowsAdd,
   dataTableRowsDelete,
@@ -1003,6 +1014,29 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: DataTableRowsListArgs, eff) =>
         writeContent(await dataTableRowsList(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_export",
+      {
+        description:
+          "Every row of a data table as CSV text, which data_table_import reads back unchanged. To look at rows, use data_table_rows_list.",
+        inputSchema: {
+          table_id: z.string(),
+          delimiter: z.enum(CSV_DELIMITERS).optional(),
+          decimal: z.enum(CSV_DECIMALS).optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          delimiter?: CsvDelimiter;
+          decimal?: CsvDecimal;
+        },
+        eff,
+      ) => writeContent(await dataTableExport(eff, args)),
     );
 
     registerTenantTool(
@@ -2572,6 +2606,40 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         args: { table_id: string; row_ids: string[]; dry_run?: boolean },
         eff,
       ) => writeContent(await dataTableRowsDelete(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_import",
+      {
+        description:
+          "Import CSV text into a data table, all of it or none. Previews and imports NOTHING unless dry_run is false; the preview says how each header and value was read. mode: append, replace (needs the preview's revision) or update (key_column finds the row, no match adds one). Numbers and dates the file leaves open are refused: send decimal or dates.",
+        inputSchema: {
+          table_id: z.string(),
+          csv: z.string(),
+          mode: z.enum(CSV_MODES),
+          key_column: z.string().optional(),
+          delimiter: z.enum(CSV_DELIMITERS).optional(),
+          decimal: z.enum(CSV_DECIMALS).optional(),
+          dates: z.enum(CSV_DATE_ORDERS).optional(),
+          mapping: z
+            .array(
+              z.object({ header: z.string(), column: z.string().nullable() }),
+            )
+            .optional()
+            .describe("For headers not named like the column; null ignores."),
+          revision: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max)
+            .optional(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: DataTableImportArgs, eff) =>
+        writeContent(await dataTableImport(eff, args)),
     );
 
     registerTenantTool(

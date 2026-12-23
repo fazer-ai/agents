@@ -3478,6 +3478,28 @@
       ],
       "type": "object"
     },
+    "CsvHeader": {
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "header": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "header"
+      ],
+      "type": "object"
+    },
     "DashboardCosts": {
       "properties": {
         "byModel": {
@@ -18389,6 +18411,47 @@
         "type": "object"
       }
     },
+    "GET /v1/data-tables/{id}/export": {
+      "200": {
+        "properties": {
+          "csv": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "rows": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "csv",
+          "fileName",
+          "instance",
+          "rows"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/data-tables/{id}/rows": {
       "200": {
         "properties": {
@@ -26981,6 +27044,316 @@
         "required": [
           "instance",
           "table"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/data-tables/{id}/import": {
+      "200": {
+        "properties": {
+          "created": {
+            "type": "number"
+          },
+          "dates": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dmy",
+                  "mdy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decimal": {
+            "anyOf": [
+              {
+                "enum": [
+                  ",",
+                  "."
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delimiter": {
+            "enum": [
+              "\t",
+              ",",
+              ";"
+            ],
+            "type": "string"
+          },
+          "headers": {
+            "items": {
+              "$ref": "#/components/schemas/CsvHeader"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "lines": {
+            "type": "number"
+          },
+          "removed": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "sample": {
+            "items": {
+              "properties": {
+                "line": {
+                  "type": "number"
+                },
+                "values": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "line",
+                "values"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unchanged": {
+            "type": "number"
+          },
+          "unguarded": {
+            "type": "number"
+          },
+          "updated": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "created",
+          "dates",
+          "decimal",
+          "delimiter",
+          "headers",
+          "instance",
+          "lines",
+          "removed",
+          "revision",
+          "sample",
+          "unchanged",
+          "unguarded",
+          "updated"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/data-tables/{id}/import/preview": {
+      "200": {
+        "properties": {
+          "created": {
+            "type": "number"
+          },
+          "dates": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dmy",
+                  "mdy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decimal": {
+            "anyOf": [
+              {
+                "enum": [
+                  ",",
+                  "."
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delimiter": {
+            "enum": [
+              "\t",
+              ",",
+              ";"
+            ],
+            "type": "string"
+          },
+          "headers": {
+            "items": {
+              "$ref": "#/components/schemas/CsvHeader"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "lines": {
+            "type": "number"
+          },
+          "problemCount": {
+            "type": "number"
+          },
+          "problems": {
+            "items": {
+              "properties": {
+                "column": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "line": {
+                  "type": "number"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "column",
+                "line",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "removed": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "sample": {
+            "items": {
+              "properties": {
+                "line": {
+                  "type": "number"
+                },
+                "values": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "line",
+                "values"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unchanged": {
+            "type": "number"
+          },
+          "unguarded": {
+            "type": "number"
+          },
+          "updated": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "created",
+          "dates",
+          "decimal",
+          "delimiter",
+          "headers",
+          "instance",
+          "lines",
+          "problemCount",
+          "problems",
+          "removed",
+          "revision",
+          "sample",
+          "unchanged",
+          "unguarded",
+          "updated"
         ],
         "type": "object"
       }

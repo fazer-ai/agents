@@ -11,7 +11,9 @@ export const DATA_TABLE_TOOL_PREFIXES = [
   "update_",
 ] as const;
 
-const SHAPE = /^[a-z][a-z0-9_]*$/;
+// Single inner underscores only: a tool name is stored with runs collapsed and the ends trimmed, so
+// any other slug would hold names no tool can be compared with.
+const SHAPE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 
 export function isDataTableSlug(slug: string): boolean {
   return SHAPE.test(slug) && slug.length <= DATA_TABLE_SLUG_MAX;
@@ -38,7 +40,8 @@ export function dataTableToolNames(slug: string): string[] {
 export function numberedSlug(slug: string, n: number): string {
   if (n < 2) return slug;
   const suffix = `_${n}`;
-  return `${slug.slice(0, DATA_TABLE_SLUG_MAX - suffix.length)}${suffix}`;
+  const cut = slug.slice(0, DATA_TABLE_SLUG_MAX - suffix.length);
+  return `${cut.replace(/_+$/, "")}${suffix}`;
 }
 
 export function slugUsesBuiltInName(slug: string): boolean {

@@ -3514,6 +3514,28 @@
         ],
         "type": "object"
       },
+      "CsvHeader": {
+        "properties": {
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "header": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "header"
+        ],
+        "type": "object"
+      },
       "DashboardCosts": {
         "properties": {
           "byModel": {
@@ -33692,6 +33714,1070 @@
           }
         },
         "operationId": "postV1Data-tablesByIdRowsDelete"
+      }
+    },
+    "/v1/data-tables/{id}/import/preview": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Preview a CSV import",
+        "description": "Read the file against the table and write nothing: how each header and value was read, how many rows would be created, updated and removed, and up to 50 `problems` with their line, column and reason (`problemCount` is all of them).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csv",
+                  "mode"
+                ],
+                "properties": {
+                  "csv": {
+                    "description": "The file's text: a line with the column names, then one line per row. Up to 5242880 bytes and 5000 rows.",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "keyColumn": {
+                    "description": "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+                    "type": "string"
+                  },
+                  "delimiter": {
+                    "type": "string",
+                    "enum": [
+                      ",",
+                      ";",
+                      "\t"
+                    ]
+                  },
+                  "decimal": {
+                    "type": "string",
+                    "enum": [
+                      ".",
+                      ","
+                    ]
+                  },
+                  "dates": {
+                    "type": "string",
+                    "enum": [
+                      "dmy",
+                      "mdy"
+                    ]
+                  },
+                  "mapping": {
+                    "description": "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "header",
+                        "column"
+                      ],
+                      "properties": {
+                        "header": {
+                          "type": "string"
+                        },
+                        "column": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csv",
+                  "mode"
+                ],
+                "properties": {
+                  "csv": {
+                    "description": "The file's text: a line with the column names, then one line per row. Up to 5242880 bytes and 5000 rows.",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "keyColumn": {
+                    "description": "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+                    "type": "string"
+                  },
+                  "delimiter": {
+                    "type": "string",
+                    "enum": [
+                      ",",
+                      ";",
+                      "\t"
+                    ]
+                  },
+                  "decimal": {
+                    "type": "string",
+                    "enum": [
+                      ".",
+                      ","
+                    ]
+                  },
+                  "dates": {
+                    "type": "string",
+                    "enum": [
+                      "dmy",
+                      "mdy"
+                    ]
+                  },
+                  "mapping": {
+                    "description": "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "header",
+                        "column"
+                      ],
+                      "properties": {
+                        "header": {
+                          "type": "string"
+                        },
+                        "column": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csv",
+                  "mode"
+                ],
+                "properties": {
+                  "csv": {
+                    "description": "The file's text: a line with the column names, then one line per row. Up to 5242880 bytes and 5000 rows.",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "keyColumn": {
+                    "description": "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+                    "type": "string"
+                  },
+                  "delimiter": {
+                    "type": "string",
+                    "enum": [
+                      ",",
+                      ";",
+                      "\t"
+                    ]
+                  },
+                  "decimal": {
+                    "type": "string",
+                    "enum": [
+                      ".",
+                      ","
+                    ]
+                  },
+                  "dates": {
+                    "type": "string",
+                    "enum": [
+                      "dmy",
+                      "mdy"
+                    ]
+                  },
+                  "mapping": {
+                    "description": "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "header",
+                        "column"
+                      ],
+                      "properties": {
+                        "header": {
+                          "type": "string"
+                        },
+                        "column": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "created": {
+                      "type": "number"
+                    },
+                    "dates": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "dmy",
+                            "mdy"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "decimal": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            ",",
+                            "."
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "delimiter": {
+                      "enum": [
+                        "\t",
+                        ",",
+                        ";"
+                      ],
+                      "type": "string"
+                    },
+                    "headers": {
+                      "items": {
+                        "$ref": "#/components/schemas/CsvHeader"
+                      },
+                      "type": "array"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "lines": {
+                      "type": "number"
+                    },
+                    "problemCount": {
+                      "type": "number"
+                    },
+                    "problems": {
+                      "items": {
+                        "properties": {
+                          "column": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "line": {
+                            "type": "number"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "column",
+                          "line",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "removed": {
+                      "type": "number"
+                    },
+                    "revision": {
+                      "type": "number"
+                    },
+                    "sample": {
+                      "items": {
+                        "properties": {
+                          "line": {
+                            "type": "number"
+                          },
+                          "values": {
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "line",
+                          "values"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "unchanged": {
+                      "type": "number"
+                    },
+                    "unguarded": {
+                      "type": "number"
+                    },
+                    "updated": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "dates",
+                    "decimal",
+                    "delimiter",
+                    "headers",
+                    "instance",
+                    "lines",
+                    "problemCount",
+                    "problems",
+                    "removed",
+                    "revision",
+                    "sample",
+                    "unchanged",
+                    "unguarded",
+                    "updated"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1Data-tablesByIdImportPreview"
+      }
+    },
+    "/v1/data-tables/{id}/import": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Import a CSV",
+        "description": "Import the file, all of it or none: a single problem refuses it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csv",
+                  "mode"
+                ],
+                "properties": {
+                  "csv": {
+                    "description": "The file's text: a line with the column names, then one line per row. Up to 5242880 bytes and 5000 rows.",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "keyColumn": {
+                    "description": "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+                    "type": "string"
+                  },
+                  "delimiter": {
+                    "type": "string",
+                    "enum": [
+                      ",",
+                      ";",
+                      "\t"
+                    ]
+                  },
+                  "decimal": {
+                    "type": "string",
+                    "enum": [
+                      ".",
+                      ","
+                    ]
+                  },
+                  "dates": {
+                    "type": "string",
+                    "enum": [
+                      "dmy",
+                      "mdy"
+                    ]
+                  },
+                  "mapping": {
+                    "description": "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "header",
+                        "column"
+                      ],
+                      "properties": {
+                        "header": {
+                          "type": "string"
+                        },
+                        "column": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csv",
+                  "mode"
+                ],
+                "properties": {
+                  "csv": {
+                    "description": "The file's text: a line with the column names, then one line per row. Up to 5242880 bytes and 5000 rows.",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "keyColumn": {
+                    "description": "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+                    "type": "string"
+                  },
+                  "delimiter": {
+                    "type": "string",
+                    "enum": [
+                      ",",
+                      ";",
+                      "\t"
+                    ]
+                  },
+                  "decimal": {
+                    "type": "string",
+                    "enum": [
+                      ".",
+                      ","
+                    ]
+                  },
+                  "dates": {
+                    "type": "string",
+                    "enum": [
+                      "dmy",
+                      "mdy"
+                    ]
+                  },
+                  "mapping": {
+                    "description": "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "header",
+                        "column"
+                      ],
+                      "properties": {
+                        "header": {
+                          "type": "string"
+                        },
+                        "column": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "csv",
+                  "mode"
+                ],
+                "properties": {
+                  "csv": {
+                    "description": "The file's text: a line with the column names, then one line per row. Up to 5242880 bytes and 5000 rows.",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "keyColumn": {
+                    "description": "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+                    "type": "string"
+                  },
+                  "delimiter": {
+                    "type": "string",
+                    "enum": [
+                      ",",
+                      ";",
+                      "\t"
+                    ]
+                  },
+                  "decimal": {
+                    "type": "string",
+                    "enum": [
+                      ".",
+                      ","
+                    ]
+                  },
+                  "dates": {
+                    "type": "string",
+                    "enum": [
+                      "dmy",
+                      "mdy"
+                    ]
+                  },
+                  "mapping": {
+                    "description": "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "header",
+                        "column"
+                      ],
+                      "properties": {
+                        "header": {
+                          "type": "string"
+                        },
+                        "column": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "created": {
+                      "type": "number"
+                    },
+                    "dates": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "dmy",
+                            "mdy"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "decimal": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            ",",
+                            "."
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "delimiter": {
+                      "enum": [
+                        "\t",
+                        ",",
+                        ";"
+                      ],
+                      "type": "string"
+                    },
+                    "headers": {
+                      "items": {
+                        "$ref": "#/components/schemas/CsvHeader"
+                      },
+                      "type": "array"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "lines": {
+                      "type": "number"
+                    },
+                    "removed": {
+                      "type": "number"
+                    },
+                    "revision": {
+                      "type": "number"
+                    },
+                    "sample": {
+                      "items": {
+                        "properties": {
+                          "line": {
+                            "type": "number"
+                          },
+                          "values": {
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "line",
+                          "values"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "unchanged": {
+                      "type": "number"
+                    },
+                    "unguarded": {
+                      "type": "number"
+                    },
+                    "updated": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "dates",
+                    "decimal",
+                    "delimiter",
+                    "headers",
+                    "instance",
+                    "lines",
+                    "removed",
+                    "revision",
+                    "sample",
+                    "unchanged",
+                    "unguarded",
+                    "updated"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1Data-tablesByIdImport"
+      }
+    },
+    "/v1/data-tables/{id}/export": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Export as CSV",
+        "description": "Every row as CSV text, which the import reads back to the same values. A text a spreadsheet would run as a formula goes out behind an apostrophe, which the import takes off.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "delimiter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                ",",
+                ";",
+                "\t"
+              ]
+            }
+          },
+          {
+            "name": "decimal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                ".",
+                ","
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "csv": {
+                      "type": "string"
+                    },
+                    "fileName": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "rows": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "csv",
+                    "fileName",
+                    "instance",
+                    "rows"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "getV1Data-tablesByIdExport"
       }
     },
     "/v1/mcp-connections": {

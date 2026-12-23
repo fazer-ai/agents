@@ -1,16 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
+import { normalizeToolName } from "@/graph/tools/toolName";
 import { AppError } from "@/lib/errors";
 import {
   type ColumnType,
   cellText,
   type DataTableColumn,
+  dateSpellings,
   foldText,
+  numberSpellings,
   parseCell,
   type RowData,
 } from "@/modules/data-tables/columns";
 import {
   dataTableToolNames,
+  isDataTableSlug,
   numberedSlug,
   slugifyDataTableName,
   slugUsesBuiltInName,
@@ -261,6 +265,40 @@ describe("moving rows to new columns", () => {
   });
 });
 
+test("a date that becomes text is rewritten, so a lookup by text finds it", () => {
+  const before = column("date");
+  const after = column("text");
+  const move = moveRows(
+    [{ id: 1n, data: { c1: "2026-12-31" } }],
+    [before],
+    [after],
+  );
+  expect([...move.changed]).toEqual([[1n, { c1: "2026-12-31" }]]);
+});
+
+test.each([
+  ["18,9", ["18.9"]],
+  ["1.234,5", ["1234.5"]],
+  ["1,234.5", ["1234.5"]],
+  ["1.234", ["1234"]],
+  ["1.23", []],
+  ["1,5", ["1.5"]],
+  ["-3,2", ["-3.2"]],
+  ["café", []],
+])("a number typed as %p may be stored as %p", (typed, stored) => {
+  expect(numberSpellings(typed)).toEqual(stored);
+});
+
+test.each([
+  ["31/01/2027", ["2027-01-31"]],
+  ["1/31/27", ["2027-01-31"]],
+  ["5/4/2026", ["2026-04-05", "2026-05-04"]],
+  ["31/01", ["-01-31"]],
+  ["2027-01-31", []],
+])("a date typed as %p may be stored as %p", (typed, stored) => {
+  expect(dateSpellings(typed)).toEqual(stored);
+});
+
 describe("the slug of a table", () => {
   test("is a tool name in every spelling of the table's name", () => {
     expect(slugifyDataTableName("Preços & Fretes 2026")).toBe(
@@ -272,6 +310,19 @@ describe("the slug of a table", () => {
     for (const name of dataTableToolNames(numberedSlug(long, 12))) {
       expect(name.length).toBeLessThanOrEqual(64);
     }
+  });
+
+  test("holds only names a tool can be compared with", () => {
+    for (const slug of ["a", "precos_2026", "a1_b2_c3"]) {
+      expect(isDataTableSlug(slug)).toBe(true);
+      expect(dataTableToolNames(slug).map(normalizeToolName)).toEqual(
+        dataTableToolNames(slug),
+      );
+    }
+    for (const slug of ["a__b", "orders_", "_a", "2a", "A", ""]) {
+      expect(isDataTableSlug(slug)).toBe(false);
+    }
+    expect(isDataTableSlug(numberedSlug(`${"a".repeat(37)}_bc`, 2))).toBe(true);
   });
 
   test("never lands on a built-in tool", () => {

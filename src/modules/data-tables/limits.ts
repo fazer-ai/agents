@@ -1,9 +1,9 @@
 import { intRange } from "@/lib/number-range";
 
-// What a data table may hold, declared once for the service, the console and the tool descriptions.
 // What a table's or a row's version counter can hold: an int4 that starts at 1.
 export const DATA_TABLE_VERSION_RANGE = intRange(1, 2_147_483_647);
 
+// What a data table may hold, declared once for the service, the console and the tool descriptions.
 export const DATA_TABLE_LIMITS = {
   tablesPerTenant: 50,
   rowsPerTenant: 50_000,
@@ -22,4 +22,6 @@ export const DATA_TABLE_LIMITS = {
   // Rows one write may carry, and a page of the console's list.
   rowsPerWrite: 200,
   rowsPerPage: 200,
+  // An imported file, as UTF-8. Every table within the limits above exports to less than this.
+  csvBytes: 5 * 1024 * 1024,
 } as const;

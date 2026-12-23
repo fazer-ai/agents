@@ -2,6 +2,15 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { AppError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
+import type { CsvProblem } from "@/modules/data-tables/csv-plan";
+import {
+  type CsvExportOptions,
+  type CsvImport,
+  CsvProblemsError,
+  exportDataTableCsv,
+  importDataTableCsv,
+  previewDataTableCsv,
+} from "@/modules/data-tables/csv-transfer";
 import {
   createDataTableRows,
   deleteDataTableRows,
@@ -32,7 +41,25 @@ import {
 // The data table tools. A preview runs the same service call as the apply, in a transaction rolled
 // back at the end (preview-base.ts), so it refuses exactly what the apply would.
 
+const PROBLEMS_TOLD = 20;
+
+function problemsError(problems: CsvProblem[], count: number): WriteResult {
+  const told = problems
+    .slice(0, PROBLEMS_TOLD)
+    .map(
+      (p) =>
+        `line ${p.line}${p.column === null ? "" : `, "${p.column}"`}: ${p.problem.message}`,
+    )
+    .join("\n");
+  return err(
+    `The file has problems (${count}) and nothing was imported.\n${told}`,
+  );
+}
+
 function failOf(e: unknown): WriteResult {
+  if (e instanceof CsvProblemsError) {
+    return problemsError(e.problems, e.problemCount);
+  }
   if (e instanceof AppError) return err(e.message);
   throw e;
 }
@@ -250,4 +277,63 @@ export async function dataTableRowsDelete(
   return write(principal, args, deps, (ctx, base) =>
     deleteDataTableRows(ctx, id, ids, base),
   );
+}
+
+export interface DataTableImportArgs extends Args {
+  table_id: string;
+  csv: string;
+  mode: CsvImport["mode"];
+  key_column?: string;
+  delimiter?: CsvImport["delimiter"];
+  decimal?: CsvImport["decimal"];
+  dates?: CsvImport["dates"];
+  mapping?: CsvImport["mapping"];
+  revision?: number;
+}
+
+export async function dataTableImport(
+  principal: VerifiedToken,
+  args: DataTableImportArgs,
+  deps: WriteDeps = {},
+): Promise<WriteResult> {
+  const id = parseMcpId(args.table_id, "table_id");
+  if (typeof id !== "bigint") return id;
+  const input: CsvImport = {
+    csv: args.csv,
+    mode: args.mode,
+    keyColumn: args.key_column,
+    delimiter: args.delimiter,
+    decimal: args.decimal,
+    dates: args.dates,
+    mapping: args.mapping,
+    revision: args.revision,
+  };
+  return write(principal, args, deps, async (ctx, base) => {
+    if (args.dry_run === false) {
+      return { ...(await importDataTableCsv(ctx, id, input, base)) };
+    }
+    const { problems, problemCount, ...preview } = await previewDataTableCsv(
+      ctx,
+      id,
+      input,
+      base,
+    );
+    if (problemCount > 0) {
+      throw new CsvProblemsError(preview, problems, problemCount);
+    }
+    return preview;
+  });
+}
+
+export async function dataTableExport(
+  principal: VerifiedToken,
+  args: { table_id: string } & CsvExportOptions,
+  deps: WriteDeps = {},
+): Promise<WriteResult> {
+  const id = parseMcpId(args.table_id, "table_id");
+  if (typeof id !== "bigint") return id;
+  const { table_id: _, ...options } = args;
+  return read(principal, deps, async (ctx, base) => ({
+    ...(await exportDataTableCsv(ctx, id, options, base)),
+  }));
 }

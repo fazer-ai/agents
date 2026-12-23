@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Download,
   Pencil,
   Plus,
   Rows3,
@@ -9,6 +10,7 @@ import {
   SearchX,
   Settings2,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -27,8 +29,11 @@ import { useBreadcrumbLabel } from "@/client/contexts/BreadcrumbContext";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { cn } from "@/client/lib/utils";
+import { saveCsv } from "../../dashboard/csv";
 import { OccurrencePager } from "../OccurrencePager";
+import { CellText } from "./CellText";
 import { TableBadges } from "./DataTablesPanel";
+import { ImportCsvModal, type ImportCsvPayload } from "./ImportCsvModal";
 import { RowModal, type RowModalPayload } from "./RowModal";
 import { TableModal, type TableModalPayload } from "./TableModal";
 import type { DataTable, RowPage, TableColumn } from "./types";
@@ -63,6 +68,8 @@ function TableView({ id }: { id: string }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const tableModal = useModalController<TableModalPayload>();
   const rowModal = useModalController<RowModalPayload>();
+  const importModal = useModalController<ImportCsvPayload>();
+  const [exporting, setExporting] = useState(false);
   const confirm = useModalController<ConfirmPayload>();
   const nf = new Intl.NumberFormat(i18n.language);
 
@@ -178,6 +185,31 @@ function TableView({ id }: { id: string }) {
     });
   }
 
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      // Written the way a spreadsheet of the reader's language opens it.
+      const comma = new Intl.NumberFormat(i18n.language).format(1.5) === "1,5";
+      const { data, error: err } = await api.api.v1["data-tables"]({
+        id,
+      }).export.get({
+        query: comma
+          ? { delimiter: ";", decimal: "," }
+          : { delimiter: ",", decimal: "." },
+      });
+      if (err || !data) throw err;
+      saveCsv(data.fileName, data.csv);
+    } catch (e) {
+      showToast(
+        apiErrorMessage(e) ??
+          t("dataTables.exportError", "Could not export the table."),
+        "error",
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const table = view?.table;
   const page = view?.page;
   const allSelected =
@@ -214,7 +246,22 @@ function TableView({ id }: { id: string }) {
                   </p>
                 )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => importModal.open({ table })}
+                >
+                  <Upload aria-hidden="true" />
+                  {t("dataTables.importCsv", "Import CSV")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => void exportCsv()}
+                  loading={exporting}
+                >
+                  <Download aria-hidden="true" />
+                  {t("dataTables.exportCsv", "Export CSV")}
+                </Button>
                 <Button
                   variant="secondary"
                   onClick={() => tableModal.open({ table })}
@@ -269,7 +316,7 @@ function TableView({ id }: { id: string }) {
                   title={t("dataTables.noRowsTitle", "No rows yet")}
                   description={t(
                     "dataTables.noRowsDesc",
-                    "Add the first row to fill this table.",
+                    "Add the first row, or import them from a CSV.",
                   )}
                 />
               ) : (
@@ -425,6 +472,12 @@ function TableView({ id }: { id: string }) {
       </DataBoundary>
 
       <TableModal modal={tableModal} onSaved={() => void load()} />
+      <ImportCsvModal
+        modal={importModal}
+        onClosed={(_, imported) => {
+          if (imported) void load();
+        }}
+      />
       <RowModal modal={rowModal} onSaved={() => void load()} />
       <ConfirmDialog modal={confirm} />
     </div>
@@ -458,30 +511,4 @@ function ColumnHeader({
       </button>
     </th>
   );
-}
-
-function CellText({
-  column,
-  value,
-}: {
-  column: TableColumn;
-  value: string | number | boolean | null | undefined;
-}) {
-  const { t, i18n } = useTranslation();
-  if (value === null || value === undefined) return null;
-  if (typeof value === "boolean") {
-    return value ? t("common.yes", "Yes") : t("common.no", "No");
-  }
-  if (typeof value === "number") {
-    return new Intl.NumberFormat(i18n.language, {
-      maximumFractionDigits: 20,
-    }).format(value);
-  }
-  if (column.type === "date") {
-    return new Intl.DateTimeFormat(i18n.language, {
-      dateStyle: "short",
-      timeZone: "UTC",
-    }).format(new Date(`${value}T00:00:00Z`));
-  }
-  return value;
 }

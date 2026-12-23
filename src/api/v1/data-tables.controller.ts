@@ -1,10 +1,19 @@
 import { Elysia, t } from "elysia";
 import { doc, errors } from "@/api/lib/openapi";
+import basePrisma from "@/api/lib/prisma";
+import { phraseIn } from "@/api/lib/refusal";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
+import {
+  type CsvExportOptions,
+  type CsvImport,
+  exportDataTableCsv,
+  importDataTableCsv,
+  previewDataTableCsv,
+} from "@/modules/data-tables/csv-transfer";
 import {
   DATA_TABLE_LIMITS,
   DATA_TABLE_VERSION_RANGE,
@@ -24,10 +33,12 @@ import {
   listDataTables,
   updateDataTable,
 } from "@/modules/data-tables/service";
+import { previewBase } from "@/modules/mcp/preview-base";
 
 // Data tables: rows an operator defines for an agent to look up exactly (docs/data-tables.md).
 // TENANT_ADMIN. The refusals of the module, registered for the i18n extractor:
 // translate('errors.dataTableAmbiguousNumber', '"{{value}}" can be read two ways; write {{whole}} or {{decimal}}')
+// translate('errors.dataTableAmbiguousDate', '"{{value}}" can be read two ways; say whether the day or the month comes first')
 // translate('errors.dataTableBadLimit', 'The page size must be a whole number from 1 to {{max}}.')
 // translate('errors.dataTableBadOffset', 'The start of the page must be a whole number of 0 or more.')
 // translate('errors.dataTableBatchSize', 'Send from 1 to {{max}} rows at a time; this has {{count}}.')
@@ -40,6 +51,25 @@ import {
 // translate('errors.dataTableColumnRepeated', 'another column has this name (case and accents do not count)')
 // translate('errors.dataTableColumnUnknown', 'its id names no column of this table; leave the id out to create a column')
 // translate('errors.dataTableColumnUnnamed', 'every column needs a name')
+// translate('errors.dataTableCsvColumnTwice', 'another column of the file already fills "{{column}}"')
+// translate('errors.dataTableCsvEmpty', 'it needs a line with the column names and at least one row under it')
+// translate('errors.dataTableCsvExtraFields', 'the line has {{count}} values and the header has {{columns}} columns')
+// translate('errors.dataTableCsvHeaderRepeated', 'the file has this column twice')
+// translate('errors.dataTableCsvHeaderUnknown', 'it matches no column of the table; choose one or leave it out')
+// translate('errors.dataTableCsvKeyColumn', 'To update rows, name the column that identifies each one. A yes or no column cannot.')
+// translate('errors.dataTableCsvKeyEmpty', 'the key is empty')
+// translate('errors.dataTableCsvKeyMissing', 'the file has no column for the key')
+// translate('errors.dataTableCsvKeyNotUnique', 'more than one row of the table has the key "{{value}}"')
+// translate('errors.dataTableCsvKeyRepeated', 'the key "{{value}}" is already on line {{line}}')
+// translate('errors.dataTableCsvMoved', 'The table changed since the preview. Preview the file again.')
+// translate('errors.dataTableCsvProblems', 'The file has problems ({{count}}) and nothing was imported. Preview it to see each one.')
+// translate('errors.dataTableCsvRequired', 'it is required and is empty')
+// translate('errors.dataTableCsvRevisionMissing', 'To replace the rows, send the revision the preview answered with.')
+// translate('errors.dataTableCsvRowTooBig', 'the row would take {{bytes}} bytes and the limit is {{max}}')
+// translate('errors.dataTableCsvTooBig', 'it has {{bytes}} bytes and the limit is {{max}}')
+// translate('errors.dataTableCsvTooManyRows', 'it has {{rows}} rows and a table holds {{max}}')
+// translate('errors.dataTableCsvUnclosed', 'the quote opened on line {{line}} never closes')
+// translate('errors.dataTableCsvUnreadable', 'The file cannot be read: {{reason}}.')
 // translate('errors.dataTableDataLoss', 'This erases filled cells of these columns: {{columns}}. Nothing was saved. Confirm the loss to go ahead.')
 // translate('errors.dataTableExpectsBoolean', 'it takes true or false')
 // translate('errors.dataTableExpectsNumber', 'it takes a number')
@@ -65,7 +95,7 @@ import {
 // translate('errors.dataTableRowTooBig', 'One row would take {{bytes}} bytes and the limit is {{max}}. Nothing was saved.')
 // translate('errors.dataTableSchemaMoved', 'The columns of this table changed since you opened it. Reload and apply your change again.')
 // translate('errors.dataTableSchemaVersionMissing', 'Send the schema version the table was read with to change its columns.')
-// translate('errors.dataTableSlugShape', 'The identifier must start with a letter, hold only lowercase letters, digits and underscores, and have at most {{max}} characters.')
+// translate('errors.dataTableSlugShape', 'The identifier must start with a letter, hold only lowercase letters, digits and single underscores between them, and have at most {{max}} characters.')
 // translate('errors.dataTableSlugTaken', 'The identifier "{{slug}}" is already used by another table or tool.')
 // translate('errors.dataTableTenantRows', 'The workspace would have {{rows}} rows across its tables and the limit is {{max}}. Nothing was saved.')
 // translate('errors.dataTableTextTooLong', 'it has {{length}} characters and the limit is {{max}}')
@@ -204,6 +234,62 @@ const VALUES =
 
 const tableId = t.String({ description: "Table id (BigInt as a string)." });
 const rowId = t.String({ description: "Row id (BigInt as a string)." });
+
+const delimiterField = t.Union(
+  [t.Literal(","), t.Literal(";"), t.Literal("\t")],
+  {
+    description: "What separates the columns.",
+  },
+);
+const decimalField = t.Union([t.Literal("."), t.Literal(",")], {
+  description: "The decimal mark of the numbers.",
+});
+
+export const importBody = t.Object({
+  csv: t.String({
+    description: `The file's text: a line with the column names, then one line per row. Up to ${L.csvBytes} bytes and ${L.rows} rows.`,
+  }),
+  mode: t.Union(
+    [t.Literal("append"), t.Literal("replace"), t.Literal("update")],
+    {
+      description:
+        "`append` adds every line as a new row. `replace` swaps all the rows for the file's. `update` changes the row whose `keyColumn` matches and adds the ones that match none, and leaves alone the cells of columns the file does not have.",
+    },
+  ),
+  keyColumn: t.Optional(
+    t.String({
+      description:
+        "Required by `update`: the column that says which row a line is about. A key repeated in the file or in the table is refused.",
+    }),
+  ),
+  delimiter: t.Optional(delimiterField),
+  decimal: t.Optional(decimalField),
+  dates: t.Optional(
+    t.Union([t.Literal("dmy"), t.Literal("mdy")], {
+      description:
+        "Whether the day or the month comes first in dates like 05/04/2026. Without it and `decimal`, both are read from what the file itself proves, and a value left open is refused.",
+    }),
+  ),
+  mapping: t.Optional(
+    t.Array(
+      t.Object({
+        header: t.String(),
+        column: t.Nullable(t.String()),
+      }),
+      {
+        description:
+          "Which column a header of the file fills, when its name is not the column's. A null column leaves it out.",
+      },
+    ),
+  ),
+  revision: t.Optional(
+    t.Integer({
+      ...VERSION,
+      description:
+        "The `revision` the preview answered with. Required by `replace`. A 409 means the table changed since.",
+    }),
+  ),
+});
 
 export const dataTablesController = new Elysia({
   prefix: "/v1/data-tables",
@@ -431,5 +517,80 @@ export const dataTablesController = new Elysia({
       response: errors(400, 401, 403, 404, 409, 422),
       params: t.Object({ id: tableId }),
       body: t.Object({ ids: t.Array(rowId) }),
+    },
+  )
+  .post(
+    "/:id/import/preview",
+    async ({ tenantContext, params, body, request }) => {
+      const { problems, ...report } = await previewDataTableCsv(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        body as CsvImport,
+        previewBase(basePrisma),
+      );
+      return {
+        instance: instanceIdentity,
+        ...report,
+        problems: problems.map((p) => ({
+          line: p.line,
+          column: p.column,
+          reason: phraseIn(request.headers.get("accept-language"), p.problem),
+        })),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Preview a CSV import",
+        "Read the file against the table and write nothing: how each header and value was read, how many rows would be created, updated and removed, and up to 50 `problems` with their line, column and reason (`problemCount` is all of them).",
+      ),
+      response: errors(400, 401, 403, 404, 409, 422),
+      params: t.Object({ id: tableId }),
+      body: importBody,
+    },
+  )
+  .post(
+    "/:id/import",
+    async ({ tenantContext, params, body }) => ({
+      instance: instanceIdentity,
+      ...(await importDataTableCsv(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        body as CsvImport,
+      )),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Import a CSV",
+        "Import the file, all of it or none: a single problem refuses it.",
+      ),
+      response: errors(400, 401, 403, 404, 409, 422),
+      params: t.Object({ id: tableId }),
+      body: importBody,
+    },
+  )
+  .get(
+    "/:id/export",
+    async ({ tenantContext, params, query }) => ({
+      instance: instanceIdentity,
+      ...(await exportDataTableCsv(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        query as CsvExportOptions,
+      )),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Export as CSV",
+        "Every row as CSV text, which the import reads back to the same values. A text a spreadsheet would run as a formula goes out behind an apostrophe, which the import takes off.",
+      ),
+      response: errors(400, 401, 403, 404, 422),
+      params: t.Object({ id: tableId }),
+      query: t.Object({
+        delimiter: t.Optional(delimiterField),
+        decimal: t.Optional(decimalField),
+      }),
     },
   );

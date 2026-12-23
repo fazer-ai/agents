@@ -5,6 +5,12 @@ import { AppError } from "@/lib/errors";
 import { isForeignKeyViolation } from "@/lib/pg-error";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { createCodeTool } from "@/modules/code-tools/service";
+import {
+  type CsvImport,
+  exportDataTableCsv,
+  importDataTableCsv,
+  previewDataTableCsv,
+} from "@/modules/data-tables/csv-transfer";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import {
   createDataTableRows,
@@ -25,6 +31,8 @@ import { lockTenantData } from "@/modules/data-tables/store";
 import {
   dataTableCreate,
   dataTableDelete,
+  dataTableExport,
+  dataTableImport,
   dataTableList,
   dataTableRowsAdd,
   dataTableRowsDelete,
@@ -33,6 +41,7 @@ import {
   dataTableUpdate,
 } from "@/modules/mcp/data-tables";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
+import { previewBase } from "@/modules/mcp/preview-base";
 import { createToolDefinition } from "@/modules/tool-definitions/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { waitUntilBlocked } from "@/tests/utils/pg-waits";
@@ -534,6 +543,214 @@ describe.skipIf(!dbUp)("data tables", () => {
   });
 });
 
+describe.skipIf(!dbUp)("searching a table", () => {
+  test("finds a number and a date as either language shows them, in their own columns only", async () => {
+    const ctx = await newTenant();
+    const id = idOf(await createDataTable(ctx, PRICES, appDb));
+    await createDataTableRows(
+      ctx,
+      id,
+      [
+        { Produto: "a", Preço: 18.9, Validade: "2027-01-31" },
+        { Produto: "b", Preço: 1234.5 },
+        { Produto: "lote 18.9 de 2027-01-31" },
+      ],
+      appDb,
+    );
+    const found = async (search: string) =>
+      (await listDataTableRows(ctx, id, { search }, appDb)).rows.map(
+        (r) => r.values.Produto,
+      );
+    expect(await found("18,9")).toEqual(["a"]);
+    expect(await found("31/01/2027")).toEqual(["a"]);
+    expect(await found("1/31/27")).toEqual(["a"]);
+    expect(await found("1.234,5")).toEqual(["b"]);
+    expect(await found("18.9")).toEqual(["a", "lote 18.9 de 2027-01-31"]);
+    expect(await found("99,9")).toEqual([]);
+  });
+
+  test("a date column that becomes text sorts by its values", async () => {
+    const ctx = await newTenant();
+    const table = await createDataTable(ctx, PRICES, appDb);
+    const id = idOf(table);
+    await createDataTableRows(
+      ctx,
+      id,
+      [
+        { Produto: "later", Validade: "2027-02-01" },
+        { Produto: "sooner", Validade: "2027-01-01" },
+      ],
+      appDb,
+    );
+    await updateDataTable(
+      ctx,
+      id,
+      {
+        schemaVersion: table.schemaVersion,
+        columns: table.columns.map((c) =>
+          c.name === "Validade" ? { ...c, type: "text" as const } : c,
+        ),
+      },
+      appDb,
+    );
+    const page = await listDataTableRows(
+      ctx,
+      id,
+      { orderBy: "Validade" },
+      appDb,
+    );
+    expect(page.rows.map((r) => r.values.Produto)).toEqual(["sooner", "later"]);
+  });
+});
+
+describe.skipIf(!dbUp)("a CSV into a table", () => {
+  const preview = (ctx: TenantContext, id: bigint, input: CsvImport) =>
+    previewDataTableCsv(ctx, id, input, previewBase(appDb));
+  const read = async (ctx: TenantContext, id: bigint) =>
+    (await listDataTableRows(ctx, id, {}, appDb)).rows.map((r) => r.values);
+
+  test("a preview writes nothing and the import does what it said", async () => {
+    const ctx = await newTenant();
+    const table = await createDataTable(ctx, PRICES, appDb);
+    const id = idOf(table);
+    await createDataTableRows(
+      ctx,
+      id,
+      [{ Produto: "Café", Preço: 5, Ativo: true }, { Produto: "Chá" }],
+      appDb,
+    );
+    const input: CsvImport = {
+      csv: "Produto;Preço\r\nCAFÉ;9,90\r\nSuco;1.250,00\r\n",
+      mode: "update",
+      keyColumn: "produto",
+    };
+    const before = await getDataTable(ctx, id, appDb);
+    const seen = await preview(ctx, id, input);
+    expect(seen).toMatchObject({
+      revision: before.revision,
+      delimiter: ";",
+      decimal: ",",
+      created: 1,
+      updated: 1,
+      removed: 0,
+      problemCount: 0,
+    });
+    expect(await getDataTable(ctx, id, appDb)).toEqual(before);
+
+    const done = await importDataTableCsv(
+      ctx,
+      id,
+      { ...input, revision: seen.revision },
+      appDb,
+    );
+    expect(done).toMatchObject({ created: 1, updated: 1 });
+    expect(await read(ctx, id)).toMatchObject([
+      { Produto: "CAFÉ", Preço: 9.9, Ativo: true },
+      { Produto: "Chá" },
+      { Produto: "Suco", Preço: 1250 },
+    ]);
+    // The same file again moves nothing: no new revision and no line in the trail.
+    const again = await importDataTableCsv(ctx, id, input, appDb);
+    expect(again).toMatchObject({ unchanged: 2, revision: done.revision });
+    const trail = await suDb.auditLog.findMany({
+      where: {
+        tenantId: ctx.tenantId as bigint,
+        action: "data_table.rows_import",
+      },
+      select: { after: true },
+    });
+    expect(trail).toEqual([
+      {
+        after: {
+          table: "Preços",
+          mode: "update",
+          created: 1,
+          updated: 1,
+          removed: 0,
+        },
+      },
+    ]);
+  });
+
+  test("a replacement needs the revision of a preview nothing moved since", async () => {
+    const ctx = await newTenant();
+    const table = await createDataTable(ctx, PRICES, appDb);
+    const id = idOf(table);
+    await createDataTableRows(ctx, id, [{ Produto: "a" }], appDb);
+    const input: CsvImport = { csv: "Produto\nb\nc", mode: "replace" };
+    const blind = await refusal(importDataTableCsv(ctx, id, input, appDb));
+    expect(blind).toMatchObject({ statusCode: 422, field: "revision" });
+
+    const seen = await preview(ctx, id, input);
+    expect(seen).toMatchObject({ created: 2, removed: 1 });
+    const checked = { ...input, revision: seen.revision };
+    await createDataTableRows(ctx, id, [{ Produto: "meanwhile" }], appDb);
+    const moved = await refusal(importDataTableCsv(ctx, id, checked, appDb));
+    expect(moved).toMatchObject({ statusCode: 409, field: "revision" });
+    expect(await read(ctx, id)).toHaveLength(2);
+
+    const now = await preview(ctx, id, input);
+    await importDataTableCsv(
+      ctx,
+      id,
+      { ...input, revision: now.revision },
+      appDb,
+    );
+    expect((await read(ctx, id)).map((v) => v.Produto)).toEqual(["b", "c"]);
+  });
+
+  test("one bad line keeps the whole file out, and the preview says which", async () => {
+    const ctx = await newTenant();
+    const id = idOf(await createDataTable(ctx, PRICES, appDb));
+    const input: CsvImport = {
+      csv: "Produto,Preço\na,1\nb,caro\n",
+      mode: "append",
+    };
+    const seen = await preview(ctx, id, input);
+    expect(seen.problems).toMatchObject([{ line: 3, column: "Preço" }]);
+    const refused = await refusal(importDataTableCsv(ctx, id, input, appDb));
+    expect(refused).toMatchObject({ statusCode: 422, field: "csv" });
+    expect(await read(ctx, id)).toEqual([]);
+  });
+
+  test("a full table goes out and comes back within the limits of a file", async () => {
+    const ctx = await newTenant();
+    const id = idOf(await createDataTable(ctx, PRICES, appDb));
+    const lines = Array.from(
+      { length: DATA_TABLE_LIMITS.rows },
+      (_, i) =>
+        `"produto ""${i}"" ${"x".repeat(700)}",${i}.5,true,2026-12-31,Esgotado`,
+    );
+    const csv = `Produto,Preço,Ativo,Validade,Situação\n${lines.join("\n")}`;
+    await importDataTableCsv(ctx, id, { csv, mode: "append" }, appDb);
+    const out = await exportDataTableCsv(ctx, id, {}, appDb);
+    expect(out).toMatchObject({ fileName: "precos.csv", rows: 5000 });
+    const back = await preview(ctx, id, {
+      csv: out.csv,
+      mode: "update",
+      keyColumn: "Produto",
+    });
+    expect(back).toMatchObject({ unchanged: 5000, created: 0, updated: 0 });
+
+    const more = await refusal(
+      importDataTableCsv(ctx, id, { csv: "Produto\na", mode: "append" }, appDb),
+    );
+    expect(more.translationKey).toBe("errors.dataTableTooManyRows");
+  });
+
+  test("another workspace neither imports into a table nor exports it", async () => {
+    const id = idOf(await createDataTable(await newTenant(), PRICES, appDb));
+    const other = await newTenant();
+    for (const attempt of [
+      () => exportDataTableCsv(other, id, {}, appDb),
+      () =>
+        importDataTableCsv(other, id, { csv: "a\n1", mode: "append" }, appDb),
+    ]) {
+      expect((await refusal(attempt())).statusCode).toBe(404);
+    }
+  });
+});
+
 describe.skipIf(!dbUp)("data tables over MCP", () => {
   const principal = (
     ctx: TenantContext,
@@ -614,6 +831,34 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
     });
     data(await dataTableDelete(who, { table_id, dry_run: false }, deps));
     expect(data(await dataTableList(who, deps)).tables).toEqual([] as never);
+  });
+
+  test("a file is previewed, refused by line and imported", async () => {
+    const ctx = await newTenant();
+    const who = principal(ctx);
+    const deps = { base: appDb };
+    const table_id = (await createDataTable(ctx, PRICES, appDb)).id;
+    const args = {
+      table_id,
+      csv: "Produto,Preço\na,1",
+      mode: "append" as const,
+    };
+    expect(data(await dataTableImport(who, args, deps)).preview).toMatchObject({
+      created: 1,
+    });
+    const bad = { ...args, csv: "Produto,Preço\na,x", dry_run: false };
+    const refused = await dataTableImport(who, bad, deps);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('line 2, "Preço": "x" is not a number'),
+    });
+    data(await dataTableImport(who, { ...args, dry_run: false }, deps));
+    expect(
+      data(await dataTableExport(who, { table_id, delimiter: ";" }, deps)),
+    ).toMatchObject({
+      rows: 1,
+      csv: expect.stringContaining("\r\na;1;;;\r\n"),
+    });
   });
 
   test("a token that only reads writes nothing", async () => {

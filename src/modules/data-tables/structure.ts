@@ -16,6 +16,7 @@ import {
   foldText,
   parseCell,
   type RowData,
+  searchOf,
 } from "./columns";
 import { DATA_TABLE_LIMITS } from "./limits";
 
@@ -328,7 +329,11 @@ export function moveRows(
   const changed = new Map<bigint, RowData>();
   for (const r of rows) {
     const moved = next.get(r.id) as RowData;
-    if (!sameData(r.data, moved)) changed.set(r.id, moved);
+    // A date that becomes text is the same string, and only then enters what a lookup compares.
+    const same =
+      sameData(r.data, moved) &&
+      sameData(searchOf(from, r.data), searchOf(to, moved));
+    if (!same) changed.set(r.id, moved);
   }
   return { changed, lost };
 }

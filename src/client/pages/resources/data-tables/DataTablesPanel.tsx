@@ -1,5 +1,5 @@
-import { Plus, Table2, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Plus, Table2, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import {
@@ -15,9 +15,12 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { shortened, suggestColumns } from "@/modules/data-tables/csv";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
+import { ImportCsvModal, type ImportCsvPayload } from "./ImportCsvModal";
 import { TableModal, type TableModalPayload } from "./TableModal";
 import type { DataTable } from "./types";
+import { useCsvFile } from "./useCsvFile";
 
 // Components → Tables: the workspace's tables, each opening on its own page of rows.
 export function DataTablesPanel() {
@@ -29,6 +32,27 @@ export function DataTablesPanel() {
   const [error, setError] = useState(false);
   const editModal = useModalController<TableModalPayload>();
   const confirm = useModalController<ConfirmPayload>();
+  const importModal = useModalController<ImportCsvPayload>();
+  // The file a new table is being made from, which its rows come from once it exists.
+  const source = useRef<string | null>(null);
+  const csvFile = useCsvFile((file) => {
+    const columns = suggestColumns(file.text);
+    if (columns.length === 0) {
+      showToast(
+        t(
+          "dataTables.csvNoColumns",
+          "No columns were found in this file. Its first line has to be the column names.",
+        ),
+        "error",
+      );
+      return;
+    }
+    source.current = file.text;
+    const name = file.name.replace(/\.[^.]+$/, "");
+    editModal.open({
+      draft: { name: shortened(name, DATA_TABLE_LIMITS.nameChars), columns },
+    });
+  });
   const nf = new Intl.NumberFormat(i18n.language);
 
   const load = useCallback(async () => {
@@ -91,10 +115,23 @@ export function DataTablesPanel() {
             "Prices, delivery fees, stock: rows your agents look up exactly instead of guessing.",
           )}
         </p>
-        <Button size="sm" onClick={() => editModal.open({})}>
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          {t("dataTables.add", "New table")}
-        </Button>
+        <div className="flex shrink-0 gap-2">
+          {csvFile.input}
+          <Button variant="secondary" size="sm" onClick={csvFile.pick}>
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            {t("dataTables.addFromCsv", "New from a CSV")}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              source.current = null;
+              editModal.open({});
+            }}
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            {t("dataTables.add", "New table")}
+          </Button>
+        </div>
       </div>
 
       <DataBoundary
@@ -108,7 +145,7 @@ export function DataTablesPanel() {
             title={t("dataTables.emptyTitle", "No tables yet")}
             description={t(
               "dataTables.emptyDesc",
-              "Create a table with the columns you need and fill in its rows. Up to {{tables}} tables of {{rows}} rows.",
+              "Create a table with the columns you need, or start from a CSV that already has the rows. Up to {{tables}} tables of {{rows}} rows.",
               {
                 tables: nf.format(DATA_TABLE_LIMITS.tablesPerTenant),
                 rows: nf.format(DATA_TABLE_LIMITS.rows),
@@ -170,7 +207,18 @@ export function DataTablesPanel() {
 
       <TableModal
         modal={editModal}
-        onSaved={(table) => navigate(`/resources/tables/${table.id}`)}
+        onSaved={(table, mapping) => {
+          if (source.current === null) {
+            navigate(`/resources/tables/${table.id}`);
+            return;
+          }
+          importModal.open({ table, text: source.current, mapping });
+        }}
+      />
+      {/* Closed without importing, the table exists and is empty: its page is where to go on. */}
+      <ImportCsvModal
+        modal={importModal}
+        onClosed={(table) => navigate(`/resources/tables/${table.id}`)}
       />
       <ConfirmDialog modal={confirm} />
     </div>

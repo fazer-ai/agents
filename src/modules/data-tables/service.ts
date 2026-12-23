@@ -238,7 +238,7 @@ export async function claimSlug(
   if (explicit !== undefined) {
     if (!isDataTableSlug(explicit)) {
       throw new AppError(
-        `slug: it must start with a letter, hold only lowercase letters, digits and underscores, and have at most ${DATA_TABLE_SLUG_MAX} characters.`,
+        `slug: it must start with a letter, hold only lowercase letters, digits and single underscores between them, and have at most ${DATA_TABLE_SLUG_MAX} characters.`,
         422,
         "errors.dataTableSlugShape",
         { max: DATA_TABLE_SLUG_MAX },

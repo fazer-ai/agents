@@ -47,6 +47,7 @@ export const AUDIT_ACTIONS = [
   "data_table.delete",
   "data_table.rows_create",
   "data_table.rows_delete",
+  "data_table.rows_import",
   "data_table.rows_update",
   "data_table.update",
   "deployment.connect",

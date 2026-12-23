@@ -582,6 +582,8 @@ const BARE_SLICES: Record<
   // Zod issue PATHS, which name our own schema's keys, never the received values.
   "src/modules/integrations/mappers.ts": [1, "ascii"],
   "src/modules/mcp/write-agents.ts": [1, "array"],
+  // The problems of an imported file told to the caller, the first few off an ARRAY.
+  "src/modules/mcp/data-tables.ts": [1, "array"],
   // The names Chatwoot may still hold for a reading, the newest few kept off an ARRAY, twice: when a
   // value changes, and when a copy posted a name the reading had already moved past.
   "src/modules/occurrences/readings.ts": [1, "array"],

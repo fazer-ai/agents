@@ -36,7 +36,10 @@ import {
   proactiveMessageUpdate,
 } from "@/modules/mcp/proactive-messages";
 import type { ProactiveChannel } from "@/modules/proactive-messages/channel";
-import { chatwootProactiveChannel } from "@/modules/proactive-messages/chatwoot-channel";
+import {
+  chatwootProactiveChannel,
+  PROACTIVE_AT_ATTRIBUTE,
+} from "@/modules/proactive-messages/chatwoot-channel";
 import type { ProactiveDefinitionWrite } from "@/modules/proactive-messages/definition";
 import {
   observeProactiveDelivery,
@@ -146,8 +149,15 @@ function fakeChatwoot() {
     sendLandsThenThrows: null as string | null,
     // Chatwoot answers the send with no message id.
     sendAnswersNoId: false,
-    // Chatwoot names no contact-inbox pairing.
+    // Chatwoot's report of a changed conversation, the only thing that names its pairing, never comes.
     noPairing: false,
+    // Runs before that report reaches the mirror, which the write that caused it does not wait for.
+    beforeReport: null as (() => Promise<void>) | null,
+    attributeWrites: [] as Array<{
+      conversationId: number;
+      attributes: Record<string, unknown>;
+      asAdmin: boolean;
+    }>,
     // The conversation cannot be read back.
     readFails: false,
     // Runs before each read-back of a conversation.
@@ -182,13 +192,27 @@ function fakeChatwoot() {
     createContactInInbox: async (p: { inboxId: number; phone: string }) => {
       const id = state.nextId++;
       state.contacts.set(p.phone, id);
-      return {
-        contactId: id,
-        contactInboxId: state.noPairing ? null : pairing(id, p.inboxId),
-      };
+      return id;
     },
-    ensureContactInbox: async (p: { contactId: number; inboxId: number }) =>
-      state.noPairing ? null : pairing(p.contactId, p.inboxId),
+    setConversationCustomAttributes: async (
+      conversationId: number,
+      attributes: Record<string, unknown>,
+      opts: { asAdmin?: boolean } = {},
+    ) => {
+      const asAdmin = opts.asAdmin === true;
+      state.attributeWrites.push({ conversationId, attributes, asAdmin });
+      const c = state.conversations.find((x) => x.id === conversationId);
+      if (!c || state.noPairing) return;
+      const report = async () => {
+        await state.beforeReport?.();
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: conversationId },
+          data: { contactInboxId: pairing(c.contactId, c.inboxId) },
+        });
+      };
+      if (state.beforeReport) void report();
+      else await report();
+    },
     listContactConversations: async (contactId: number) => {
       state.beforeList?.(++state.listCalls);
       return state.conversations
@@ -279,7 +303,12 @@ let cw = fakeChatwoot();
 const channelFor = (p: { tenantId: bigint; agentId: bigint }) =>
   chatwootProactiveChannel({
     ...p,
-    deps: { base: appDb, makeClient: async () => cw.client },
+    deps: {
+      base: appDb,
+      makeClient: async () => cw.client,
+      // One look when no report is coming.
+      ...(cw.state.noPairing ? { pairingWaitMs: 0 } : {}),
+    },
   });
 const serviceDeps = () => ({
   base: appDb,
@@ -1979,6 +2008,92 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       reason: "conversation_changed",
     });
   });
+
+  test("a customer who has never written gets the message once Chatwoot reports the conversation opened for them", async () => {
+    cw = fakeChatwoot();
+    let reported: () => void = () => {};
+    const report = new Promise<void>((resolve) => {
+      reported = resolve;
+    });
+    cw.state.beforeReport = () => report;
+    const { armed, arm } = armedLog();
+    const phone = "+5521999990080";
+    const fired = fire(event("ev-first-contact", { to: { phone } }), { arm });
+    await until(
+      "the conversation is asked about",
+      () => cw.state.attributeWrites.length > 0,
+    );
+    expect(cw.state.sent).toEqual([]);
+    reported();
+    await fired;
+    const conversationId = cw.state.conversations[0]?.id as number;
+    expect(cw.state.attributeWrites).toEqual([
+      {
+        conversationId,
+        attributes: { [PROACTIVE_AT_ATTRIBUTE]: expect.any(String) },
+        // The client that locates carries no bot token.
+        asAdmin: true,
+      },
+    ]);
+    expect(await dispatchOf("ev-first-contact")).toMatchObject({
+      status: "sent",
+      chatwootConversationId: conversationId,
+    });
+    expect(armed).toHaveLength(1);
+    // Known from here on: the next message asks nothing.
+    await fire(event("ev-second-contact", { to: { phone } }));
+    expect((await dispatchOf("ev-second-contact")).status).toBe("sent");
+    expect(cw.state.attributeWrites).toHaveLength(1);
+  });
+
+  // A conversation the mirror holds with no pairing, for an agent in test.
+  test.each([
+    ["switched on", new Date(), "sent", 1],
+    ["off", null, "not_sent", 0],
+  ] as const)(
+    "a test conversation with no pairing is asked about only where the test is %s",
+    async (_, testActivatedAt, status, writes) => {
+      cw = fakeChatwoot();
+      const id = 9810 + writes;
+      const phone = `+552199999008${1 + writes}`;
+      cw.state.contacts.set(phone, id + 10);
+      cw.state.conversations.push({
+        id,
+        inboxId: CW_INBOX,
+        contactId: id + 10,
+        status: "open",
+        assigneeId: null,
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: id,
+          inboxId: inboxDbId,
+          status: "open",
+          threadId: `${tenantId}:${instanceId}:${id}`,
+          testActivatedAt,
+        },
+      });
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "test" },
+      });
+      try {
+        await fire(event(`ev-test-pairing-${writes}`, { to: { phone } }));
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { mode: "production" },
+        });
+      }
+      expect((await dispatchOf(`ev-test-pairing-${writes}`)).status).toBe(
+        status,
+      );
+      expect(cw.state.attributeWrites).toHaveLength(writes);
+      expect(cw.state.sent).toHaveLength(writes);
+    },
+  );
 
   test("a conversation whose contact-inbox pairing cannot be learned is not sent to", async () => {
     cw = fakeChatwoot();

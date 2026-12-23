@@ -69,7 +69,16 @@ export function chatwootTapOf(
 
 export interface ChatwootChannelDeps extends LoadChatwootClientDeps {
   base?: PrismaClient;
+  pairingWaitMs?: number;
 }
+
+// The conversation attribute a dispatch writes, with the instant, to have Chatwoot report the
+// conversation (`learnPairing`).
+export const PROACTIVE_AT_ATTRIBUTE = "fazer_ai_proactive_at";
+// How long that report is waited for. It takes under a second on an idle Chatwoot, and waits behind
+// its other jobs on a busy one.
+const PAIRING_WAIT_MS = 20_000;
+const PAIRING_POLL_MS = 200;
 
 export function chatwootProactiveChannel(p: {
   tenantId: bigint;
@@ -84,7 +93,7 @@ export function chatwootProactiveChannel(p: {
   const admin = (instanceId: bigint) =>
     loadChatwootClient(p.tenantId, instanceId, clientDeps);
 
-  // What the mirror holds of a conversation, and the pairing it learned for this contact on the inbox.
+  // What the mirror holds of a conversation, and the pairing it learned for it.
   const mirrorOf = async (inbox: ProactiveInbox, displayId: number) =>
     runScopedOn(base, sysCtx(p.tenantId), (db) =>
       db.conversation.findUnique({
@@ -104,7 +113,6 @@ export function chatwootProactiveChannel(p: {
   const ensureMirror = async (
     inbox: ProactiveInbox,
     displayId: number,
-    contactInboxId: number | null,
     status: string,
   ) => {
     await runScopedOn(base, sysCtx(p.tenantId), (db) =>
@@ -115,7 +123,7 @@ export function chatwootProactiveChannel(p: {
             chatwootInstanceId: inbox.chatwootInstanceId,
             chatwootConversationId: displayId,
             inboxId: inbox.id,
-            contactInboxId,
+            contactInboxId: null,
             status,
             threadId: `${p.tenantId}:${inbox.chatwootInstanceId}:${displayId}`,
             sweepOnly: true,
@@ -127,41 +135,44 @@ export function chatwootProactiveChannel(p: {
     return mirrorOf(inbox, displayId);
   };
 
+  // The pairing of a conversation the mirror holds without one. Chatwoot names its id only in what it
+  // reports to the bot, never in an answer, and reports nothing on a conversation opened pending until
+  // something on it changes. An attribute is the change nobody sees. Null when no report came in time.
+  const learnPairing = async (
+    client: ChatwootClient,
+    inbox: ProactiveInbox,
+    displayId: number,
+  ): Promise<number | null> => {
+    await client.setConversationCustomAttributes(
+      displayId,
+      { [PROACTIVE_AT_ATTRIBUTE]: new Date().toISOString() },
+      { asAdmin: true },
+    );
+    const deadline = Date.now() + (p.deps?.pairingWaitMs ?? PAIRING_WAIT_MS);
+    for (;;) {
+      const known = (await mirrorOf(inbox, displayId))?.contactInboxId ?? null;
+      if (known !== null || Date.now() >= deadline) return known;
+      await new Promise((resolve) => setTimeout(resolve, PAIRING_POLL_MS));
+    }
+  };
+
   const located = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
-    p2: {
-      contactId: number;
-      phone: string;
-      displayId: number;
-      contactInboxId: number | null;
-      status: string;
-      opened: boolean;
-    },
+    at: { displayId: number; status: string; opened: boolean },
   ): Promise<LocatedConversation> => {
-    let mirror = await mirrorOf(inbox, p2.displayId);
-    let contactInboxId = mirror?.contactInboxId ?? p2.contactInboxId;
-    if (contactInboxId === null) {
-      contactInboxId = await client.ensureContactInbox({
-        contactId: p2.contactId,
-        inboxId: inbox.chatwootInboxId,
-        sourceId: p2.phone.replace(/^\+/, ""),
-      });
-    }
-    if (!mirror)
-      mirror = await ensureMirror(
-        inbox,
-        p2.displayId,
-        contactInboxId,
-        p2.status,
-      );
+    const mirror =
+      (await mirrorOf(inbox, at.displayId)) ??
+      (await ensureMirror(inbox, at.displayId, at.status));
     return {
       chatwootInstanceId: inbox.chatwootInstanceId,
-      chatwootConversationId: p2.displayId,
+      chatwootConversationId: at.displayId,
       conversationDbId: mirror?.id ?? null,
-      contactInboxId: mirror?.contactInboxId ?? contactInboxId,
+      contactInboxId:
+        mirror?.contactInboxId ??
+        (await learnPairing(client, inbox, at.displayId)),
       testActivatedAt: mirror?.testActivatedAt ?? null,
-      opened: p2.opened,
+      opened: at.opened,
     };
   };
 
@@ -171,15 +182,12 @@ export function chatwootProactiveChannel(p: {
     async locateConversation({ inbox, phone, open }) {
       const client = await admin(inbox.chatwootInstanceId);
       let contactId = await client.findContactIdByPhone(phone);
-      let createdPairing: number | null = null;
       if (contactId === null) {
         if (!open) return null;
-        const created = await client.createContactInInbox({
+        contactId = await client.createContactInInbox({
           inboxId: inbox.chatwootInboxId,
           phone,
         });
-        contactId = created.contactId;
-        createdPairing = created.contactInboxId;
       }
       const ofInbox = (await client.listContactConversations(contactId)).filter(
         (c) => c.inboxId === inbox.chatwootInboxId,
@@ -190,18 +198,14 @@ export function chatwootProactiveChannel(p: {
       const pick = chooseConversation(ofInbox, lock);
       if (pick !== null) {
         if (!open) {
-          // Opens nothing. A conversation the mirror knows is usable as found, its pairing
-          // asked of Chatwoot when the mirror has none (the contact and the conversation exist).
+          // Opens nothing. The pairing is asked for only where the test was switched on, the one place
+          // a send can follow.
           const mirror = await mirrorOf(inbox, pick);
           const contactInboxId =
-            mirror === null
-              ? null
-              : (mirror.contactInboxId ??
-                (await client.ensureContactInbox({
-                  contactId,
-                  inboxId: inbox.chatwootInboxId,
-                  sourceId: phone.replace(/^\+/, ""),
-                })));
+            mirror?.contactInboxId ??
+            (mirror?.testActivatedAt
+              ? await learnPairing(client, inbox, pick)
+              : null);
           return {
             chatwootInstanceId: inbox.chatwootInstanceId,
             chatwootConversationId: pick,
@@ -212,10 +216,7 @@ export function chatwootProactiveChannel(p: {
           };
         }
         return located(client, inbox, {
-          contactId,
-          phone,
           displayId: pick,
-          contactInboxId: createdPairing,
           status: ofInbox.find((c) => c.id === pick)?.status ?? "open",
           opened: false,
         });
@@ -228,10 +229,7 @@ export function chatwootProactiveChannel(p: {
         customAttributes: {},
       });
       return located(client, inbox, {
-        contactId,
-        phone,
         displayId: created.id,
-        contactInboxId: createdPairing,
         status: created.status ?? "pending",
         opened: true,
       });

@@ -68,6 +68,14 @@ interface GeneralTabProps {
   setSystemPrompt: (v: string) => void;
   enabled: boolean;
   setEnabled: (v: boolean) => void;
+  // What saving this switched off does to the conversations in progress. Null when it changes nothing.
+  stopNote?: string | null;
+  // Conversations an agent that is already off still holds, and the way to open them for the team.
+  stillHeld?: {
+    text: string;
+    releasing: boolean;
+    release: () => Promise<void>;
+  } | null;
   mode: AgentMode;
   setMode: (v: AgentMode) => void;
   model: ModelState;
@@ -121,6 +129,8 @@ export function GeneralTab({
   setSystemPrompt,
   enabled,
   setEnabled,
+  stopNote,
+  stillHeld,
   mode,
   setMode,
   model,
@@ -259,6 +269,24 @@ export function GeneralTab({
             className="h-10 shrink-0"
           />
         </div>
+        {stopNote && (
+          <p role="status" className="text-text-secondary text-sm">
+            {stopNote}
+          </p>
+        )}
+        {stillHeld && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-text-primary text-sm">{stillHeld.text}</p>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={stillHeld.releasing}
+              onClick={() => void stillHeld.release()}
+            >
+              {t("held.release", "Open for the team")}
+            </Button>
+          </div>
+        )}
         <FormField label={t("editor.mode", "Mode")} group>
           <ChoiceCards
             value={mode}

@@ -75,6 +75,12 @@ import {
   readRefusal,
   settlesRefusal,
 } from "@/client/lib/fieldRefusal";
+import {
+  agentStopPreview,
+  type HeldPreview,
+  heldText,
+  stillHeldText,
+} from "@/client/lib/heldConversations";
 import { importWarningMessage } from "@/client/lib/importWarningMessage";
 import { serverNowDate } from "@/client/lib/serverClock";
 import { afterTrapRelease } from "@/client/lib/unsavedGuard";
@@ -4850,17 +4856,19 @@ function AgentEditor() {
       openTab(plan.returnTo);
   }
 
-  function askDelete() {
+  async function askDelete() {
     // Confirm against the PERSISTED name (the backend compares the same), so an unsaved rename can't
     // produce a confirm phrase the operator is unable to match.
     const confirmName = syncedAgentRef.current?.name ?? name;
+    const held = id ? heldText(t, await agentStopPreview(id)) : null;
+    const warning = t(
+      "editor.deleteWarning",
+      'This permanently deletes "{{name}}", including its Agent instructions, tool permissions, and behavior settings. Every inbox is detached. Shared tools, knowledge bases, and integrations remain.',
+      { name: confirmName },
+    );
     strongDelete.open({
       title: t("editor.deleteTitle", "Delete agent"),
-      warning: t(
-        "editor.deleteWarning",
-        'This permanently deletes "{{name}}", including its Agent instructions, tool permissions, and behavior settings. Every inbox is detached. Shared tools, knowledge bases, and integrations remain.',
-        { name: confirmName },
-      ),
+      warning: held === null ? warning : `${warning} ${held}`,
       confirmPhrase: confirmName,
       confirmLabel: t("editor.deleteConfirmLabel", "Type {{name}} to confirm", {
         name: confirmName,
@@ -4886,6 +4894,66 @@ function AgentEditor() {
       },
     });
   }
+
+  // Asked when the switch goes off in the form, so the answer is on screen before the save, and for an
+  // agent that is already off, which may hold conversations from before.
+  const savedOn = syncedAgentRef.current?.enabled;
+  const [stopPreview, setStopPreview] = useState<HeldPreview | null>(null);
+  const [heldUnread, setHeldUnread] = useState(false);
+  const [releasing, setReleasing] = useState(false);
+  useEffect(() => {
+    setStopPreview(null);
+    setHeldUnread(false);
+    if (!id || enabled || savedOn === undefined) return;
+    let alive = true;
+    void agentStopPreview(id).then((preview) => {
+      if (!alive) return;
+      setStopPreview(preview);
+      setHeldUnread(preview === null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [id, enabled, savedOn]);
+  async function releaseHeld() {
+    if (!id) return;
+    setReleasing(true);
+    try {
+      const { error: err } = await api.api.v1
+        .agents({ id })
+        ["held-conversations"].release.post();
+      if (err) throw err;
+      setStopPreview(null);
+      showToast(
+        t("held.released", "The conversations are being opened for the team."),
+        "success",
+      );
+    } catch (e) {
+      showToast(
+        apiErrorMessage(e) ||
+          t("held.releaseError", "Could not open the conversations."),
+        "error",
+      );
+    } finally {
+      setReleasing(false);
+    }
+  }
+  const asked = stopPreview !== null || heldUnread;
+  const stopText = asked && savedOn ? heldText(t, stopPreview) : null;
+  const heldNote = stopText
+    ? `${t("editor.stopOnSave", "When you save:")} ${stopText}`
+    : null;
+  const stillHeld =
+    !enabled && savedOn === false ? stillHeldText(t, stopPreview) : null;
+  // Only for an agent that answers messages: a watcher's or a voice agent's switch opens nothing.
+  const offNote =
+    enabled || voiceAgent || agentMode === "monitoring"
+      ? null
+      : t(
+          "editor.offNote",
+          "While it is off, a customer's message opens the conversation for the team, with no reply. Turning it on again takes back nothing the team has.",
+        );
+  const stopNote = [heldNote, offNote].filter(Boolean).join(" ") || null;
 
   // Shared onScheduleSaved handler: re-fetches hours then sets the saved id.
   const onScheduleSaved = (savedId: string, setter: (v: string) => void) => {
@@ -5288,6 +5356,12 @@ function AgentEditor() {
                   setSystemPrompt={setSystemPrompt}
                   enabled={enabled}
                   setEnabled={setEnabled}
+                  stopNote={stopNote}
+                  stillHeld={
+                    stillHeld
+                      ? { text: stillHeld, releasing, release: releaseHeld }
+                      : null
+                  }
                   mode={agentMode}
                   setMode={setAgentMode}
                   model={model}

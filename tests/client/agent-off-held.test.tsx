@@ -1,0 +1,154 @@
+/// <reference lib="dom" />
+
+import { afterEach, expect, test } from "bun:test";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
+
+const { AgentEditorPage } = await import(
+  "@/client/pages/agents/AgentEditorPage"
+);
+const { ToastProvider } = await import("@/client/components/Toast");
+const { AuthProvider } = await import("@/client/contexts/AuthContext");
+const { ThemeProvider } = await import("@/client/contexts/ThemeContext");
+const { NavGuardProvider } = await import("@/client/contexts/NavGuardContext");
+const { BreadcrumbProvider } = await import(
+  "@/client/contexts/BreadcrumbContext"
+);
+
+// The Enabled switch says what turning the agent off does to the conversations in progress before the
+// save, and an agent that is already off offers to open the ones it still holds.
+// Assertions reduce to strings or booleans: a failing one that holds a DOM node stalls the runner.
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = realFetch;
+});
+
+const AGENT = {
+  id: "1",
+  name: "Alex",
+  systemPrompt: "Você atende.",
+  modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+  businessHoursId: null,
+  followUpHoursId: null,
+  transferWithSummary: true,
+  enabled: true,
+  mode: "reply",
+  settings: {},
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+let releases = 0;
+function stubApi(agent: typeof AGENT, count: number): void {
+  releases = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const routes: Record<string, unknown> = {
+      "GET /api/auth/me": {
+        user: { id: "1", email: "a@b.c", role: "ADMIN" },
+      },
+      "GET /api/v1/agents/1": { agent },
+      "GET /api/v1/agents/1/tool-selections": {
+        grants: [],
+        catalog: {
+          native: [],
+          rag: [],
+          toolDefinitions: [],
+          mcpConnections: [],
+          integrationInstances: [],
+          knowledgeBases: [],
+          codeTools: [],
+          documentTemplates: [],
+        },
+      },
+      "GET /api/v1/agents/1/held-conversations": {
+        held: { count, goesTo: "team" },
+      },
+      "POST /api/v1/agents/1/held-conversations/release": {
+        held: { count, goesTo: "team" },
+      },
+      "GET /api/v1/business-hours": { businessHours: [] },
+      "GET /api/v1/tenant-settings": {
+        embedding: { credentialRef: null },
+        langfuse: { sendContent: false },
+      },
+    };
+    if (url.pathname.endsWith("/release")) releases += 1;
+    const body = routes[`${init?.method ?? "GET"} ${url.pathname}`];
+    return new Response(JSON.stringify(body ?? { error: "not found" }), {
+      status: body === undefined ? 404 : 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+}
+
+function renderEditor(agent: typeof AGENT, count: number) {
+  stubApi(agent, count);
+  render(
+    <MemoryRouter initialEntries={["/agents/1/general"]}>
+      <ThemeProvider>
+        <ToastProvider>
+          <AuthProvider>
+            <NavGuardProvider>
+              <BreadcrumbProvider>
+                <Routes>
+                  <Route
+                    path="/agents/:id/:tab"
+                    element={<AgentEditorPage />}
+                  />
+                </Routes>
+              </BreadcrumbProvider>
+            </NavGuardProvider>
+          </AuthProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </MemoryRouter>,
+  );
+}
+
+const page = () => document.body.textContent ?? "";
+const enabledSwitch = () => screen.findByRole("switch", { name: "Enabled" });
+
+test("turning it off says how many conversations are opened, before the save", async () => {
+  renderEditor(AGENT, 4);
+  const sw = await enabledSwitch();
+  expect(page().includes("While it is off")).toBe(false);
+  fireEvent.click(sw);
+  await waitFor(() =>
+    expect(
+      page().includes(
+        "When you save: 4 conversations in progress are opened for the team.",
+      ),
+    ).toBe(true),
+  );
+  expect(page().includes("While it is off")).toBe(true);
+  expect(page().includes("Open for the team")).toBe(false);
+  fireEvent.click(await enabledSwitch());
+  await waitFor(() => expect(page().includes("When you save:")).toBe(false));
+});
+
+test("an agent already off shows what it still holds, and opens it on request", async () => {
+  renderEditor({ ...AGENT, enabled: false }, 3);
+  const open = await screen.findByRole("button", { name: "Open for the team" });
+  expect(page().includes("3 conversations are still waiting")).toBe(true);
+  expect(page().includes("When you save:")).toBe(false);
+  fireEvent.click(open);
+  await waitFor(() => expect(releases).toBe(1));
+  await waitFor(() =>
+    expect(page().includes("still waiting on this agent")).toBe(false),
+  );
+});
+
+test("an agent already off with nothing held offers nothing", async () => {
+  renderEditor({ ...AGENT, enabled: false }, 0);
+  await waitFor(() => expect(page().includes("While it is off")).toBe(true));
+  expect(page().includes("Open for the team")).toBe(false);
+});

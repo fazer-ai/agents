@@ -29,6 +29,10 @@ export interface ActionRun {
   toolName: string;
   // What the tool answered: parsed JSON when it is JSON, the text otherwise. Null on a failure.
   response: unknown;
+  // The answer as the agent reads it when it calls the tool itself: for an HTTP tool, through its
+  // response template and its length limit. Only the customer's reply reads `response`; every record and
+  // listing reads this. Absent on a failure.
+  view?: string;
   // A short line about the run: the status a failure answered with and why. Null on a plain success.
   // For a sensitive tool, only what `sensitiveFailureCause` keeps (a status line, an error class).
   detail: string | null;
@@ -80,6 +84,15 @@ function parsed(text: string): unknown {
   } catch {
     return text;
   }
+}
+
+// The text a record keeps of an answer: a JSON object or list on one line, so indentation does not spend
+// the length cut, a JSON string without its quotes, nothing for null, any other text as it is.
+function viewText(text: string): string {
+  const value = parsed(text);
+  if (value === null) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return typeof value === "string" ? value : text;
 }
 
 function errText(err: unknown): string {
@@ -162,6 +175,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         ok: true,
         toolName,
         response: parsed(run.outcome.value),
+        view: viewText(run.outcome.value),
         detail: null,
         sensitive,
         transient: false,
@@ -273,6 +287,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       ok: true,
       toolName,
       response: parsed(result.raw),
+      view: viewText(result.modelText.replace(/^HTTP \d+\n/, "")),
       detail: null,
       sensitive,
       transient: false,

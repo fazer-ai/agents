@@ -15,7 +15,7 @@ export const MCP_HEADERS_DESCRIPTION = [
 
 // The same, in the length the published API reference holds a description to.
 export const MCP_HEADERS_FIELD_DESCRIPTION =
-  "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins.";
+  "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins.";
 
 export const MAX_MCP_HEADERS = 20;
 const MAX_VALUE_CHARS = 2000;

@@ -28876,7 +28876,7 @@
                     ]
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29127,7 +29127,7 @@
                     ]
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29378,7 +29378,7 @@
                     ]
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29808,7 +29808,7 @@
                     }
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30053,7 +30053,7 @@
                     }
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30298,7 +30298,7 @@
                     }
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -31954,7 +31954,7 @@
           "Resources"
         ],
         "summary": "Test a code tool",
-        "description": "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive, whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
+        "description": "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive (the result and the console.log output), whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
         "requestBody": {
           "required": true,
           "content": {
@@ -32271,7 +32271,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32327,7 +32327,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32383,7 +32383,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32610,7 +32610,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32662,7 +32662,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -32714,7 +32714,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -62371,7 +62371,7 @@
                       "type": "boolean"
                     },
                     "outcome": {
-                      "description": "queued = accepted; duplicate = an event already recorded; ignored = nothing to act on: an unhandled event, a message update that repeats the last one processed (a delivery receipt), or a channel connection change that is stale or of an inbox not mirrored here; processed = a channel connection change applied before the ack.",
+                      "description": "queued = accepted; duplicate = an event already recorded; ignored = nothing to act on, and nothing recorded: an unhandled event, a message update that repeats the last one processed (a delivery receipt), or a channel connection change that is stale or of an inbox not mirrored here; processed = a channel connection change applied before the ack.",
                       "anyOf": [
                         {
                           "const": "queued",

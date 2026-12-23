@@ -165,7 +165,7 @@ export const chatwootController = new Elysia({
               ],
               {
                 description:
-                  "queued = accepted; duplicate = an event already recorded; ignored = nothing to act on: an unhandled event, a message update that repeats the last one processed (a delivery receipt), or a channel connection change that is stale or of an inbox not mirrored here; processed = a channel connection change applied before the ack.",
+                  "queued = accepted; duplicate = an event already recorded; ignored = nothing to act on, and nothing recorded: an unhandled event, a message update that repeats the last one processed (a delivery receipt), or a channel connection change that is stale or of an inbox not mirrored here; processed = a channel connection change applied before the ack.",
               },
             ),
           }),

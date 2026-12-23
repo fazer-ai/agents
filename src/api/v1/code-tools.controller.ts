@@ -190,7 +190,7 @@ export const codeToolsController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Test a code tool",
-        "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive, whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
+        "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive (the result and the console.log output), whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
       ),
       response: errors(400, 401, 403, 404, 422),
       body: t.Object({

@@ -123,7 +123,7 @@ export const writeBody = t.Object({
   headers: t.Optional(
     t.Record(t.String(), t.Unknown(), {
       description:
-        "Static request headers; values may contain {{secret}} and {{proactive.<field>}} placeholders.",
+        "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
     }),
   ),
   // `t.Unknown`, not `t.Record`: the record schema REBUILDS the map, so a field named

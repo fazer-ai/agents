@@ -52,8 +52,8 @@ jobs:
               files=$(printf '%s' "$rows" | tr '\t' '\n')
               ;;
             push)
-              # A newer Sync cancels the run of the one before, and its own diff may be prose only:
-              # every Sync runs the suite, so the tree a cancelled run left untested is tested here.
+              # Every Sync runs the suite, prose-only diff included: the master waits for this run
+              # as the verdict on the tree it mirrored.
               case "$HEAD_MESSAGE" in "Sync free (agents@"*)
                 echo "code=true" >> "$GITHUB_OUTPUT"
                 echo "a Sync of the master: running everything"

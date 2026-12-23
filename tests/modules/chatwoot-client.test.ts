@@ -73,6 +73,31 @@ describe("ChatwootClient", () => {
     expect(calls[2]?.headers["api-access-token"]).toBe("ADMIN_TOK");
   });
 
+  test("listContactConversations reads the number a conversation is of off its last message", async () => {
+    const message = (source_id: string) => ({
+      conversation: { contact_inbox: { source_id } },
+    });
+    const { fetchImpl } = stub(200, {
+      payload: [
+        { id: 1, inbox_id: 2, messages: [{}, message("5521999990000")] },
+        { id: 2, inbox_id: 2, messages: [] },
+        { id: 3, inbox_id: 2, messages: [{ conversation: null }] },
+        { id: 4, inbox_id: 2 },
+      ],
+    });
+    const client = await createChatwootClient(baseConfig, {
+      fetchImpl,
+      assertSafe: passthroughSafe,
+    });
+    const refs = await client.listContactConversations(77);
+    expect(refs.map((r) => r.sourceId)).toEqual([
+      "5521999990000",
+      null,
+      null,
+      null,
+    ]);
+  });
+
   // The filter compares `last_activity_at` with a whole date, so the bound is the day BEFORE the
   // instant asked for: a conversation active on that same day past the instant is still returned.
   test("listContactConversationsByActivity asks the filter for the contact's picked inboxes since the day before", async () => {

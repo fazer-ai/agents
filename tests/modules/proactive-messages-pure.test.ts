@@ -15,7 +15,10 @@ import { groundingConversation } from "@/modules/guardrails/grounding";
 import { customerTurn } from "@/modules/guardrails/turn-review";
 import { renderTranscript } from "@/modules/memory/summarize";
 import { inboxSupportsTemplates } from "@/modules/proactive-messages/channel";
-import { chooseConversation } from "@/modules/proactive-messages/chatwoot-channel";
+import {
+  chooseConversation,
+  ofAnotherNumber,
+} from "@/modules/proactive-messages/chatwoot-channel";
 import {
   missingDataFields,
   normalizePhone,
@@ -101,6 +104,30 @@ describe("the conversation a dispatch lands in", () => {
       null,
     );
     expect(chooseConversation([], true)).toBe(null);
+  });
+});
+
+describe("whether a conversation is of another number", () => {
+  test.each([
+    ["5521999990000", "+5521999990000", false],
+    ["whatsapp:+5521999990000", "+5521999990000", false],
+    // The ninth digit, written on either side.
+    ["552199990000", "+5521999990000", false],
+    ["5521999990000", "+552199990000", false],
+    ["541155550000", "+5491155550000", false],
+    ["5491155550000", "+541155550000", false],
+    ["5215512345678", "+525512345678", false],
+    ["525512345678", "+5215512345678", false],
+    // What names no number proves nothing.
+    [null, "+5521999990000", false],
+    ["BR.1234567890", "+5521999990000", false],
+    ["5521999990001", "+5521999990000", true],
+    ["whatsapp:+5521999990001", "+5521999990000", true],
+    // A 9 in another country, or one more digit, is part of the number.
+    ["351912345678", "+35112345678", true],
+    ["55219999900001", "+5521999990000", true],
+  ])("%s, asked for %s: %p", (sourceId, phone, other) => {
+    expect(ofAnotherNumber(sourceId, phone)).toBe(other);
   });
 });
 

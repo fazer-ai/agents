@@ -192,6 +192,7 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
+import { TapNotStarted } from "@/modules/proactive-messages/action-limit";
 import {
   chatwootConversationActions,
   chatwootTapOf,
@@ -1227,12 +1228,21 @@ export interface RecordAndProcessChatwootParams {
   deps?: RuntimeDeps;
 }
 
-// A live direct turn the database pool never served, thrown out of the pass so the delivery goes to
-// its recovery now instead of settling PROCESSED, the state nothing revisits.
+// A live delivery whose work never started, thrown out of the pass so the delivery goes to
+// its recovery now instead of settling PROCESSED, the state nothing revisits: a direct turn the database
+// pool never served, or a tap whose action was still waiting its turn when the process began to stop.
 export class TurnOwedToRecovery extends Error {
-  constructor(convLabel: string, cause: unknown) {
+  constructor(
+    convLabel: string,
+    cause: unknown,
+    readonly reason:
+      | "no_free_db_connection"
+      | "shutdown" = "no_free_db_connection",
+  ) {
     super(
-      `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
+      reason === "shutdown"
+        ? `chatwoot: the process stopped before the tap's action began (conv=${convLabel}); its delivery goes to recovery`
+        : `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
       { cause },
     );
     this.name = "TurnOwedToRecovery";
@@ -1255,7 +1265,11 @@ export async function handToRecovery(
     event: string;
     conversationId: number | null;
     messageId: number | null;
-    reason: "no_free_db_connection" | "waiting_bound" | "left_unprocessed";
+    reason:
+      | "no_free_db_connection"
+      | "shutdown"
+      | "waiting_bound"
+      | "left_unprocessed";
   },
   sleep?: (ms: number) => Promise<void>,
 ): Promise<boolean> {
@@ -1422,7 +1436,7 @@ export async function processRecordedChatwootDelivery(
         event: params.normalized.event,
         conversationId: params.normalized.conversationId,
         messageId: params.normalized.message?.id ?? null,
-        reason: "no_free_db_connection",
+        reason: err.reason,
       },
       params.deps?.sleep,
     );
@@ -6389,6 +6403,11 @@ async function processDelivery(
             },
           }),
       },
+    }).catch((err) => {
+      // Nothing of it ran, so a later process answers it.
+      if (err instanceof TapNotStarted)
+        throw new TurnOwedToRecovery(convLabel, err, "shutdown");
+      throw err;
     });
     if (verdict === "consumed") {
       consumed = true;

@@ -4,6 +4,7 @@ import basePrisma from "@/api/lib/prisma";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { writeFlowEvent } from "@/modules/flowlog/service";
+import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import {
   type JobContext,
@@ -78,14 +79,17 @@ export function owedCustomerMessage(
 function newestTurn(
   rows: ChatwootMessageRow[],
   managedBotIds: ReadonlySet<number>,
+  // Taps on a fixed action, which run no turn: the question is what the customer wrote before them.
+  passed: ReadonlySet<number> = new Set(),
 ): ChatwootMessageRow | "answered" | "undecided" {
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i] as ChatwootMessageRow;
     if (m.private) continue;
-    // The customer side is the recovery's own predicate (`maxIncomingId`): the message picked here is
-    // the one the recovery will find newest, or it refuses the row as behind a newer one and the loss
-    // closes unanswered. A blank incoming message runs no turn, so it is not that message.
+    // The customer side is the recovery's own predicate: the message picked here is the one the
+    // recovery will find newest, or it refuses the row as behind a newer one and the loss closes
+    // unanswered. A blank incoming message runs no turn, so it is not that message.
     if (m.messageType === "incoming") {
+      if (passed.has(m.id)) continue;
       if (!hasAnswerableContent(m)) continue;
       // Imported history produces no webhook, so its missing row is no outage, and the recovery would
       // refuse anything older behind it.
@@ -161,6 +165,7 @@ async function owedOf(
   client: ChatwootClient,
   conversationId: number,
   managedBotIds: ReadonlySet<number>,
+  passed: ReadonlySet<number>,
 ): Promise<ChatwootMessageRow | null> {
   const seen = new Set<number>();
   let page = readMessagePage(
@@ -172,7 +177,7 @@ async function owedOf(
     // import dated far back with a higher id, and paging from it would skip the history between.
     const cursor = earliest(page);
     const rows = await completePage(client, conversationId, page, seen);
-    const turn = newestTurn(rows, managedBotIds);
+    const turn = newestTurn(rows, managedBotIds, passed);
     if (turn === "answered") return null;
     if (turn !== "undecided") return turn;
     if (cursor === null) return null;
@@ -526,35 +531,56 @@ async function judgeConversation(
 ): Promise<void> {
   const { base, tenantId, instanceId, client, inbox, since, settledBefore } = p;
   const { counts } = p;
-  const message = await owedOf(client, conversationId, inbox.managedBotIds);
-  if (
-    !message?.createdAt ||
-    message.createdAt < since ||
-    message.createdAt >= settledBefore
-  )
-    return;
-  // A message from before the responder was bound was received for another role (an observer
-  // promoted since keeps its bot), and the row written here would name today's binding.
-  // NOTE: Chatwoot's `created_at` is whole seconds and the binding is stamped in milliseconds, so the
-  // binding is compared at its second: a message in the same second may have followed it.
-  if (
-    inbox.responderBoundAt !== null &&
-    message.createdAt.getTime() <
-      Math.floor(inbox.responderBoundAt.getTime() / 1000) * 1000
-  )
-    return;
-  if (
-    await handOver(base, tenantId, instanceId, inbox, conversationId, message)
-  ) {
-    counts.handedToRecovery += 1;
-    await lineFor(
-      base,
-      tenantId,
-      instanceId,
-      inbox,
+  // A tap on a fixed action answers nothing written before it, so the message behind it is judged too.
+  const passed = new Set<number>();
+  for (;;) {
+    const message = await owedOf(
+      client,
       conversationId,
-      message.id,
+      inbox.managedBotIds,
+      passed,
     );
+    if (
+      !message?.createdAt ||
+      message.createdAt < since ||
+      message.createdAt >= settledBefore
+    )
+      return;
+    // A message from before the responder was bound was received for another role (an observer
+    // promoted since keeps its bot), and the row written here would name today's binding.
+    // NOTE: Chatwoot's `created_at` is whole seconds and the binding is stamped in milliseconds, so the
+    // binding is compared at its second: a message in the same second may have followed it.
+    if (
+      inbox.responderBoundAt !== null &&
+      message.createdAt.getTime() <
+        Math.floor(inbox.responderBoundAt.getTime() / 1000) * 1000
+    )
+      return;
+    const taps = await fixedActionTaps({
+      tenantId,
+      conversation: {
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: conversationId,
+      },
+      page: [message],
+      initiatedBy: "automatic",
+      base,
+    });
+    if (
+      await handOver(base, tenantId, instanceId, inbox, conversationId, message)
+    ) {
+      counts.handedToRecovery += 1;
+      await lineFor(
+        base,
+        tenantId,
+        instanceId,
+        inbox,
+        conversationId,
+        message.id,
+      );
+    }
+    if (!taps.has(message.id)) return;
+    passed.add(message.id);
   }
 }
 

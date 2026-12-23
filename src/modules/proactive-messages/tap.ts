@@ -167,6 +167,9 @@ async function resolveTap(p: {
   if (!conv) return null;
   // The conversation is on the inbox the definition sends from.
   if (conv.inboxId !== def.inboxId) return null;
+  // A tap from before a `/reset` belongs to the episode it closed: no action for it, however late its
+  // delivery is read.
+  if (resetLandedAfter(p.tap.messageId, conv.resetAtMessageId)) return null;
   // The same gate the rest of a test agent answers by: a conversation not under test is not served.
   if (isTestSilenced(agent.mode, conv.testActivatedAt)) return null;
   return {
@@ -184,7 +187,8 @@ async function resolveTap(p: {
 // still run it. No turn reads them as text nor waits for them, and a turn's settlement leaves them
 // out, since it would close a lost delivery its recovery still has to run. A tap already handed to
 // the agent stays the agent's, whatever the option says now, and so does one no delivery will run any
-// more. An operator's click answers over an action that ran.
+// more, unless the customer tapped the same message again since: that is their last word. An
+// operator's click answers over an action that ran.
 export async function fixedActionTaps(p: {
   tenantId: bigint;
   conversation: TapConversation;
@@ -221,11 +225,103 @@ export async function fixedActionTaps(p: {
       if (handled.behavior === "action" && !byOperator) ids.add(row.id);
       continue;
     }
-    if (!mayRun) continue;
     const target = await resolveTap({ ...p, tap, now });
-    if (target?.option.behavior.type === "action") ids.add(row.id);
+    if (target?.option.behavior.type !== "action") continue;
+    if (mayRun || (await replacedTap({ ...p, tap, target }))) ids.add(row.id);
   }
   return ids;
+}
+
+// Whether a later tap on the same dispatch was handled: the choice this one made was taken back.
+async function replacedTap(p: {
+  tenantId: bigint;
+  tap: ProactiveTapSignal;
+  target: { dispatch: { id: bigint } };
+  base: PrismaClient;
+}): Promise<boolean> {
+  const later = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveTap.findFirst({
+      where: {
+        dispatchId: p.target.dispatch.id,
+        chatwootMessageId: { gt: p.tap.messageId },
+      },
+      select: { id: true },
+    }),
+  );
+  return later !== null;
+}
+
+// Whether every message the receiver recorded after this one, up to the newest the mirror holds, was
+// a tap its fixed action took: none of them has a turn coming that would answer the conversation.
+export async function onlyActionsSince(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  messageId: number;
+  newest: number;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const { chatwootInstanceId, chatwootConversationId } = p.conversation;
+  const range = { gt: p.messageId, lte: p.newest };
+  const [received, taken] = await runScopedOn(
+    p.base,
+    sysCtx(p.tenantId),
+    async (db) => [
+      await db.chatwootWebhookDelivery.findMany({
+        where: {
+          chatwootInstanceId,
+          conversationId: chatwootConversationId,
+          event: "message_created",
+          inboundMessageId: range,
+        },
+        select: { inboundMessageId: true },
+      }),
+      await db.proactiveTap.findMany({
+        where: {
+          chatwootInstanceId,
+          chatwootMessageId: range,
+          behavior: "action",
+        },
+        select: { chatwootMessageId: true },
+      }),
+    ],
+  );
+  const taps = new Set(taken.map((t) => t.chatwootMessageId));
+  return (
+    taps.has(p.newest) &&
+    received.every(
+      (d) => d.inboundMessageId !== null && taps.has(d.inboundMessageId),
+    )
+  );
+}
+
+// Whether a tap after this message ran an action set to close the conversation: the closing is then the
+// option's own step, and says nothing about what the customer wrote before it.
+export async function closedByAction(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  messageId: number;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const taps = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveTap.findMany({
+      where: {
+        chatwootMessageId: { gt: p.messageId },
+        behavior: "action",
+        dispatch: p.conversation,
+      },
+      select: {
+        optionText: true,
+        dispatch: { select: { definition: { select: { options: true } } } },
+      },
+    }),
+  );
+  return taps.some((t) => {
+    const option = optionForTap(
+      readProactiveOptions(t.dispatch.definition?.options),
+      t.optionText,
+    );
+    return option?.behavior.type === "action" && option.behavior.resolve;
+  });
 }
 
 // Whether a delivery of this message to the responder can still reach its tap: one on its way or
@@ -376,8 +472,7 @@ export async function hasOpenDispatch(p: {
 }
 
 // Whether a tap that reached no route yet is still owed its fixed action: the recovery asks before it
-// gives up on a message the customer has written past. Not when the tap has its row, nor when a
-// `/reset` came after it.
+// gives up on a message the customer has written past. Not when the tap has its row.
 export async function owesFixedAction(p: {
   tenantId: bigint;
   conversation: TapConversation;
@@ -387,9 +482,6 @@ export async function owesFixedAction(p: {
 }): Promise<boolean> {
   const target = await resolveTap(p);
   if (target?.option.behavior.type !== "action") return false;
-  const { resetAtMessageId } = target.conv;
-  if (resetAtMessageId !== null && resetAtMessageId > p.tap.messageId)
-    return false;
   const taken = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
     db.proactiveTap.findFirst({
       where: {
@@ -449,7 +541,6 @@ export async function handleProactiveTap(p: {
   });
 
   const behavior = option.behavior.type;
-  if (behavior === "action") await p.deps?.dispense?.();
   // The button, not its position: a template edited after the send can give the index to another one.
   const runKey = `${dispatch.id}:${optionKey(option.text)}`;
   const insert = async (key: string | null): Promise<bigint | null> => {
@@ -485,6 +576,9 @@ export async function handleProactiveTap(p: {
   // Another delivery of this same message (Chatwoot sends one per bot route) took it: its route
   // answers it, and this one only stays out of the way.
   if (tapId === null) return behavior === "agent" ? "agent" : "consumed";
+  // After the row, not before: a stop between the two would leave a tap no action ran closed to the
+  // agent as well.
+  if (behavior === "action") await p.deps?.dispense?.();
 
   // Whether the record carries a sensitive tool's run: set once the run says so (or, for a repeated
   // tap, once the first run's row does).

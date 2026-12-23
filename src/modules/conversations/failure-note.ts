@@ -34,7 +34,10 @@ import {
   type HandoffConfig,
   readHandoffConfig,
 } from "@/modules/handoff/settings";
-import { newestAnswering } from "@/modules/proactive-messages/tap";
+import {
+  newestAnswering,
+  onlyActionsSince,
+} from "@/modules/proactive-messages/tap";
 
 // Hands the conversation to the team, with a private note, when a turn is definitively lost, so the
 // person working the inbox has it in their queue and can tell a dead turn from an agent that chose
@@ -514,6 +517,25 @@ export async function announceFailedTurn(params: {
           // NOTE: unreadable until the claim's mark read answers: a claim that throws must not leave
           // the earlier "lost" to post a note asking for someone.
           if (markedRow !== undefined) lastAsk = "unreadable";
+          // A tap a fixed action took is mirrored like any message and has no turn coming, so it does
+          // not hold the hand-over back.
+          const about = params.aboutMessageId ?? null;
+          const newest = keys.lastInboundMessageId;
+          const atMost =
+            about !== null &&
+            newest !== null &&
+            (await onlyActionsSince({
+              tenantId,
+              conversation: {
+                chatwootInstanceId: instanceId,
+                chatwootConversationId: conversationId,
+              },
+              messageId: about,
+              newest,
+              base,
+            }))
+              ? newest
+              : about;
           claimHeld = await claimOpenForHumanQueue({
             tenantId,
             instanceId,
@@ -522,8 +544,8 @@ export async function announceFailedTurn(params: {
             // Read before the last ask: a customer message mirrored since starts a direct turn that
             // the reservation does not hold back, and loses the swap here instead of its reply.
             newestInbound:
-              params.aboutMessageId != null
-                ? { atMost: params.aboutMessageId }
+              atMost !== null
+                ? { atMost }
                 : { exactly: keys.lastInboundMessageId },
             ...(markedRow !== undefined
               ? {

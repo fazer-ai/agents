@@ -569,14 +569,45 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       runTool: async () => succeeds(),
     };
     await handleProactiveTap({ tenantId, ...first, base: appDb, deps });
-    await WITHDRAWALS["a reset"]?.(d, again.tap.messageId);
-    await handleProactiveTap({ tenantId, ...again, base: appDb, deps });
+    await handleProactiveTap({
+      tenantId,
+      ...again,
+      base: appDb,
+      deps: {
+        ...deps,
+        dispense: async () => {
+          await WITHDRAWALS["a reset"]?.(d, again.tap.messageId);
+        },
+      },
+    });
     expect(conv.state.replies).toEqual([SUCCESS]);
     const row = await suDb.proactiveTap.findFirstOrThrow({
       where: { chatwootMessageId: again.tap.messageId },
     });
     expect(row.outcome).toBe("repeat_unsent");
     expect(row.detail).toContain("the conversation was reset");
+  });
+
+  test("a tap read only after a later reset runs nothing", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    const tap = tapOn(d);
+    await WITHDRAWALS["a reset"]?.(d, tap.tap.messageId);
+    expect(
+      await handleProactiveTap({
+        tenantId,
+        ...tap,
+        base: appDb,
+        deps: {
+          now: () => NOW,
+          actions: () => conv.actions,
+          runTool: tool.runTool,
+        },
+      }),
+    ).toBe("none");
+    expect(tool.calls).toEqual([]);
+    expect(conv.state.replies).toEqual([]);
   });
 
   test("a test conversation whose test ended while the tool ran gets nothing more", async () => {
@@ -778,9 +809,22 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       actions: () => conv.actions,
       runTool: tool.runTool,
     };
+    let dispensed = 0;
     await expect(
-      handleProactiveTap({ tenantId, ...tap, base: flaky, deps }),
+      handleProactiveTap({
+        tenantId,
+        ...tap,
+        base: flaky,
+        deps: {
+          ...deps,
+          dispense: async () => {
+            dispensed += 1;
+          },
+        },
+      }),
     ).rejects.toThrow("the connection is gone");
+    // Still open to the agent, in case no delivery comes back for it.
+    expect(dispensed).toBe(0);
     await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
     expect(tool.calls).toHaveLength(1);
     expect(conv.state.replies).toEqual([SUCCESS]);

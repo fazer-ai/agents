@@ -1,4 +1,7 @@
-import type { StructuredToolInterface } from "@langchain/core/tools";
+import type {
+  StructuredToolInterface,
+  ToolRunnableConfig,
+} from "@langchain/core/tools";
 import { z } from "zod";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
@@ -8,6 +11,7 @@ import type { DataTableColumn } from "@/modules/data-tables/columns";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import {
   LOOKUP_OPS,
+  type LookupFilter,
   lookupDescription,
   lookupText,
 } from "@/modules/data-tables/lookup";
@@ -78,6 +82,18 @@ export const dataTableToolSchema = z.object({
     .describe("How many matching rows to skip, to read the next page."),
 });
 
+// The schema turns a null value into the word "null", so it is read from the call as the model wrote
+// it. Without a value, the condition is refused in a sentence that names is_empty.
+function withoutNulls(
+  filters: LookupFilter[] | undefined,
+  written: Record<string, unknown> | undefined,
+): LookupFilter[] | undefined {
+  const raw = Array.isArray(written?.filters) ? written.filters : [];
+  return filters?.map((f, i) =>
+    raw[i]?.value === null ? { ...f, value: undefined } : f,
+  );
+}
+
 const UNAVAILABLE =
   "This table is not available right now, so nothing was looked up. Answer without it, and do not guess what it holds.";
 
@@ -92,7 +108,10 @@ export function buildDataTableTool(
     role: "TENANT_ADMIN",
   };
   const tool = failableTool(
-    async (input: z.infer<typeof dataTableToolSchema>) => {
+    async (
+      input: z.infer<typeof dataTableToolSchema>,
+      config: ToolRunnableConfig,
+    ) => {
       try {
         const found = await agentLookup(
           ctx,
@@ -102,7 +121,7 @@ export function buildDataTableTool(
             expectSensitive: table.sensitive,
           },
           {
-            filters: input.filters,
+            filters: withoutNulls(input.filters, config.toolCall?.args),
             orderBy: input.order_by,
             descending: input.descending,
             limit: input.limit,

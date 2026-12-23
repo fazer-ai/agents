@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { refusalBody } from "@/api/lib/refusal";
+import { problemsIn, refusalBody } from "@/api/lib/refusal";
 import { AppError } from "@/lib/errors";
 import { isForeignKeyViolation } from "@/lib/pg-error";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -742,15 +742,34 @@ describe.skipIf(!dbUp)("a CSV into a table", () => {
   test("a refused import names the lines, in the caller's language", async () => {
     const own = await newTenant();
     const id = idOf(await createDataTable(own, PRICES, appDb));
-    const csv = "Produto;Preço\nPão;5\nBolo;abc\nChá;7\nCafé;x1\n";
-    const e = await refusal(
-      importDataTableCsv(own, id, { csv, mode: "append" }, appDb),
+    const bad = Array.from({ length: 25 }, (_, i) => `Bolo ${i};abc`);
+    const input = {
+      csv: ["Produto;Preço", "Pão;5", ...bad].join("\n"),
+      mode: "append" as const,
+    };
+    const e = await refusal(importDataTableCsv(own, id, input, appDb));
+    const body = refusalBody(e, "pt-BR");
+    expect(body.field).toBe("csv");
+    expect(body.problemCount).toBe(25);
+    expect(body.problems).toHaveLength(20);
+    expect(body.problems?.[0]).toEqual({
+      line: 3,
+      column: "Preço",
+      reason: expect.stringContaining('"abc" não é um número'),
+    });
+    // No value of the file in the sentence, which goes to the server's log.
+    expect(e.message).not.toContain("abc");
+
+    const preview = await previewDataTableCsv(
+      own,
+      id,
+      input,
+      previewBase(appDb),
     );
-    expect(e.message).toContain('line 3, "Preço": "abc"');
-    expect(e.message).toContain('line 5, "Preço": "x1"');
-    const { error } = refusalBody(e, "pt-BR");
-    expect(error).toContain('linha 3, "Preço": "abc" não é um número');
-    expect(error).toContain('linha 5, "Preço"');
+    expect(preview.problemCount).toBe(25);
+    expect(body.problems).toEqual(
+      problemsIn("pt-BR", preview.problems).slice(0, 20),
+    );
   });
 
   test("another workspace neither imports into a table nor exports it", async () => {

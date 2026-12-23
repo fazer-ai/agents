@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@/../generated/prisma/client";
+import { currentLocale } from "@/api/lib/i18n";
+import { refusalBody } from "@/api/lib/refusal";
 import { AppError } from "@/lib/errors";
 import type { ScopedDb, TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
@@ -8,17 +10,19 @@ import {
   type Cell,
   type DataTableColumn,
   foldText,
-  parseCell,
   type RowData,
   readColumns,
   readRowData,
 } from "./columns";
 import { DATA_TABLE_LIMITS } from "./limits";
+import { applyValues } from "./rows";
 import {
   assertTablesFit,
   auditProjection,
+  nameTaken,
   parseTableDescription,
   parseTableName,
+  slugShape,
 } from "./service";
 import {
   dataTableToolNames,
@@ -121,27 +125,18 @@ export type BundledTableOutcome =
   | { kind: "invalid"; reason: string }
   | { kind: "created"; name: string; rowsRefused: string | null };
 
-function readRows(columns: DataTableColumn[], raw: unknown[][]): RowData[] {
-  return raw.map((cells, i) => {
-    const data: RowData = {};
-    columns.forEach((column, c) => {
-      const read = parseCell(column, cells[c]);
-      const why = !read.ok
-        ? read.problem.message
-        : read.value === null && column.required
-          ? "it is required"
-          : null;
-      if (why !== null) {
-        throw new AppError(
-          `row ${i + 1}, column "${column.name}": ${why}.`,
-          422,
-        );
-      }
-      if (read.ok && read.value !== null) data[column.id] = read.value;
-    });
-    return data;
-  });
-}
+// Why the import could not keep something, in the language of who imports: the warning quotes it.
+const reasonOf = (e: AppError): string => refusalBody(e, currentLocale()).error;
+
+const readRows = (columns: DataTableColumn[], raw: unknown[][]): RowData[] =>
+  raw.map((cells, i) =>
+    applyValues(
+      columns,
+      {},
+      Object.fromEntries(columns.map((c, at) => [c.name, cells[at]])),
+      i + 1,
+    ),
+  );
 
 // The rows of a table just created, all of them or none. Returns why none.
 async function fillTable(
@@ -159,7 +154,7 @@ async function fillTable(
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
     await db.dataTableRow.deleteMany({ where: { dataTableId: tableId } });
-    return e.message;
+    return reasonOf(e);
   }
 }
 
@@ -228,7 +223,7 @@ export async function importBundledTable(
   });
   if (here) return reuse(readColumns(here.columns), table, here.sensitive);
   if (!isDataTableSlug(table.slug)) {
-    return { kind: "invalid", reason: `"${table.slug}" is not an identifier.` };
+    return { kind: "invalid", reason: reasonOf(slugShape()) };
   }
   const names = dataTableToolNames(table.slug);
   const held = await toolNamesHeld(db);
@@ -246,7 +241,7 @@ export async function importBundledTable(
     columns = normalizeColumns(table.columns, []);
     await assertTablesFit(db, 1);
   } catch (e) {
-    if (e instanceof AppError) return { kind: "invalid", reason: e.message };
+    if (e instanceof AppError) return { kind: "invalid", reason: reasonOf(e) };
     throw e;
   }
   const stored = await freeName(db, name);
@@ -271,7 +266,7 @@ export async function importBundledTable(
     select: TABLE_SELECT,
   });
   if (count === 0 || !created) {
-    return { kind: "invalid", reason: `another table is called "${stored}".` };
+    return { kind: "invalid", reason: reasonOf(nameTaken(stored)) };
   }
   const rowsRefused =
     table.rows && table.rows.length > 0

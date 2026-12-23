@@ -10039,6 +10039,32 @@
         ],
         "type": "object"
       },
+      "RefusalProblem": {
+        "properties": {
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "line",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ResourceReferences": {
         "properties": {
           "agents": {
@@ -34981,30 +35007,7 @@
                     },
                     "problems": {
                       "items": {
-                        "properties": {
-                          "column": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
-                          },
-                          "line": {
-                            "type": "number"
-                          },
-                          "reason": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "column",
-                          "line",
-                          "reason"
-                        ],
-                        "type": "object"
+                        "$ref": "#/components/schemas/RefusalProblem"
                       },
                       "type": "array"
                     },
@@ -35109,7 +35112,7 @@
           "Resources"
         ],
         "summary": "Import a CSV",
-        "description": "Import the file, all of it or none: a single problem refuses it, and the answer names the first lines.",
+        "description": "Import the file, all of it or none: a single problem refuses it, and the 422 carries the first ones as `problems`, in the shape the preview answers with.",
         "parameters": [
           {
             "name": "id",
@@ -35563,7 +35566,64 @@
             "$ref": "#/components/responses/Conflict"
           },
           "422": {
-            "$ref": "#/components/responses/Unprocessable"
+            "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: a file with problems in its lines, which `problems` names. The field is absent from the other refusals, such as a file that cannot be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: a file with problems in its lines, which `problems` names. The field is absent from the other refusals, such as a file that cannot be read.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    },
+                    "problems": {
+                      "maxItems": 20,
+                      "description": "The first problems of the file, in its order.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "line",
+                          "column",
+                          "reason"
+                        ],
+                        "properties": {
+                          "line": {
+                            "description": "The line of the file, from 1.",
+                            "type": "number"
+                          },
+                          "column": {
+                            "description": "Null when it is the whole line.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "reason": {
+                            "description": "In the caller's language.",
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "problemCount": {
+                      "description": "How many problems the file has in all.",
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "operationId": "postV1Data-tablesByIdImport"

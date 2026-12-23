@@ -1,8 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
-import { AppError } from "@/lib/errors";
+import { AppError, type FileProblem } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
-import type { CsvProblem } from "@/modules/data-tables/csv-plan";
 import {
   type CsvExportOptions,
   type CsvImport,
@@ -44,11 +43,8 @@ import {
 // The data table tools. A preview runs the same service call as the apply, in a transaction rolled
 // back at the end (preview-base.ts), so it refuses exactly what the apply would.
 
-const PROBLEMS_TOLD = 20;
-
-function problemsError(problems: CsvProblem[], count: number): WriteResult {
+function problemsError(problems: FileProblem[], count: number): WriteResult {
   const told = problems
-    .slice(0, PROBLEMS_TOLD)
     .map(
       (p) =>
         `line ${p.line}${p.column === null ? "" : `, "${p.column}"`}: ${p.problem.message}`,
@@ -60,10 +56,11 @@ function problemsError(problems: CsvProblem[], count: number): WriteResult {
 }
 
 function failOf(e: unknown): WriteResult {
-  if (e instanceof CsvProblemsError) {
-    return problemsError(e.problems, e.problemCount);
+  if (e instanceof AppError) {
+    return e.fileProblems
+      ? problemsError(e.fileProblems.told, e.fileProblems.count)
+      : err(e.message);
   }
-  if (e instanceof AppError) return err(e.message);
   throw e;
 }
 

@@ -185,8 +185,18 @@ export function parseTableDescription(
   return checkedText("description", text, DATA_TABLE_LIMITS.descriptionChars);
 }
 
-function nameTaken(name: string): never {
-  throw new AppError(
+export function slugShape(): AppError {
+  return new AppError(
+    `slug: it must start with a letter, hold only lowercase letters, digits and single underscores between them, and have at most ${DATA_TABLE_SLUG_MAX} characters.`,
+    422,
+    "errors.dataTableSlugShape",
+    { max: DATA_TABLE_SLUG_MAX },
+    "slug",
+  );
+}
+
+export function nameTaken(name: string): AppError {
+  return new AppError(
     `you already have a table called "${name}"`,
     409,
     "errors.dataTableNameTaken",
@@ -207,7 +217,7 @@ async function assertNameFree(
     },
     select: { id: true },
   });
-  if (other) nameTaken(name);
+  if (other) throw nameTaken(name);
 }
 
 // Two renames of different tables to one name meet only at the unique index.
@@ -215,7 +225,7 @@ async function orNameTaken<T>(name: string, work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (e) {
-    if (isUniqueViolation(e)) nameTaken(name);
+    if (isUniqueViolation(e)) throw nameTaken(name);
     throw e;
   }
 }
@@ -239,13 +249,7 @@ export async function claimSlug(
     dataTableToolNames(slug).every((n) => !held.has(n));
   if (explicit !== undefined) {
     if (!isDataTableSlug(explicit)) {
-      throw new AppError(
-        `slug: it must start with a letter, hold only lowercase letters, digits and single underscores between them, and have at most ${DATA_TABLE_SLUG_MAX} characters.`,
-        422,
-        "errors.dataTableSlugShape",
-        { max: DATA_TABLE_SLUG_MAX },
-        "slug",
-      );
+      throw slugShape();
     }
     if (!free(explicit)) {
       throw new AppError(

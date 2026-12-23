@@ -534,7 +534,7 @@ const BARE_SLICES: Record<
   "src/modules/cross-inbox-case/settings.ts": [1, "array"],
   // A quoted value, cut over an ARRAY of its code points.
   "src/modules/data-tables/columns.ts": [1, "array"],
-  // The first problems a refused import names.
+  // The first problems a refused import answers with.
   "src/modules/data-tables/csv-transfer.ts": [1, "array"],
   // The slug, after the name was reduced to [a-z0-9_].
   "src/modules/data-tables/slug.ts": [2, "ascii"],
@@ -584,8 +584,6 @@ const BARE_SLICES: Record<
   // Zod issue PATHS, which name our own schema's keys, never the received values.
   "src/modules/integrations/mappers.ts": [1, "ascii"],
   "src/modules/mcp/write-agents.ts": [1, "array"],
-  // The problems of an imported file told to the caller, the first few off an ARRAY.
-  "src/modules/mcp/data-tables.ts": [1, "array"],
   // The names Chatwoot may still hold for a reading, the newest few kept off an ARRAY, twice: when a
   // value changes, and when a copy posted a name the reading had already moved past.
   "src/modules/occurrences/readings.ts": [1, "array"],

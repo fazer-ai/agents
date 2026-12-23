@@ -7,6 +7,7 @@ import { REJECTED_TENANT_SELECTOR_HEADER } from "@/lib/console-params";
 import {
   ActiveTenantNotFoundError,
   type AppError,
+  type FileProblem,
   TenantSelectorRefusedError,
   type TranslatedParam,
 } from "@/lib/errors";
@@ -29,6 +30,16 @@ export interface RefusalBody {
   field?: string;
   // The playground turn the refusal ended, for the console's link to its log lines.
   turnId?: string;
+  // The first problems of a refused file, and how many it has in all.
+  problems?: RefusalProblem[];
+  problemCount?: number;
+}
+
+export interface RefusalProblem {
+  line: number;
+  // The header of the file, or null when the problem is the whole line.
+  column: string | null;
+  reason: string;
 }
 
 // A phrase in `locale`, its own phrase params first: a reason that names where it failed (`block "b1"`)
@@ -45,12 +56,17 @@ function translatedPhrase(locale: Locale, p: TranslatedParam): string {
   return translateWithLocale(locale, p.key, p.message, params);
 }
 
-// A reason that is data in an answer rather than the refusal itself, such as each problem of a file.
-export function phraseIn(
+// Each problem of a file, with its reason in the caller's language.
+export function problemsIn(
   acceptLanguage: string | null,
-  p: TranslatedParam,
-): string {
-  return translatedPhrase(getLocaleFromHeader(acceptLanguage), p);
+  problems: FileProblem[],
+): RefusalProblem[] {
+  const locale = getLocaleFromHeader(acceptLanguage);
+  return problems.map(({ line, column, problem }) => ({
+    line,
+    column,
+    reason: translatedPhrase(locale, problem),
+  }));
 }
 
 export function refusalBody(
@@ -79,6 +95,12 @@ export function refusalBody(
     error: message,
     ...(field ? { field } : {}),
     ...(error.turnId ? { turnId: error.turnId } : {}),
+    ...(error.fileProblems
+      ? {
+          problems: problemsIn(acceptLanguage, error.fileProblems.told),
+          problemCount: error.fileProblems.count,
+        }
+      : {}),
   };
 }
 

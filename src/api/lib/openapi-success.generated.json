@@ -10003,6 +10003,32 @@
       ],
       "type": "object"
     },
+    "RefusalProblem": {
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "line",
+        "reason"
+      ],
+      "type": "object"
+    },
     "ResourceReferences": {
       "properties": {
         "agents": {
@@ -27589,30 +27615,7 @@
           },
           "problems": {
             "items": {
-              "properties": {
-                "column": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "line": {
-                  "type": "number"
-                },
-                "reason": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "column",
-                "line",
-                "reason"
-              ],
-              "type": "object"
+              "$ref": "#/components/schemas/RefusalProblem"
             },
             "type": "array"
           },

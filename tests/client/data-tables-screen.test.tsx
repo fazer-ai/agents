@@ -19,6 +19,7 @@ const { DataTablePage } = await import(
   "@/client/pages/resources/data-tables/DataTablePage"
 );
 const { ToastProvider } = await import("@/client/components");
+const { default: i18n } = await import("@/client/lib/i18n");
 
 const realFetch = globalThis.fetch;
 
@@ -242,4 +243,48 @@ test("a lookup is tested with the agent's columns and shows the text it reads", 
   expect(dialog.textContent).toContain(
     "Rows that match: 40. The agent reads 2 of them:",
   );
+});
+
+test("a number is typed as the language writes it, and goes out with a point", async () => {
+  await i18n.changeLanguage("pt-BR");
+  try {
+    await open((c) =>
+      c.url.pathname.endsWith("/query")
+        ? json({
+            matched: 0,
+            rows: [],
+            nextOffset: null,
+            revision: 9,
+            text: "",
+          })
+        : null,
+    );
+    click("Testar consulta");
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(screen.getByLabelText("Coluna da condição 1"), {
+      target: { value: "Price" },
+    });
+    const look = (value: string) => {
+      fireEvent.change(screen.getByLabelText("Valor da condição 1"), {
+        target: { value },
+      });
+      click("Consultar", dialog);
+    };
+
+    look("1.234");
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "1234 ou 1,2340",
+    );
+    look("R$ 5");
+    expect(screen.getByRole("alert").textContent).toContain("1234,56");
+    expect(writes()).toHaveLength(0);
+
+    look("14,50");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]?.body).toEqual({
+      filters: [{ column: "Price", op: "eq", value: "14.5" }],
+    });
+  } finally {
+    await i18n.changeLanguage("en");
+  }
 });

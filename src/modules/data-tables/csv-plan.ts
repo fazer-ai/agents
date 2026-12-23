@@ -1,4 +1,4 @@
-import { phrase, type TranslatedParam } from "@/lib/errors";
+import { type FileProblem, phrase, type TranslatedParam } from "@/lib/errors";
 import {
   type Cell,
   cellText,
@@ -27,12 +27,8 @@ import { sameData } from "./structure";
 export const CSV_MODES = ["append", "replace", "update"] as const;
 export type CsvMode = (typeof CSV_MODES)[number];
 
-export interface CsvProblem {
-  // The line of the file, from 1. The header is on the first one that is not blank.
-  line: number;
-  column: string | null;
-  problem: TranslatedParam;
-}
+// The line counts from 1, and the header is on the first one that is not blank.
+export type CsvProblem = FileProblem;
 
 export interface CsvHeader {
   header: string;

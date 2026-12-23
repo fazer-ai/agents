@@ -11,6 +11,11 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import {
+  AMBIGUOUS_NUMBER,
+  cellText,
+  parseCell,
+} from "@/modules/data-tables/columns";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { type LookupOp, OPS_BY_TYPE } from "@/modules/data-tables/lookup";
 import type { DataTable, TableColumn } from "./types";
@@ -21,6 +26,8 @@ import type { DataTable, TableColumn } from "./types";
 export interface TestLookupPayload {
   table: DataTable;
 }
+
+const NUMBER = { type: "number" as const, options: [] };
 
 interface Condition {
   key: number;
@@ -88,21 +95,64 @@ function LookupForm({ table }: { table: DataTable }) {
     );
   }
 
+  const isNumber = (name: string) =>
+    columns.find((c) => c.name === name)?.type === "number";
+
   const patch = (key: number, next: Partial<Condition>) =>
     setConditions((all) =>
       all.map((c) => (c.key === key ? { ...c, ...next } : c)),
     );
 
+  // A number as this language writes it, sent in the one spelling the lookup takes. The agent's own
+  // lookup takes no comma, because nobody can ask a model which mark it meant.
+  function numberProblem(column: string, text: string): string | null {
+    const cell = parseCell(NUMBER, text);
+    if (cell.ok) return null;
+    const mark = nf.formatToParts(1.5).find((p) => p.type === "decimal");
+    const local = (n: unknown) => String(n).replace(".", mark?.value ?? ".");
+    const { params } = cell.problem;
+    return AMBIGUOUS_NUMBER.test(text.trim())
+      ? t(
+          "dataTables.testAmbiguousNumber",
+          'Column "{{column}}": "{{value}}" can be read two ways. Write {{whole}} or {{decimal}}.',
+          {
+            column,
+            value: text.trim(),
+            whole: params?.whole,
+            decimal: local(params?.decimal),
+          },
+        )
+      : t(
+          "dataTables.testNotNumber",
+          'Column "{{column}}": write a number like {{example}}, with up to 15 digits and no currency or thousands separator.',
+          { column, example: local("1234.56") },
+        );
+  }
+
+  const sent = ({ column, op, value }: Condition) => {
+    if (op === "is_empty") return { column, op };
+    const cell = isNumber(column) ? parseCell(NUMBER, value) : null;
+    const read = cell?.ok && cell.value !== null ? cellText(cell.value) : value;
+    return { column, op, value: read };
+  };
+
   async function run() {
+    const problem = conditions
+      .filter((c) => c.op !== "is_empty" && isNumber(c.column))
+      .map((c) => numberProblem(c.column, c.value))
+      .find((p) => p !== null);
+    if (problem) {
+      setAnswer(null);
+      setFailure(problem);
+      return;
+    }
     setBusy(true);
     setFailure(null);
     try {
       const { data, error } = await api.api.v1["data-tables"]({
         id: table.id,
       }).query.post({
-        filters: conditions.map(({ column, op, value }) =>
-          op === "is_empty" ? { column, op } : { column, op, value },
-        ),
+        filters: conditions.map(sent),
       });
       if (error || !data) throw error;
       setAnswer({
@@ -192,6 +242,9 @@ function LookupForm({ table }: { table: DataTable }) {
                 ) : (
                   <Input
                     type={column?.type === "date" ? "date" : "text"}
+                    inputMode={
+                      column?.type === "number" ? "decimal" : undefined
+                    }
                     aria-label={t(
                       "dataTables.testValue",
                       "Value of condition {{n}}",

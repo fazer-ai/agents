@@ -107,7 +107,7 @@ function invalidCell(
 }
 
 // `values` over `current`: a column not named keeps its cell, `null` or an empty text clears it.
-function applyValues(
+export function applyValues(
   columns: DataTableColumn[],
   current: RowData,
   values: Record<string, unknown>,

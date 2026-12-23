@@ -76,7 +76,7 @@ It answers `matched` (every row that meets the conditions), whole rows up to 12,
 
 A hidden column reads exactly like one that does not exist, in the refusals too. Hiding a column does not reach back: what an agent already read in a conversation stays in that conversation's history, and it can repeat it.
 
-`POST /v1/data-tables/:id/query`, `data_table_query` and "Test a lookup" on the table's page run the same code on any table, granted or off. REST and the console also answer `text`, which is what the model would read.
+`POST /v1/data-tables/:id/query`, `data_table_query` and "Test a lookup" on the table's page run the same code on any table, granted or off. The console reads a number the way a row's cell is read, so `14,50` works there: it sends the point the lookup takes, and refuses one that reads two ways. REST and the console also answer `text`, which is what the model would read.
 
 Deleting a table takes its grants with it, so it is refused with the agents' names until `confirmInUse` is sent. `GET /:id/references` lists them, and also the agents whose prompt or settings name one of its tools, which nothing rewrites.
 
@@ -88,7 +88,7 @@ An import never changes a table that is already there:
 
 - **The same slug, with every column of the file and the same types:** the table is granted as it is, with the rows it has. A warning says so, and names the columns that differ.
 - **The same slug, with a column missing or of another type:** nothing is granted, and the warning names the columns.
-- **No such slug:** the table is created. When its name is taken it gets a number. Rows go in all or none: when one does not read or they do not fit, the table is created empty and the warning says why.
+- **No such slug:** the table is created. When its name is taken it gets a number. Rows go in all or none: when one does not read or they do not fit, the table is created empty and the warning says why, in the language of who imports.
 - **One of its three tool names belongs to another tool:** neither the table nor the grant is stored.
 
 None of these fails the import of the agent. Creating a table writes the same audit line as the console does, with the rows that came. An import that waits too long for another write to the workspace's tables answers 409, and nothing of it is stored.
@@ -99,7 +99,7 @@ The file travels as text in JSON, up to 5 MB, through REST, MCP and the console 
 
 An import has three modes. `append` adds every line. `replace` swaps all the rows, and requires the `revision` the preview answered with. `update` finds the row by `keyColumn`, adds the lines that match none, and leaves alone the cells of columns the file does not have. A cell the file has and leaves empty is emptied, and one missing because the line ends early is left alone. A line whose only content is in columns left out of the import is refused, since its row would be blank. A text key matches without case or accents, and one repeated in the file or in the table is refused.
 
-It is whole or nothing: one line with a problem refuses the file. The preview is the import run to the end and rolled back, so the two cannot disagree. It answers how every header and value was read, the counts, and up to 50 problems by line, column and reason. A header that matches no column is a problem until `mapping` gives it a column or leaves it out, so no data is dropped in silence.
+It is whole or nothing: one line with a problem refuses the file. The preview is the import run to the end and rolled back, so the two cannot disagree. It answers how every header and value was read, the counts, and up to 50 problems by line, column and reason. A refused import answers 422 with the first 20 in the same shape (`problems` and `problemCount`), and the MCP tool names the same 20. A header that matches no column is a problem until `mapping` gives it a column or leaves it out, so no data is dropped in silence.
 
 **What the file leaves open is refused, not guessed.** The delimiter is the one that splits every line like the header, and an export quotes any text holding one of the three. The decimal mark and the order of day and month are taken from values only one reading allows (`1.234,56`, `31/12/2026`), across all the number or date columns. With no such value, `1.234` and `5/4/2026` are problems, and `decimal` or `dates` settles them.
 

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { requestContext } from "@/api/lib/i18n";
 import { loadToolSelections } from "@/graph/tools/assemble";
 import { buildDataTableTools } from "@/graph/tools/data-tables";
 import { AppError } from "@/lib/errors";
@@ -136,6 +137,30 @@ const found = async (tool: StructuredToolInterface | undefined, f: object) =>
   JSON.parse(await ask(tool, { filters: [f] })).rows;
 
 describe.skipIf(!dbUp)("a table granted to an agent", () => {
+  test("a null in a condition is refused, and the word null is searched", async () => {
+    const own = await newTenant();
+    const { agentId } = await granted(own);
+    const [tool] = await toolsOf(own, agentId);
+    const say = (filter: object) =>
+      ask(tool, {
+        type: "tool_call",
+        id: "call_1",
+        name: "query_precos",
+        args: { filters: [filter] },
+      });
+    for (const op of ["eq", "contains"]) {
+      const said = await say({ column: "Produto", op, value: null });
+      expect(said).toContain("Nothing was looked up");
+      expect(said).toContain("use is_empty");
+    }
+    expect(await say({ column: "Produto", op: "eq", value: "null" })).toContain(
+      "No row matches",
+    );
+    expect(
+      await say({ column: "Produto", op: "is_empty", value: null }),
+    ).not.toContain("Nothing was looked up");
+  });
+
   let ctx: Ctx;
   beforeAll(async () => {
     ctx = await newTenant();
@@ -455,7 +480,7 @@ describe.skipIf(!dbUp)("a table travelling with its agent", () => {
       code: "dataTableRowsRefused",
       params: {
         name: "Preços",
-        reason: expect.stringContaining('row 4, column "Preço"'),
+        reason: expect.stringContaining('Row 4, column "Preço"'),
       },
       target: { kind: "dataTable", name: "precos" },
     });
@@ -477,6 +502,32 @@ describe.skipIf(!dbUp)("a table travelling with its agent", () => {
     const kept = await importAgent(bad, exp, appDb);
     expect(codes(kept)).toEqual(["dataTableInvalid"]);
     expect(kept.agent.name).toContain("Atendente");
+  });
+
+  test("why a table or its rows were refused is said in the importer's language", async () => {
+    const reasonAt = async (exp: AgentExport) => {
+      const to = await newTenant();
+      const done = await requestContext.run({ locale: "pt-BR" }, () =>
+        importAgent(to, exp, appDb),
+      );
+      return done.warnings.find((w) => w.params?.reason)?.params?.reason;
+    };
+    const exp = await packed(true);
+    const table = bundled(exp);
+    table.rows?.push(["Chá", "dez", null]);
+    expect(await reasonAt(exp)).toContain(
+      'Linha 4, coluna "Preço": "dez" não é um número',
+    );
+    table.rows = [[null, 1, null]];
+    expect(await reasonAt(exp)).toBe(
+      'Linha 1: a coluna "Produto" é obrigatória.',
+    );
+    table.columns = [{ name: "Foto", type: "image" }];
+    expect(await reasonAt(exp)).toBe(
+      "O valor enviado em columns.0.type não é válido.",
+    );
+    table.slug = "Preços";
+    expect(await reasonAt(exp)).toMatch(/^O identificador precisa/);
   });
 
   test("a table that comes with an agent leaves its audit line, with the rows that came", async () => {

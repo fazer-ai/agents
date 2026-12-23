@@ -1,13 +1,14 @@
 import { Elysia, t } from "elysia";
 import { doc, errors } from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
-import { phraseIn } from "@/api/lib/refusal";
+import { problemsIn } from "@/api/lib/refusal";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
 import {
+  CSV_PROBLEMS_TOLD,
   type CsvExportOptions,
   type CsvImport,
   exportDataTableCsv,
@@ -65,9 +66,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableCsvKeyNotUnique', 'more than one row of the table has the key "{{value}}"')
 // translate('errors.dataTableCsvKeyRepeated', 'the key "{{value}}" is already on line {{line}}')
 // translate('errors.dataTableCsvMoved', 'The table changed since the preview. Preview the file again.')
-// translate('errors.dataTableCsvProblems', 'The file has problems ({{count}}) and nothing was imported: {{reason}}. Preview it to see each one.')
-// translate('errors.dataTableCsvLine', 'line {{line}}: {{reason}}')
-// translate('errors.dataTableCsvCell', 'line {{line}}, "{{column}}": {{reason}}')
+// translate('errors.dataTableCsvProblems', 'The file has problems ({{count}}) and nothing was imported. Preview it to see each one.')
 // translate('errors.dataTableCsvNothingKept', 'all it has is in columns left out of the import')
 // translate('errors.dataTableCsvRequired', 'it is required and is empty')
 // translate('errors.dataTableCsvRevisionMissing', 'To replace the rows, send the revision the preview answered with.')
@@ -343,6 +342,28 @@ export const queryBody = t.Object({
     }),
   ),
 });
+
+// What the 422 of an import adds to the error body (RefusalBody in lib/refusal.ts).
+const importProblems = {
+  problems: t.Optional(
+    t.Array(
+      t.Object({
+        line: t.Number({ description: "The line of the file, from 1." }),
+        column: t.Nullable(
+          t.String({ description: "Null when it is the whole line." }),
+        ),
+        reason: t.String({ description: "In the caller's language." }),
+      }),
+      {
+        maxItems: CSV_PROBLEMS_TOLD,
+        description: "The first problems of the file, in its order.",
+      },
+    ),
+  ),
+  problemCount: t.Optional(
+    t.Number({ description: "How many problems the file has in all." }),
+  ),
+};
 
 export const dataTablesController = new Elysia({
   prefix: "/v1/data-tables",
@@ -639,11 +660,7 @@ export const dataTablesController = new Elysia({
       return {
         instance: instanceIdentity,
         ...report,
-        problems: problems.map((p) => ({
-          line: p.line,
-          column: p.column,
-          reason: phraseIn(request.headers.get("accept-language"), p.problem),
-        })),
+        problems: problemsIn(request.headers.get("accept-language"), problems),
       };
     },
     {
@@ -671,9 +688,13 @@ export const dataTablesController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Import a CSV",
-        "Import the file, all of it or none: a single problem refuses it, and the answer names the first lines.",
+        "Import the file, all of it or none: a single problem refuses it, and the 422 carries the first ones as `problems`, in the shape the preview answers with.",
       ),
-      response: errors(400, 401, 403, 404, 409, 422),
+      response: errors(400, 401, 403, 404, 409, [
+        422,
+        "a file with problems in its lines, which `problems` names. The field is absent from the other refusals, such as a file that cannot be read.",
+        importProblems,
+      ]),
       params: t.Object({ id: tableId }),
       body: importBody,
     },

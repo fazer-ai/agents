@@ -95,7 +95,8 @@ describe.skipIf(!s.dbUp)("the range of a listing", () => {
       timeMin: "2099-06-22T00:00:00",
       timeMax: "2099-06-22T23:59:59",
     };
-    const dates = { timeMin: "2099-06-22", timeMax: "2099-06-23" };
+    const dates = { timeMin: "2099-06-22", timeMax: "2099-06-22" };
+    const before = { timeMin: "2099-06-20", timeMax: "2099-06-21" };
     const next = {
       timeMin: "2099-06-23T00:00:00",
       timeMax: "2099-06-23T23:59:59",
@@ -107,6 +108,8 @@ describe.skipIf(!s.dbUp)("the range of a listing", () => {
     expect({
       day: await list(day),
       dates: await list(dates),
+      before: await list(before),
+      after: await list({ timeMin: "2099-06-23" }),
       next: await list(next),
       dayTokyo: await list(day, ...tokyo),
       nextTokyo: await list(next, ...tokyo),
@@ -117,6 +120,8 @@ describe.skipIf(!s.dbUp)("the range of a listing", () => {
     }).toEqual({
       day: 1,
       dates: 1,
+      before: 0,
+      after: 0,
       next: 0,
       dayTokyo: 0,
       nextTokyo: 1,

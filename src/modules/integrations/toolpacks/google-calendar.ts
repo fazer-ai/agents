@@ -801,7 +801,10 @@ const LIST_EVENTS_SCHEMA = z.object({
     .string()
     .optional()
     .describe("Range start, ISO 8601 (e.g. 2026-06-20T00:00:00-03:00)."),
-  timeMax: z.string().optional().describe("Range end, ISO 8601."),
+  timeMax: z
+    .string()
+    .optional()
+    .describe("Range end, ISO 8601. A date alone includes that whole day."),
   maxResults: z
     .number()
     .int()
@@ -1455,10 +1458,10 @@ function buildListEventsTool(
       const calendarId = pick.id;
       const { timezone } = await resolveSchedule(sel.config, ctx);
       const minMs = input.timeMin
-        ? rangeBoundMs(input.timeMin, timezone)
+        ? rangeBoundMs(input.timeMin, timezone, "start")
         : null;
       const maxMs = input.timeMax
-        ? rangeBoundMs(input.timeMax, timezone)
+        ? rangeBoundMs(input.timeMax, timezone, "end")
         : null;
       if (
         (minMs !== null && Number.isNaN(minMs)) ||
@@ -2054,10 +2057,21 @@ function timedInstantMs(value: string, timeZone: string): number | null {
 }
 
 // One end of a listing's range: an instant as written, or a wall clock or a date in the zone the times
-// the model reads are in. NaN when it is neither. An hour the zone skips still bounds a range.
-function rangeBoundMs(value: string, timeZone: string): number {
+// the model reads are in. A date alone is the whole day: its first instant opens the range, and the
+// next day's closes it. NaN when it is neither. An hour the zone skips still bounds a range.
+function rangeBoundMs(
+  value: string,
+  timeZone: string,
+  edge: "start" | "end",
+): number {
   const v = value.trim();
-  if (ALL_DAY_RE.test(v)) return zonedMidnightMs(v, timeZone);
+  if (ALL_DAY_RE.test(v)) {
+    const day = Date.parse(`${v}T00:00:00Z`);
+    if (edge === "start" || Number.isNaN(day))
+      return zonedMidnightMs(v, timeZone);
+    const next = new Date(day + 86_400_000).toISOString().slice(0, 10);
+    return zonedMidnightMs(next, timeZone);
+  }
   if (HAS_OFFSET_RE.test(v)) return Date.parse(v);
   return zonedWallClock(v, timeZone).ms;
 }

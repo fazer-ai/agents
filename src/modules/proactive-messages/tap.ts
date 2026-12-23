@@ -17,6 +17,10 @@ import {
   WHATSAPP_RECOVERY_AGE_MS,
 } from "@/modules/chatwoot/constants";
 import {
+  leaveDeliverySlot,
+  retakeDeliverySlot,
+} from "@/modules/chatwoot/delivery-slot";
+import {
   type ChatwootMessageRow,
   maxIncomingId,
 } from "@/modules/chatwoot/messages";
@@ -29,6 +33,7 @@ import {
   runActionTool,
   runActionWithRetry,
 } from "./action";
+import { TapNotStarted, takeActionCall, tryActionCall } from "./action-limit";
 import type {
   ProactiveConversationActions,
   ProactiveTapSignal,
@@ -560,7 +565,7 @@ export async function owesFixedAction(p: {
   return taken === null;
 }
 
-export async function handleProactiveTap(p: {
+interface TapParams {
   tenantId: bigint;
   conversation: TapConversation;
   tap: ProactiveTapSignal;
@@ -572,14 +577,55 @@ export async function handleProactiveTap(p: {
   passed?: boolean;
   base?: PrismaClient;
   deps?: TapDeps;
-}): Promise<TapVerdict> {
+}
+
+type TapTarget = NonNullable<Awaited<ReturnType<typeof resolveTap>>>;
+
+// A fixed action leaves the delivery's slot while its tool runs, its retries' pauses included: a
+// business system that is down would otherwise hold the slots every other conversation is answered
+// from. What bounds its calls then is their own limit (./action-limit.ts), and the slot is taken back
+// before anything is written on the conversation. Throws `TapNotStarted`, with nothing recorded, when
+// the process stops before the first call's turn came.
+export async function handleProactiveTap(p: TapParams): Promise<TapVerdict> {
+  const base = p.base ?? basePrisma;
+  const now = p.deps?.now ?? (() => new Date());
+  let target = await resolveTap({ ...p, base, now: now() });
+  if (target?.option.behavior.type !== "action")
+    return target ? answerTap(p, target, null) : "none";
+  leaveDeliverySlot();
+  let turn = tryActionCall();
+  if (!turn) {
+    turn = await takeActionCall(p.deps?.stopping);
+    if (!turn) throw new TapNotStarted();
+    // The wait can be long: what held before it (the window, no `/reset`, the agent on) is asked again.
+    target = await resolveTap({ ...p, base, now: now() }).catch((err) => {
+      turn?.();
+      throw err;
+    });
+  }
+  try {
+    if (target?.option.behavior.type !== "action") {
+      await retakeDeliverySlot();
+      return target ? await answerTap(p, target, null) : "none";
+    }
+    return await answerTap(p, target, turn);
+  } finally {
+    turn();
+    await retakeDeliverySlot();
+  }
+}
+
+async function answerTap(
+  p: TapParams,
+  target: TapTarget,
+  // The turn for the tool's first call, already taken; null for an option left to the agent.
+  firstTurn: (() => void) | null,
+): Promise<TapVerdict> {
   const base = p.base ?? basePrisma;
   const now = p.deps?.now ?? (() => new Date());
   const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
     runScopedOn(base, sysCtx(p.tenantId), fn);
 
-  const target = await resolveTap({ ...p, base, now: now() });
-  if (!target) return "none";
   const { dispatch, option, conv } = target;
   const def = dispatch.definition;
   const agent = def.agent;
@@ -691,6 +737,8 @@ export async function handleProactiveTap(p: {
     messageId: p.tap.messageId,
   });
   if (!owner) {
+    firstTurn?.();
+    await retakeDeliverySlot();
     await repeatTap({
       stands,
       base,
@@ -718,6 +766,7 @@ export async function handleProactiveTap(p: {
   // Random, not the tap's id: a database reset starts the ids over, and a system that keeps its keys
   // for a day would drop a new tap as a repeat of an old one.
   const idempotencyKey = randomUUID();
+  let turn = firstTurn;
   const call = async (): Promise<ActionRun> => {
     try {
       const run = await (p.deps?.runTool ?? runActionTool)({
@@ -746,6 +795,8 @@ export async function handleProactiveTap(p: {
         transient: false,
         retryAfterMs: null,
       };
+    } finally {
+      turn?.();
     }
   };
   // Silent while it retries: the customer gets one text, once the outcome is known.
@@ -755,8 +806,15 @@ export async function handleProactiveTap(p: {
     now,
     sleep: p.deps?.sleep ?? drainAwareSleep,
     stopping: p.deps?.stopping ?? isDraining,
+    turn: async () => {
+      turn = await takeActionCall(p.deps?.stopping);
+      return turn !== null;
+    },
     stands,
   });
+  // A turn taken for a call that was then not made.
+  turn?.();
+  await retakeDeliverySlot();
   sensitive = run.sensitive;
   const replyText = actionReplyText(action.reply, run);
   // What a later tap resends. A sensitive tool's answer field is not kept in clear: its fixed success

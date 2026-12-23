@@ -28,6 +28,10 @@ import {
   STORED_DELIVERY_MAX_AGE_MS,
 } from "@/modules/chatwoot/delivery-queue";
 import {
+  leaveDeliverySlot,
+  retakeDeliverySlot,
+} from "@/modules/chatwoot/delivery-slot";
+import {
   registerDeliverySweepHandler,
   STALE_AFTER_MS,
 } from "@/modules/chatwoot/delivery-sweep";
@@ -149,6 +153,80 @@ describe("admission", () => {
     expect(finished).toBe(6);
     expect(peak).toBe(2);
     expect(chatwootAdmissionState()).toMatchObject({ running: 0, waiting: 0 });
+  });
+
+  // A tap whose business system is down waits outside its slot, and goes on ahead of what arrived later.
+  test("a delivery that leaves its slot lets the next one run, stays held, and comes back before what waits", async () => {
+    resetChatwootAdmissionForTest(1);
+    const outside = held();
+    const second = held();
+    const order: string[] = [];
+    admitChatwootDelivery(1n, async () => {
+      leaveDeliverySlot();
+      await outside.gate;
+      await retakeDeliverySlot();
+      order.push("first is back");
+    });
+    admitChatwootDelivery(2n, async () => {
+      order.push("second");
+      await second.gate;
+    });
+    admitChatwootDelivery(3n, async () => {
+      order.push("third");
+    });
+    await until("the second delivery", () => order.length === 1);
+    expect(chatwootAdmissionState()).toMatchObject({
+      running: 1,
+      waiting: 1,
+      away: 1,
+    });
+    expect(admissionHolds(1n)).toBe(true);
+    outside.release();
+    await Bun.sleep(5);
+    expect(order).toEqual(["second"]);
+    second.release();
+    await until("all of them", () => order.length === 3);
+    expect(order).toEqual(["second", "first is back", "third"]);
+    await until("the lane to empty", () => !admissionHolds(3n));
+    expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  test("a delivery that ends or throws while away gives back no slot it did not hold", async () => {
+    resetChatwootAdmissionForTest(1);
+    admitChatwootDelivery(1n, async () => {
+      leaveDeliverySlot();
+      throw new Error("boom");
+    });
+    await until("it to end", () => !admissionHolds(1n));
+    expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  // A lane full at SIGTERM may not free a slot inside the drain bound, and what is away has a customer
+  // to answer before the process exits.
+  test("a draining process lets a delivery that is away finish without a free slot", async () => {
+    resetChatwootAdmissionForTest(1);
+    const outside = held();
+    const busy = held();
+    let back = false;
+    admitChatwootDelivery(1n, async () => {
+      leaveDeliverySlot();
+      await outside.gate;
+      await retakeDeliverySlot();
+      back = true;
+    });
+    let running = false;
+    admitChatwootDelivery(2n, async () => {
+      running = true;
+      await busy.gate;
+    });
+    await until("the second delivery", () => running);
+    outside.release();
+    await Bun.sleep(5);
+    expect(back).toBe(false);
+    const drained = drainInFlight({ boundMs: 5_000 });
+    await until("the first delivery to finish", () => back);
+    busy.release();
+    expect((await drained).drained).toBe(true);
   });
 
   // A takeover reaches a running turn through these events, so they must not wait behind the turns.

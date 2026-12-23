@@ -9,10 +9,19 @@ import { ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import {
+  admitChatwootDelivery,
+  resetChatwootAdmissionForTest,
+} from "@/modules/chatwoot/delivery-queue";
+import {
   type ActionRun,
   runActionTool,
   TOOL_CHANGED,
 } from "@/modules/proactive-messages/action";
+import {
+  resetActionCallsForTest,
+  TapNotStarted,
+  takeActionCall,
+} from "@/modules/proactive-messages/action-limit";
 import type { ProactiveConversationActions } from "@/modules/proactive-messages/channel";
 import type { ProactiveOption } from "@/modules/proactive-messages/definition";
 import {
@@ -22,6 +31,7 @@ import {
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { until } from "../utils/poll";
 
 // A fixed action's short retry and its failure escape (docs/proactive-messages.md, "When the tool
 // fails"), against the real database: how many times the tool runs, what the customer gets and when,
@@ -506,6 +516,170 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       where: { dispatchId: d.dispatchId },
     });
     expect(tap?.outcome).toBe("failed");
+  });
+
+  // A business system that is down must not hold the slots every other conversation is answered from:
+  // with one slot, another delivery runs during the call and during the pause, and the tap's answer
+  // waits for the slot like any other work on the conversation.
+  test("another delivery runs while the tool is called and while the retry pauses", async () => {
+    resetChatwootAdmissionForTest(1);
+    resetActionCallsForTest(1);
+    try {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const clock = fakeClock();
+      let seq = 0n;
+      const another = () =>
+        new Promise<void>((resolve) => {
+          admitChatwootDelivery(900n + ++seq, async () => resolve());
+        });
+      const ran: string[] = [];
+      let release = () => {};
+      let verdict = "";
+      admitChatwootDelivery(1n, async () => {
+        verdict = await handleProactiveTap({
+          tenantId,
+          ...tapOn(d),
+          base: appDb,
+          deps: {
+            now: clock.now,
+            sleep: async (ms) => {
+              await another();
+              ran.push("pause");
+              await clock.sleep(ms);
+            },
+            actions: () => conv.actions,
+            runTool: async () => {
+              await another();
+              ran.push("call");
+              if (ran.length < 5) return transient();
+              admitChatwootDelivery(
+                2n,
+                () =>
+                  new Promise<void>((r) => {
+                    release = r;
+                    ran.push("busy");
+                  }),
+              );
+              return transient();
+            },
+          },
+        });
+      });
+      await until("the slot to be taken by another", () =>
+        ran.includes("busy"),
+      );
+      await Bun.sleep(20);
+      expect(conv.state.replies).toEqual([]);
+      release();
+      await until("the tap to end", () => verdict !== "");
+      expect(ran).toEqual(["call", "pause", "call", "pause", "call", "busy"]);
+      expect(conv.state.replies).toEqual([FAILURE]);
+      expect(conv.state.handOffs).toEqual([22]);
+    } finally {
+      resetChatwootAdmissionForTest();
+      resetActionCallsForTest();
+    }
+  });
+
+  // Freed from the slots, a crowd of taps would otherwise all call a system that is already down.
+  test("no more calls than the limit run at once, a pause holds none, and the wait for a turn takes no retry", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const clock = fakeClock();
+      let running = 0;
+      let peak = 0;
+      let calls = 0;
+      const tap = async () => {
+        const d = await seedDispatch({ options: [escapeOption()] });
+        const conv = fakeConversation();
+        await handleProactiveTap({
+          tenantId,
+          ...tapOn(d),
+          base: appDb,
+          deps: {
+            now: clock.now,
+            // Each tap's own pause; the shared clock moves with the calls.
+            sleep: async () => {},
+            actions: () => conv.actions,
+            runTool: async () => {
+              peak = Math.max(peak, ++running);
+              calls++;
+              // A system that never answers: each call takes its whole timeout.
+              await Bun.sleep(2);
+              clock.advance(20_000);
+              running--;
+              return transient();
+            },
+          },
+        });
+        return conv.state.replies;
+      };
+      const replies = await Promise.all([tap(), tap(), tap(), tap()]);
+      expect(peak).toBe(1);
+      expect(calls).toBe(12);
+      expect(replies).toEqual([[FAILURE], [FAILURE], [FAILURE], [FAILURE]]);
+    } finally {
+      resetActionCallsForTest();
+    }
+  });
+
+  test("a /reset while the tap waits for its first call's turn: nothing runs for it", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const tool = fakeTool(() => succeeds());
+      const release = await takeActionCall();
+      const tap = tapOn(d);
+      const verdict = handleProactiveTap({
+        tenantId,
+        ...tap,
+        base: appDb,
+        deps: { now: () => NOW, actions: () => conv.actions, ...tool },
+      });
+      await Bun.sleep(20);
+      await suDb.conversation.update({
+        where: { id: d.conversationRowId },
+        data: { resetAtMessageId: tap.tap.messageId + 1 },
+      });
+      release?.();
+      expect(await verdict).toBe("none");
+      expect(tool.calls).toHaveLength(0);
+      expect(conv.state.replies).toEqual([]);
+    } finally {
+      resetActionCallsForTest();
+    }
+  });
+
+  // A row left `running` would close the option for good, with the customer never answered.
+  test("a shutdown while the tap waits for its first call's turn leaves no row, so a later process answers it", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const d = await seedDispatch({ options: [escapeOption()] });
+      const conv = fakeConversation();
+      const tool = fakeTool(() => succeeds());
+      const release = await takeActionCall();
+      const tap = tapOn(d);
+      const deps = { now: () => NOW, actions: () => conv.actions, ...tool };
+      await expect(
+        handleProactiveTap({
+          tenantId,
+          ...tap,
+          base: appDb,
+          deps: { ...deps, stopping: () => true },
+        }),
+      ).rejects.toBeInstanceOf(TapNotStarted);
+      expect(conv.state.replies).toEqual([]);
+      release?.();
+      expect(
+        await handleProactiveTap({ tenantId, ...tap, base: appDb, deps }),
+      ).toBe("consumed");
+      expect(tool.calls).toHaveLength(1);
+      expect(conv.state.replies).toEqual([SUCCESS]);
+    } finally {
+      resetActionCallsForTest();
+    }
   });
 
   // A deploy waits a few seconds for the work in flight, less than a pause: a tap cut in its pause

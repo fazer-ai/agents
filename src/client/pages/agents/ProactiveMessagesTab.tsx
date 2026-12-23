@@ -1,5 +1,5 @@
 import { AlertTriangle, Copy, Megaphone, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
@@ -19,6 +19,7 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { readRefusal } from "@/client/lib/fieldRefusal";
 import { intRange } from "@/lib/number-range";
 import {
   ANSWER_WINDOW_HOURS_MAX,
@@ -46,6 +47,11 @@ import {
   templateVariables,
   withoutTemplate,
 } from "./proactiveMessagesForm";
+import {
+  type StaleNotice,
+  StaleNoticeCard,
+  staleNoticeOf,
+} from "./StaleNotice";
 
 const ANSWER_WINDOW_RANGE = intRange(1, ANSWER_WINDOW_HOURS_MAX);
 
@@ -68,6 +74,33 @@ type Dispatch = {
 };
 type GenericIntegration = { id: string; name: string };
 
+// The open form. `updatedAt` is the revision it was filled from, null on a new message, and `session`
+// tells it from another one opened meanwhile.
+type Editing = {
+  session: string;
+  id: string | null;
+  updatedAt: string | null;
+  form: ProactiveForm;
+  // The save was refused because the stored revision is another one.
+  stale: boolean;
+};
+
+let sessions = 0;
+function nextSession(): string {
+  sessions += 1;
+  return String(sessions);
+}
+
+function editingOf(d: Definition): Editing {
+  return {
+    session: nextSession(),
+    id: d.id,
+    updatedAt: new Date(d.updatedAt).toISOString(),
+    form: formFromDefinition(d),
+    stale: false,
+  };
+}
+
 // Agent editor "Proactive messages" tab (docs/proactive-messages.md): the messages an external system
 // fires by key through a GENERIC integration's receptor, each sent as an approved WhatsApp template.
 // Self-contained and immediate, like Channels: each definition saves on its own.
@@ -79,66 +112,120 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   const [definitions, setDefinitions] = useState<Definition[]>([]);
   const [inboxes, setInboxes] = useState<ProactiveInboxView[]>([]);
   const [integrations, setIntegrations] = useState<GenericIntegration[]>([]);
-  const [editing, setEditing] = useState<{
-    id: string | null;
-    form: ProactiveForm;
-  } | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [list, ibs, ints] = await Promise.all([
-        api.api.v1["proactive-messages"].get({ query: { agentId } }),
-        api.api.v1["proactive-messages"].inboxes.get({ query: { agentId } }),
-        api.api.v1.integrations.instances.get(),
-      ]);
-      if (list.error) throw list.error;
-      if (ibs.error) throw ibs.error;
-      setDefinitions(list.data?.proactiveMessages ?? []);
-      setInboxes((ibs.data?.inboxes ?? []) as ProactiveInboxView[]);
-      setIntegrations(
-        (ints.data?.instances ?? [])
-          .filter((i) => i.catalogType === "GENERIC")
-          .map((i) => ({ id: String(i.id), name: i.name })),
-      );
-    } catch (e) {
-      showToast(
-        apiErrorMessage(e) ||
-          t("proactive.loadError", "Could not load the proactive messages."),
-        "error",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [agentId, showToast, t]);
+  // `quiet` keeps what is on screen, an open form included, while the list is read again.
+  const load = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setLoading(true);
+      try {
+        const [list, ibs, ints] = await Promise.all([
+          api.api.v1["proactive-messages"].get({ query: { agentId } }),
+          api.api.v1["proactive-messages"].inboxes.get({ query: { agentId } }),
+          api.api.v1.integrations.instances.get(),
+        ]);
+        if (list.error) throw list.error;
+        if (ibs.error) throw ibs.error;
+        setDefinitions(list.data?.proactiveMessages ?? []);
+        setInboxes((ibs.data?.inboxes ?? []) as ProactiveInboxView[]);
+        setIntegrations(
+          (ints.data?.instances ?? [])
+            .filter((i) => i.catalogType === "GENERIC")
+            .map((i) => ({ id: String(i.id), name: i.name })),
+        );
+      } catch (e) {
+        showToast(
+          apiErrorMessage(e) ||
+            t("proactive.loadError", "Could not load the proactive messages."),
+          "error",
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [agentId, showToast, t],
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function save() {
+  // Changes the form a request was made for, and never one opened since.
+  function update(session: string, next: (e: Editing) => Editing | null) {
+    setEditing((e) => (e?.session === session ? next(e) : e));
+  }
+
+  async function save(overwrite = false) {
     if (!editing) return;
+    const sent = editing;
     setSaving(true);
     setError(null);
+    update(sent.session, (e) => ({ ...e, stale: false }));
     try {
-      const body = proactiveFormBody(editing.form);
-      const res = editing.id
-        ? await api.api.v1["proactive-messages"]({ id: editing.id }).patch(body)
+      const body = proactiveFormBody(sent.form);
+      const res = sent.id
+        ? await api.api.v1["proactive-messages"]({ id: sent.id }).patch({
+            ...body,
+            ...(sent.updatedAt && !overwrite
+              ? { expectedUpdatedAt: sent.updatedAt }
+              : {}),
+          })
         : await api.api.v1["proactive-messages"].post({ ...body, agentId });
       if (res.error) throw res.error;
-      showToast(t("proactive.saved", "Proactive message saved."), "success");
-      setEditing(null);
-      await load();
-    } catch (e) {
-      setError(
-        apiErrorMessage(e) ||
-          t("proactive.saveError", "Could not save the proactive message."),
+      const saved = res.data.proactiveMessage;
+      // What was typed while the save ran is not in it: the form stays open, now over what was saved.
+      const typed = editingRef.current?.form !== sent.form;
+      update(sent.session, (e) =>
+        typed
+          ? {
+              ...e,
+              id: saved.id,
+              updatedAt: new Date(saved.updatedAt).toISOString(),
+            }
+          : null,
       );
+      showToast(
+        typed
+          ? t(
+              "proactive.savedTyping",
+              "Saved as it was when you clicked. What you typed since is still open, not saved.",
+            )
+          : t("proactive.saved", "Proactive message saved."),
+        "success",
+      );
+      await load(true);
+    } catch (e) {
+      if (readRefusal(e)?.field === "expectedUpdatedAt")
+        update(sent.session, (cur) => ({ ...cur, stale: true }));
+      else
+        setError(
+          apiErrorMessage(e) ||
+            t("proactive.saveError", "Could not save the proactive message."),
+        );
     } finally {
       setSaving(false);
     }
+  }
+
+  // Swaps the open form for the stored message, dropping what was typed.
+  async function reload(open: Editing) {
+    if (!open.id) return;
+    const res = await api.api.v1["proactive-messages"]({ id: open.id }).get();
+    if (res.error) {
+      setError(
+        apiErrorMessage(res.error) ||
+          t("proactive.loadError", "Could not load the proactive messages."),
+      );
+      return;
+    }
+    const stored = editingOf(res.data.proactiveMessage);
+    setError(null);
+    update(open.session, () => stored);
+    await load(true);
   }
 
   function askDelete(d: Definition) {
@@ -198,7 +285,13 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
             size="sm"
             onClick={() => {
               setError(null);
-              setEditing({ id: null, form: emptyProactiveForm(inboxes) });
+              setEditing({
+                session: nextSession(),
+                id: null,
+                updatedAt: null,
+                form: emptyProactiveForm(inboxes),
+                stale: false,
+              });
             }}
           >
             <Plus className="size-4" />
@@ -209,13 +302,20 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
 
       {editing && (
         <DefinitionForm
+          key={editing.session}
           agentId={agentId}
           form={editing.form}
           inboxes={inboxes}
           isNew={editing.id === null}
           saving={saving}
           error={error}
-          onChange={(form) => setEditing({ ...editing, form })}
+          stale={staleNoticeOf(editing.stale, () => void save(true), {
+            reload: () => void reload(editing),
+            clear: () => undefined,
+            dismiss: () =>
+              update(editing.session, (e) => ({ ...e, stale: false })),
+          })}
+          onChange={(form) => update(editing.session, (e) => ({ ...e, form }))}
           onCancel={() => setEditing(null)}
           onSave={() => void save()}
         />
@@ -238,9 +338,10 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
             key={d.id}
             definition={d}
             integrations={integrations}
+            busy={saving}
             onEdit={() => {
               setError(null);
-              setEditing({ id: d.id, form: formFromDefinition(d) });
+              setEditing(editingOf(d));
             }}
             onDelete={() => askDelete(d)}
           />
@@ -258,6 +359,7 @@ function DefinitionForm({
   isNew,
   saving,
   error,
+  stale,
   onChange,
   onCancel,
   onSave,
@@ -268,6 +370,7 @@ function DefinitionForm({
   isNew: boolean;
   saving: boolean;
   error: string | null;
+  stale: StaleNotice | null;
   onChange: (f: ProactiveForm) => void;
   onCancel: () => void;
   onSave: () => void;
@@ -513,6 +616,13 @@ function DefinitionForm({
       </FormField>
 
       {error && <p className="text-error text-sm">{error}</p>}
+      <StaleNoticeCard
+        notice={stale}
+        message={t(
+          "proactive.staleNotice",
+          "This message was changed by someone else while you were editing it, and nothing was saved. Reload brings their version and drops what you typed. Save anyway puts yours in its place.",
+        )}
+      />
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={saving}>
           {t("proactive.cancel", "Cancel")}
@@ -533,11 +643,14 @@ function DefinitionForm({
 function DefinitionCard({
   definition: d,
   integrations,
+  busy,
   onEdit,
   onDelete,
 }: {
   definition: Definition;
   integrations: GenericIntegration[];
+  // A save is running: its form is the one on screen until it ends.
+  busy: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -610,13 +723,19 @@ function DefinitionCard({
           )}
         </div>
         <div className="flex gap-1">
-          <Button variant="secondary" size="sm" onClick={onEdit}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onEdit}
+            disabled={busy}
+          >
             {t("proactive.edit", "Edit")}
           </Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={onDelete}
+            disabled={busy}
             aria-label={t("proactive.delete", "Delete")}
           >
             <Trash2 className="size-4" />

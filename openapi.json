@@ -35791,6 +35791,11 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "description": "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+                    "type": "string"
                   }
                 }
               }
@@ -36121,6 +36126,11 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "description": "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+                    "type": "string"
                   }
                 }
               }
@@ -36451,6 +36461,11 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "description": "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+                    "type": "string"
                   }
                 }
               }

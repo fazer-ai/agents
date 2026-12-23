@@ -35,7 +35,14 @@ export function staleNoticeOf(
 // shows the notice exactly when the card does, with the same actions. Null outside the editor.
 export const StaleNoticeContext = createContext<StaleNotice | null>(null);
 
-export function StaleNoticeCard({ notice }: { notice: StaleNotice | null }) {
+export function StaleNoticeCard({
+  notice,
+  message,
+}: {
+  notice: StaleNotice | null;
+  // What changed, where it is not the agent.
+  message?: string;
+}) {
   const { t } = useTranslation();
   if (!notice) return null;
   return (
@@ -49,10 +56,11 @@ export function StaleNoticeCard({ notice }: { notice: StaleNotice | null }) {
           aria-hidden="true"
         />
         <p className="text-text-primary text-sm">
-          {t(
-            "editor.staleNotice",
-            "This agent was changed elsewhere (another tab, the API, or the MCP server). Reload to get the latest version before saving.",
-          )}
+          {message ??
+            t(
+              "editor.staleNotice",
+              "This agent was changed elsewhere (another tab, the API, or the MCP server). Reload to get the latest version before saving.",
+            )}
         </p>
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 self-end sm:self-auto">

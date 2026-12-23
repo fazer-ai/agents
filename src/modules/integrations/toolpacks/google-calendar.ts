@@ -1473,8 +1473,13 @@ function buildListEventsTool(
       const pick = pickCalendarId(allowed, labels, input.calendarId);
       if ("error" in pick) return didNothing(pick.error);
       const calendarId = pick.id;
-      const minMs = input.timeMin ? Date.parse(input.timeMin) : null;
-      const maxMs = input.timeMax ? Date.parse(input.timeMax) : null;
+      const { timezone } = await resolveSchedule(sel.config, ctx);
+      const minMs = input.timeMin
+        ? rangeBoundMs(input.timeMin, timezone)
+        : null;
+      const maxMs = input.timeMax
+        ? rangeBoundMs(input.timeMax, timezone)
+        : null;
       if (
         (minMs !== null && Number.isNaN(minMs)) ||
         (maxMs !== null && Number.isNaN(maxMs))
@@ -1587,7 +1592,6 @@ function buildListEventsTool(
             liveStartMs(b, resolveTimeZone(sel.config)),
         )
         .slice(0, limit);
-      const { timezone } = await resolveSchedule(sel.config, ctx);
       const listed = owned.map((ev) => projectEvent(ev, timezone));
       const notes = [
         ...(all.length > MAX_LIST_READS
@@ -2059,6 +2063,15 @@ function timedInstantMs(value: string, timeZone: string): number | null {
   // is always available to say exactly which side of the shift was meant.
   const { ms, exists } = zonedWallClock(v, timeZone);
   return exists && !Number.isNaN(ms) ? ms : null;
+}
+
+// One end of a listing's range: an instant as written, or a wall clock or a date in the zone the times
+// the model reads are in. NaN when it is neither. An hour the zone skips still bounds a range.
+function rangeBoundMs(value: string, timeZone: string): number {
+  const v = value.trim();
+  if (ALL_DAY_RE.test(v)) return zonedMidnightMs(v, timeZone);
+  if (HAS_OFFSET_RE.test(v)) return Date.parse(v);
+  return zonedWallClock(v, timeZone).ms;
 }
 
 // A Calendar start/end the booking rule can judge: a real instant, not an all-day date. All-day is

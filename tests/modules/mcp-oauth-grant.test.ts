@@ -56,6 +56,18 @@ async function mintCode(
   });
 }
 
+async function registerClient(clientId: string): Promise<void> {
+  await suDb.mcpOAuthClient.create({
+    data: {
+      clientId,
+      name: "Grant client",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token"],
+      scopes: ["mcp:read", "mcp:write"],
+    },
+  });
+}
+
 describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
   beforeAll(async () => {
     const t = await suDb.tenant.create({
@@ -71,6 +83,7 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
       }),
     });
     userId = u.id;
+    await registerClient(CLIENT);
   });
 
   afterAll(async () => {
@@ -87,6 +100,7 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     await suDb.$executeRawUnsafe(
       `DELETE FROM mcp_oauth_authorization_codes WHERE client_id = '${CLIENT}'`,
     );
+    await suDb.mcpOAuthClient.deleteMany({ where: { clientId: CLIENT } });
     if (userId)
       await suDb.$executeRawUnsafe(`DELETE FROM users WHERE id = ${userId}`);
     if (tenantId)
@@ -422,15 +436,6 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
 
   test("a refresh waits for a client delete holding the client row", async () => {
     const first = await grant();
-    await suDb.mcpOAuthClient.create({
-      data: {
-        clientId: CLIENT,
-        name: "Grant test",
-        redirectUris: [REDIRECT],
-        grantTypes: ["authorization_code", "refresh_token"],
-        scopes: ["mcp:read"],
-      },
-    });
     const holder = new PrismaClient({
       adapter: new PrismaPg({ connectionString: suUrl as string }),
     });
@@ -468,7 +473,6 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
       release();
       await held.catch(() => {});
       await holder.$disconnect();
-      await suDb.mcpOAuthClient.deleteMany({ where: { clientId: CLIENT } });
     }
   });
 
@@ -564,6 +568,20 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     expect(result.removedApproval).toBe(false);
     await expect(refresh(second.refreshToken)).rejects.toThrow();
     expect(await verifyAccessToken(second.accessToken, suDb)).toBeNull();
+  });
+
+  test("a token left behind by the delete of its client is refused", async () => {
+    const first = await grant();
+    // The delete missed this row: it stays unrevoked, with no client behind it.
+    await suDb.mcpOAuthClient.delete({ where: { clientId: CLIENT } });
+    try {
+      await expect(refresh(first.refreshToken)).rejects.toThrow();
+      expect((await rowOf(first.refreshToken)).rotatedTo).toBeNull();
+    } finally {
+      await registerClient(CLIENT);
+    }
+    const next = await refresh(first.refreshToken);
+    expect(next.refreshToken).not.toBe(first.refreshToken);
   });
 
   test("a refresh waits for a disconnect that takes no grant lock but deletes the approval", async () => {

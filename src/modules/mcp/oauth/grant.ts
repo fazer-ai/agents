@@ -274,7 +274,8 @@ export async function refreshAccessToken(
 
   const outcome = await base.$transaction(
     async (tx): Promise<RefreshOutcome> => {
-      await lockClientShared(tx, row.clientId);
+      if (!(await lockClientShared(tx, row.clientId)))
+        return { kind: "refused" };
       await lockGrant(tx, row.clientId, row.userId);
       await lockApprovalShared(tx, row.clientId, row.userId);
       // Re-read the token under its row lock: two refreshes with the same token serialize

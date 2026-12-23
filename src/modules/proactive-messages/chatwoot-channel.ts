@@ -21,6 +21,7 @@ import {
   type ProactiveConversationActions,
   type ProactiveInbox,
   type ProactiveTapSignal,
+  SendNotStartedError,
 } from "./channel";
 
 // The Chatwoot side of a proactive message: the contact by phone, the conversation Chatwoot would put
@@ -248,7 +249,9 @@ export function chatwootProactiveChannel(p: {
         p.agentId,
         conversation.chatwootInstanceId,
         clientDeps,
-      );
+      ).catch((err: unknown) => {
+        throw new SendNotStartedError(err);
+      });
       const res = await client.sendTemplate(
         conversation.chatwootConversationId,
         { ...payload, sendId },

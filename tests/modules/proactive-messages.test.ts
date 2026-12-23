@@ -2302,6 +2302,56 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect((await dispatchOf("ev-twice")).status).toBe("sending");
   });
 
+  test("a thread that could not be released does not have the send settled a third time", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendFails = "The operation timed out.";
+    let looks = 0;
+    const channel = (p: { tenantId: bigint; agentId: bigint }) => ({
+      ...channelFor(p),
+      findSent: async () => {
+        looks += 1;
+        if (looks <= 2) throw new Error("the database is gone");
+        return { known: true as const, id: null };
+      },
+    });
+    await suDb.$executeRawUnsafe(
+      `CREATE FUNCTION refuse_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no release'; END $$`,
+    );
+    await suDb.$executeRawUnsafe(
+      `CREATE TRIGGER refuse_release BEFORE UPDATE ON agent_threads FOR EACH ROW WHEN (NEW.turn_holders < OLD.turn_holders) EXECUTE FUNCTION refuse_release()`,
+    );
+    try {
+      await expect(
+        fire(event("ev-no-release", { to: { phone: "+5521999990077" } }), {
+          channel,
+        }),
+      ).rejects.toThrow("the database is gone");
+    } finally {
+      await suDb.$executeRawUnsafe("DROP FUNCTION refuse_release() CASCADE");
+    }
+    expect(looks).toBe(2);
+    expect((await dispatchOf("ev-no-release")).status).toBe("sending");
+  });
+
+  test("a send that failed before the request went out ends with its reason and does not count", async () => {
+    cw = fakeChatwoot();
+    const phone = "+5521999990078";
+    // No bot of this agent on the account: the client the send goes through cannot be made.
+    const channel = (p: { tenantId: bigint; agentId: bigint }) => ({
+      ...channelFor(p),
+      sendTemplate: channelFor({ ...p, agentId: 0n }).sendTemplate,
+    });
+    await withSettings(LIMIT_ONE, async () => {
+      await fire(event("ev-no-bot-a", { to: { phone } }), { channel });
+      expect(await dispatchOf("ev-no-bot-a")).toMatchObject({
+        status: "failed",
+        reason: expect.stringMatching(/^channel_error: .*no bot/),
+      });
+      await fire(event("ev-no-bot-b", { to: { phone } }));
+      expect((await dispatchOf("ev-no-bot-b")).status).toBe("sent");
+    });
+  });
+
   test("a dispatch over the limit whose end could not be written is not one whose send is unconfirmed", async () => {
     cw = fakeChatwoot();
     const phone = "+5521999990075";

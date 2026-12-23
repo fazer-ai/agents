@@ -25,10 +25,11 @@ import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import { requestEnded, sendProvenUnwritten } from "@/modules/split/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
-import type {
-  LocatedConversation,
-  ProactiveChannel,
-  ProactiveInbox,
+import {
+  type LocatedConversation,
+  type ProactiveChannel,
+  type ProactiveInbox,
+  SendNotStartedError,
 } from "./channel";
 import { chatwootProactiveChannel } from "./chatwoot-channel";
 import {
@@ -625,6 +626,11 @@ function settledStatus(s: SettledSend): DispatchStatus {
   return s.status;
 }
 
+// Whether a send that threw is proven to have written nothing.
+function unwritten(err: unknown): boolean {
+  return err instanceof SendNotStartedError || sendProvenUnwritten(err);
+}
+
 // Ends a dispatch left `sending` by a throw (`err`) or by a run that died (`err` null). Nothing posted
 // the template unless the send id was written, so without one it failed. With one, the conversation
 // is read back for it, unless the channel proved it wrote nothing. Not finding it settles nothing while
@@ -652,7 +658,7 @@ async function settleSending(
     }),
   );
   // Deleted with its integration meanwhile: there is nothing to end, and the message may have landed.
-  if (!row) return { status: "failed", landed: !sendProvenUnwritten(err) };
+  if (!row) return { status: "failed", landed: !unwritten(err) };
   const reported = async (): Promise<SettledSend> => {
     const recordOwed = await armPendingRecord(
       base,
@@ -689,7 +695,7 @@ async function settleSending(
     row.recordSecret === null ||
     row.chatwootInstanceId === null ||
     row.chatwootConversationId === null ||
-    (err !== null && sendProvenUnwritten(err))
+    (err !== null && unwritten(err))
   )
     return end(reason);
   const draft = decryptJson<PendingRecord>(row.recordSecret);
@@ -1210,7 +1216,14 @@ async function dispatchClaimed(
       throw new LeftOwingError(owed);
     }
   } finally {
-    await clearTurnOwning(owner, base, held);
+    // The dispatch has its end by now, or the error that leaves it to a later run: a release that fails
+    // replaces neither, and the claim runs out on its own.
+    await clearTurnOwning(owner, base, held).catch((err: unknown) => {
+      logger.warn(
+        { err, dispatchId: String(p.dispatchId) },
+        "proactive message: the thread could not be released",
+      );
+    });
   }
 }
 

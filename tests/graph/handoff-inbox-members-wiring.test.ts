@@ -73,6 +73,7 @@ function config(chatwootInboxId: number | null): AgentConfig {
     conversationDbId: null,
     chatwootInboxId,
     contactVoiceReply: null,
+    dataTableSelections: [],
     documentSelections: [],
     handoffConfig: { ...HANDOFF_DEFAULTS, mode: "agent_choice" },
     kanbanConfig: KANBAN_DEFAULTS,

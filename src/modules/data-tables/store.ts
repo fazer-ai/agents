@@ -1,5 +1,5 @@
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
-import { postgresCodeOf } from "@/lib/pg-error";
+import { isPrismaTransactionError, postgresCodeOf } from "@/lib/pg-error";
 import type { ScopedDb } from "@/lib/tenancy";
 import {
   type DataTableColumn,
@@ -67,12 +67,12 @@ export async function lockTable(
 }
 
 // A write that waited too long for another write to the same table is refused as busy, not answered
-// as a failure of ours.
+// as a failure of ours: the wait itself ran out, or what it left was too little for the work.
 export async function orBusy<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (e) {
-    if (postgresCodeOf(e) === "55P03") {
+    if (postgresCodeOf(e) === "55P03" || isPrismaTransactionError(e)) {
       throw new ConflictError(
         "another change to this table is still running; try again in a moment",
         "errors.dataTableBusy",

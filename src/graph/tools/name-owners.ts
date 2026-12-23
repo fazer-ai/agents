@@ -7,6 +7,7 @@
 // Disabled tools, connections and instances are already out of the selections (`selectionsFromRows`).
 
 import type { ScopedDb } from "@/lib/tenancy";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import { documentToolName } from "@/modules/documents/slug";
 import { getToolpackToolNames } from "@/modules/integrations/toolpacks/types";
 import { readTtsConfig } from "@/modules/tts/settings";
@@ -23,6 +24,7 @@ export const TOOL_SOURCE_PRECEDENCE = [
   "document",
   "http",
   "code",
+  "table",
   "mcp",
   "toolpack",
   "rag",
@@ -60,6 +62,7 @@ export type ToolOwner =
   | { source: "document"; templateId: bigint }
   | { source: "http"; id: bigint }
   | { source: "code"; id: bigint }
+  | { source: "table"; tableId: bigint }
   | { source: "mcp"; connId: bigint }
   | { source: "toolpack"; instanceId: bigint }
   | { source: "rag" };
@@ -88,6 +91,10 @@ export function toolNameOwners(
       code: sel.codeToolDefs.map((d) => [
         normalizeToolName(d.name),
         { source: "code", id: d.id },
+      ]),
+      table: sel.dataTableSelections.map((d) => [
+        dataTableQueryToolName(d.slug),
+        { source: "table", tableId: d.tableId },
       ]),
       mcp: sel.mcpSelections.flatMap((m) =>
         m.enabledTools.map((t): [string, ToolOwner] => [

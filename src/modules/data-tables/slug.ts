@@ -36,6 +36,10 @@ export function dataTableToolNames(slug: string): string[] {
   return DATA_TABLE_TOOL_PREFIXES.map((p) => `${p}${slug}`);
 }
 
+export function dataTableQueryToolName(slug: string): string {
+  return `query_${slug}`;
+}
+
 // `slug`, then `slug_2`, `slug_3`, cut so the suffix always fits.
 export function numberedSlug(slug: string, n: number): string {
   if (n < 2) return slug;

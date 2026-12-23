@@ -166,7 +166,7 @@ function checkedText(
   return text;
 }
 
-function parseName(raw: string): string {
+export function parseTableName(raw: string): string {
   const name = raw.replace(/\s+/g, " ").trim();
   if (name === "") {
     invalidText(
@@ -177,7 +177,9 @@ function parseName(raw: string): string {
   return checkedText("name", name, DATA_TABLE_LIMITS.nameChars);
 }
 
-function parseDescription(raw: string | null | undefined): string | null {
+export function parseTableDescription(
+  raw: string | null | undefined,
+): string | null {
   const text = raw?.trim() ?? "";
   if (text === "") return null;
   return checkedText("description", text, DATA_TABLE_LIMITS.descriptionChars);
@@ -316,8 +318,8 @@ export async function createDataTable(
   if (ctx.tenantId === null) throw new TenantTargetRequiredError();
   const tenantId = ctx.tenantId;
   const data = parseInput(dataTableCreateSchema, input);
-  const name = parseName(data.name);
-  const description = parseDescription(data.description);
+  const name = parseTableName(data.name);
+  const description = parseTableDescription(data.description);
   const columns = normalizeColumns(data.columns, []);
   return orBusy(
     runScopedOn(base, ctx, async (db) => {
@@ -407,11 +409,11 @@ export async function updateDataTable(
   base: PrismaClient = basePrisma,
 ): Promise<DataTableDto> {
   const data = parseInput(dataTableUpdateSchema, patch);
-  const name = data.name === undefined ? undefined : parseName(data.name);
+  const name = data.name === undefined ? undefined : parseTableName(data.name);
   const description =
     data.description === undefined
       ? undefined
-      : parseDescription(data.description);
+      : parseTableDescription(data.description);
   if (data.columns !== undefined && data.schemaVersion === undefined) {
     throw new AppError(
       "send the schema version the table was read with to change its columns",
@@ -495,17 +497,85 @@ export async function updateDataTable(
   );
 }
 
+export interface DataTableReferences {
+  // The agents granted this table.
+  agents: { id: string; name: string }[];
+  // The agents whose prompt or settings name one of the table's tools, granted or not: what they
+  // say stops matching a tool once the table is gone.
+  mentions: { id: string; name: string }[];
+}
+
+async function referencesOf(
+  db: ScopedDb,
+  id: bigint,
+  slug: string,
+): Promise<DataTableReferences> {
+  const grants = await db.agentToolSelection.findMany({
+    where: { source: "DATA_TABLE", dataTableId: id },
+    select: { agent: { select: { id: true, name: true } } },
+    orderBy: { agent: { name: "asc" } },
+  });
+  const agents = await db.agent.findMany({
+    select: { id: true, name: true, systemPrompt: true, settings: true },
+    orderBy: { name: "asc" },
+  });
+  // A slug is letters, digits and underscores, so the names need no escaping.
+  const named = new RegExp(
+    `(?<![A-Za-z0-9_])(?:${dataTableToolNames(slug).join("|")})(?![A-Za-z0-9_])`,
+  );
+  return {
+    agents: grants.map(({ agent }) => ({
+      id: String(agent.id),
+      name: agent.name,
+    })),
+    mentions: agents
+      .filter(
+        (a) =>
+          named.test(a.systemPrompt) ||
+          named.test(JSON.stringify(a.settings ?? {})),
+      )
+      .map((a) => ({ id: String(a.id), name: a.name })),
+  };
+}
+
+export async function dataTableReferences(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<DataTableReferences> {
+  return runScopedOn(base, ctx, async (db) => {
+    const table = await db.dataTable.findUnique({
+      where: { id },
+      select: { slug: true },
+    });
+    if (!table) throw tableNotFound();
+    return referencesOf(db, id, table.slug);
+  });
+}
+
 export async function deleteDataTable(
   ctx: TenantContext,
   id: bigint,
   base: PrismaClient = basePrisma,
-): Promise<{ rows: number }> {
+  options: { confirmInUse?: boolean } = {},
+): Promise<{ rows: number; references: DataTableReferences }> {
   return orBusy(
     runScopedOn(base, ctx, async (db) => {
       // NOTE: the namespace first, as in every delete of a tool's row: an import resolving its
       // grants holds it, and a delete committing in between would fail the whole import.
       await lockToolNames(db);
       const current = await lockTable(db, id);
+      const references = await referencesOf(db, id, current.slug);
+      if (references.agents.length > 0 && options.confirmInUse !== true) {
+        const agents = references.agents.map((a) => a.name).join(", ");
+        throw new AppError(
+          `These agents look this table up: ${agents}. Nothing was deleted. Confirm to delete it anyway.`,
+          409,
+          "errors.dataTableInUse",
+          { agents },
+          "confirmInUse",
+        );
+      }
       const rows = await db.dataTableRow.count({ where: { dataTableId: id } });
       await db.dataTable.delete({ where: { id } });
       await auditMutation(db, ctx, {
@@ -513,7 +583,7 @@ export async function deleteDataTable(
         target: `data_table:${id}`,
         before: { ...auditProjection(current), rowCount: rows },
       });
-      return { rows };
+      return { rows, references };
     }),
   );
 }

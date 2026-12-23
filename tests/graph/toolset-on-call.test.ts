@@ -52,6 +52,7 @@ function config(): AgentConfig {
     codeToolDefs: [],
     integrationSelections: [],
     mcpSelections: [],
+    dataTableSelections: [],
     documentSelections: [],
     nativeToolsAllow: [],
     toolGuidance: {},

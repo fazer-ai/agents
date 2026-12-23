@@ -91,6 +91,7 @@ import { estimateTokens } from "@/lib/token-estimate";
 import { type AgentMode, isMonitoring } from "@/modules/agents/mode";
 import { normalizeGrants, type ToolGrantInput } from "@/modules/agents/service";
 import { renderInboundMessage } from "@/modules/chatwoot/render";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import { documentToolName } from "@/modules/documents/templates";
 import {
   emitFallbackAnswered,
@@ -652,6 +653,7 @@ export type PlaygroundToolCategory =
   | "http" // custom HTTP tool
   | "code" // operator-authored code tool (runs for real: the sandbox has no side effect)
   | "mcp" // MCP server tool
+  | "table" // data table lookup (runs for real: it only reads)
   | "integration" // toolpack integration
   | "external"; // unclassified external tool
 
@@ -737,6 +739,10 @@ function toolClassifier(
   const code = new Set(
     loaded.codeToolDefs.map((d) => normalizeToolName(d.name)),
   );
+  // Runs for real: it only reads, and what it finds is what the operator is testing.
+  const table = new Set(
+    loaded.dataTableSelections.map((d) => dataTableQueryToolName(d.slug)),
+  );
   const mcp = new Set(loaded.mcpSelections.flatMap((s) => s.enabledTools));
   const integration = new Set(
     loaded.integrationSelections.flatMap((s) => s.enabledTools),
@@ -753,6 +759,7 @@ function toolClassifier(
     if (knowledge.has(name)) return { category: "knowledge", simulated: false };
     if (code.has(name)) return { category: "code", simulated: false };
     if (http.has(name)) return { category: "http", simulated: false };
+    if (table.has(name)) return { category: "table", simulated: false };
     if (mcp.has(name)) return { category: "mcp", simulated: false };
     if (integration.has(name))
       return { category: "integration", simulated: false };
@@ -887,9 +894,16 @@ export async function estimateCallFloor(params: {
   });
   const classify = toolClassifier(loaded);
   // The operator's display names, read once: the loaded definitions carry only the model-facing name.
-  const labelOf = new Map<string, string>(
-    loaded.documentSelections.map((d) => [documentToolName(d.slug), d.name]),
-  );
+  const labelOf = new Map<string, string>([
+    ...loaded.documentSelections.map((d): [string, string] => [
+      documentToolName(d.slug),
+      d.name,
+    ]),
+    ...loaded.dataTableSelections.map((d): [string, string] => [
+      dataTableQueryToolName(d.slug),
+      d.name,
+    ]),
+  ]);
   const httpNames = loaded.httpToolDefs.map((d) => d.name);
   const codeNames = loaded.codeToolDefs.map((d) => d.name);
   if (httpNames.length || codeNames.length) {

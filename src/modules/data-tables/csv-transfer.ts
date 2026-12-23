@@ -101,6 +101,8 @@ export interface CsvImportReport {
   removed: number;
   unguarded: number;
   sample: { line: number; values: Record<string, Cell | null> }[];
+  // The ones the file was read against, which a form opened earlier may not know.
+  columns: DataTableColumn[];
 }
 
 export class CsvProblemsError extends AppError {
@@ -309,6 +311,7 @@ function reportOf(
       line: s.line,
       values: rowValues(columns, s.data),
     })),
+    columns,
   };
 }
 

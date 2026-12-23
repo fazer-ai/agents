@@ -24,4 +24,13 @@ export const DATA_TABLE_LIMITS = {
   rowsPerPage: 200,
   // An imported file, as UTF-8. Every table within the limits above exports to less than this.
   csvBytes: 5 * 1024 * 1024,
+  // The rows of all the tables an exported agent carries.
+  bundleRows: 10_000,
+  bundleBytes: 8 * 1024 * 1024,
+  // One lookup by an agent: conditions, rows answered, and what it may add to the context.
+  lookupFilters: 10,
+  lookupRows: 10,
+  lookupRowsMax: 50,
+  lookupChars: 12_000,
+  lookupDescriptionChars: 3_000,
 } as const;

@@ -118,6 +118,7 @@ enum AgentToolSource {
   INTEGRATION
   DOCUMENT
   CODE
+  DATA_TABLE
 }
 
 // ──────────────────────────────────────────────────────── identity ──
@@ -2410,6 +2411,7 @@ model AgentToolSelection {
   integrationInstanceId BigInt?         @map("integration_instance_id")
   documentTemplateId    BigInt?         @map("document_template_id")
   codeToolDefinitionId  BigInt?         @map("code_tool_definition_id")
+  dataTableId           BigInt?         @map("data_table_id")
   knowledgeBaseIds      BigInt[]        @map("knowledge_base_ids")
   enabledTools          String[]        @map("enabled_tools")
   createdAt             DateTime        @default(now()) @map("created_at")
@@ -2422,6 +2424,7 @@ model AgentToolSelection {
   integrationInstance IntegrationInstance? @relation(fields: [integrationInstanceId], references: [id], onDelete: Cascade)
   documentTemplate    DocumentTemplate?    @relation(fields: [documentTemplateId], references: [id], onDelete: Cascade)
   codeToolDefinition  CodeToolDefinition?  @relation(fields: [codeToolDefinitionId], references: [id], onDelete: Cascade)
+  dataTable           DataTable?           @relation(fields: [tenantId, dataTableId], references: [tenantId, id], onDelete: Cascade)
 
   @@index([tenantId])
   @@index([agentId])
@@ -2867,6 +2870,7 @@ model DataTable {
 
   tenant Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   rows   DataTableRow[]
+  grants AgentToolSelection[]
 
   @@unique([tenantId, name])
   @@unique([tenantId, slug])

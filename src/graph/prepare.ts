@@ -108,6 +108,7 @@ import {
   readCrossInboxCaseConfig,
   renderCaseSubject,
 } from "@/modules/cross-inbox-case/settings";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import { resolveVariantOverride } from "@/modules/experiments/service";
 import {
   emitFlowEvent,
@@ -251,6 +252,10 @@ import {
   type PriorityCallReporter,
 } from "./tools/catalog";
 import { buildCodeTools } from "./tools/code";
+import {
+  buildDataTableTools,
+  type DataTableSelection,
+} from "./tools/data-tables";
 import type { BasisRefusalReporter } from "./tools/declared-basis";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
 import { sanitizeToolName } from "./tools/http";
@@ -351,6 +356,7 @@ export interface AgentConfig {
   mcpSelections: McpSelection[];
   integrationSelections: IntegrationSelection[];
   documentSelections: DocumentSelection[];
+  dataTableSelections: DataTableSelection[];
   ragConfig?: RagConfig;
   langfuseCfg: LangfuseConfig | null;
   // TTS (audio reply) config + the contact's stored preference, for the reply-modality decision.
@@ -1261,6 +1267,7 @@ export async function loadAgentConfig(
     mcpSelections: sel.mcpSelections,
     integrationSelections: sel.integrationSelections,
     documentSelections: sel.documentSelections,
+    dataTableSelections: sel.dataTableSelections,
     ragConfig: sel.ragConfig,
     langfuseCfg,
     ttsConfig: ttsCfg,
@@ -1487,14 +1494,22 @@ export interface ToolsetCtx {
 
 // The flow line a tool's side effect reports. A failure is an `error` line (warn unless the tool asks
 // for info); `status: "ok"` is the record of one that went through, never an error.
-// The names this agent's sensitive HTTP and code tools reach the model under, for a
+// The names this agent's sensitive HTTP and code tools and tables reach the model under, for a
 // caller built before the toolset is (the guardrails' value logging).
 export function sensitiveToolNamesOf(cfg: {
   httpToolDefs: readonly LoadedHttpToolDef[];
   codeToolDefs: readonly LoadedCodeToolDef[];
+  dataTableSelections: readonly DataTableSelection[];
 }): Set<string> {
   return sensitiveDefNames(
-    [...cfg.httpToolDefs, ...cfg.codeToolDefs],
+    [
+      ...cfg.httpToolDefs,
+      ...cfg.codeToolDefs,
+      ...cfg.dataTableSelections.map((d) => ({
+        name: dataTableQueryToolName(d.slug),
+        sensitive: d.sensitive,
+      })),
+    ],
     sanitizeToolName,
   );
 }
@@ -2341,6 +2356,11 @@ export async function buildToolset(
         }),
         proactiveData,
         onSideEffectError,
+      }),
+      table: buildDataTableTools(cfg.dataTableSelections, {
+        tenantId: ctx.tenantId,
+        agentId: cfg.agentId,
+        base: ctx.base,
       }),
       mcp: mcpTools,
       toolpack: toolpackTools,

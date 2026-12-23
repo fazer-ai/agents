@@ -1198,7 +1198,7 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    test("an event the staff moved or renamed since is not taken back: the record stays closed for good", async () => {
+    test("an event the staff moved or renamed since is not taken back: moved, the record stays closed for good, and renamed alone, it keeps its mark", async () => {
       const h = harness(712n);
       const moved = await closedBefore(h, 712n, { eventStart: at("15:00") });
       const h2 = harness(713n);
@@ -1226,7 +1226,7 @@ describe.skipIf(!dbUp)(
         renamed: {
           rows: 1,
           standing: false,
-          marked: false,
+          marked: true,
           credentialRef: null,
           googleAccount: null,
         },

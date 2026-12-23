@@ -24,6 +24,7 @@ import {
   type OwnedAppointment,
   ownedAppointment,
   ownedAppointments,
+  renameAppointment,
   renamedPrimary,
   settleLegacyClosedAppointment,
 } from "@/modules/appointments/record";
@@ -583,6 +584,9 @@ const NO_CONTACT =
 const FOREIGN_EVENT =
   "That appointment is not associated with this customer, so it cannot be read or changed here.";
 
+const RETITLED_EVENT =
+  "That appointment has another title in the calendar than the one this customer booked, so it could not be checked that it is still theirs. Nothing was changed, and calling this again gives the same answer. Tell the customer the team will check it.";
+
 const GONE_EVENT =
   "That appointment no longer exists in the calendar (it was removed there), so there is nothing to change.";
 
@@ -894,14 +898,16 @@ function bareTitle(summary: string): string {
 // Whether the event is still the booking the record was closed on. The previous release found its
 // events by a private property that Google's MCP server does not return, so the event is matched
 // by what that release also wrote on the record: the start, and the title when it kept one. An
-// event the staff moved, renamed or reused for someone else fails it and stays closed.
+// event the staff moved or cancelled fails it and stays closed. When the title alone differs
+// (`retitled`) it may be the same booking renamed, here by an earlier version or by the staff, or the
+// slot given to someone else: nothing tells which, so it is neither reopened nor closed for good.
 // An event whose start cannot be read says nothing either way: `unreadable`, and the record keeps
 // its mark for a later read. The same goes for a title that did not come: an account with limited
 // access to a shared calendar sees a private event with its details hidden.
 function stillAsBooked(
   ev: Record<string, unknown>,
   row: LegacyClosedAppointment,
-): "stands" | "changed" | "unreadable" {
+): "stands" | "changed" | "unreadable" | "retitled" {
   const start = timePoint(ev.start, "UTC");
   if (start === null) return "unreadable";
   if (start !== row.startAt.getTime()) return "changed";
@@ -915,8 +921,8 @@ function stillAsBooked(
   if (title.trim().startsWith(CANCELLED_PREFIX.trim())) return "changed";
   // NOTE: A record that kept no title can only be matched on an event that has none either: a titled
   // one may be the same slot given to someone else.
-  if (row.summary === null) return title.trim() === "" ? "stands" : "changed";
-  return bareTitle(title) === bareTitle(row.summary) ? "stands" : "changed";
+  if (row.summary === null) return title.trim() === "" ? "stands" : "retitled";
+  return bareTitle(title) === bareTitle(row.summary) ? "stands" : "retitled";
 }
 
 // Which of the contact's other live bookings at a closed record's start still hold it. The team
@@ -982,7 +988,14 @@ async function holdingStart(
 // credential may hold another account, or Google may be down, and the next call tries again.
 // Never fails the caller's tool: it answers, per row in order, how the read went.
 // `held` is a read Google keeps for a person's approval: unlike `failed`, trying again changes nothing.
-type LegacyOutcome = "settled" | "waiting" | "not-found" | "failed" | "held";
+// `retitled` is one read in full whose title alone differs (stillAsBooked).
+type LegacyOutcome =
+  | "settled"
+  | "waiting"
+  | "not-found"
+  | "failed"
+  | "held"
+  | "retitled";
 
 async function settleLegacy(
   sel: IntegrationSelection,
@@ -1015,13 +1028,13 @@ async function settleLegacy(
         // stillAsBooked refuses any `[CANCELADO]` title, busy or not, which covers cancelledHere.
         const read =
           ev.status === "cancelled" ? "changed" : stillAsBooked(ev, row);
-        if (read === "unreadable") {
+        if (read === "unreadable" || read === "retitled") {
           await deferLegacyClosedAppointment(
             ctx.tenantId,
             row.externalId,
             ctx.base,
           );
-          return "failed";
+          return read === "retitled" ? "retitled" : "failed";
         }
         const others =
           read === "stands"
@@ -1109,6 +1122,7 @@ async function resolveOwned(
             "This customer already has another appointment at that time, so this older one was not reopened. Work with the other one.",
         };
       }
+      if (outcome === "retitled") return { refusal: RETITLED_EVENT };
       if (outcome === "held")
         return { failure: toolFailure(READ_NEEDS_APPROVAL) };
       if (outcome === "failed") {
@@ -1351,6 +1365,7 @@ function buildListEventsTool(
       const legacyPending =
         legacy.length > MAX_LEGACY_READS || settled.includes("failed");
       const legacyHeld = settled.includes("held");
+      const legacyRetitled = settled.includes("retitled");
       const all = await ownedAppointments(
         ctx.tenantId,
         ctx.contactDbId,
@@ -1439,6 +1454,11 @@ function buildListEventsTool(
         ...(legacyPending || unusable
           ? [
               "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
+            ]
+          : []),
+        ...(legacyRetitled
+          ? [
+              "An earlier booking of this customer has another title in the calendar now, so it could not be checked that it is still theirs and it is not in this list. If it may be the one the customer means, tell them the team will check it.",
             ]
           : []),
         ...(legacyHeld
@@ -2514,6 +2534,24 @@ function buildUpdateEventTool(
       }
       if (!res.ok) return failureFor(res, "update the appointment", "write");
       const data = eventOf(res.data) ?? ownerEv;
+      // The title is part of what tells an event is still this booking (stillAsBooked), and what the
+      // prompt shows. A failure here leaves the old one on the record, never the edit undone.
+      if (!moved && rewrites("summary") && input.summary !== undefined) {
+        await renameAppointment(
+          ctx.tenantId,
+          input.eventId,
+          typeof data.summary === "string" ? data.summary : input.summary,
+          ctx.base,
+        ).catch((err) => {
+          logger.warn({ err }, "gcal: saving the appointment's title failed");
+          ctx.onSideEffectError?.({
+            tool: "calendar_update_event",
+            phase: "appointment_record",
+            detail: { eventId: input.eventId },
+            err,
+          });
+        });
+      }
       // A reschedule re-states the appointment against the new time. The booking notice retires
       // the old reminders itself and rewrites the record in place, so the record that makes this
       // customer the owner is never retired in between. Only with no notice to send are the

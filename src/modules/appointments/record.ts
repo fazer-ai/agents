@@ -687,6 +687,26 @@ export async function settleLegacyClosedAppointment(
   });
 }
 
+// The agent changed the title and nothing else. The start and the reminders are left alone.
+export async function renameAppointment(
+  tenantId: bigint,
+  externalId: string,
+  summary: string,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.appointment.updateMany({
+      where: {
+        tenantId,
+        provider: GOOGLE_CALENDAR_PROVIDER,
+        externalId,
+        cancelledAt: null,
+      },
+      data: { summary },
+    }),
+  );
+}
+
 // The customer confirmed attendance. Idempotent: a second confirmation keeps the first instant.
 export async function markAppointmentConfirmed(
   tenantId: bigint,

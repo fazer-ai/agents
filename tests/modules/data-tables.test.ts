@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { refusalBody } from "@/api/lib/refusal";
 import { AppError } from "@/lib/errors";
 import { isForeignKeyViolation } from "@/lib/pg-error";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -736,6 +737,20 @@ describe.skipIf(!dbUp)("a CSV into a table", () => {
       importDataTableCsv(ctx, id, { csv: "Produto\na", mode: "append" }, appDb),
     );
     expect(more.translationKey).toBe("errors.dataTableTooManyRows");
+  });
+
+  test("a refused import names the lines, in the caller's language", async () => {
+    const own = await newTenant();
+    const id = idOf(await createDataTable(own, PRICES, appDb));
+    const csv = "Produto;Preço\nPão;5\nBolo;abc\nChá;7\nCafé;x1\n";
+    const e = await refusal(
+      importDataTableCsv(own, id, { csv, mode: "append" }, appDb),
+    );
+    expect(e.message).toContain('line 3, "Preço": "abc"');
+    expect(e.message).toContain('line 5, "Preço": "x1"');
+    const { error } = refusalBody(e, "pt-BR");
+    expect(error).toContain('linha 3, "Preço": "abc" não é um número');
+    expect(error).toContain('linha 5, "Preço"');
   });
 
   test("another workspace neither imports into a table nor exports it", async () => {

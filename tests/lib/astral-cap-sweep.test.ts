@@ -534,6 +534,8 @@ const BARE_SLICES: Record<
   "src/modules/cross-inbox-case/settings.ts": [1, "array"],
   // A quoted value, cut over an ARRAY of its code points.
   "src/modules/data-tables/columns.ts": [1, "array"],
+  // The first problems a refused import names.
+  "src/modules/data-tables/csv-transfer.ts": [1, "array"],
   // The slug, after the name was reduced to [a-z0-9_].
   "src/modules/data-tables/slug.ts": [2, "ascii"],
   // How many example values a refusal quotes: an array bound.

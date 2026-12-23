@@ -5,6 +5,8 @@ import {
   AppError,
   ConflictError,
   phrase,
+  quotingReason,
+  reasonList,
   TenantTargetRequiredError,
   type TranslatedParam,
 } from "@/lib/errors";
@@ -105,19 +107,37 @@ export interface CsvImportReport {
   columns: DataTableColumn[];
 }
 
+// The first problems a refused import names. The preview has more of them, one by one.
+const PROBLEMS_NAMED = 3;
+
+function problemAt({ line, column, problem }: CsvProblem): TranslatedParam {
+  return column === null
+    ? phrase("errors.dataTableCsvLine", `line ${line}: ${problem.message}`, {
+        line,
+        reason: problem,
+      })
+    : phrase(
+        "errors.dataTableCsvCell",
+        `line ${line}, "${column}": ${problem.message}`,
+        { line, column, reason: problem },
+      );
+}
+
 export class CsvProblemsError extends AppError {
   constructor(
     readonly report: CsvImportReport,
     readonly problems: CsvProblem[],
     readonly problemCount: number,
   ) {
+    const reason = reasonList(problems.slice(0, PROBLEMS_NAMED).map(problemAt));
     super(
-      `The file has problems (${problemCount}) and nothing was imported. Preview it to see each one.`,
+      `The file has problems (${problemCount}) and nothing was imported: ${reason.message}. Preview it to see each one.`,
       422,
       "errors.dataTableCsvProblems",
-      { count: problemCount },
+      { count: problemCount, reason: reason.message },
       "csv",
     );
+    quotingReason(this, reason);
   }
 }
 

@@ -35109,7 +35109,7 @@
           "Resources"
         ],
         "summary": "Import a CSV",
-        "description": "Import the file, all of it or none: a single problem refuses it.",
+        "description": "Import the file, all of it or none: a single problem refuses it, and the answer names the first lines.",
         "parameters": [
           {
             "name": "id",

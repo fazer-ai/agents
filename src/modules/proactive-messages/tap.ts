@@ -11,6 +11,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText, makeStorable } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import { WHATSAPP_RECOVERY_AGE_MS } from "@/modules/chatwoot/constants";
 import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import {
@@ -172,20 +173,55 @@ async function resolveTap(p: {
   };
 }
 
-// The messages on a page that are taps on a fixed action: the action answers them, so no turn reads
-// them as text nor waits for them, whether or not their delivery ran yet. They stay out of the
-// turn's settlement, which would close a lost delivery its recovery still has to run.
+// The messages on a page that are a fixed action's to answer: its tap has a row, or still owes one.
+// No turn reads them as text nor waits for them, and a turn's settlement leaves them out, since it
+// would close a lost delivery its recovery still has to run. A tap already handed to the agent stays
+// the agent's, whatever the option says now. An operator's click answers over an action that ran,
+// and over one the recovery will no longer run.
 export async function fixedActionTaps(p: {
   tenantId: bigint;
   conversation: TapConversation;
   page: readonly ChatwootMessageRow[];
+  initiatedBy: "automatic" | "operator";
   base: PrismaClient;
 }): Promise<Set<number>> {
   const ids = new Set<number>();
+  const now = new Date();
+  const byOperator = p.initiatedBy === "operator";
+  const { chatwootInstanceId, chatwootConversationId } = p.conversation;
   for (const row of p.page) {
     const tap = chatwootTapOf(row);
     if (tap === null) continue;
-    const target = await resolveTap({ ...p, tap, now: new Date() });
+    const { handled, passedOn } = await runScopedOn(
+      p.base,
+      sysCtx(p.tenantId),
+      async (db) => ({
+        handled: await db.proactiveTap.findFirst({
+          where: { chatwootInstanceId, chatwootMessageId: row.id },
+          select: { behavior: true },
+        }),
+        // The responder's delivery of it, over: whatever it decided, no action is coming.
+        passedOn: await db.chatwootWebhookDelivery.findFirst({
+          where: {
+            chatwootInstanceId,
+            conversationId: chatwootConversationId,
+            inboundMessageId: row.id,
+            event: "message_created",
+            status: "PROCESSED",
+            routeObserved: false,
+          },
+          select: { id: true },
+        }),
+      }),
+    );
+    if (handled) {
+      if (handled.behavior === "action" && !byOperator) ids.add(row.id);
+      continue;
+    }
+    if (passedOn) continue;
+    const age = now.getTime() - (row.createdAt?.getTime() ?? now.getTime());
+    if (byOperator && age > WHATSAPP_RECOVERY_AGE_MS) continue;
+    const target = await resolveTap({ ...p, tap, now });
     if (target?.option.behavior.type === "action") ids.add(row.id);
   }
   return ids;
@@ -245,6 +281,9 @@ export async function handleProactiveTap(p: {
   // The delivery itself says a person holds the conversation (its `meta.assignee_type`). The mirror
   // may not know it yet: an existing row does not take an incoming message's assignee snapshot.
   heldByPerson?: boolean;
+  // The customer wrote again after this tap: the conversation is about something else by now, and
+  // the action does not close it.
+  passed?: boolean;
   base?: PrismaClient;
   deps?: TapDeps;
 }): Promise<TapVerdict> {
@@ -432,7 +471,9 @@ export async function handleProactiveTap(p: {
   const effects = await afterRun(
     actions,
     p.conversation,
-    run.ok ? action : { ...action.onFailure, resolve: false },
+    run.ok
+      ? { ...action, resolve: action.resolve && p.passed !== true }
+      : { ...action.onFailure, resolve: false },
     p.heldByPerson === true || conv.assigneeType === "User",
   );
   const detail = tapDetail(run, sent, attempts);

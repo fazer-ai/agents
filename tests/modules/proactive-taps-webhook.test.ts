@@ -122,7 +122,7 @@ function fakeChatwoot(live: { heldByPerson?: boolean; page?: object[] } = {}) {
   };
 }
 
-async function seedDispatch(answerUntil: Date, toolId = "1") {
+async function seedDispatch(answerUntil: Date, toolId = "1", resolve = false) {
   const n = ++seq;
   const convId = 44_000 + n;
   const templateMessageId = 440_000 + n * 10;
@@ -151,7 +151,7 @@ async function seedDispatch(answerUntil: Date, toolId = "1") {
             args: { id: "{{data.appointment_id}}" },
             handoffTeamId: 3,
             labels: [],
-            resolve: false,
+            resolve,
             reply: { success: SUCCESS, failure: FAILURE, field: null },
           },
         },
@@ -628,6 +628,11 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     alreadyTapped?: boolean;
     typed?: boolean;
     expired?: boolean;
+    resolve?: boolean;
+    // Chatwoot no longer has the message.
+    deleted?: boolean;
+    // Its delivery was over before the flush.
+    settled?: boolean;
     // The conversation's row names no pairing, so nothing says which thread its words belong to.
     unpaired?: boolean;
     emptyNewestPage?: boolean;
@@ -654,6 +659,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     const d = await seedDispatch(
       p.expired ? new Date(Date.now() - 1000) : open(),
       String(tool.id),
+      p.resolve,
     );
     const tapId = 460_000 + ++seq * 1000;
     const button = p.text ?? "Confirmar";
@@ -734,7 +740,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         chatwootInstanceId: instanceId,
         deliveryId: `tap-rec-${process.pid}-${tapId}`,
         event: "message_created",
-        status: "DEAD",
+        status: p.settled ? "PROCESSED" : "DEAD",
         receivedAt: new Date(Date.now() - 600_000),
         claimedAt: new Date(Date.now() - 600_000),
         conversationId: d.convId,
@@ -745,7 +751,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       select: { id: true },
     });
     const chatwoot = fakeChatwoot();
-    const all = [stranded, ...after];
+    const all = p.deleted ? after : [stranded, ...after];
     let unreadable = false;
     let reads = 0;
     const makeClient = (async () => ({
@@ -834,6 +840,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         urls,
         modelsAsked,
         sent: chatwoot.state.sent,
+        statuses: chatwoot.state.statuses,
       };
     } finally {
       globalThis.fetch = realFetch;
@@ -959,6 +966,23 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     expect(typed.status).toBe("PROCESSED");
     expect(typed.outcome).toBe("superseded");
     expect(typed.flushReads).toBe(1);
+    for (const gone of [{ typed: true, outgoing: 60 }, { deleted: true }]) {
+      const r = await recoverTap({
+        later: [{ text: "obrigado" }],
+        flushFirst: true,
+        heldAtFlush: true,
+        ...gone,
+      });
+      expect(r.status).toBe("PROCESSED");
+      expect(r.outcome).toBe("superseded");
+    }
+    const nothingOpen = await recoverTap({
+      later: [{ text: "obrigado" }],
+      flushFirst: true,
+      heldAtFlush: true,
+      settled: true,
+    });
+    expect(nothingOpen.flushReads).toBe(0);
     const past = await recoverTap({
       later: [{ text: "obrigado" }],
       flushFirst: true,
@@ -969,7 +993,71 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     expect(past.flushReads).toBe(0);
   });
 
-  test("an operator who asks for an answer gets one over a tap; an automatic flush leaves it to the action", async () => {
+  test("a flush that ends at its gate reads back to the tap, and closes no delivery it could not read back to", async () => {
+    const far = await recoverTap({
+      later: [{ text: "obrigado" }],
+      outgoing: 60,
+      flushFirst: true,
+      heldAtFlush: true,
+    });
+    expect(far.outcome).toBe("recovered");
+    expect(far.urls).toHaveLength(1);
+    const tooFar = await recoverTap({
+      later: [{ text: "obrigado" }],
+      outgoing: 130,
+      flushFirst: true,
+      heldAtFlush: true,
+    });
+    expect(tooFar.status).toBe("DEAD");
+    expect(tooFar.outcome).toBe("unrecoverable");
+  });
+
+  test("the action of a tap the customer wrote past does not close the conversation; one still the newest does", async () => {
+    const passed = await recoverTap({
+      later: [{ text: "tenho outra dúvida" }],
+      resolve: true,
+    });
+    expect(passed.sent).toEqual([SUCCESS]);
+    expect(passed.statuses).not.toContain("resolved");
+    const newest = await recoverTap({ later: [], resolve: true });
+    expect(newest.sent).toEqual([SUCCESS]);
+    expect(newest.statuses).toContain("resolved");
+  });
+
+  type Handled = {
+    row?: "agent" | "action";
+    // The delivery of the tap that is already over, and whose route it was.
+    processed?: "responder" | "observer";
+    sentAgoMs?: number;
+  };
+  test.each<[string, Handled, { automatic: boolean; operator: boolean }]>([
+    ["no route read yet", {}, { automatic: false, operator: false }],
+    [
+      "no route read, and its recovery will no longer run",
+      { sentAgoMs: 91 * 60_000 },
+      { automatic: false, operator: true },
+    ],
+    [
+      "the action already answered or ended on",
+      { row: "action", processed: "responder" },
+      { automatic: false, operator: true },
+    ],
+    [
+      "was left to the agent before the option became an action",
+      { row: "agent", processed: "responder" },
+      { automatic: true, operator: true },
+    ],
+    [
+      "went on as an ordinary message",
+      { processed: "responder" },
+      { automatic: true, operator: true },
+    ],
+    [
+      "only an observer read",
+      { processed: "observer" },
+      { automatic: false, operator: false },
+    ],
+  ])("whether a turn reads a tap that %s", async (_n, handled, read) => {
     const d = await seedDispatch(open());
     const conv = await suDb.conversation.create({
       data: {
@@ -984,6 +1072,33 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       },
     });
     const id = 480_000 + ++seq * 1000;
+    if (handled.row)
+      await suDb.proactiveTap.create({
+        data: {
+          tenantId,
+          dispatchId: d.dispatchId,
+          chatwootInstanceId: instanceId,
+          chatwootMessageId: id,
+          optionIndex: 0,
+          optionText: "Confirmar",
+          behavior: handled.row,
+          outcome: handled.row === "agent" ? "agent" : "running",
+        },
+      });
+    if (handled.processed)
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `tap-read-${process.pid}-${id}`,
+          event: "message_created",
+          status: "PROCESSED",
+          conversationId: d.convId,
+          inboundMessageId: id,
+          routeAgentBotId: OUR_BOT,
+          routeObserved: handled.processed === "observer",
+        },
+      });
     const chatwoot = fakeChatwoot({
       page: [
         {
@@ -991,6 +1106,9 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
           content: "Confirmar",
           message_type: 0,
           private: false,
+          created_at: Math.floor(
+            (Date.now() - (handled.sentAgoMs ?? 1000)) / 1000,
+          ),
           content_attributes: {
             in_reply_to: d.templateMessageId,
             button_reply: {
@@ -1002,8 +1120,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         },
       ],
     });
-    const burst = (initiatedBy: "automatic" | "operator") =>
-      selectAnswerableBurst(
+    for (const initiatedBy of ["automatic", "operator"] as const) {
+      const burst = await selectAnswerableBurst(
         {
           tenantId,
           instanceId,
@@ -1017,8 +1135,10 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         appDb,
         { makeClient: chatwoot.makeClient },
       );
-    expect(await burst("automatic")).toBeNull();
-    expect((await burst("operator"))?.pending.map((m) => m.id)).toEqual([id]);
+      expect(burst?.pending.map((m) => m.id) ?? null).toEqual(
+        read[initiatedBy] ? [id] : null,
+      );
+    }
   });
 
   test.each([

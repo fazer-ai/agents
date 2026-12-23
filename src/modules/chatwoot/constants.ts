@@ -72,3 +72,7 @@ export const ACTIVITY_NOTE_KINDS = ["tools", "errors"] as const;
 // said so (`src/modules/conversation-notes/turn-errors.ts`). Tool names and our own reason words only.
 export const CHATWOOT_ERRORS_KEY_KEY = "fazer_ai_errors_key";
 export type ActivityNoteKind = (typeof ACTIVITY_NOTE_KINDS)[number];
+
+// The ceiling for a REPLY on WhatsApp. NINETY MINUTES is policy: a WhatsApp customer writes for an
+// answer now, and one that arrives hours later lands after they gave up or a person answered them.
+export const WHATSAPP_RECOVERY_AGE_MS = 90 * 60 * 1000;

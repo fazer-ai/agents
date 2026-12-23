@@ -412,20 +412,17 @@ export async function selectAnswerableBurst(
   overlayMediaAnnotations(tenantId, instanceId, messages);
   let pending = await ctx.selectPending(messages);
   // A tap on a proactive message's fixed action is answered by the action, not by this turn.
-  // Dispensed as well as left out, so no later burst picks it up; its delivery row stays open. An
-  // operator who asks for an answer gets one: the action may have ended without reaching the customer.
-  const taps =
-    ctx.initiatedBy === "operator"
-      ? new Set<number>()
-      : await fixedActionTaps({
-          tenantId,
-          conversation: {
-            chatwootInstanceId: instanceId,
-            chatwootConversationId: conversationId,
-          },
-          page: pending,
-          base,
-        });
+  // Dispensed as well as left out, so no later burst picks it up; its delivery row stays open.
+  const taps = await fixedActionTaps({
+    tenantId,
+    conversation: {
+      chatwootInstanceId: instanceId,
+      chatwootConversationId: conversationId,
+    },
+    page: pending,
+    initiatedBy: ctx.initiatedBy,
+    base,
+  });
   if (taps.size > 0) {
     await dispenseMessagesFromReply({
       tenantId,
@@ -1128,6 +1125,7 @@ export async function coalesceAndRunTurn(
           chatwootConversationId: conversationId,
         },
         page: above,
+        initiatedBy: "automatic",
         base,
       });
       const openAbove = above.some((m) => !tapsAbove.has(m.id));
@@ -1461,12 +1459,14 @@ export interface FlushDebounceParams {
   signal?: AbortSignal;
 }
 
-// The taps on a fixed action among the page that ends at `upToMessageId`. These exits decide before
-// any fetch, so the page is read only where a message of ours can still be tapped.
+// The messages in the range that may be a fixed action's, among those whose delivery is still open.
+// These exits decide before any fetch, so the messages are read only where one of ours can still be
+// tapped and a delivery is open, back to the oldest of those; one the walk never reached stays open.
 async function tapsBelow(params: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
+  afterMessageId: number | null;
   upToMessageId: number;
   base: PrismaClient;
   makeClient?: RuntimeDeps["makeClient"];
@@ -1477,16 +1477,48 @@ async function tapsBelow(params: {
     chatwootConversationId: params.conversationId,
   };
   if (!(await hasOpenDispatch({ tenantId, conversation, base }))) return [];
+  const rows = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.findMany({
+      where: {
+        chatwootInstanceId: instanceId,
+        conversationId: params.conversationId,
+        status: { in: ["PROCESSING", "DEAD"] },
+        inboundMessageId: {
+          lte: params.upToMessageId,
+          ...(params.afterMessageId !== null
+            ? { gt: params.afterMessageId }
+            : {}),
+        },
+      },
+      select: { inboundMessageId: true },
+    }),
+  );
+  const open = rows.flatMap((r) => r.inboundMessageId ?? []);
+  // Infinity with none open, and nothing is read.
+  const lowest = Math.min(...open);
   const client = await loadChatwootClient(tenantId, instanceId, {
     base,
     makeClient: params.makeClient,
   });
-  const page = parseChatwootMessages(
-    await client.getMessages(params.conversationId, {
-      before: params.upToMessageId + 1,
-    }),
-  );
-  return [...(await fixedActionTaps({ tenantId, conversation, page, base }))];
+  const page: ChatwootMessageRow[] = [];
+  let from = params.upToMessageId + 1;
+  for (let reads = 0; reads < CATCH_UP_MAX_READS && from > lowest; reads++) {
+    const older = parseChatwootMessages(
+      await client.getMessages(params.conversationId, { before: from }),
+    );
+    page.push(...older);
+    from = older.reduce((min, m) => Math.min(min, m.id), from);
+    // The start of the conversation: a message not seen by now is gone from Chatwoot.
+    if (older.length === 0) from = lowest;
+  }
+  const taps = await fixedActionTaps({
+    tenantId,
+    conversation,
+    page,
+    initiatedBy: "automatic",
+    base,
+  });
+  return open.filter((id) => taps.has(id) || id < from);
 }
 
 // A gate exit consumed the burst without a turn, and the ledger has to hear it too, or a stranded

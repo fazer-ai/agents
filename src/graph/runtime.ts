@@ -3976,6 +3976,7 @@ export async function runAgentTurn(
                 chatwootConversationId: conversationId,
               },
               page: above,
+              initiatedBy: "automatic",
               base,
             });
             // NOTE: `openAbove` wins when both hold: the newer message's turn still decides the

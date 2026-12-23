@@ -41,6 +41,7 @@ import {
   registerJobHandler,
 } from "@/modules/scheduler/worker";
 import type { ChatwootClient } from "./client";
+import { WHATSAPP_RECOVERY_AGE_MS } from "./constants";
 import {
   decideUnconfirmedRow,
   decisionLockKey,
@@ -79,10 +80,6 @@ export const MAX_RECOVERY_ATTEMPTS = 3;
 // PROCESSED with the customer unanswered. A ceiling well inside any window avoids a second copy of
 // `proactiveSendMode` here. Not covered: an agent whose `serviceWindow.windowHours` is below this.
 export const MAX_RECOVERY_AGE_MS = 6 * 60 * 60 * 1000;
-
-// The ceiling for a REPLY on WhatsApp. NINETY MINUTES is policy: a WhatsApp customer writes for an
-// answer now, and one that arrives hours later lands after they gave up or a person answered them.
-export const WHATSAPP_RECOVERY_AGE_MS = 90 * 60 * 1000;
 
 // The ceiling a stranded delivery is held to: the channel's, for a delivery that owes the customer a
 // reply, and `MAX_RECOVERY_AGE_MS` for one that owes only memory, since the reason for the shorter
@@ -1339,6 +1336,7 @@ async function runRecovery(params: {
       // "the row does not say", which is a different instruction from `false`, and collapsing the
       // two would hand the widest scope to every row an older build wrote.
       settleScopedToThisDelivery: row.settleScopedToThisDelivery ?? undefined,
+      passedTap: owedTap,
       // NOTE: the claim does not revoke the original handler: `DEAD` is the sweep's verdict, and a
       // stalled handler holds no lock this side can take, so claiming from `DEAD` takes back the
       // LEDGER only (its own tx2 CAS then settles nothing). Two INVOKES are fenced: a handler in

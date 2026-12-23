@@ -13,6 +13,10 @@ export const MCP_HEADERS_DESCRIPTION = [
   "Tool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins.",
 ].join("\n\n");
 
+// The same, in the length the published API reference holds a description to.
+export const MCP_HEADERS_FIELD_DESCRIPTION =
+  "Request headers sent on every tool call to this server, as name -> value. Tool discovery (tools/list) carries none. A value may use the conversation variables an HTTP tool header accepts, such as {{contact_id}}: one with no value is sent empty, and a character outside printable ASCII is sent percent-encoded. Network transports only, and the credential's own header always wins.";
+
 export const MAX_MCP_HEADERS = 20;
 const MAX_VALUE_CHARS = 2000;
 const MAX_NAME_CHARS = 128;

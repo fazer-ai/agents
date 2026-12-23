@@ -1,6 +1,7 @@
 import { Elysia, t } from "elysia";
 import {
   binaryResponse,
+  describedKeys,
   doc,
   errors,
   successResponses,
@@ -37,7 +38,12 @@ function ctxOrThrow(ctx: TenantContext | null): TenantContext {
 }
 
 const BLOCKS_DESC =
-  'Ordered blocks. Each is {"id":"…","type":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter ("none"|"sm"|"md"|"lg"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.';
+  "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.";
+
+const BLOCK_KEYS = {
+  type: "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}.",
+  spaceAfter: "Space below the block, in any type: `none`, `sm`, `md` or `lg`.",
+};
 
 const FIELDS_DESC =
   'Fields an agent fills when it issues this document: [{"name":"…","label":"…","type":"text"|"number"|"date"|"currency"|"lineItems","required"?,"description"?}]. `name` is lowercase letters, digits and underscores, and may not start with company_, empresa_, doc_ or documento_ (those already resolve to the letterhead or the document itself). A lineItems value is [{"description","quantity","unitPrice"}] and is the only field a lineItems or totals block may point at.';
@@ -67,7 +73,9 @@ export const writeBody = t.Object({
   // field would drop every property it does not name, silently, with a 200. Passing the array
   // through intact is what lets the service refuse it with a message that says what to write.
   blocks: t.Optional(
-    t.Array(t.Record(t.String(), t.Unknown()), { description: BLOCKS_DESC }),
+    t.Array(t.Record(t.String(), t.Unknown(), describedKeys(BLOCK_KEYS)), {
+      description: BLOCKS_DESC,
+    }),
   ),
   blockText: t.Optional(
     t.Record(t.String(), t.String(), {

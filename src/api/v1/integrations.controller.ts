@@ -114,7 +114,7 @@ export const integrationsController = new Elysia({
       requestBody: {
         required: true,
         description:
-          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels in the instance's signature header. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "The notification as the provider sends it. With HMAC_SHA256 the signature travels in the instance's signature header and covers the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, as Mercado Pago and Stripe sign.",
         content: {
           "application/json": {
             schema: {
@@ -234,7 +234,7 @@ export const integrationsController = new Elysia({
               ],
               {
                 description:
-                  "queued = accepted for async dispatch; duplicate = replay of an already-recorded delivery; ignored = deliberately-unhandled lifecycle event; no-mapper = the integration has no inbound mapper registered; invalid = the payload failed the mapper schema (recorded for inspection); uncorrelated = a GENERIC event whose `conversation_ref` does not name a conversation on this integration (unknown, minted by another integration, or its integration deleted): nothing was recorded and nothing will act on it, so stop sending events for that ref; refused = a proactive message refused before anything was sent, `reason` says why; status = the answer to a proactive message status question.",
+                  "queued = accepted; duplicate = already recorded; ignored = an event deliberately not handled; no-mapper = the integration takes no inbound events; invalid = the payload failed the schema; uncorrelated = `conversation_ref` names no conversation of this integration, so nothing was recorded: stop sending it; refused = nothing was sent, see `reason`; status = the answer to a status question.",
               },
             ),
             delivery_id: t.Optional(

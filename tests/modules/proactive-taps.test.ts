@@ -668,6 +668,141 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       });
     }
   });
+  // A tap whose tool is a real definition, called through the action's own runner with only the
+  // provider's answer faked: what the customer, the dispatch list and the agent's record get of it.
+  async function tapThrough(
+    tool: { kind: "http" | "code"; id: bigint },
+    provider: Response,
+    field: string | null = null,
+  ) {
+    const d = await seedDispatch({
+      options: [
+        actionOption({
+          tool: { kind: tool.kind, id: String(tool.id) },
+          args: {},
+          reply: { success: SUCCESS, failure: FAILURE, field },
+        } as never),
+      ],
+    });
+    const conv = fakeConversation();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => provider) as unknown as typeof fetch;
+    try {
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: { now: () => NOW, actions: () => conv.actions },
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const listed = (
+      await listProactiveDispatches(
+        { tenantId, userId: null, role: "TENANT_ADMIN" },
+        d.definitionId,
+        50,
+        appDb,
+      )
+    ).find((x) => x.id === String(d.dispatchId))?.taps[0];
+    const [record] = (await threadRecords(d.contactInboxId)).filter(
+      isProactiveRecord,
+    );
+    return {
+      replies: conv.state.replies,
+      detail: listed?.detail ?? null,
+      record: String(record?.content),
+    };
+  }
+
+  const httpTool = (name: string, outputSchema: object) =>
+    suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: `${name}_${process.pid}`,
+        label: name,
+        method: "GET",
+        urlTemplate: "https://8.8.8.8/confirm",
+        allowedHosts: ["8.8.8.8"],
+        outputSchema,
+      },
+    });
+
+  test("a tool with a response template: the list and the record carry only what it lets through, and the reply field still reads the whole answer", async () => {
+    const tool = await httpTool("com_modelo", {
+      mode: "template",
+      template: "Status: {{status}}",
+    });
+    const got = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({
+        cpf: "123.456.789-00",
+        notas: "x".repeat(600),
+        mensagem: "Confirmada para as 14h",
+        status: "confirmada",
+      }),
+      "mensagem",
+    );
+    expect(got.replies).toEqual(["Confirmada para as 14h"]);
+    expect(got.detail).toBe("Status: confirmada");
+    expect(got.record).toContain("Status: confirmada");
+    expect(got.record).not.toContain("123.456");
+  });
+
+  test("the rendered template is kept as it is: a long id that reads as a number, and a NUL the database refuses", async () => {
+    const tool = await httpTool("protocolo", {
+      mode: "template",
+      template: "[{{protocolo}}]",
+    });
+    const got = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({ protocolo: "20261222000012345678" }),
+    );
+    expect(got.detail).toBe("[20261222000012345678]");
+    const padded = await tapThrough(
+      { kind: "http", id: tool.id },
+      Response.json({ protocolo: "A1\u0000" }),
+    );
+    expect(padded.replies).toEqual([SUCCESS]);
+    expect(padded.detail).toStartWith("[A1");
+    expect(padded.record).toContain("[A1");
+  });
+
+  test("a tool without a template hands over its answer on one line, cut to 500 characters, past the model's own limit too", async () => {
+    const tool = await httpTool("sem_modelo", {});
+    const answer = { status: "confirmada", notas: "x".repeat(5000) };
+    const got = await tapThrough(
+      { kind: "http", id: tool.id },
+      new Response(JSON.stringify(answer, null, 2)),
+    );
+    expect(got.detail).toStartWith('{"status":"confirmada","notas":"xxx');
+    expect(got.detail?.length).toBe(500);
+    expect(got.record).toContain('{"status":"confirmada"');
+  });
+
+  test.each([
+    [
+      "an object",
+      'return { status: "confirmada" };',
+      '{"status":"confirmada"}',
+    ],
+    ["a text", 'return "confirmada";', "confirmada"],
+    ["nothing", "return null;", null],
+  ])("a code tool that returns %s", async (name, code, detail) => {
+    const tool = await suDb.codeToolDefinition.create({
+      data: {
+        tenantId,
+        name: `codigo_${name.replace(" ", "_")}_${process.pid}`,
+        label: "Código",
+        description: "x",
+        inputSchema: {},
+        code,
+      },
+    });
+    const got = await tapThrough({ kind: "code", id: tool.id }, new Response());
+    expect(got.detail).toBe(detail);
+  });
+
   test("a sensitive tool's answer and failure text are not kept on the tap, nor returned, and its record carries the sensitive mark", async () => {
     const d = await seedDispatch({});
     const conv = fakeConversation();
@@ -676,6 +811,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       sensitive: true,
       toolName: "Confirmar consulta",
       response: { cpf: "123.456.789-00" },
+      view: '{"cpf":"123.456.789-00"}',
       detail: null,
     });
     await handleProactiveTap({
@@ -969,6 +1105,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       sensitive: true,
       toolName: "Confirmar consulta",
       response: { mensagem: "CPF 123.456.789-00 confirmado" },
+      view: '{"mensagem":"CPF 123.456.789-00 confirmado"}',
       detail: null,
     });
     const deps = { now: () => NOW, actions: () => conv.actions, runTool };

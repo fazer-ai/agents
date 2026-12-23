@@ -10,6 +10,7 @@
     "agentNotFound": "Agent not found",
     "agentNotRunnable": "This agent has no runnable model configured.",
     "agentObservesInboxes": "This agent observes inboxes. Remove it as an observer first.",
+    "agentStillOn": "This agent is on, so its conversations are its own to answer.",
     "alertChannelNotFound": "Alert channel not found",
     "alertChannelUnknownAgent": "Unknown agent: {{id}}",
     "alreadySuperAdmin": "This person is already a super admin",

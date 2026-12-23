@@ -12,9 +12,10 @@ on:
   workflow_dispatch:
 
 # A newer push on the same ref supersedes the run in progress: with 10-20 pushes a day per PR, the
-# superseded runs were 4-9% of the bill for a verdict nobody reads.
+# superseded runs were 4-9% of the bill for a verdict nobody reads. A push to main is a group of its
+# own, so a merge never cancels the run of a Sync, which the master's mirror waits for.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -26,6 +26,8 @@ import {
   ChatwootApiError,
   type ChatwootClient,
 } from "@/modules/chatwoot/client";
+import { mirrorChatwootEvent } from "@/modules/chatwoot/mirror";
+import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { ensureConversationRef } from "@/modules/integrations/conversation-ref";
 import { createIntegrationInstance } from "@/modules/integrations/service";
@@ -205,10 +207,23 @@ function fakeChatwoot() {
       if (!c || state.noPairing) return;
       const report = async () => {
         await state.beforeReport?.();
-        await suDb.conversation.updateMany({
-          where: { tenantId, chatwootConversationId: conversationId },
-          data: { contactInboxId: pairing(c.contactId, c.inboxId) },
+        // The body Chatwoot posts to the bot, taken in by the code that takes in the real one.
+        const reported = normalizeChatwootEvent({
+          event: "conversation_updated",
+          id: c.id,
+          inbox_id: c.inboxId,
+          status: c.status,
+          custom_attributes: attributes,
+          contact_inbox: {
+            id: pairing(c.contactId, c.inboxId),
+            contact_id: c.contactId,
+            inbox_id: c.inboxId,
+          },
+          messages: [],
+          updated_at: Date.now() / 1000,
         });
+        if (!reported) throw new Error("the report could not be read");
+        await mirrorChatwootEvent(tenantId, instanceId, reported, appDb);
       };
       if (state.beforeReport) void report();
       else await report();
@@ -2103,6 +2118,15 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(await dispatchOf("ev-no-pairing")).toMatchObject({
       status: "not_sent",
       reason: "pairing_unavailable",
+    });
+    // Tried again, it takes up the conversation the first try left, and opens no other.
+    const conversationId = cw.state.conversations[0]?.id as number;
+    cw.state.noPairing = false;
+    await fire(event("ev-no-pairing-2", { to: { phone: "+5521999990035" } }));
+    expect(cw.state.conversations).toHaveLength(1);
+    expect(await dispatchOf("ev-no-pairing-2")).toMatchObject({
+      status: "sent",
+      chatwootConversationId: conversationId,
     });
   });
 

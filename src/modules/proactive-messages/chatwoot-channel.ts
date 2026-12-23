@@ -79,6 +79,9 @@ export const PROACTIVE_AT_ATTRIBUTE = "fazer_ai_proactive_at";
 // its other jobs on a busy one.
 const PAIRING_WAIT_MS = 20_000;
 const PAIRING_POLL_MS = 200;
+// Each look waits twice as long as the one before, up to this, so many dispatches waiting at once do
+// not keep the database busy.
+const PAIRING_POLL_MAX_MS = 2_000;
 
 export function chatwootProactiveChannel(p: {
   tenantId: bigint;
@@ -149,10 +152,11 @@ export function chatwootProactiveChannel(p: {
       { asAdmin: true },
     );
     const deadline = Date.now() + (p.deps?.pairingWaitMs ?? PAIRING_WAIT_MS);
-    for (;;) {
+    for (let pause = PAIRING_POLL_MS; ; pause *= 2) {
       const known = (await mirrorOf(inbox, displayId))?.contactInboxId ?? null;
       if (known !== null || Date.now() >= deadline) return known;
-      await new Promise((resolve) => setTimeout(resolve, PAIRING_POLL_MS));
+      const wait = Math.min(pause, PAIRING_POLL_MAX_MS, deadline - Date.now());
+      await new Promise((resolve) => setTimeout(resolve, wait));
     }
   };
 

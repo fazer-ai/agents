@@ -49,6 +49,39 @@ describe.skipIf(!s.dbUp)("what takes a calendar's time", () => {
     ).toContain("not a bookable");
   });
 
+  test("moving a booking that takes no time never hides who took that hour since", async () => {
+    const outcomes: boolean[] = [];
+    for (const [i, how] of ["declined", "free"].entries()) {
+      const h = s.harness(BigInt(20 + i));
+      const mine = h.fake.addEvent({
+        start: at("10:00"),
+        end: at("11:00"),
+        ...(how === "free"
+          ? { availability: "AVAILABILITY_FREE" }
+          : {
+              attendees: [
+                {
+                  email: "clinica@example.com",
+                  self: true,
+                  responseStatus: "declined",
+                },
+              ],
+            }),
+      });
+      await h.own(mine);
+      h.fake.addEvent({ start: at("10:00"), end: at("11:00") });
+      const out = said(
+        await h.tool("calendar_update_event").invoke({
+          eventId: mine.id,
+          start: at("10:30"),
+          end: at("11:30"),
+        }),
+      );
+      outcomes.push(out.includes("not a bookable"));
+    }
+    expect(outcomes).toEqual([true, true]);
+  });
+
   test("a legacy all-day appointment does not collide with itself when the calendar is in another zone", async () => {
     const h = s.harness(2n);
     h.fake.calendars = [

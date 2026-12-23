@@ -393,13 +393,13 @@ export async function ownedAppointment(
   );
 }
 
-// Every standing Google Calendar appointment of this contact on one calendar. A record written
-// without a calendar id belongs to whichever calendar the caller asks about only when it is the
-// single one configured, which the caller decides by passing `includeUnplaced`.
+// Every standing Google Calendar appointment of this contact recorded on these calendars. A record
+// written without a calendar id belongs to whichever calendar the caller asks about only when it is
+// the single one configured, which the caller decides by passing `includeUnplaced`.
 export async function ownedAppointments(
   tenantId: bigint,
   contactId: bigint,
-  calendarId: string,
+  calendarIds: string[],
   includeUnplaced: boolean,
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
@@ -414,9 +414,9 @@ export async function ownedAppointments(
         AND: [
           {
             OR: [
-              { calendarId },
+              { calendarId: { in: calendarIds } },
               ...(includeUnplaced ? [{ calendarId: null }] : []),
-              ...onRenamedPrimary(db, [calendarId], caller),
+              ...onRenamedPrimary(db, calendarIds, caller),
             ],
           },
           reachedBy(caller),

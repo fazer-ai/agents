@@ -375,8 +375,10 @@ describe.skipIf(!dbUp)(
       h.fake.events.splice(0, 25);
       const out = JSON.parse(
         (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as Array<{ id: string }>;
-      expect(out.map((e) => e.id)).toEqual([String(live?.id)]);
+      ) as { appointments: Array<{ id: string }>; note: string };
+      expect(out.appointments.map((e) => e.id)).toEqual([String(live?.id)]);
+      // Too many to look for one by one: the rest are told, never dropped in silence.
+      expect(out.note).toContain("may still stand");
     });
 
     // A credential reconnected to another Google account finds none of the first account's events,
@@ -1185,8 +1187,13 @@ describe.skipIf(!dbUp)(
       );
       const listed = JSON.parse(
         (await h.tool("calendar_list_events").invoke({})) as string,
-      ) as unknown[];
-      expect({ listed, state: await state(ev.id) }).toEqual({
+      ) as { appointments: unknown[]; note: string };
+      // The record names no account, so nothing proves which `primary` it was booked on.
+      expect(listed.note).toContain("most likely cancelled");
+      expect({
+        listed: listed.appointments,
+        state: await state(ev.id),
+      }).toEqual({
         listed: [],
         state: {
           rows: 1,

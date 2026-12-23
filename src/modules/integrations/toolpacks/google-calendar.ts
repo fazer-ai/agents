@@ -73,6 +73,9 @@ const MAX_LIST_RESULTS = 25;
 // Recorded appointments read live per listing, nearest the range first: each read is a Google call
 // counted against the project's daily quota.
 const MAX_LIST_READS = 50;
+// How many bookings one listing looks for outside the calendar they were recorded on. Each takes a
+// read of every allowed calendar, and past this many the list says one may be missing.
+const MAX_TRACED = 10;
 // Blocking-calendar fan-out bound: each configured blocking calendar costs one events.list request
 // per availability call, so a runaway list would multiply latency + quota. Fail-closed above the
 // cap (refuse, never silently check a subset).
@@ -1348,6 +1351,84 @@ async function findMovedEvent(
     : "unsure";
 }
 
+// Where a booking stands, for a listing: on another allowed calendar, removed for good, or not known.
+async function traceMissing(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  access: { token: string; caller: CalendarCaller; allowed: string[] },
+  calendarId: string,
+  owned: RecordedEvent,
+): Promise<
+  { calendarId: string; ev: Record<string, unknown> } | "gone" | "unsure"
+> {
+  const { token, caller, allowed } = access;
+  const moved = await findMovedEvent(
+    sel,
+    ctx,
+    token,
+    calendarId,
+    allowed,
+    owned.externalId,
+    caller,
+  );
+  if (moved !== "none") return moved;
+  const gone = await missIsProof(sel, ctx, token, calendarId, owned, caller);
+  return gone === "proof" ? "gone" : "unsure";
+}
+
+// This contact's bookings recorded on OTHER allowed calendars that the team moved to this one. Only
+// one its own calendar no longer holds counts: an event on both is a guest's copy here.
+async function movedHere(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  access: { token: string; caller: CalendarCaller; allowed: string[] },
+  calendarId: string,
+  rows: OwnedAppointment[],
+): Promise<{ found: Array<Record<string, unknown>>; unsure: boolean }> {
+  const { token, caller, allowed } = access;
+  let missed = false;
+  const reads = await mapPool(
+    rows,
+    READ_CONCURRENCY,
+    async (row): Promise<Record<string, unknown> | "no" | "unsure"> => {
+      try {
+        const get = (id: string) =>
+          gcal(sel, ctx, token, "get_event", {
+            calendarId: id,
+            eventId: row.externalId,
+          });
+        const here = await get(calendarId);
+        if (!here.ok) {
+          if (!isNotFound(here)) return "unsure";
+          missed = true;
+          return "no";
+        }
+        const recorded = calendarOf(row, caller, allowed);
+        if (!recorded) return "unsure";
+        const there = await get(recorded);
+        if (there.ok) return "no";
+        if (!isNotFound(there)) return "unsure";
+        const at = await traceMissing(sel, ctx, access, recorded, row);
+        if (at === "gone") return "no";
+        if (at === "unsure") return "unsure";
+        return at.calendarId === calendarId ? at.ev : "no";
+      } catch (err) {
+        logger.warn({ err }, "gcal: looking for a moved event failed");
+        return "unsure";
+      }
+    },
+  );
+  // Google answers "not found" on a calendar the account cannot read, too.
+  const blind =
+    missed && (await calendarAnswers(sel, ctx, token, calendarId)) !== true;
+  return {
+    found: reads.filter(
+      (x): x is Record<string, unknown> => typeof x !== "string",
+    ),
+    unsure: blind || reads.includes("unsure"),
+  };
+}
+
 // What to answer when a move, a confirmation or an older booking's check does not find its event:
 // that it was removed, only when that is proven.
 async function answerMissing(
@@ -1512,7 +1593,7 @@ function buildListEventsTool(
       const all = await ownedAppointments(
         ctx.tenantId,
         ctx.contactDbId,
-        calendarId,
+        [calendarId],
         unplaced,
         caller,
         ctx.base,
@@ -1529,6 +1610,15 @@ function buildListEventsTool(
         .sort((a, b) => a.d - b.d)
         .slice(0, MAX_LIST_READS)
         .map(({ r }) => r);
+      // Worth looking for elsewhere: ahead, or inside the range asked for. An old booking whose event
+      // is gone would otherwise be looked for on every listing.
+      const bounded = minMs !== null || maxMs !== null;
+      const relevant = (iso: string) =>
+        Date.parse(iso) > Date.now() || (bounded && distance(iso) === 0);
+      const missing: Array<{ row: RecordedEvent; closed: boolean }> = legacy
+        .slice(0, MAX_LEGACY_READS)
+        .filter((_, i) => settled[i] === "not-found")
+        .map((row) => ({ row, closed: true }));
       let live: Array<Record<string, unknown> | null>;
       let unusable = false;
       let hidden = false;
@@ -1552,8 +1642,9 @@ function buildListEventsTool(
           } else if (!isNotFound(res)) {
             throw res;
           } else {
-            // NOTE: Not found is left out without retiring the record: the credential may now hold
-            // another Google account (readOwnedEvent says why).
+            // NOTE: Not found never retires the record: the credential may now hold another Google
+            // account (readOwnedEvent says why). It is looked for below, never dropped in silence.
+            if (relevant(r.startIso)) missing.push({ row: r, closed: false });
             return null;
           }
           // NOTE: Cancelled in the calendar: the record stops standing here too, or it keeps its
@@ -1574,7 +1665,62 @@ function buildListEventsTool(
           "Failed to reach Google Calendar. Try again shortly.",
         );
       }
-      const owned = live
+      const access = { token, caller, allowed };
+      missing.sort((a, b) => Number(a.closed) - Number(b.closed));
+      const movedTo = new Map<string, string>();
+      const movedEvents: Array<Record<string, unknown>> = [];
+      const addMoved = (ev: Record<string, unknown>, to: string) => {
+        if (typeof ev.id !== "string" || movedTo.has(ev.id)) return;
+        movedTo.set(ev.id, labels[to] ?? to);
+        movedEvents.push(ev);
+      };
+      let unfound = missing.slice(MAX_TRACED).some((m) => !m.closed);
+      let closedUnfound = missing.slice(MAX_TRACED).some((m) => m.closed);
+      // One at a time: each trace already reads the other calendars at once.
+      for (const { row, closed } of missing.slice(0, MAX_TRACED)) {
+        const at = await traceMissing(
+          sel,
+          ctx,
+          access,
+          calendarOf(row, caller, allowed) ?? calendarId,
+          row,
+        );
+        // A record closed before is not listed: whether it still stands could not be checked, and most
+        // of them were really cancelled.
+        if (closed) closedUnfound ||= at !== "gone";
+        else if (at === "unsure") unfound = true;
+        else if (at !== "gone") addMoved(at.ev, at.calendarId);
+      }
+      const hereKey = calendarKeyOf(calendarId, caller) ?? calendarId;
+      const otherCalendars = allowed.filter(
+        (id) => (calendarKeyOf(id, caller) ?? id) !== hereKey,
+      );
+      if (otherCalendars.length > 0) {
+        const mine = new Set(all.map((r) => r.externalId));
+        const recordedElsewhere = (
+          await ownedAppointments(
+            ctx.tenantId,
+            ctx.contactDbId,
+            otherCalendars,
+            false,
+            caller,
+            ctx.base,
+          )
+        )
+          .filter((r) => !mine.has(r.externalId) && relevant(r.startIso))
+          .sort((a, b) => distance(a.startIso) - distance(b.startIso));
+        const here = await movedHere(
+          sel,
+          ctx,
+          access,
+          calendarId,
+          recordedElsewhere.slice(0, MAX_TRACED),
+        );
+        for (const ev of here.found) addMoved(ev, calendarId);
+        if (here.unsure || recordedElsewhere.length > MAX_TRACED)
+          unfound = true;
+      }
+      const owned = [...live, ...movedEvents]
         .filter((e): e is Record<string, unknown> => e !== null)
         .filter((e) => {
           const w = eventBusyWindow(e, resolveTimeZone(sel.config));
@@ -1589,7 +1735,13 @@ function buildListEventsTool(
             liveStartMs(b, resolveTimeZone(sel.config)),
         )
         .slice(0, limit);
-      const listed = owned.map((ev) => projectEvent(ev, timezone));
+      const listed = owned.map((ev) => {
+        const to = movedTo.get(String(ev.id));
+        return {
+          ...projectEvent(ev, timezone),
+          ...(to ? { movedTo: to } : {}),
+        };
+      });
       const notes = [
         ...(all.length > MAX_LIST_READS
           ? [
@@ -1601,6 +1753,21 @@ function buildListEventsTool(
         ...(legacyPending || unusable
           ? [
               "Some of this customer's earlier bookings could not be checked with Google Calendar yet, so this list may be missing one. Call again shortly if the one you need is not here.",
+            ]
+          : []),
+        ...(unfound
+          ? [
+              "Google did not find one of this customer's recorded appointments where it was booked, or a calendar could not be read, and that does not show it was removed: it may still stand. Do not say the customer has nothing booked, and do not book it again. If the one the customer means is not in this list, tell them the team has to confirm it.",
+            ]
+          : []),
+        ...(closedUnfound
+          ? [
+              "An earlier booking of this customer, closed before, was not found where it was booked. It was most likely cancelled, but that could not be checked, so it is not in this list. If it is the one the customer means, tell them the team will check it.",
+            ]
+          : []),
+        ...(listed.some((e) => "movedTo" in e)
+          ? [
+              "The team moved the appointment that has movedTo to that calendar in Google. It still stands and can be cancelled here, but any other change to it has to be confirmed by the team.",
             ]
           : []),
         ...(legacyRetitled
@@ -2218,7 +2385,11 @@ async function judgeWrite(opts: {
       // zone, and read in another one it would leave part of itself behind.
       busy: subtractWindow(
         source.busy,
-        opts.moving && eventBusyWindow(opts.moving, source.timeZone),
+        // NOTE: One that takes no time is not in the list, and cutting its hour would free the hour of
+        // whoever booked it since.
+        opts.moving && takesTime(opts.moving)
+          ? eventBusyWindow(opts.moving, source.timeZone)
+          : null,
       ),
     },
     blocked.windows,
@@ -2728,10 +2899,49 @@ function buildUpdateEventTool(
         args.startTime = zonedIso(next.startMs, schedule.timezone);
         args.endTime = zonedIso(next.endMs, schedule.timezone);
       }
-      if (Object.keys(args).length === 2) {
-        return acted(
-          "The appointment already has those times, and nothing else was given to change.",
+      // Re-states the appointment at a time, on the record and its reminders. False when it could not.
+      const restate = async (
+        startISO: string,
+        summary: string | null,
+      ): Promise<boolean> => {
+        const apptCfg = readAppointmentReminderConfig(sel.config);
+        return (
+          (await ctx.appointmentBooked?.({
+            eventId: input.eventId,
+            calendarId,
+            startISO,
+            credentialRef: sel.credentialRef,
+            googleAccount: caller.googleAccount,
+            googleSubject: caller.googleSubject ?? null,
+            reminders: apptCfg.enabled
+              ? {
+                  offsetsHours: apptCfg.offsetsHours,
+                  askConfirmationOnLast: apptCfg.askConfirmationOnLast,
+                }
+              : null,
+            summary,
+            calendarLabel: labels[calendarId] ?? null,
+          })) !== false
         );
+      };
+      // A move whose answer was lost left the event at the asked time and the record, with its
+      // reminders, at the old one. Asking again is what settles it.
+      const liveStart = eventTime(ownerEv.start, schedule.timezone);
+      const recordIsBehind =
+        !moved &&
+        (input.start !== undefined || input.end !== undefined) &&
+        liveStart !== null &&
+        !!ctx.appointmentBooked &&
+        !sameTime(liveStart, own.owned.startIso);
+      if (Object.keys(args).length === 2) {
+        const said =
+          "The appointment already has those times, and nothing else was given to change.";
+        if (!recordIsBehind || !liveStart) return acted(said);
+        const saved = await restate(
+          liveStart,
+          typeof ownerEv.summary === "string" ? ownerEv.summary : null,
+        );
+        return acted(saved ? said : `${said} ${NOT_RECORDED}`);
       }
       const rewrites = (field: "summary" | "description") =>
         args[field] !== undefined && args[field] !== (ownerEv[field] ?? "");
@@ -2755,10 +2965,27 @@ function buildUpdateEventTool(
         );
       }
       if (!res.ok) return failureFor(res, "update the appointment", "write");
-      const data = eventOf(res.data) ?? ownerEv;
+      // An accepted change whose answer carries no event is the event read before it, with what
+      // was asked on top: the old title and times would be saved back otherwise.
+      const data = eventOf(res.data) ?? {
+        ...ownerEv,
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(moved
+          ? {
+              start: { dateTime: args.startTime },
+              end: { dateTime: args.endTime },
+            }
+          : {}),
+      };
       // The title is part of what tells an event is still this booking (stillAsBooked), and what the
-      // prompt shows. A failure here leaves the old one on the record, never the edit undone.
-      if (!moved && rewrites("summary") && input.summary !== undefined) {
+      // prompt shows. A failure here leaves the old one on the record, never the edit undone. Judged
+      // against the record, not the event: a retry finds the event already renamed.
+      if (
+        !moved &&
+        !recordIsBehind &&
+        input.summary !== undefined &&
+        input.summary !== own.owned.summary
+      ) {
         await renameAppointment(
           ctx.tenantId,
           input.eventId,
@@ -2779,33 +3006,18 @@ function buildUpdateEventTool(
       // customer the owner is never retired in between. Only with no notice to send are the
       // reminders retired here.
       let recorded = true;
-      if (moved) {
+      if (moved || recordIsBehind) {
         const newStartISO =
           eventTime(data.start, schedule.timezone) ?? nextStart;
-        const apptCfg = readAppointmentReminderConfig(sel.config);
         if (!newStartISO || !ctx.appointmentBooked) {
           await ctx.cancelAppointment?.(input.eventId);
         } else {
-          recorded =
-            (await ctx.appointmentBooked({
-              eventId: input.eventId,
-              calendarId,
-              startISO: newStartISO,
-              credentialRef: sel.credentialRef,
-              googleAccount: caller.googleAccount,
-              googleSubject: caller.googleSubject ?? null,
-              reminders: apptCfg.enabled
-                ? {
-                    offsetsHours: apptCfg.offsetsHours,
-                    askConfirmationOnLast: apptCfg.askConfirmationOnLast,
-                  }
-                : null,
-              summary:
-                typeof data.summary === "string"
-                  ? data.summary
-                  : (input.summary ?? null),
-              calendarLabel: labels[calendarId] ?? null,
-            })) !== false;
+          recorded = await restate(
+            newStartISO,
+            typeof data.summary === "string"
+              ? data.summary
+              : (input.summary ?? null),
+          );
         }
       }
       return acted(

@@ -146,6 +146,109 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
     expect(h.fake.callsTo("update_event")).toEqual([]);
     expect((await s.row(ev.id))?.standing).toBe(true);
   });
+
+  test("the list shows it, marked, on the calendar it was booked in and on the one it is in now", async () => {
+    const { h, ev } = await moved(50n, B);
+    const list = async (harness: typeof h, calendarId: string) =>
+      said(
+        await harness.tool("calendar_list_events", config).invoke({
+          calendarId,
+        }),
+      );
+    for (const cal of [A, B]) {
+      const out = await list(h, cal);
+      expect(listedIds(out)).toEqual([ev.id]);
+      expect(out).toContain(`"movedTo":"${B}"`);
+      expect(out).toContain("still stands");
+    }
+    expect(await list(h, C)).toBe("[]");
+    // Another customer never sees it, wherever it is.
+    const other = s.harness(51n, h.fake);
+    for (const cal of [A, B, C]) expect(await list(other, cal)).toBe("[]");
+  });
+
+  test("the list says a booking was not found unless every calendar shows it is gone", async () => {
+    const seen: unknown[] = [];
+    for (const [i, how] of [
+      "gone",
+      "blind",
+      "copy",
+      "many",
+      "reset",
+    ].entries()) {
+      const { h, ev } = await moved(
+        BigInt(60 + i),
+        how === "copy" || how === "many" ? B : null,
+      );
+      if (how === "blind")
+        h.fake.refuse = (_t, args) =>
+          args.calendarId === C ? NOT_FOUND : null;
+      if (how === "copy") ev.organizer = { email: A };
+      if (how === "many")
+        h.fake.addEvent({
+          id: ev.id,
+          summary: "Consulta",
+          calendarId: C,
+          start: at("10:00"),
+          end: at("11:00"),
+        });
+      if (how === "reset") {
+        const closed = new Date("2026-12-01T12:00:00Z");
+        await s.su.appointment.updateMany({
+          where: { tenantId: s.tenantId(), externalId: ev.id },
+          data: { cancelledAt: closed, legacyResetAt: closed },
+        });
+        h.fake.refuse = (_t, args) =>
+          args.calendarId === C ? NOT_FOUND : null;
+      }
+      const out = said(
+        await h.tool("calendar_list_events", config).invoke({
+          calendarId: A,
+          timeMin: at("00:00"),
+          timeMax: at("23:00"),
+        }),
+      );
+      seen.push([
+        how,
+        listedIds(out).length,
+        out.includes("may still stand"),
+        out.includes("most likely cancelled"),
+      ]);
+    }
+    expect(seen).toEqual([
+      ["gone", 0, false, false],
+      ["blind", 0, true, false],
+      ["copy", 0, true, false],
+      ["many", 0, true, false],
+      ["reset", 0, false, true],
+    ]);
+  });
+
+  test("a calendar the account cannot read is not said to hold none of the customer's bookings", async () => {
+    const { h } = await moved(70n, B);
+    h.fake.refuse = (_t, args) => (args.calendarId === B ? NOT_FOUND : null);
+    expect(
+      said(
+        await h.tool("calendar_list_events", config).invoke({ calendarId: B }),
+      ),
+    ).toContain("may still stand");
+  });
+
+  test("a booking that is where it was recorded is listed there alone", async () => {
+    const { h, ev } = await moved(71n, A);
+    h.fake.addEvent({
+      id: ev.id,
+      summary: "Consulta",
+      calendarId: B,
+      start: at("10:00"),
+      end: at("11:00"),
+    });
+    const list = async (calendarId: string) =>
+      said(await h.tool("calendar_list_events", config).invoke({ calendarId }));
+    expect(listedIds(await list(A))).toEqual([ev.id]);
+    expect(await list(A)).not.toContain("movedTo");
+    expect(await list(B)).toBe("[]");
+  });
 });
 
 // The staff may write the mark by hand and leave the event busy.

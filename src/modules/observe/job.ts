@@ -104,12 +104,11 @@ import {
   jobRetriesAfterFailure,
   type Rearm,
   retireUnlessAllowedLaterOn,
+  TURN_ENDED,
   upsertJobRow,
 } from "@/modules/scheduler/service";
 import {
-  announceJobDeath,
   type JobResult,
-  registerDeadLetterHandler,
   registerJobHandler,
   wakeObserveDrainAt,
 } from "@/modules/scheduler/worker";
@@ -416,14 +415,14 @@ function readNoteQueue(
   return { ids, startedAt: at("queueStartedAt"), dueAt: at("queueDueAt") };
 }
 
-// Whether the row's own notes (`noteIds`) had their turn: written as the turn ends (`endNoteTurn`),
+// Whether the row's own notes (`noteIds`) had their turn: written as the turn ends or dies,
 // while the row still has to be completed or its queue re-armed. Such a row never runs those notes
 // again, and a note that arrives on it starts a turn instead of waiting for one.
 function noteTurnEnded(payload: unknown): boolean {
   return (
     !!payload &&
     typeof payload === "object" &&
-    (payload as Record<string, unknown>).noteTurnEnded === true
+    (payload as Record<string, unknown>)[TURN_ENDED] === true
   );
 }
 
@@ -2978,7 +2977,8 @@ const NOTE_TURN_END_RETRY_MS = 5_000;
 // this reads or arrives on a row that says its turn is over: the notes that waited get the next turn,
 // or, with none, the row is marked for the scheduler to complete. Only after a turn that is done: a
 // retry keeps the row and its queue. A write that fails is retried on its own, by a run that finds
-// the mark and does only this, never the answered turn again.
+// the mark and does only this, never the answered turn again. A turn that died with notes queued comes
+// here too, marked by the write that would have ended its row (scheduler/service.ts, QUEUED_BEHIND).
 async function endNoteTurn(
   job: ClaimedJob,
   p: ObservePayload,
@@ -2986,7 +2986,7 @@ async function endNoteTurn(
 ): Promise<JobResult> {
   for (let attempt = 1; ; attempt++) {
     try {
-      await settleNoteRow(job, p, base, "CLAIMED");
+      await settleNoteRow(job, p, base);
       return { outcome: "done" };
     } catch (err) {
       if (attempt === 1) continue;
@@ -2997,20 +2997,18 @@ async function endNoteTurn(
       return {
         outcome: "reschedule",
         runAt: new Date(Date.now() + NOTE_TURN_END_RETRY_MS),
-        payloadPatch: { noteTurnEnded: true },
+        payloadPatch: { [TURN_ENDED]: true },
       };
     }
   }
 }
 
-// Re-arms the notes queued on this claim's row, once their debounce is due. With none queued, a
-// CLAIMED row is marked as ended and a DEAD one is left as it is. A row that moved on is not touched:
-// whoever moved it carried its queue.
+// Re-arms the notes queued on this claim's row, once their debounce is due. With none queued, the row
+// is marked as ended. A row that moved on is not touched: whoever moved it carried its queue.
 async function settleNoteRow(
   job: ClaimedJob,
   p: ObservePayload,
   base: PrismaClient,
-  status: "CLAIMED" | "DEAD",
 ): Promise<void> {
   const threadId = chatwootThreadId(
     job.tenantId,
@@ -3029,7 +3027,8 @@ async function settleNoteRow(
       >`SELECT status, claim_seq, dedupe_key, payload FROM scheduler_jobs
          WHERE id = ${job.id} AND tenant_id = ${job.tenantId}
            FOR UPDATE`;
-      if (row?.status !== status || row.claim_seq !== job.claimSeq) return null;
+      if (row?.status !== "CLAIMED" || row.claim_seq !== job.claimSeq)
+        return null;
       const {
         queuedNoteIds: _ids,
         queueStartedAt: _startedAt,
@@ -3039,16 +3038,15 @@ async function settleNoteRow(
       } = (row.payload ?? {}) as Record<string, unknown>;
       const queue = readNoteQueue(row.payload);
       if (queue === null) {
-        if (status === "CLAIMED")
-          await db.schedulerJob.update({
-            where: { id: job.id },
-            data: {
-              payload: {
-                ...rest,
-                noteTurnEnded: true,
-              } as Prisma.InputJsonValue,
-            },
-          });
+        await db.schedulerJob.update({
+          where: { id: job.id },
+          data: {
+            payload: {
+              ...rest,
+              noteTurnEnded: true,
+            } as Prisma.InputJsonValue,
+          },
+        });
         return null;
       }
       const nowMs = Date.now();
@@ -3073,26 +3071,9 @@ async function settleNoteRow(
   if (dueAt !== null) wakeObserveDrainAt(dueAt);
 }
 
-// A note turn that died still owes a turn to the notes queued behind it. Announced first, because the
-// announcement is claimed on the dead row, and only when the turn itself was lost: one that had ended
-// answered its notes.
-async function onDeadObserve(
-  job: ClaimedJob,
-  error: string,
-  base: PrismaClient,
-): Promise<void> {
-  try {
-    if (!noteTurnEnded(job.payload)) await announceJobDeath(job, error, base);
-  } finally {
-    const p = parseObservePayload(job.payload);
-    if (p?.reason === "note") await settleNoteRow(job, p, base, "DEAD");
-  }
-}
-
 let registered = false;
 export function registerObserveHandler(): void {
   if (registered) return;
   registered = true;
   registerJobHandler("OBSERVE", observeHandler);
-  registerDeadLetterHandler("OBSERVE", onDeadObserve);
 }

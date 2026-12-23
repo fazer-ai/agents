@@ -350,7 +350,7 @@ const ERROR_COLUMN_LINES: Record<string, [number, ErrorSite | string]> = {
   "src/modules/other-inboxes/context.ts": [1, "flow-event"],
   // The follow-up sweep's re-arm reads the column to tell the scheduler's failure backoff from a row
   // that stood down: a select and the type it is handed as.
-  "src/modules/scheduler/service.ts": [6, "guarded + cleared + read"],
+  "src/modules/scheduler/service.ts": [5, "guarded + cleared + read"],
   // The model a captured call could not be priced for, named in a flow event.
   "src/modules/pricing/unpriced-alert.ts": [1, "flow-event"],
   "src/modules/proactive-limit/service.ts": [2, "flow-event"],

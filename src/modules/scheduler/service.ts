@@ -1498,6 +1498,14 @@ export async function rescheduleJob(
   return { applied: count > 0 };
 }
 
+// Work a kind queued on its own row, to run after the attempt in flight (the observer's notes,
+// observe/job.ts). The row that dies with some goes back to PENDING instead, in the statement that
+// would have ended it and marked so the next run only hands that work on: written DEAD first, a crash
+// or an error before the second write would leave it on a row nothing claims.
+export const QUEUED_BEHIND = "queuedNoteIds";
+export const TURN_ENDED = "noteTurnEnded";
+const TURN_ENDED_PATCH = JSON.stringify({ [TURN_ENDED]: true });
+
 // Failure: attempts++, retry with backoff until the cap, then DEAD (at once when `final`: a failure
 // no retry can change, see `failsUntilAccountFixed`). The error goes through
 // `sanitizeErrorMessage`: a character Postgres refuses would fail the whole transition and leave the
@@ -1513,7 +1521,13 @@ export async function failJob(
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
   final = false,
-): Promise<{ deadLettered: boolean; applied: boolean; exhausted: boolean }> {
+): Promise<{
+  deadLettered: boolean;
+  applied: boolean;
+  exhausted: boolean;
+  // The attempt is lost like a dead one, but the row went on to the work queued behind it.
+  handedOn: boolean;
+}> {
   const next = attempts + 1;
   const spent = final || next >= MAX_ATTEMPTS;
   // A never-dead kind past its budget stays PENDING and backs off, capped: the caller announces it
@@ -1521,34 +1535,49 @@ export async function failJob(
   const neverDead = JOB_NEVER_DEAD[kind];
   const dead = spent && !neverDead;
   const delay = backoffMs(next, JOB_RETRY_BASE_MS[kind]);
+  if (dead) {
+    const [row] = await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      (db) =>
+        db.$queryRaw<{ status: string }[]>`
+        UPDATE scheduler_jobs
+           SET status = CASE WHEN NOT jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
+               attempts = CASE WHEN jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 0 ELSE ${next}::int END,
+               payload = CASE WHEN jsonb_exists(payload, ${QUEUED_BEHIND}) THEN payload || ${TURN_ENDED_PATCH}::jsonb ELSE payload END,
+               last_error = ${sanitizeErrorMessage(error)},
+               updated_at = now()
+         WHERE id = ${id} AND tenant_id = ${tenantId} AND status = 'CLAIMED' AND claim_seq = ${claimSeq}
+        RETURNING status::text`,
+    );
+    return {
+      deadLettered: row?.status === "DEAD",
+      applied: row !== undefined,
+      exhausted: false,
+      handedOn: row?.status === "PENDING",
+    };
+  }
   const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.schedulerJob.updateMany({
       where: { id, status: "CLAIMED", claimSeq },
-      data: dead
-        ? {
-            status: "DEAD",
-            attempts: next,
-            lastError: sanitizeErrorMessage(error),
-          }
-        : {
-            status: "PENDING",
-            attempts: next,
-            runAt: new Date(
-              now.getTime() +
-                (neverDead
-                  ? Math.min(delay, NEVER_DEAD_MAX_BACKOFF_MS)
-                  : delay),
-            ),
-            lastError: sanitizeErrorMessage(error),
-          },
+      data: {
+        status: "PENDING",
+        attempts: next,
+        runAt: new Date(
+          now.getTime() +
+            (neverDead ? Math.min(delay, NEVER_DEAD_MAX_BACKOFF_MS) : delay),
+        ),
+        lastError: sanitizeErrorMessage(error),
+      },
     }),
   );
   // NOTE: `applied` is separate because `deadLettered: false` is also a healthy retry, so the caller
   // could not tell a recorded failure from a refused one.
   return {
-    deadLettered: dead && count > 0,
+    deadLettered: false,
     applied: count > 0,
     exhausted: spent && neverDead && count > 0,
+    handedOn: false,
   };
 }
 
@@ -1606,10 +1635,13 @@ export function reapSql(
         : Prisma.sql`AND tenant_id IN (${Prisma.join([...tenantId])})`;
   const kindClause =
     kind != null ? Prisma.sql`AND kind = ${kind}` : Prisma.empty;
+  const dies = Prisma.sql`attempts + 1 >= ${MAX_ATTEMPTS} AND NOT (kind::text = ANY(${NEVER_DEAD_KINDS}))`;
+  const handsOn = Prisma.sql`${dies} AND jsonb_exists(payload, ${QUEUED_BEHIND})`;
   return Prisma.sql`
       UPDATE scheduler_jobs
-      SET status = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} AND NOT (kind::text = ANY(${NEVER_DEAD_KINDS})) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
-          attempts = attempts + 1,
+      SET status = CASE WHEN ${dies} AND NOT jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
+          attempts = CASE WHEN ${handsOn} THEN 0 ELSE attempts + 1 END,
+          payload = CASE WHEN ${handsOn} THEN payload || ${TURN_ENDED_PATCH}::jsonb ELSE payload END,
           claimed_at = NULL,
           updated_at = now()
       WHERE status = 'CLAIMED' AND claimed_at < ${cutoff} ${tenantClause} ${kindClause}

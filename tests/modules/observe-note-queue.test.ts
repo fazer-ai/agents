@@ -5,6 +5,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId } from "@/graph/checkpointer";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import {
   armObserve,
   finalAssistantText,
@@ -14,7 +15,11 @@ import {
   runObserveJob,
 } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
-import { type ClaimedJob, reapStaleJobs } from "@/modules/scheduler/service";
+import {
+  type ClaimedJob,
+  failJob,
+  reapStaleJobs,
+} from "@/modules/scheduler/service";
 import {
   announceReaped,
   getJobHandler,
@@ -23,6 +28,7 @@ import {
 } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { flowLogRows } from "../utils/flowlog";
 import { until } from "../utils/poll";
 import { ScriptedCaptureModel } from "../utils/scripted-models";
 
@@ -479,30 +485,117 @@ describe.skipIf(!dbUp)("the notes waiting behind a note turn", () => {
     expect(lastQuestion(asked[0])).toContain(B);
   });
 
-  test("a note queued behind a turn whose worker died on its last attempt is answered", async () => {
+  const deathsOf = async (jobId: bigint) => {
+    await settleFlowEvents();
+    const rows = await flowLogRows(suDb, {
+      // flowlog-scope: tenant-wide. A dead job names no turn, and the tenant is this file's own.
+      where: { tenantId, stage: "dead_letter" },
+      orderBy: { id: "asc" },
+    });
+    return rows.filter(
+      (r) => (r.detail as { jobId?: string } | null)?.jobId === String(jobId),
+    ).length;
+  };
+
+  // Nothing between the write that ends the attempt and the next run: a process that stops there
+  // leaves the row on its way, not DEAD with the queue in it.
+  for (const road of ["reaped", "failed"] as const) {
+    test(`a note queued behind a turn ${road} on its last attempt is answered with nothing run after that write`, async () => {
+      await configure();
+      const conv = await seedConversation();
+      const messages = [note(123, A), note(124, B)];
+      await arm(conv, 123);
+      const job = await claim(conv, 4);
+      await arm(conv, 124);
+      await suDb.schedulerJob.update({
+        where: { id: job.id },
+        data: { attempts: 4, claimedAt: new Date(Date.now() - 3_600_000) },
+      });
+      if (road === "reaped") {
+        const reaped = await reapStaleJobs(
+          60_000,
+          appDb,
+          new Date(),
+          tenantId,
+          "OBSERVE",
+        );
+        expect(reaped.map((r) => r.status)).toEqual(["PENDING"]);
+      } else {
+        const out = await failJob(
+          tenantId,
+          job.id,
+          job.claimSeq,
+          4,
+          "OBSERVE",
+          "boom",
+          appDb,
+        );
+        expect(out).toEqual({
+          deadLettered: false,
+          applied: true,
+          exhausted: false,
+          handedOn: true,
+        });
+      }
+      expect(await rowOf(conv)).toMatchObject({
+        status: "PENDING",
+        attempts: 0,
+      });
+      const { notes, asked } = await drain(conv, messages);
+      expect(notes).toEqual(["Resposta da fila."]);
+      expect(lastQuestion(asked[0])).toContain(B);
+    });
+  }
+
+  test("a turn that dies with a note queued is announced once, by either road", async () => {
     await configure();
     const conv = await seedConversation();
-    const messages = [note(123, A), note(124, B)];
-    await arm(conv, 123);
-    const job = await claim(conv);
-    await arm(conv, 124);
+    await arm(conv, 137);
+    const job = await claim(conv, 4);
+    await arm(conv, 138);
+    registerObserveHandler();
+    const previous = getJobHandler("OBSERVE");
+    registerJobHandler("OBSERVE", async () => {
+      throw new Error("boom");
+    });
+    try {
+      await runClaimed(job, appDb);
+    } finally {
+      if (previous) registerJobHandler("OBSERVE", previous);
+    }
+    expect(await deathsOf(job.id)).toBe(1);
+
+    const other = await seedConversation();
+    await arm(other, 139);
+    const lost = await claim(other, 4);
+    await arm(other, 140);
     await suDb.schedulerJob.update({
-      where: { id: job.id },
+      where: { id: lost.id },
       data: { attempts: 4, claimedAt: new Date(Date.now() - 3_600_000) },
     });
-    registerObserveHandler();
-    const reaped = await reapStaleJobs(
-      60_000,
+    await announceReaped(
+      await reapStaleJobs(60_000, appDb, new Date(), tenantId, "OBSERVE"),
       appDb,
-      new Date(),
-      tenantId,
-      "OBSERVE",
     );
-    expect(reaped.map((r) => r.status)).toEqual(["DEAD"]);
-    await announceReaped(reaped, appDb);
-    const { notes, asked } = await drain(conv, messages);
-    expect(notes).toEqual(["Resposta da fila."]);
-    expect(lastQuestion(asked[0])).toContain(B);
+    expect(await deathsOf(lost.id)).toBe(1);
+  });
+
+  test("a turn that dies with nothing queued stays DEAD", async () => {
+    await configure();
+    const conv = await seedConversation();
+    await arm(conv, 141);
+    const job = await claim(conv, 4);
+    const out = await failJob(
+      tenantId,
+      job.id,
+      job.claimSeq,
+      4,
+      "OBSERVE",
+      "boom",
+      appDb,
+    );
+    expect(out).toMatchObject({ deadLettered: true, handedOn: false });
+    expect(await rowOf(conv)).toMatchObject({ status: "DEAD", attempts: 5 });
   });
 
   test("a note arriving on a turn that just died brings the ones queued behind it", async () => {

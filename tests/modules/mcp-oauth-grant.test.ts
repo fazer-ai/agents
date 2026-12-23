@@ -522,6 +522,26 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     await expect(refresh(c.refreshToken)).rejects.toThrow();
   });
 
+  test("a stale token of a family that ended by expiry is refused without touching a grant approved since", async () => {
+    const a = await grant();
+    const b = await refresh(a.refreshToken);
+    const c = await refresh(b.refreshToken);
+    const familyId = (await rowOf(a.refreshToken)).familyId;
+    // Nobody revoked C: it only ran out, so its `revoked_at` is still null.
+    await suDb.mcpOAuthRefreshToken.updateMany({
+      where: { familyId },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const fresh = await grant();
+    await expect(refresh(a.refreshToken)).rejects.toThrow();
+    await expect(refresh(c.refreshToken)).rejects.toThrow();
+    expect((await verifyAccessToken(fresh.accessToken, suDb))?.userId).toBe(
+      userId,
+    );
+    const next = await refresh(fresh.refreshToken);
+    expect(next.refreshToken).not.toBe(fresh.refreshToken);
+  });
+
   test("a refresh waits for a disconnect that takes no grant lock but deletes the approval", async () => {
     const first = await grant();
     await suDb.mcpOAuthClientApproval.create({

@@ -374,11 +374,16 @@ export async function refreshAccessToken(
       // refresh tokens die and so does every live access token of the user for this client (an
       // access token minted by a reuse is not tied to a refresh row, and it lives an hour).
       const family = await tx.mcpOAuthRefreshToken.updateMany({
-        where: { familyId: row.familyId, revokedAt: null },
+        where: {
+          familyId: row.familyId,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
         data: { revokedAt: now },
       });
-      // A family with nothing live left already ended (a disconnect, an earlier replay): the
-      // client's access tokens now belong to a grant approved since, which this token never held.
+      // A family with nothing live left already ended (a disconnect, an earlier replay, or its last
+      // token ran out, which leaves no `revoked_at`): the client's access tokens now belong to a
+      // grant approved since, which this token never held.
       if (family.count === 0) return { kind: "refused" };
       await tx.mcpOAuthAccessToken.updateMany({
         where: { userId: row.userId, clientId: row.clientId, revokedAt: null },

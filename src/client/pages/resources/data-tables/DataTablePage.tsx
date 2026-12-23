@@ -68,7 +68,9 @@ function TableView({ id }: { id: string }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const tableModal = useModalController<TableModalPayload>();
   const rowModal = useModalController<RowModalPayload>();
-  const importModal = useModalController<ImportCsvPayload>();
+  const importModal = useModalController<ImportCsvPayload>({
+    onClose: () => void load(),
+  });
   const [exporting, setExporting] = useState(false);
   const confirm = useModalController<ConfirmPayload>();
   const nf = new Intl.NumberFormat(i18n.language);
@@ -472,12 +474,7 @@ function TableView({ id }: { id: string }) {
       </DataBoundary>
 
       <TableModal modal={tableModal} onSaved={() => void load()} />
-      <ImportCsvModal
-        modal={importModal}
-        onClosed={(_, imported) => {
-          if (imported) void load();
-        }}
-      />
+      <ImportCsvModal modal={importModal} />
       <RowModal modal={rowModal} onSaved={() => void load()} />
       <ConfirmDialog modal={confirm} />
     </div>

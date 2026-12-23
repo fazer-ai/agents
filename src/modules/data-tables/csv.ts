@@ -97,7 +97,8 @@ const isEnd = (c: string, delimiter: string) =>
   c === delimiter || c === "\n" || c === "\r";
 
 // The delimiter that splits every line like the header, and among those the one that makes the most
-// columns. A tie goes to the semicolon: in its files the comma is all over the numbers.
+// columns. A tie goes to the semicolon: in its files the comma is all over the numbers. When none
+// splits the header the file has one column, and the one that splits its lines the least is right.
 export function detectDelimiter(text: string): CsvDelimiter {
   let best: { delimiter: CsvDelimiter; even: number; width: number } | null =
     null;
@@ -105,14 +106,16 @@ export function detectDelimiter(text: string): CsvDelimiter {
     const read = parseCsv(text, delimiter);
     if (!("records" in read)) continue;
     const width = read.records[0]?.fields.length ?? 0;
-    if (width < 2) continue;
     const even =
       read.records.filter((r) => r.fields.length === width).length /
-      read.records.length;
+      Math.max(1, read.records.length);
+    const splits = width > 1;
+    const bestSplits = best !== null && best.width > 1;
     if (
       !best ||
-      even > best.even ||
-      (even === best.even && width > best.width)
+      (splits && !bestSplits) ||
+      (splits === bestSplits &&
+        (even > best.even || (even === best.even && width > best.width)))
     ) {
       best = { delimiter, even, width };
     }
@@ -124,12 +127,13 @@ const escaped = (mark: string) => (mark === "." ? "\\." : mark);
 const numberShapes = (decimal: CsvDecimal) => {
   const d = escaped(decimal);
   const g = escaped(decimal === "," ? "." : ",");
+  // A thousands group never starts with a zero: 0.500 is half in any country.
   return {
-    grouped: new RegExp(`^[+-]?\\d{1,3}(?:${g}\\d{3})+(?:${d}\\d+)?$`),
+    grouped: new RegExp(`^[+-]?[1-9]\\d{0,2}(?:${g}\\d{3})+(?:${d}\\d+)?$`),
     plain: new RegExp(`^[+-]?\\d+(?:${d}\\d+)?$`),
     // Texts only this decimal mark can have written.
     proof: new RegExp(
-      `^[+-]?(?:\\d{1,3}(?:${g}\\d{3})+${d}\\d+|\\d{1,3}(?:${g}\\d{3}){2,}|\\d+${d}\\d+)$`,
+      `^[+-]?(?:[1-9]\\d{0,2}(?:${g}\\d{3})+${d}\\d+|[1-9]\\d{0,2}(?:${g}\\d{3}){2,}|\\d+${d}\\d+)$`,
     ),
   };
 };
@@ -259,10 +263,12 @@ export function writeCsv(
   delimiter: CsvDelimiter,
   decimal: CsvDecimal,
 ): string {
+  // A text is quoted for every delimiter, not only the one in use, so that none but that one ever
+  // splits the header. A number is, when no header is split: a file of one column.
   const quote = (text: string) =>
-    /["\r\n]/.test(text) || text.includes(delimiter)
-      ? `"${text.replaceAll('"', '""')}"`
-      : text;
+    /[",;\t\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  const number = (text: string) =>
+    columns.length === 1 || text.includes(delimiter) ? quote(text) : text;
   const lines = rows.map((row) => {
     const cells = columns.map((c) => writeCell(c, row[c.id], decimal));
     // A row with every cell empty still has to read back as a row.
@@ -271,7 +277,9 @@ export function writeCsv(
         .slice(1)
         .map(() => delimiter)
         .join("")}`;
-    return cells.map(quote).join(delimiter);
+    return cells
+      .map((c, i) => (columns[i]?.type === "number" ? number(c) : quote(c)))
+      .join(delimiter);
   });
   const header = columns.map((c) => quote(guard(c.name))).join(delimiter);
   return `${[header, ...lines].join("\r\n")}\r\n`;
@@ -282,6 +290,17 @@ export interface SuggestedColumn {
   header: string;
   name: string;
   type: ColumnType;
+}
+
+// A header the file has twice, which no mapping can tell apart. Null when each is its own.
+export function repeatedHeader(columns: SuggestedColumn[]): string | null {
+  const seen = new Set<string>();
+  for (const { header } of columns) {
+    const folded = foldText(header);
+    if (seen.has(folded)) return header;
+    seen.add(folded);
+  }
+  return null;
 }
 
 const YES_NO = new Set([

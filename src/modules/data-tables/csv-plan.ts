@@ -40,8 +40,13 @@ export interface CsvHeader {
   column: string | null;
 }
 
+export interface CsvReadHeader extends CsvHeader {
+  // Left out by the caller, unlike one that matched nothing and waits for a choice.
+  ignored: boolean;
+}
+
 export interface CsvPlan {
-  headers: CsvHeader[];
+  headers: CsvReadHeader[];
   decimal: CsvDecimal | null;
   dates: CsvDateOrder | null;
   inserts: RowData[];
@@ -279,7 +284,12 @@ function matchHeaders(
     const choice = chosen.get(folded);
     const wanted = choice === undefined ? header : choice;
     const column = wanted === null ? null : byName.get(foldText(wanted));
-    plan.headers.push({ header, column: column?.name ?? null });
+    plan.headers.push({
+      header,
+      column: column?.name ?? null,
+      ignored: column === null,
+    });
+    if (column === null) return null;
     if (seen.has(folded)) {
       refuse(
         head.line,
@@ -292,7 +302,6 @@ function matchHeaders(
       return null;
     }
     seen.add(folded);
-    if (column === null) return null;
     if (column === undefined) {
       refuse(
         head.line,

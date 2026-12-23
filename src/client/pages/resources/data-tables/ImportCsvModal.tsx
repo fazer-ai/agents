@@ -43,6 +43,8 @@ interface Choices {
 }
 
 const FIELDS = ["keyColumn"] as const;
+// A header nobody decided about. No column can have this name: names are one line.
+const UNDECIDED = "\n";
 // The same number under each decimal mark, which says it without a word to translate.
 const EXAMPLES = { ",": "1.234,56", ".": "1,234.56" } as const;
 
@@ -58,30 +60,12 @@ const bodyOf = (c: Choices) => ({
 
 export function ImportCsvModal({
   modal,
-  onClosed,
 }: {
   modal: ModalController<ImportCsvPayload>;
-  onClosed: (table: DataTable, imported: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
-  const imported = useRef(false);
   const payload = modal.payload;
-
-  // Told once per opening, however it was closed.
-  const wasOpen = useRef(false);
-  const told = useRef(onClosed);
-  told.current = onClosed;
-  useEffect(() => {
-    if (modal.isOpen) {
-      wasOpen.current = true;
-      imported.current = false;
-    } else if (wasOpen.current && payload) {
-      wasOpen.current = false;
-      told.current(payload.table, imported.current);
-    }
-  }, [modal.isOpen, payload]);
-
   return (
     <Modal
       modal={modal}
@@ -97,10 +81,7 @@ export function ImportCsvModal({
           payload={payload}
           saving={saving}
           setSaving={setSaving}
-          onImported={() => {
-            imported.current = true;
-            modal.close();
-          }}
+          onImported={modal.close}
         />
       )}
     </Modal>
@@ -427,19 +408,21 @@ function PreviewOf({
         group
         label={t("dataTables.csvColumns", "Columns of the file")}
       >
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
           {preview.headers.map((h, i) => (
             <div
               // biome-ignore lint/suspicious/noArrayIndexKey: a file may repeat a header, and the order is the file's
               key={i}
-              className="flex items-center gap-2"
+              className="grid grid-cols-2 items-center gap-2"
             >
-              <span className="text-text-secondary min-w-0 flex-1 truncate text-sm">
+              <span
+                className="text-text-secondary truncate text-sm"
+                title={h.header}
+              >
                 {h.header || t("dataTables.csvNoName", "(no name)")}
               </span>
               <Select
-                className="w-44"
-                value={h.column ?? ""}
+                value={h.column ?? (h.ignored ? "" : UNDECIDED)}
                 disabled={disabled}
                 onChange={(e) => onMap(h.header, e.target.value)}
                 aria-label={t(
@@ -448,6 +431,11 @@ function PreviewOf({
                   { header: h.header },
                 )}
               >
+                {h.column === null && !h.ignored && (
+                  <option value={UNDECIDED} disabled>
+                    {t("dataTables.csvUndecided", "Choose a column")}
+                  </option>
+                )}
                 <option value="">
                   {t("dataTables.csvIgnore", "Leave it out")}
                 </option>

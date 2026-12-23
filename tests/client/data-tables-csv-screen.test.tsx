@@ -53,8 +53,8 @@ const PREVIEW = {
   decimal: ",",
   dates: null,
   headers: [
-    { header: "Product", column: "Product" },
-    { header: "Cost", column: null },
+    { header: "Product", column: "Product", ignored: false },
+    { header: "Cost", column: null, ignored: false },
   ],
   lines: 1,
   created: 1,
@@ -165,6 +165,27 @@ test("the import sends the choices and the revision of the preview on screen", a
     revision: 9,
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("a header nobody decided about can be left out", async () => {
+  await openImport();
+  const select = (await screen.findByLabelText(
+    "Column that Cost fills",
+  )) as HTMLSelectElement;
+  expect(select.selectedOptions[0]?.textContent).toBe("Choose a column");
+  fireEvent.change(select, { target: { value: "" } });
+  await waitFor(() => expect(sent("/import/preview")).toHaveLength(2));
+  expect(sent("/import/preview")[1]?.body.mapping).toEqual([
+    { header: "Cost", column: null },
+  ]);
+});
+
+test("a file with a repeated column makes no table", async () => {
+  open("/resources/tables");
+  await screen.findByText("No tables yet");
+  await pick("Product;Cost;cost\nTea;1;2\n");
+  await screen.findByText(/two columns called/);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("an answer about an earlier choice never replaces the one on screen", async () => {

@@ -39,9 +39,9 @@ import {
 } from "./csv";
 import {
   CSV_MODES,
-  type CsvHeader,
   type CsvPlan,
   type CsvProblem,
+  type CsvReadHeader,
   planCsv,
 } from "./csv-plan";
 import { DATA_TABLE_LIMITS, DATA_TABLE_VERSION_RANGE } from "./limits";
@@ -92,7 +92,7 @@ export interface CsvImportReport {
   delimiter: CsvDelimiter;
   decimal: CsvDecimal | null;
   dates: CsvDateOrder | null;
-  headers: CsvHeader[];
+  headers: CsvReadHeader[];
   // Lines of data in the file.
   lines: number;
   created: number;

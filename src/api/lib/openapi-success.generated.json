@@ -3478,7 +3478,7 @@
       ],
       "type": "object"
     },
-    "CsvHeader": {
+    "CsvReadHeader": {
       "properties": {
         "column": {
           "anyOf": [
@@ -3492,11 +3492,15 @@
         },
         "header": {
           "type": "string"
+        },
+        "ignored": {
+          "type": "boolean"
         }
       },
       "required": [
         "column",
-        "header"
+        "header",
+        "ignored"
       ],
       "type": "object"
     },
@@ -27092,7 +27096,7 @@
           },
           "headers": {
             "items": {
-              "$ref": "#/components/schemas/CsvHeader"
+              "$ref": "#/components/schemas/CsvReadHeader"
             },
             "type": "array"
           },
@@ -27230,7 +27234,7 @@
           },
           "headers": {
             "items": {
-              "$ref": "#/components/schemas/CsvHeader"
+              "$ref": "#/components/schemas/CsvReadHeader"
             },
             "type": "array"
           },

@@ -270,7 +270,7 @@ export function numberSpellings(typed: string): string[] {
     if (rest.length > 0 || !/^\d*$/.test(fraction ?? "")) continue;
     const parts = whole.split(group);
     const grouped = parts.every((p, i) =>
-      i === 0 ? /^-?\d{1,3}$/.test(p) : /^\d{3}$/.test(p),
+      i === 0 ? /^-?[1-9]\d{0,2}$/.test(p) : /^\d{3}$/.test(p),
     );
     if (!grouped && !/^-?\d+$/.test(whole)) continue;
     out.push(

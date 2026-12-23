@@ -15,7 +15,12 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
-import { shortened, suggestColumns } from "@/modules/data-tables/csv";
+import { afterTrapRelease } from "@/client/lib/unsavedGuard";
+import {
+  repeatedHeader,
+  shortened,
+  suggestColumns,
+} from "@/modules/data-tables/csv";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { ImportCsvModal, type ImportCsvPayload } from "./ImportCsvModal";
 import { TableModal, type TableModalPayload } from "./TableModal";
@@ -32,7 +37,15 @@ export function DataTablesPanel() {
   const [error, setError] = useState(false);
   const editModal = useModalController<TableModalPayload>();
   const confirm = useModalController<ConfirmPayload>();
-  const importModal = useModalController<ImportCsvPayload>();
+  // A form that just closed still holds the Back button, and letting go of it takes a step back in the
+  // history, which would undo a navigation made before it.
+  const goTo = (id: string | null) =>
+    afterTrapRelease(() => navigate(`/resources/tables/${id}`));
+  // Closed with or without importing, the table exists: its page is where to go on.
+  const created = useRef<string | null>(null);
+  const importModal = useModalController<ImportCsvPayload>({
+    onClose: () => goTo(created.current),
+  });
   // The file a new table is being made from, which its rows come from once it exists.
   const source = useRef<string | null>(null);
   const csvFile = useCsvFile((file) => {
@@ -43,6 +56,23 @@ export function DataTablesPanel() {
           "dataTables.csvNoColumns",
           "No columns were found in this file. Its first line has to be the column names.",
         ),
+        "error",
+      );
+      return;
+    }
+    const repeated = repeatedHeader(columns);
+    if (repeated !== null) {
+      showToast(
+        repeated === ""
+          ? t(
+              "dataTables.csvUnnamedColumns",
+              "More than one column of the file has no name. Name them on its first line.",
+            )
+          : t(
+              "dataTables.csvRepeatedColumn",
+              "The file has two columns called “{{name}}”. Rename one of them in the file.",
+              { name: repeated },
+            ),
         "error",
       );
       return;
@@ -209,17 +239,14 @@ export function DataTablesPanel() {
         modal={editModal}
         onSaved={(table, mapping) => {
           if (source.current === null) {
-            navigate(`/resources/tables/${table.id}`);
+            goTo(table.id);
             return;
           }
+          created.current = table.id;
           importModal.open({ table, text: source.current, mapping });
         }}
       />
-      {/* Closed without importing, the table exists and is empty: its page is where to go on. */}
-      <ImportCsvModal
-        modal={importModal}
-        onClosed={(table) => navigate(`/resources/tables/${table.id}`)}
-      />
+      <ImportCsvModal modal={importModal} />
       <ConfirmDialog modal={confirm} />
     </div>
   );

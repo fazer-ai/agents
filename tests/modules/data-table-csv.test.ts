@@ -87,7 +87,8 @@ describe("reading the text of a file", () => {
     expect(detectDelimiter("nome;valor, taxa, total\na;1,5\nb;2")).toBe(";");
     expect(detectDelimiter("a,b; c\n1,2\n3,4")).toBe(",");
     expect(detectDelimiter("a\tb\n1,5\t2")).toBe("\t");
-    expect(detectDelimiter("só uma\nx")).toBe(",");
+    expect(detectDelimiter("Preço\n10,5\n3,2")).toBe(";");
+    expect(detectDelimiter("Rua\nA; 10\nB; 2")).toBe("\t");
   });
 });
 
@@ -110,6 +111,9 @@ describe("numbers and dates by what the file proves", () => {
     ["1,234", ".", 1234],
     ["-1.234.567", ",", -1234567],
     ["10.5", ",", 10.5],
+    ["0.500", ",", 0.5],
+    ["0,500", ".", 0.5],
+    ["-0.125", ",", -0.125],
     ["1.234", null, "errors.dataTableAmbiguousNumber"],
     ["1.23,4", ",", "errors.dataTableNotNumber"],
   ] as const)("%p with decimal %p is %p", (raw, decimal, value) => {
@@ -176,9 +180,28 @@ describe("out and back", () => {
     const one = [column("x", "=Total", "text")];
     const csv = writeCsv(one, [{}, { x: "a" }, {}], ",", ".");
     const back = plan(csv, { columns: one });
-    expect(back.headers).toEqual([{ header: "=Total", column: "=Total" }]);
+    expect(back.headers).toEqual([
+      { header: "=Total", column: "=Total", ignored: false },
+    ]);
     expect(back.inserts).toEqual([{}, { x: "a" }, {}]);
   });
+
+  test.each([
+    ["number", [{ x: 10.5 }, { x: 3 }]],
+    ["text", [{ x: "Rua A, 10" }, { x: "abc," }, { x: "a;b" }]],
+  ] as const)(
+    "a table of one %s column comes back with the delimiter detected",
+    (type, values) => {
+      const one = [column("x", "Nome; completo, em linha", type)];
+      for (const delimiter of [";", ","] as const) {
+        const csv = writeCsv(one, [...values], delimiter, ",");
+        const read = records(csv, detectDelimiter(csv));
+        expect(plan("", { columns: one, records: read }).inserts).toEqual([
+          ...values,
+        ]);
+      }
+    },
+  );
 
   test("the file never holds a cell a spreadsheet would run", () => {
     const csv = writeCsv(COLUMNS, rows, ",", ".");
@@ -234,6 +257,17 @@ describe("what a file would do", () => {
     expect(problems(plan("Texto,texto\na,b"))).toEqual([
       [1, "texto", "errors.dataTableCsvHeaderRepeated"],
     ]);
+  });
+
+  test("a repeated header can be left out, and an undecided one is told apart", () => {
+    const p = plan("Texto,Custo,custo,Extra\na,1,2,3", {
+      mapping: [{ header: "Custo", column: null }],
+    });
+    expect(problems(p)).toEqual([
+      [1, "Extra", "errors.dataTableCsvHeaderUnknown"],
+    ]);
+    expect(p.headers.map((h) => h.ignored)).toEqual([false, true, true, false]);
+    expect(p.inserts).toEqual([{ t: "a" }]);
   });
 
   test("a required column the file leaves empty is refused", () => {

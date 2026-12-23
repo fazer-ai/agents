@@ -509,8 +509,13 @@ export async function ingestHandler(
   if (/^\d+$/.test(recordDispatch))
     await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.proactiveDispatch.updateMany({
-        // biome-ignore lint/plugin/no-bigint-cast: digits, checked above.
-        where: { id: BigInt(recordDispatch), recordIngestedAt: null },
+        where: {
+          // biome-ignore lint/plugin/no-bigint-cast: digits, checked above.
+          id: BigInt(recordDispatch),
+          recordIngestedAt: null,
+          // A dispatch refused meanwhile owes the record that says so, not this one.
+          status: p.record?.refused === true ? "failed" : { not: "failed" },
+        },
         data: { recordIngestedAt: new Date(), recordSecret: null },
       }),
     );

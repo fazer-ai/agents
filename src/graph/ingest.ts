@@ -448,7 +448,7 @@ export async function ingestMessageIntoThread(
         // queued here are the ones no turn covers, so neither the loss list nor the delivery ledger
         // (PROCESSED once the arm succeeded) shows them. A migrated window starts saturated, so early
         // re-deliveries can read `ancient`: if that is noise, rate-limit, never drop a direction.
-        if (verdict === "ancient") {
+        if (verdict === "ancient" && !refusal) {
           const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
             db.conversation.findUnique({
               where: {

@@ -631,8 +631,10 @@ export async function runCompaction(
     // replaces same-id in place and appends unknown ids). The rest of the prefix is removed. With no
     // head to keep (every summary came back empty) and nothing open, the whole prefix goes.
     const slots = consumed.map((m) => m.id as string);
-    const kept = consumed.filter(
-      (m) => m.id !== undefined && keptIds.has(m.id),
+    // From the thread as it is now: a refusal may have rewritten a kept record, under the same id, while
+    // the summarizer ran.
+    const kept = current.filter(
+      (m, i) => i < consumed.length && m.id !== undefined && keptIds.has(m.id),
     );
     const stays: BaseMessage[] = [];
     if (head && slots[0] !== undefined)

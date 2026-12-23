@@ -11,6 +11,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestMessageIntoThread } from "@/graph/ingest";
+import { INGEST_ID_WINDOW } from "@/graph/ingest-dedup";
 import { ingestHandler } from "@/graph/ingest-job";
 import {
   isProactiveRecord,
@@ -2279,6 +2280,30 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect((await dispatchOf("ev-left-behind")).status).toBe("sent");
   });
 
+  test("a send nobody confirmed queues no record on a later look, its message id known or not", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendLandsThenThrows = "socket hang up";
+    cw.state.readFails = true;
+    const phone = "+5521999990065";
+    await fire(event("ev-unconf-look", { to: { phone } }));
+    const row = await dispatchOf("ev-unconf-look");
+    await suDb.proactiveDispatch.update({
+      where: { id: row.id },
+      data: { chatwootMessageId: cw.state.sent[0]?.messageId as number },
+    });
+    const { armed, arm } = armedLog();
+    await runProactiveDispatch({
+      tenantId,
+      dispatchId: row.id,
+      deliveryId: row.inboundDeliveryId as bigint,
+      phone,
+      data: {},
+      base: appDb,
+      deps: dispatchDeps({ arm }),
+    });
+    expect(armed).toEqual([]);
+  });
+
   test("a refusal of a send already reported as unconfirmed says why, and tells the subscribers once", async () => {
     cw = fakeChatwoot();
     cw.state.sendLandsThenThrows = "socket hang up";
@@ -2391,6 +2416,49 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     },
   );
 
+  test("a refusal whose record could not be queued stays owed, whatever the first record's job does, and the next report queues it", async () => {
+    cw = fakeChatwoot();
+    const saver = new MemorySaver();
+    await fire(event("ev-ref-owed", { to: { phone: "+5521999990064" } }));
+    const row = await dispatchOf("ev-ref-owed");
+    const landed = {
+      messageId: row.chatwootMessageId as number,
+      sendId: row.sendId,
+    };
+    const claim = async () => {
+      const [job] = (
+        await claimDueTrafficJobs(50, appDb, new Date(), tenantId)
+      ).filter((j) => j.payload.recordDispatchId === String(row.id));
+      return job;
+    };
+    const first = await claim();
+    await report(landed, "failed", "131026: Undeliverable", async () => {
+      throw new Error("queue down");
+    });
+    await ingestHandler(first as never, appDb, saver);
+    expect((await dispatchOf("ev-ref-owed")).recordIngestedAt).toBeNull();
+    await suDb.schedulerJob.deleteMany({ where: { id: first?.id } });
+    await report(landed, "failed", "131026: Undeliverable");
+    const second = await claim();
+    expect(second).toBeDefined();
+    await ingestHandler(second as never, appDb, saver);
+    const { messages } = (
+      await buildThreadStateGraph(saver).getState({
+        configurable: { thread_id: second?.payload.graphThreadId as string },
+      })
+    ).values as { messages: BaseMessage[] };
+    expect(messages.map((m) => String(m.content))).toEqual([
+      expect.stringContaining("O cliente não a recebeu"),
+    ]);
+    const after = await dispatchOf("ev-ref-owed");
+    expect(after.recordIngestedAt).not.toBeNull();
+    expect(after.recordSecret).toBeNull();
+    // Written: another report of the same refusal queues nothing.
+    const { armed, arm } = armedLog();
+    await report(landed, "failed", "131026: Undeliverable", arm);
+    expect(armed).toEqual([]);
+  });
+
   test("a send refused while its record is being queued is recorded as refused", async () => {
     cw = fakeChatwoot();
     const texts: string[] = [];
@@ -2459,11 +2527,32 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       },
       update: { recentAgentMessageIds: [row.chatwootMessageId as number] },
     });
-    await ingestMessageIntoThread({
-      ...(armed[0] as unknown as Parameters<typeof ingestMessageIntoThread>[0]),
-      base: appDb,
-      checkpointer: saver,
+    const correct = () =>
+      ingestMessageIntoThread({
+        ...(armed[0] as unknown as Parameters<
+          typeof ingestMessageIntoThread
+        >[0]),
+        base: appDb,
+        checkpointer: saver,
+      });
+    await correct();
+    // Out of the thread's window of ids by now, which says nothing was lost.
+    await suDb.agentThread.update({
+      where: { tenantId_chatwootInstanceId_contactInboxId: key },
+      data: {
+        recentAgentMessageIds: Array.from(
+          { length: INGEST_ID_WINDOW },
+          (_, i) => (row.chatwootMessageId as number) + 1 + i,
+        ),
+      },
     });
+    await correct();
+    expect(
+      await flowLogRows(suDb, {
+        where: { conversationId: row.conversationId, stage: "memory" },
+        orderBy: { id: "asc" },
+      }),
+    ).toEqual([]);
     const left = (
       await buildThreadStateGraph(saver).getState({
         configurable: {

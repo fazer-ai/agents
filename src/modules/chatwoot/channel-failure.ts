@@ -186,7 +186,8 @@ export function resendExpected(
     hasText &&
     kind !== "delivery" &&
     kind !== "account" &&
-    !isReplacement(sendId ?? "")
+    !isReplacement(sendId ?? "") &&
+    !sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX)
   );
 }
 

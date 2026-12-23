@@ -10,6 +10,7 @@ import {
   newerThanFailure,
   RATE_LIMITED_RESEND_DELAY_MS,
   RESEND_DELAY_MS,
+  resendExpected,
 } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import {
@@ -254,6 +255,14 @@ describe("channelFailureOf", () => {
         BOT_ID,
       )?.text,
     ).toBeNull();
+  });
+
+  test("a refused template expects no resend, a refused reply does", () => {
+    const expected = (sendId: string | null) =>
+      resendExpected("(#131000) Something went wrong", sendId, true);
+    expect(expected("proactive:12:abc")).toBe(false);
+    expect(expected("reply:k1:a")).toBe(true);
+    expect(expected(null)).toBe(true);
   });
 
   test("a failure on one of our resends is known to be one", () => {

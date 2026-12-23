@@ -17,6 +17,7 @@ import {
   isMemoryHead,
   isProactiveRecord,
   proactiveRecordMessage,
+  refusedProactiveRecord,
 } from "@/graph/markers";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
@@ -53,6 +54,8 @@ const suDb = su as PrismaClient;
 
 class SummarizerModel extends BaseChatModel {
   seen: string[] = [];
+  // Runs while the summary is being written.
+  meanwhile: (() => Promise<unknown>) | null = null;
   constructor(private readonly reply: string) {
     super({});
   }
@@ -61,6 +64,7 @@ class SummarizerModel extends BaseChatModel {
   }
   async _generate(messages: BaseMessage[]): Promise<ChatResult> {
     this.seen.push(messages.map((m) => String(m.content)).join("\n"));
+    await this.meanwhile?.();
     return {
       generations: [{ text: this.reply, message: new AIMessage(this.reply) }],
     };
@@ -190,6 +194,31 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
     expect(texts.at(-1)).toBe("Oi!");
     expect(model.seen.join("\n")).not.toContain("toranja-8812");
     expect(model.seen.join("\n")).toContain("obrigado, vou sim");
+  });
+
+  test("a record rewritten while the summary was being written keeps its new text", async () => {
+    const { saver, threadId } = await seed(
+      7104,
+      thread(new Date(NOW.getTime() + 3 * 86_400_000)),
+    );
+    const model = new SummarizerModel("Paciente confirmou presença.");
+    model.meanwhile = async () => {
+      const [record] = await read(saver, threadId);
+      await buildThreadStateGraph(saver).updateState(
+        { configurable: { thread_id: threadId } },
+        {
+          messages: [
+            refusedProactiveRecord(record as BaseMessage, "1", "não chegou"),
+          ],
+        },
+        THREAD_STATE_NODE,
+      );
+    };
+    expect((await compact(7104, saver, model)).outcome).toBe("done");
+    const after = await read(saver, threadId);
+    expect(isMemoryHead(after[0] as BaseMessage)).toBe(true);
+    expect(after[1]?.content).toBe("não chegou");
+    expect(after.map((m) => String(m.content))).not.toContain(RECORD_TEXT);
   });
 
   test("a record kept under the id the summary ends at does not stop a later compaction", async () => {

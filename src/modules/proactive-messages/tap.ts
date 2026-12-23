@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import { contactInboxThreadId } from "@/graph/checkpointer";
+import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
 import { armIngest } from "@/graph/ingest-job";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import { DEFAULT_TIMEZONE } from "@/graph/time";
@@ -20,6 +20,7 @@ import {
   type ChatwootMessageRow,
   maxIncomingId,
 } from "@/modules/chatwoot/messages";
+import { debounceDedupeKey } from "@/modules/debounce/service";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import {
   type ActionRun,
@@ -365,16 +366,74 @@ async function deliveryMayRun(
       (d.receivedAt.getTime() >= oldest && (d.status !== "DEAD" || sentInTime)),
   );
   if (inTime.some((d) => d.status !== "DEAD")) return true;
-  const recovery = await db.schedulerJob.findFirst({
+  return recoveryAhead(db, p.tenantId, inTime);
+}
+
+async function recoveryAhead(
+  db: ScopedDb,
+  tenantId: bigint,
+  deliveries: readonly { id: bigint }[],
+): Promise<boolean> {
+  const job = await db.schedulerJob.findFirst({
     where: {
-      tenantId: p.tenantId,
+      tenantId,
       kind: "DELIVERY_RECOVERY",
-      dedupeKey: { in: inTime.map((d) => deliveryRecoveryDedupeKey(d.id)) },
+      dedupeKey: { in: deliveries.map((d) => deliveryRecoveryDedupeKey(d.id)) },
       status: { in: ["PENDING", "CLAIMED"] },
     },
     select: { id: true },
   });
-  return recovery !== null;
+  return job !== null;
+}
+
+// Whether another message of the customer's still has its answer coming: its delivery on the way or
+// running, a flush armed or running, or a recovery ahead. The deliveries are read first, since one
+// that arms a flush ends only after arming it. A read that fails counts as yes.
+async function answerComing(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  messageId: number;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const { chatwootInstanceId, chatwootConversationId } = p.conversation;
+  try {
+    return await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+      const open = await db.chatwootWebhookDelivery.findMany({
+        where: {
+          chatwootInstanceId,
+          conversationId: chatwootConversationId,
+          event: "message_created",
+          inboundMessageId: { not: p.messageId },
+          status: { in: ["PENDING", "PROCESSING", "DEAD"] },
+          OR: [{ routeObserved: false }, { routeObserved: null }],
+        },
+        select: { id: true, status: true },
+      });
+      if (open.some((d) => d.status !== "DEAD")) return true;
+      const flush = await db.schedulerJob.findFirst({
+        where: {
+          tenantId: p.tenantId,
+          kind: "DEBOUNCE",
+          dedupeKey: debounceDedupeKey(
+            chatwootThreadId(
+              p.tenantId,
+              chatwootInstanceId,
+              chatwootConversationId,
+            ),
+          ),
+          status: { in: ["PENDING", "CLAIMED"] },
+        },
+        select: { id: true },
+      });
+      return flush !== null || (await recoveryAhead(db, p.tenantId, open));
+    });
+  } catch (err) {
+    logger.warn(
+      { err, conversation: chatwootConversationId },
+      "proactive message: could not read whether an answer is still coming; the closing is skipped",
+    );
+    return true;
+  }
 }
 
 // The newest customer message above this one that settles it, or this one's id when there is none. A tap
@@ -720,6 +779,13 @@ export async function handleProactiveTap(p: {
       : { ...action.onFailure, resolve: false },
     p.heldByPerson === true || conv.assigneeType === "User",
     stands,
+    () =>
+      answerComing({
+        base,
+        tenantId: p.tenantId,
+        conversation: p.conversation,
+        messageId: p.tap.messageId,
+      }),
   );
   const detail = tapDetail(run, sent, attempts);
   const finish = () =>
@@ -824,6 +890,7 @@ async function afterRun(
   action: Pick<ProactiveActionBehavior, "labels" | "handoffTeamId" | "resolve">,
   heldByPerson: boolean,
   stands: () => Promise<boolean>,
+  answerPending: () => Promise<boolean>,
 ): Promise<string[]> {
   const done: string[] = [];
   const attempt = async (what: string, fn: () => Promise<void>) => {
@@ -862,7 +929,12 @@ async function afterRun(
         actions.handOff(conversation, action.handoffTeamId as number),
       );
   }
-  if (action.resolve)
+  // A closed conversation runs no turn, so closing it now would silence the other message for good.
+  if (action.resolve && (await answerPending()))
+    done.push(
+      "Encerramento não feito: outra mensagem do cliente ainda espera resposta",
+    );
+  else if (action.resolve)
     await attempt("Conversa encerrada", () => actions.resolve(conversation));
   return done;
 }

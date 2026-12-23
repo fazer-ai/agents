@@ -8,6 +8,7 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   type ActionRun,
   runActionTool,
@@ -325,6 +326,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     if (!dbUp) return;
     for (const table of [
       "scheduler_jobs",
+      "chatwoot_webhook_deliveries",
       "proactive_taps",
       "proactive_dispatches",
       "proactive_message_definitions",
@@ -587,6 +589,118 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(row.outcome).toBe("repeat_unsent");
     expect(row.detail).toContain("the conversation was reset");
   });
+
+  type Waiting = {
+    delivery?: "PENDING" | "PROCESSING" | "PROCESSED" | "DEAD";
+    observed?: boolean;
+    recovery?: "PENDING" | "DONE";
+    flush?: "PENDING" | "CLAIMED" | "DONE";
+    itself?: boolean;
+    unreadable?: boolean;
+    // The option closes nothing.
+    noClosing?: boolean;
+  };
+  test.each<[string, Waiting, boolean]>([
+    ["nothing", {}, true],
+    ["a flush armed by an earlier message", { flush: "PENDING" }, false],
+    ["a flush answering it now", { flush: "CLAIMED" }, false],
+    ["a flush that ended", { flush: "DONE" }, true],
+    ["a message still in the queue", { delivery: "PENDING" }, false],
+    ["a turn running for a message", { delivery: "PROCESSING" }, false],
+    ["a message already settled", { delivery: "PROCESSED" }, true],
+    [
+      "a lost message with its recovery ahead",
+      { delivery: "DEAD", recovery: "PENDING" },
+      false,
+    ],
+    [
+      "a lost message whose recovery ended",
+      { delivery: "DEAD", recovery: "DONE" },
+      true,
+    ],
+    [
+      "an observer's delivery",
+      { delivery: "PROCESSING", observed: true },
+      true,
+    ],
+    ["the tap's own delivery", { delivery: "PROCESSING", itself: true }, true],
+    ["a check the database would not answer", { unreadable: true }, false],
+    [
+      "a flush armed and no closing set",
+      { flush: "PENDING", noClosing: true },
+      true,
+    ],
+  ])(
+    "the closing step of an action, with %s on the conversation",
+    async (_n, w, closes) => {
+      const d = await seedDispatch({
+        options: [actionOption({ resolve: !w.noClosing } as never)],
+      });
+      const conv = fakeConversation();
+      const tap = tapOn(d);
+      if (w.delivery) {
+        const row = await suDb.chatwootWebhookDelivery.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            deliveryId: `tap-close-${process.pid}-${tap.tap.messageId}`,
+            event: "message_created",
+            status: w.delivery,
+            conversationId: d.convId,
+            inboundMessageId: tap.tap.messageId - (w.itself ? 0 : 1),
+            routeObserved: w.observed === true,
+          },
+        });
+        if (w.recovery)
+          await suDb.schedulerJob.create({
+            data: {
+              tenantId,
+              kind: "DELIVERY_RECOVERY",
+              dedupeKey: deliveryRecoveryDedupeKey(row.id),
+              status: w.recovery,
+              runAt: new Date(Date.now() + 3_600_000),
+            },
+          });
+      }
+      if (w.flush)
+        await suDb.schedulerJob.create({
+          data: {
+            tenantId,
+            kind: "DEBOUNCE",
+            dedupeKey: `debounce:${tenantId}:${instanceId}:${d.convId}`,
+            status: w.flush,
+            runAt: new Date(Date.now() + 3_600_000),
+          },
+        });
+      const base = w.unreadable
+        ? (appDb.$extends({
+            query: {
+              chatwootWebhookDelivery: {
+                findMany() {
+                  throw new Error("the connection is gone");
+                },
+              },
+            },
+          }) as unknown as PrismaClient)
+        : appDb;
+      await handleProactiveTap({
+        tenantId,
+        ...tap,
+        base,
+        deps: {
+          now: () => NOW,
+          actions: () => conv.actions,
+          runTool: async () => succeeds(),
+        },
+      });
+      expect(conv.state.replies).toEqual([SUCCESS]);
+      expect(conv.state.resolved).toBe(closes && !w.noClosing ? 1 : 0);
+      const records = (await threadRecords(d.contactInboxId)).map((m) =>
+        String(m.content),
+      );
+      expect(records.join().includes("Encerramento não feito")).toBe(!closes);
+    },
+  );
 
   test("a tap read only after a later reset runs nothing", async () => {
     const d = await seedDispatch({});

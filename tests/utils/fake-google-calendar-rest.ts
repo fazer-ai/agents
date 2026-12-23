@@ -26,6 +26,10 @@ export interface FakeRestCalendar {
   // Answers a call instead of the fake: a status, with an optional body.
   refuse: (call: RestCall) => { status: number; json?: unknown } | null;
   add: (ev: Partial<RestEvent> & { id: string }) => RestEvent;
+  // Leaves an event as Google's reference says a calendar answers for one that left it: still there by
+  // id, cancelled, and out of the lists. Deleting does that; moving also puts it on the other calendar.
+  remove: (id: string) => void;
+  move: (id: string, to: string) => void;
   stampOf: (id: string) => string | null;
   fetchImpl: typeof fetch;
 }
@@ -49,9 +53,18 @@ export function fakeGoogleCalendarRest(): FakeRestCalendar {
       fake.events.push(full);
       return full;
     },
+    remove(id) {
+      const ev = fake.events.find((e) => e.id === id);
+      if (ev) ev.status = "cancelled";
+    },
+    move(id, to) {
+      const ev = fake.events.find((e) => e.id === id) as RestEvent;
+      fake.events.push({ ...ev, calendarId: to });
+      ev.status = "cancelled";
+    },
     stampOf: (id) =>
-      fake.events.find((e) => e.id === id)?.extendedProperties?.private
-        .secv4Contact ?? null,
+      fake.events.find((e) => e.id === id && e.status !== "cancelled")
+        ?.extendedProperties?.private.secv4Contact ?? null,
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const href = String(input instanceof Request ? input.url : input);
       if (!href.startsWith(ORIGIN))
@@ -71,7 +84,9 @@ export function fakeGoogleCalendarRest(): FakeRestCalendar {
       fake.calls.push(call);
       const no = fake.refuse(call);
       if (no) return Response.json(no.json ?? {}, { status: no.status });
-      const here = fake.events.filter((e) => e.calendarId === call.calendarId);
+      const here = fake.events.filter(
+        (e) => e.calendarId === call.calendarId && e.status !== "cancelled",
+      );
       if (!call.eventId) {
         const wanted = call.query.get("privateExtendedProperty")?.split("=");
         const items = wanted
@@ -83,13 +98,12 @@ export function fakeGoogleCalendarRest(): FakeRestCalendar {
           : here;
         return Response.json({ items });
       }
-      const at = fake.events.findIndex(
+      const ev = fake.events.find(
         (e) => e.calendarId === call.calendarId && e.id === call.eventId,
       );
-      const ev = fake.events[at];
       if (!ev) return Response.json({}, { status: 404 });
       if (call.method === "DELETE") {
-        fake.events.splice(at, 1);
+        ev.status = "cancelled";
         return new Response(null, { status: 204 });
       }
       if (call.method === "PATCH") {

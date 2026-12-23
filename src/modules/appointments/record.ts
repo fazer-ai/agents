@@ -205,6 +205,35 @@ export async function markGooglePath(
   );
 }
 
+// Says the MCP integration is about to write on the event of this record. It is an intention: a write
+// whose answer is lost leaves the mark, and the legacy one then asks Google what became of the event
+// instead of trusting the record. The answer takes it back, for a write that surely did not happen.
+export async function intendMcpWrite(
+  tenantId: bigint,
+  externalId: string,
+  base: PrismaClient = basePrisma,
+): Promise<() => Promise<void>> {
+  const where = { tenantId, provider: GOOGLE_CALENDAR_PROVIDER, externalId };
+  const before = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const row = await db.appointment.findFirst({
+      where,
+      select: { googlePath: true },
+    });
+    if (row && row.googlePath !== "mcp")
+      await db.appointment.updateMany({ where, data: { googlePath: "mcp" } });
+    return row;
+  });
+  return async () => {
+    if (!before || before.googlePath === "mcp") return;
+    await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.appointment.updateMany({
+        where: { ...where, googlePath: "mcp" },
+        data: { googlePath: before.googlePath },
+      }),
+    );
+  };
+}
+
 export async function googlePathOf(
   tenantId: bigint,
   externalId: string,

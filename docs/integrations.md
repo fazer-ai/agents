@@ -215,6 +215,15 @@ An installation that updates and changes nothing stays on the legacy one, and ev
 - The state is read again under a row lock before the write, so an agent saved or a credential changed during the review refuses the switch instead of being left behind.
 - Records without a contact are filled from their conversation on the way to the MCP one, as the ownership migration did, for the ones an earlier release wrote during the deploy.
 
+**What "cancelled" means over REST.** By Google's reference, `events.get` keeps answering for an event that was deleted on a calendar or moved to another one, with `status: "cancelled"` (not measured here, and the code covers a 404 as well). So one calendar saying it proves nothing about the booking. Who reads it on the legacy side:
+
+- `toolpacks/google-calendar-legacy.ts`, before list, move, confirm and cancel: looks on the other allowed calendars, and retires the record only when every one of them answers that it does not hold the event. One that fails or is not visible leaves the record standing and the customer hears that it could not be checked.
+- The reminder (`appointments/legacy-event-status.ts`): does not send, and leaves the record as it is. A booking the team moved gets no reminder, as before the MCP integration existed.
+- The legacy toolpack itself: its lists leave these events out. Its move, confirm and cancel read one calendar, as they always did.
+- `/reset` reads no event. The switch preview lists the events that stand, and Google leaves the cancelled ones out.
+
+**The MCP integration marks a record before it writes on the event** (`intendMcpWrite`), because the mark is an intention. A write that surely failed takes it back. One whose answer was lost keeps it, and on the way back the legacy side reads the event to know whether the booking stands.
+
 **What follows the integration in use.** `appointments.google_path` says which of the two last wrote the booking (`rest`, `mcp`, or NULL for rows older than the column, which are REST). The reminder's live check and `/reset` ask first which integration the conversation's agent has enabled now (`appointments/calendar-path.ts`), and use the row's mark only when there is none, or both. So a reminder armed before a switch is checked through the integration in use, and `/reset` closes the calendar records with the legacy one (marked `legacy_reset_at`, so the MCP one can settle them later) and leaves them standing with the MCP one. The `[CANCELADO]` title counts as a cancellation in the reminder only for a booking the MCP one wrote.
 
 **Back on the legacy one, with bookings of the MCP one.** The legacy toolpack finds a customer's events by the private property, which the MCP server cannot write. Before list, move, cancel and confirm, the layer around it reads this contact's records marked `mcp` and brings each event up to date over REST, with `sendUpdates=none`: it writes the stamp from the record's contact, and the confirmation if there was one. An event the MCP one cancelled loses its stamp, so the legacy one does not list it. With no such record nothing is asked of Google and the pack's answer passes untouched.

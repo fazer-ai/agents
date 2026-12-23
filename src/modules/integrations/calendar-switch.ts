@@ -441,13 +441,14 @@ async function review(
       for (const row of rows) {
         const entry = await entryIdOf(db, row);
         const cred = openedCredential(entry.secret);
+        const who = cred && granteeOf(cred);
         checked.push({
           row,
           entryId: entry.id,
           caller: {
             credentialRef: row.credentialRef,
-            googleAccount: cred?.email ?? null,
-            googleSubject: cred?.sub ?? null,
+            googleAccount: who?.email ?? null,
+            googleSubject: who?.sub ?? null,
           },
           lacks: await lacksApproval(db, entry, cred),
         });

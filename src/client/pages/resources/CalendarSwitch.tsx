@@ -1,5 +1,11 @@
 import { ArrowLeftRight, CircleAlert } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
 import { DocsLink } from "@/client/components/DocsLink";
@@ -97,13 +103,19 @@ export function CalendarSwitchModal({
   const toMcp = modal.payload?.toMcp ?? false;
   const to = targetOf(toMcp);
 
+  // The modal stays mounted: a review still on its way belongs to what was open when it was asked.
+  const asked = useRef(0);
+
   const review = useCallback(
     async (target: string, type: CalendarType) => {
+      asked.current += 1;
+      const mine = asked.current;
       setPlan(null);
       setRefused(null);
       const { data, error } = await switchApi(target).get({
         query: { to: type },
       });
+      if (mine !== asked.current) return;
       if (data) setPlan(data.plan);
       else
         setRefused(

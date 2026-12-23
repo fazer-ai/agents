@@ -3,6 +3,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,6 +13,7 @@ import {
 import { useEffect } from "react";
 import { useModalController } from "@/client/components/Modal";
 import { ToastProvider } from "@/client/components/Toast";
+import { CalendarSwitchModal } from "@/client/pages/resources/CalendarSwitch";
 import { IntegrationEditModal } from "@/client/pages/resources/IntegrationEditModal";
 
 // What the editor of a Google Calendar integration says about its type, and the way to the other one.
@@ -21,6 +23,7 @@ const posts: { url: string; body: unknown }[] = [];
 const reviews: (string | null)[] = [];
 let plan: Record<string, unknown> = {};
 let refusal: { status: number; message: string } | null = null;
+let held: Promise<Record<string, unknown>> | null = null;
 let onPost: (() => { status: number; message: string } | null) | null = null;
 let type = "GOOGLE_CALENDAR";
 
@@ -47,6 +50,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       posts.push({ url, body: JSON.parse(String(init.body)) });
       no = onPost?.() ?? null;
     } else reviews.push(new URL(url, "http://x").searchParams.get("to"));
+    if (held && url.includes("/instances/A/"))
+      return json({ plan: await held });
     return no
       ? json({ error: no.message, message: no.message }, no.status)
       : json({ plan });
@@ -86,6 +91,7 @@ afterEach(() => {
   reviews.length = 0;
   refusal = null;
   onPost = null;
+  held = null;
   type = "GOOGLE_CALENDAR";
 });
 afterAll(() => {
@@ -215,4 +221,37 @@ test("the way back says how many cancelled appointments keep their time closed, 
   expect(text()).toContain("time on the others: 2.");
   expect(text()).toContain("delete these events in Google Calendar");
   expect(reviews).toEqual(["GOOGLE_CALENDAR"]);
+});
+
+test("a review that answers after its integration was closed does not fill the next one", async () => {
+  let answer: (p: Record<string, unknown>) => void = () => {};
+  held = new Promise((done) => {
+    answer = done;
+  });
+  plan = { ...base, agents: [{ id: "2", name: "Agent of B" }] };
+  let modal: ReturnType<
+    typeof useModalController<{ id: string; toMcp: boolean }>
+  > | null = null;
+  function Two() {
+    modal = useModalController<{ id: string; toMcp: boolean }>();
+    return (
+      <TooltipPrimitive.Provider>
+        <ToastProvider>
+          <CalendarSwitchModal modal={modal} onSwitched={() => {}} />
+        </ToastProvider>
+      </TooltipPrimitive.Provider>
+    );
+  }
+  render(<Two />);
+  act(() => modal?.open({ id: "A", toMcp: true }));
+  await waitFor(() => expect(reviews).toHaveLength(1));
+  act(() => modal?.close());
+  act(() => modal?.open({ id: "B", toMcp: true }));
+  await waitFor(() => expect(text()).toContain("Agent of B"));
+  await act(async () => {
+    answer({ ...base, agents: [{ id: "1", name: "Agent of A" }] });
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(text()).toContain("Agent of B");
+  expect(text()).not.toContain("Agent of A");
 });

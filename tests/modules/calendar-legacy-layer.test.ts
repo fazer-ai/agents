@@ -375,6 +375,163 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
     expect(rest.stampOf(ev)).toBe(stamp(contact));
   });
 
+  // By Google's reference, the calendar an event left still answers for it, as cancelled.
+  for (const [what, where, refuse, expected] of [
+    ["moved to another allowed calendar", ROOM_CALENDAR, null, "standing"],
+    ["deleted", null, null, "closed"],
+    ["moved, and the other calendar down", ROOM_CALENDAR, 503, "unreached"],
+    ["moved, and the other calendar denied", ROOM_CALENDAR, 403, "unchecked"],
+    ["gone, and the other calendar not visible", null, 404, "unchecked"],
+    ["gone, and the other calendar down after a 404", null, 0, "unreached"],
+  ] as const)
+    test(`an event the recorded calendar answers as cancelled: ${what}`, async () => {
+      const contact = contactOf(200 + ++seq);
+      const ev = id("left");
+      await record(ev, { contactId: contact });
+      const rest = fakeGoogleCalendarRest();
+      rest.add({ id: ev });
+      if (where) rest.move(ev, where);
+      else rest.remove(ev);
+      rest.refuse = (c) =>
+        refuse !== null && c.calendarId === ROOM_CALENDAR
+          ? { status: refuse || (c.eventId ? 404 : 503) }
+          : null;
+      const ctx = {
+        contactDbId: contact,
+        calendarIds: ["primary", ROOM_CALENDAR],
+      };
+      cancelled.length = 0;
+      const cancel = said(
+        await run(
+          rest,
+          "calendar_cancel_event",
+          { eventId: ev, calendarId: ROOM_CALENDAR },
+          // The pack's own cancel is not what is asked here.
+          { ...ctx, cancelAppointment: async (e) => void cancelled.push(e) },
+        ),
+      );
+      const said_ = cancel.includes("already cancelled")
+        ? "closed"
+        : cancel.includes("could not be checked")
+          ? "unchecked"
+          : cancel.includes("Failed to reach")
+            ? "unreached"
+            : "standing";
+      expect({
+        said: said_,
+        retired: expected === "standing" ? [] : [...cancelled],
+        deleted: rest.calls.some((c) => c.method === "DELETE"),
+      }).toEqual({
+        said: expected,
+        retired: expected === "closed" ? [ev] : [],
+        deleted: expected === "standing",
+      });
+    });
+
+  test("an event the recorded calendar does not know, and no other holds, is not proof it is gone", async () => {
+    const contact = contactOf(15);
+    const ev = id("unknown");
+    await record(ev, { contactId: contact });
+    cancelled.length = 0;
+    const out = await run(
+      fakeGoogleCalendarRest(),
+      "calendar_cancel_event",
+      { eventId: ev, calendarId: "primary" },
+      { contactDbId: contact, calendarIds: ["primary", ROOM_CALENDAR] },
+    );
+    expect([said(out).includes("could not be checked"), cancelled]).toEqual([
+      true,
+      [],
+    ]);
+  });
+
+  // A booking the legacy one made, that the MCP one then writes on. The record says so before Google is
+  // asked, so an answer that is lost is looked up on the way back, and a refusal leaves no trace.
+  const LOST = "lost" as const;
+  const REFUSED = { isError: "Invalid value." };
+  for (const [op, how, applied, prior] of [
+    ["cancel", "done", true, "rest"],
+    ["cancel", "refused", false, "rest"],
+    ["cancel", "refused", false, null],
+    ["cancel", "lost", true, "rest"],
+    ["cancel", "lost", false, "rest"],
+    ["confirm", "done", true, "rest"],
+    ["confirm", "refused", false, "rest"],
+    ["confirm", "lost", true, "rest"],
+    ["rename", "lost", true, "rest"],
+    ["rename", "refused", false, "rest"],
+  ] as const)
+    test(`${op} over MCP on a legacy booking (${prior ?? "no path"}), ${how}${how === "lost" ? (applied ? ", carried out" : ", not carried out") : ""}: the way back`, async () => {
+      const contact = contactOf(300 + ++seq);
+      const h = s.harness(contact);
+      const ev = h.fake.addEvent({
+        id: id("wrote"),
+        summary: "Consulta",
+        start: at("10:00"),
+        end: at("11:00"),
+      });
+      await record(ev.id, { contactId: contact, googlePath: "rest" });
+      if (prior === null)
+        await s.su.appointment.updateMany({
+          where: { tenantId: s.tenantId(), externalId: ev.id },
+          data: { googlePath: null },
+        });
+      const during: (string | null)[] = [];
+      const real = h.ctx().fetchImpl as typeof fetch;
+      h.fake.refuse = (tool) =>
+        tool !== "update_event" || how === "done"
+          ? null
+          : how === "lost"
+            ? LOST
+            : REFUSED;
+      const fetchImpl = (async (...a: Parameters<typeof fetch>) => {
+        if (String(a[1]?.body ?? "").includes('"update_event"'))
+          during.push(await pathOf(ev.id));
+        return real(...a);
+      }) as unknown as typeof fetch;
+      const before = { ...ev };
+      const name = {
+        cancel: "calendar_cancel_event",
+        confirm: "calendar_confirm_appointment",
+        rename: "calendar_update_event",
+      }[op];
+      await h
+        .tool(name, undefined, { fetchImpl })
+        .invoke({
+          eventId: ev.id,
+          ...(op === "rename" ? { summary: "Retorno" } : {}),
+        })
+        .catch(() => null);
+      if (!applied) Object.assign(ev, before);
+      const after = await pathOf(ev.id);
+      const rest = fakeGoogleCalendarRest();
+      const live = rest.add({
+        id: ev.id,
+        summary: ev.summary,
+        extendedProperties: { private: { secv4Contact: stamp(contact) } },
+      });
+      const list = await run(
+        rest,
+        "calendar_list_events",
+        {},
+        { contactDbId: contact },
+      );
+      const gone = op === "cancel" && applied;
+      expect({
+        during,
+        after,
+        listed: listedIds(list),
+        stamped: rest.stampOf(ev.id) !== null,
+        confirmed: !!live.extendedProperties?.private.secv4Confirmed,
+      }).toEqual({
+        during: ["mcp"],
+        after: how === "refused" ? prior : "mcp",
+        listed: gone ? [] : [ev.id],
+        stamped: !gone,
+        confirmed: op === "confirm" && how === "done",
+      });
+    });
+
   // Moved, but where to cannot be said: nothing is stamped, and what the list answers tells the two
   // apart, a refusal that may pass and one that will not.
   for (const [what, set, answer] of [

@@ -54,7 +54,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
   });
   const named = (n: string) => `${n} ${++seq}`;
 
-  async function credential(approved = true) {
+  async function credential(approved = true, email = "clinica@example.com") {
     const { id } = await s.su.vaultEntry.create({
       data: {
         tenantId: s.tenantId(),
@@ -66,8 +66,9 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
           accessToken: "fresh",
           refreshToken: "r",
           expiresAt: Date.now() + 3_600_000,
-          email: "clinica@example.com",
-          sub: "S-1",
+          email,
+          // Connected before the id was kept, when the address alone names the account.
+          ...(email === "clinica@example.com" ? { sub: "S-1" } : {}),
         }),
       },
       select: { id: true },
@@ -386,6 +387,31 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     seen.push(await count());
     rest.events.length = 0;
     expect(seen).toEqual([0, 1, 1, 2, 2]);
+  });
+
+  test("an account whose address was stored with capitals reaches its bookings in the count", async () => {
+    const t = s.tenantId();
+    const i = await integration(LEGACY, {
+      credentialId: await credential(true, "Clinica@Example.com"),
+    });
+    const externalId = `caps${t}`;
+    rest.events.length = 0;
+    rest.add({
+      id: externalId,
+      extendedProperties: { private: { secv4Contact: `${t}:7` } },
+    });
+    await recordAppointment({
+      tenantId: t,
+      threadId: `${t}:1:9`,
+      externalId,
+      startISO: "2099-06-22T10:00:00-03:00",
+      contactId: 7n,
+      googleAccount: "clinica@example.com",
+      base: s.app,
+    });
+    const plan = await planCalendarSwitch(ctx(), i.id, MCP, s.app, deps().d);
+    rest.events.length = 0;
+    expect(plan.bookingsWithoutCustomer).toBe(0);
   });
 
   test("the way back counts what was cancelled over MCP on a calendar that blocks the others", async () => {

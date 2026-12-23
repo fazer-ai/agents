@@ -76,10 +76,15 @@ async function call(
   token: string,
   method: "GET" | "PATCH",
   calendarId: string,
-  eventId: string,
+  // null: the calendar's own list, asked only to know that it answers.
+  eventId: string | null,
   body?: unknown,
 ): Promise<{ status: number; json: Ev | null }> {
-  const url = `${GCAL_ORIGIN}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}${method === "PATCH" ? "?sendUpdates=none" : ""}`;
+  const path =
+    eventId === null
+      ? "?maxResults=1&fields=kind"
+      : `/${encodeURIComponent(eventId)}${method === "PATCH" ? "?sendUpdates=none" : ""}`;
+  const url = `${GCAL_ORIGIN}/calendars/${encodeURIComponent(calendarId)}/events${path}`;
   await (ctx.assertSafe ?? assertSafeOutboundUrl)(url);
   const { res, body: read } = await fetchBounded(
     url,
@@ -125,6 +130,14 @@ const privateOf = (ev: Ev, key: string): string | null => {
   return typeof v === "string" ? v : null;
 };
 
+// What a calendar says of an event that is not on it: one it never had, or that is hidden from this
+// account, is a 404. By Google's reference, one that was deleted there, or moved to another calendar,
+// keeps answering, as cancelled.
+const isMissing = (res: { status: number }) =>
+  res.status === 404 || res.status === 410;
+const hasLeft = (res: { status: number; json: Ev | null }) =>
+  res.status === 200 && res.json?.status === "cancelled";
+
 // Brings one record's event up to date with the legacy pack.
 async function bring(
   ctx: ToolpackCtx,
@@ -143,7 +156,7 @@ async function bring(
   const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
   let at = recorded;
   let res = await get(recorded);
-  if (res.status === 404 || res.status === 410) {
+  if (isMissing(res) || hasLeft(res)) {
     // The team may have moved it to another professional's calendar, which keeps the id. A guest's copy
     // has the same id too, and is organized elsewhere.
     const others = allowed.filter((id) => id !== recorded);
@@ -156,18 +169,28 @@ async function bring(
         ? [{ r, id: others[i] as string }]
         : [],
     );
-    if (found.length !== 1 || !found[0]) return missed;
-    res = found[0].r;
-    at = found[0].id;
+    if (found.length === 1 && found[0]) {
+      res = found[0].r;
+      at = found[0].id;
+    } else {
+      // Removed for good only when every allowed calendar says it does not hold the event. A 404 says
+      // it too on a calendar this account cannot see, so that one has to answer for itself.
+      if (!hasLeft(res) || !reads.every((r) => isMissing(r) || hasLeft(r)))
+        return missed;
+      const silent = others.filter((_, i) => isMissing(reads[i] as typeof res));
+      const answers = await mapPool(silent, CONCURRENCY, (id) =>
+        call(ctx, token, "GET", id, null),
+      );
+      if (answers.some(mayPass)) return "unreached";
+      if (answers.some((r) => r.status !== 200)) return missed;
+      if (!row.cancelled && !row.reset)
+        await ctx.cancelAppointment?.(row.externalId);
+      return "cancelled";
+    }
   }
   if (mayPass(res)) return "unreached";
   const ev = res.status === 200 ? res.json : null;
   if (!ev) return missed;
-  if (ev.status === "cancelled") {
-    if (!row.cancelled && !row.reset)
-      await ctx.cancelAppointment?.(row.externalId);
-    return "cancelled";
-  }
   const held = privateOf(ev, CONTACT_KEY);
   if (held !== null && held !== stamp) return missed;
   // Seen without its details: whose it is, and whether it was cancelled, cannot be told.

@@ -17,6 +17,7 @@ import {
   calendarOf,
   deferLegacyClosedAppointment,
   hiddenFromOther,
+  intendMcpWrite,
   type LegacyClosedAppointment,
   legacyClosedAppointment,
   legacyClosedAppointments,
@@ -2419,9 +2420,9 @@ async function judgeWrite(opts: {
   return { ok: false, refusal: notBookableMessage(verdict.alternatives) };
 }
 
-// Whether a create that did not answer with an event may have made one all the same. A refusal Google
-// gave, or a request that never left, made nothing.
-function mayHaveBooked(res: GoogleMcpResult): boolean {
+// Whether a write that did not answer with an event may have happened all the same. A refusal Google
+// gave, or a request that never left, wrote nothing.
+function mayHaveWritten(res: GoogleMcpResult): boolean {
   if (res.ok) return eventOf(res.data) === null;
   if (res.unsent) return false;
   if (res.kind === "unavailable") return true;
@@ -2429,6 +2430,28 @@ function mayHaveBooked(res: GoogleMcpResult): boolean {
     res.kind === "protocol" &&
     !(res.httpStatus !== null && res.httpStatus >= 400 && res.httpStatus < 500)
   );
+}
+
+// Every change to an event goes through here: its record says so before Google is asked
+// (intendMcpWrite), and stops saying it only when the change surely did not happen.
+async function gcalUpdate(
+  sel: IntegrationSelection,
+  ctx: ToolpackCtx,
+  token: string,
+  args: Record<string, unknown>,
+  kind: CallKind,
+  caller: CalendarCaller,
+): Promise<GoogleMcpResult> {
+  const failed = (err: unknown) =>
+    logger.warn({ err }, "gcal: marking a record about to be written failed");
+  const undo = await intendMcpWrite(
+    ctx.tenantId,
+    String(args.eventId),
+    ctx.base,
+  ).catch(failed);
+  const res = await gcal(sel, ctx, token, "update_event", args, kind, caller);
+  if (undo && !res.ok && !mayHaveWritten(res)) await undo().catch(failed);
+  return res;
 }
 
 // One name per calendar, whoever calls: a primary calendar's id is its account's email. Null when the
@@ -2676,7 +2699,7 @@ function buildCreateEventTool(
         logger.warn({ err }, "gcal: create event request failed");
       }
       let data = res?.ok ? eventOf(res.data) : null;
-      if (!data && res && !res.ok && !mayHaveBooked(res)) {
+      if (!data && res && !res.ok && !mayHaveWritten(res)) {
         await closeCreateAttempt(attempt, ctx.base);
         return failureFor(res, "create the appointment", "write");
       }
@@ -2958,11 +2981,10 @@ function buildUpdateEventTool(
         args[field] !== undefined && args[field] !== (ownerEv[field] ?? "");
       let res: GoogleMcpResult;
       try {
-        res = await gcal(
+        res = await gcalUpdate(
           sel,
           ctx,
           token,
-          "update_event",
           { ...args, ...notificationLevel(ownerEv, ctx) },
           moved || rewrites("summary") || rewrites("description")
             ? "write"
@@ -3139,11 +3161,10 @@ function buildCancelEventTool(
       try {
         res =
           guests.length > 0
-            ? await gcal(
+            ? await gcalUpdate(
                 sel,
                 ctx,
                 token,
-                "update_event",
                 {
                   ...base,
                   removedAttendeeEmails: guests,
@@ -3152,25 +3173,16 @@ function buildCancelEventTool(
                 "invite",
                 caller,
               )
-            : await gcal(
-                sel,
-                ctx,
-                token,
-                "update_event",
-                base,
-                "write",
-                caller,
-              );
+            : await gcalUpdate(sel, ctx, token, base, "write", caller);
         // The same one retry as the create: removing a guest can need the approval that
         // inviting one did, or be blocked by an administrator. The slot is freed regardless, and the
         // reply says the guest stayed. Under a policy against the guest nothing is sent to them.
         const refusal = guests.length > 0 ? guestRefusal(res) : null;
         if (refusal) {
-          res = await gcal(
+          res = await gcalUpdate(
             sel,
             ctx,
             token,
-            "update_event",
             {
               ...base,
               ...(refusal === "policy"
@@ -3262,11 +3274,10 @@ function buildConfirmAppointmentTool(
       if (!currentSummary.startsWith(CONFIRMED_PREFIX)) {
         let res: GoogleMcpResult;
         try {
-          res = await gcal(
+          res = await gcalUpdate(
             sel,
             ctx,
             token,
-            "update_event",
             {
               calendarId,
               eventId: input.eventId,
@@ -3313,8 +3324,9 @@ const TOOL_BUILDERS: Record<
   calendar_confirm_appointment: buildConfirmAppointmentTool,
 };
 
-// Every record this pack writes says so: its events lack the private property the legacy integration
-// finds a customer's bookings by, and a cancelled one still stands in the calendar, marked.
+// Every record this pack books or retires says so, as gcalUpdate does for one it changes: its events
+// lack the private property the legacy integration finds a customer's bookings by, and a cancelled one
+// still stands in the calendar, marked.
 function writingAsMcp(raw: ToolpackCtx): ToolpackCtx {
   const { appointmentBooked, cancelAppointment } = raw;
   return {

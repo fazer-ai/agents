@@ -614,7 +614,11 @@ const CREATE_UNSURE =
 
 // The same for a move or a confirmation.
 const MISS_UNSURE =
-  "Google did not find that appointment where it was booked, and that does not show it was removed: it may have been moved to another calendar, or be on one the connected account cannot read. It may still stand. Nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team will check it. The operator fixes it by checking which Google account is connected and which calendars are selected in the integration.";
+  "Google did not find that appointment where it was booked, and that does not show it was removed: it may have been moved to another calendar, or be on one the connected account cannot read. It may still stand. Nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it. The operator fixes it by checking which Google account is connected and which calendars are selected in the integration.";
+
+// A move or a confirmation of a booking found standing on another allowed calendar.
+const MOVED_EVENT =
+  "The team moved that appointment to another calendar in Google, so it cannot be changed here and nothing was changed. It still stands. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team will confirm it.";
 
 // Another account than the one that booked it, with less access to the shared calendar.
 const HIDDEN_EVENT =
@@ -1283,7 +1287,8 @@ async function calendarAnswers(
 
 // Where an event its recorded calendar does not hold is now, among the other calendars the
 // integration allows: the team moves a booking to another professional's calendar in Google, which
-// keeps its id. `none` only when every one of them was read. A guest's copy of an event has the same
+// keeps its id. `none` only when every one of them was read, and `restRead` says whether all the
+// calendars besides the one that holds it were. A guest's copy of an event has the same
 // id as the event, so one organized by another calendar is not the booking moved there, and says
 // nothing of where the booking is.
 async function findMovedEvent(
@@ -1295,7 +1300,9 @@ async function findMovedEvent(
   eventId: string,
   caller: CalendarCaller,
 ): Promise<
-  { calendarId: string; ev: Record<string, unknown> } | "none" | "unsure"
+  | { calendarId: string; ev: Record<string, unknown>; restRead: boolean }
+  | "none"
+  | "unsure"
 > {
   const known = new Set([calendarKeyOf(calendarId, caller) ?? calendarId]);
   const others = allowed.filter((id) => {
@@ -1317,6 +1324,8 @@ async function findMovedEvent(
           const ev = eventOf(res.data, eventId);
           if (!ev) return "unsure";
           if (ev.status === "cancelled" || cancelledHere(ev)) return "none";
+          // Without its title it cannot be told from one already cancelled.
+          if (typeof ev.summary !== "string") return "unsure";
           const organizer = asRecord(ev.organizer);
           return organizer && organizer.self !== true ? "unsure" : ev;
         }
@@ -1333,7 +1342,8 @@ async function findMovedEvent(
   const found = reads.flatMap((ev, i) =>
     typeof ev === "string" ? [] : [{ calendarId: others[i] as string, ev }],
   );
-  if (found.length === 1 && found[0]) return found[0];
+  if (found.length === 1 && found[0])
+    return { ...found[0], restRead: !reads.includes("unsure") };
   return found.length === 0 && reads.every((r) => r === "none")
     ? "none"
     : "unsure";
@@ -1358,7 +1368,8 @@ async function answerMissing(
     owned.externalId,
     caller,
   );
-  if (moved !== "none") return MISS_UNSURE;
+  if (moved !== "none")
+    return moved !== "unsure" && moved.restRead ? MOVED_EVENT : MISS_UNSURE;
   const gone = await missIsProof(sel, ctx, token, calendarId, owned, caller);
   if (gone === "proof") return GONE_EVENT;
   return gone === "unsure" ? MISS_UNSURE : gone.failure;

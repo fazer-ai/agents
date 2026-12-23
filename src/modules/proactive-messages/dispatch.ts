@@ -647,7 +647,8 @@ async function settleSending(
       },
     }),
   );
-  if (!row) return { status: "failed", landed: false };
+  // Deleted with its integration meanwhile: there is nothing to end, and the message may have landed.
+  if (!row) return { status: "failed", landed: !sendProvenUnwritten(err) };
   const reported = async (): Promise<SettledSend> => {
     const recordOwed = await armPendingRecord(
       base,
@@ -1123,8 +1124,18 @@ async function dispatchClaimed(
             p.dispatchId,
             error,
             p.deps,
-          ).catch(() => null);
+          ).catch((err: unknown) => {
+            logger.warn(
+              { err, dispatchId: String(p.dispatchId) },
+              "proactive message: a send that lost its answer could not be settled",
+            );
+            return null;
+          });
           if (settled?.landed === false) throw error;
+          logger.warn(
+            { err: error, dispatchId: String(p.dispatchId) },
+            "proactive message: the send got no answer and was settled without it",
+          );
           unanswered = { error, settled };
         }
       },

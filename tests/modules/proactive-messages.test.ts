@@ -2083,6 +2083,25 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     },
   );
 
+  test("a send that lost its answer after its dispatch was deleted counts, landed or not being unknown", async () => {
+    cw = fakeChatwoot();
+    cw.state.sendLandsThenThrows = "socket hang up";
+    cw.state.onSent = async () => {
+      cw.state.onSent = null;
+      await suDb.proactiveDispatch.deleteMany({
+        where: { tenantId, eventId: "ev-gone-a" },
+      });
+    };
+    const phone = "+5521999990066";
+    await withSettings(LIMIT_ONE, async () => {
+      await fire(event("ev-gone-a", { to: { phone } }));
+      cw.state.sendLandsThenThrows = null;
+      await fire(event("ev-gone-b", { to: { phone } }));
+    });
+    expect(cw.state.sent).toHaveLength(1);
+    expect((await dispatchOf("ev-gone-b")).reason).toBe("proactive_limit");
+  });
+
   test("a send that lost its answer is read back, and its record queued, with the thread still taken", async () => {
     cw = fakeChatwoot();
     cw.state.sendLandsThenThrows = "socket hang up";
@@ -2386,6 +2405,13 @@ describe.skipIf(!dbUp)("proactive messages", () => {
                 { dispatchId: "0", answerUntil: null },
                 "ingest:3",
               ),
+              // What the customer's tap on this very message ran.
+              proactiveRecordMessage(
+                1,
+                "toque",
+                { dispatchId: String(row.id), answerUntil: null, tap: true },
+                "ingest:4",
+              ),
             ],
           },
           THREAD_STATE_NODE,
@@ -2401,7 +2427,10 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       const after = await history();
       expect(after).toHaveLength(where === "queued" ? 1 : before);
       if (where === "moved by a compaction")
-        expect(after[2]?.content).toBe("outro envio");
+        expect(after.slice(2).map((m) => m.content)).toEqual([
+          "outro envio",
+          "toque",
+        ]);
       const [record] = after;
       expect(isProactiveRecord(record as BaseMessage)).toBe(true);
       expect(String(record?.content)).toContain("O cliente não a recebeu");

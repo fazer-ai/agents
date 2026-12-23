@@ -314,7 +314,7 @@ const PROACTIVE_RECORD_KWARG = "fazerProactiveRecord";
 export function proactiveRecordMessage(
   conversationId: number | null,
   text: string,
-  record: { dispatchId: string; answerUntil: Date | null },
+  record: { dispatchId: string; answerUntil: Date | null; tap?: boolean },
   id?: string,
   sentAt?: Date | null,
 ): HumanMessage {
@@ -326,6 +326,7 @@ export function proactiveRecordMessage(
       [PROACTIVE_RECORD_KWARG]: {
         dispatchId: record.dispatchId,
         answerUntil: record.answerUntil?.toISOString() ?? null,
+        ...(record.tap === true ? { tap: true } : {}),
       },
       ...(conversationId === null ? {} : conversationStamp(conversationId)),
       ...sentAtStamp(sentAt),
@@ -339,7 +340,7 @@ export function isProactiveRecord(message: BaseMessage): boolean {
 
 // The send record of a message the channel refused, in the place of the one that said it was received:
 // the same id, attendance and date, with the new text and no answer window. Null when `message` is not
-// that dispatch's record.
+// that dispatch's send record: the record of a tap on it is not.
 export function refusedProactiveRecord(
   message: BaseMessage,
   dispatchId: string,
@@ -347,9 +348,9 @@ export function refusedProactiveRecord(
 ): HumanMessage | null {
   if (!isProactiveRecord(message)) return null;
   const bag = message.additional_kwargs?.[PROACTIVE_RECORD_KWARG] as
-    | { dispatchId?: unknown }
+    | { dispatchId?: unknown; tap?: unknown }
     | undefined;
-  if (bag?.dispatchId !== dispatchId) return null;
+  if (bag?.dispatchId !== dispatchId || bag.tap === true) return null;
   return new HumanMessage({
     ...(message.id === undefined ? {} : { id: message.id }),
     content: text,

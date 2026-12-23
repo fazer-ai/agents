@@ -103,7 +103,9 @@ beforeEach(() => {
           return reply({ inboxes: [INBOX] });
         if (call.path.endsWith("/proactive-messages/7")) {
           await heldRead;
-          return reply({ proactiveMessage: stored[0] });
+          return stored[0]
+            ? reply({ proactiveMessage: stored[0] })
+            : reply({ error: "gone" }, 404);
         }
         if (call.path.endsWith("/dispatches")) return reply({ dispatches: [] });
         return reply({ instances: [], tools: [], labels: [], teams: [] });
@@ -218,23 +220,62 @@ test("a repeat refused for another reason stops offering to overwrite", async ()
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-test("their version arriving after the form was closed does not take the next one's place", async () => {
+test("nothing else can be done to the form while their version is on its way", async () => {
   await open();
   onWrite = async () => refused();
   fireEvent.click(button("Save"));
   await screen.findByRole("alert");
+  await fetches.settled();
   let release: () => void = () => {};
   heldRead = new Promise((r) => {
     release = r;
   });
   stored = [definition({ name: "Nome deles", updatedAt: REV(5) })];
   fireEvent.click(button("Reload"));
+  expect(button("Cancel").disabled).toBe(true);
+  expect(button("Edit").disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Save anyway" })).toBeNull();
+  release();
+  await waitFor(() => expect(nameField().value).toBe("Nome deles"));
+  await fetches.settled();
+  expect(button("Cancel").disabled).toBe(false);
+});
+
+test("their version that cannot be read leaves the form and the choice as they were", async () => {
+  await open();
+  type("Meu nome");
+  onWrite = async () => refused();
+  fireEvent.click(button("Save"));
+  await screen.findByRole("alert");
+  await fetches.settled();
+  stored = [];
+  fireEvent.click(button("Reload"));
+  await screen.findByText("gone");
+  await fetches.settled();
+  expect(nameField().value).toBe("Meu nome");
+  expect(button("Save anyway").disabled).toBe(false);
+});
+
+test("a form closed after the refusal opens again on their version", async () => {
+  await open();
+  onWrite = async () => refused();
+  stored = [definition({ name: "Nome deles", updatedAt: REV(5) })];
+  fireEvent.click(button("Save"));
+  await screen.findByRole("alert");
+  await fetches.settled();
   fireEvent.click(button("Cancel"));
   fireEvent.click(button("Edit"));
-  type("Outro texto");
-  release();
+  expect(nameField().value).toBe("Nome deles");
+});
+
+test("the cards read their dispatches again after a save", async () => {
+  await open();
+  const reads = () =>
+    calls.filter((c) => c.path.endsWith("/dispatches")).length;
+  const before = reads();
+  fireEvent.click(button("Save"));
   await fetches.settled();
-  expect(nameField().value).toBe("Outro texto");
+  expect(reads()).toBe(before + 1);
 });
 
 test("another refusal is shown as it came, with nothing to overwrite", async () => {

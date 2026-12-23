@@ -74,8 +74,8 @@ type Dispatch = {
 };
 type GenericIntegration = { id: string; name: string };
 
-// The open form. `updatedAt` is the revision it was filled from, null on a new message, and `session`
-// tells it from another one opened meanwhile.
+// The open form. `updatedAt` is the revision it was filled from, null on a new message. `session` is one
+// filling of it: another one draws the form anew.
 type Editing = {
   session: string;
   id: string | null;
@@ -115,6 +115,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const [reads, setReads] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -131,6 +132,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
         if (list.error) throw list.error;
         if (ibs.error) throw ibs.error;
         setDefinitions(list.data?.proactiveMessages ?? []);
+        setReads((n) => n + 1);
         setInboxes((ibs.data?.inboxes ?? []) as ProactiveInboxView[]);
         setIntegrations(
           (ints.data?.instances ?? [])
@@ -154,9 +156,8 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
     void load();
   }, [load]);
 
-  // Changes the form a request was made for, and never one opened since.
-  function update(session: string, next: (e: Editing) => Editing | null) {
-    setEditing((e) => (e?.session === session ? next(e) : e));
+  function update(next: (e: Editing) => Editing | null) {
+    setEditing((e) => e && next(e));
   }
 
   async function save(overwrite = false) {
@@ -164,7 +165,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
     const sent = editing;
     setSaving(true);
     setError(null);
-    update(sent.session, (e) => ({ ...e, stale: false }));
+    update((e) => ({ ...e, stale: false }));
     try {
       const body = proactiveFormBody(sent.form);
       const res = sent.id
@@ -179,7 +180,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
       const saved = res.data.proactiveMessage;
       // What was typed while the save ran is not in it: the form stays open, now over what was saved.
       const typed = editingRef.current?.form !== sent.form;
-      update(sent.session, (e) =>
+      update((e) =>
         typed
           ? {
               ...e,
@@ -199,9 +200,11 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
       );
       await load(true);
     } catch (e) {
-      if (readRefusal(e)?.field === "expectedUpdatedAt")
-        update(sent.session, (cur) => ({ ...cur, stale: true }));
-      else
+      if (readRefusal(e)?.field === "expectedUpdatedAt") {
+        update((cur) => ({ ...cur, stale: true }));
+        // The list too holds the revision just refused, and the next Edit is filled from it.
+        await load(true);
+      } else
         setError(
           apiErrorMessage(e) ||
             t("proactive.saveError", "Could not save the proactive message."),
@@ -212,20 +215,22 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   }
 
   // Swaps the open form for the stored message, dropping what was typed.
-  async function reload(open: Editing) {
-    if (!open.id) return;
-    const res = await api.api.v1["proactive-messages"]({ id: open.id }).get();
-    if (res.error) {
+  async function reload(id: string) {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await api.api.v1["proactive-messages"]({ id }).get();
+      if (res.error) throw res.error;
+      setEditing(editingOf(res.data.proactiveMessage));
+      await load(true);
+    } catch (e) {
       setError(
-        apiErrorMessage(res.error) ||
+        apiErrorMessage(e) ||
           t("proactive.loadError", "Could not load the proactive messages."),
       );
-      return;
+    } finally {
+      setSaving(false);
     }
-    const stored = editingOf(res.data.proactiveMessage);
-    setError(null);
-    update(open.session, () => stored);
-    await load(true);
   }
 
   function askDelete(d: Definition) {
@@ -309,13 +314,18 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
           isNew={editing.id === null}
           saving={saving}
           error={error}
-          stale={staleNoticeOf(editing.stale, () => void save(true), {
-            reload: () => void reload(editing),
-            clear: () => undefined,
-            dismiss: () =>
-              update(editing.session, (e) => ({ ...e, stale: false })),
-          })}
-          onChange={(form) => update(editing.session, (e) => ({ ...e, form }))}
+          stale={staleNoticeOf(
+            editing.stale && !saving,
+            () => void save(true),
+            {
+              reload: () => {
+                if (editing.id) void reload(editing.id);
+              },
+              clear: () => undefined,
+              dismiss: () => update((e) => ({ ...e, stale: false })),
+            },
+          )}
+          onChange={(form) => update((e) => ({ ...e, form }))}
           onCancel={() => setEditing(null)}
           onSave={() => void save()}
         />
@@ -335,7 +345,8 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
       ) : (
         definitions.map((d) => (
           <DefinitionCard
-            key={d.id}
+            // A list read again draws the cards anew, with their dispatches and address.
+            key={`${d.id}:${reads}`}
             definition={d}
             integrations={integrations}
             busy={saving}
@@ -649,7 +660,7 @@ function DefinitionCard({
 }: {
   definition: Definition;
   integrations: GenericIntegration[];
-  // A save is running: its form is the one on screen until it ends.
+  // A save or a reload is running: its form is the one on screen until it ends.
   busy: boolean;
   onEdit: () => void;
   onDelete: () => void;

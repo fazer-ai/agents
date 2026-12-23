@@ -15,6 +15,7 @@ import {
   type McpWrittenAppointment,
   markGooglePath,
   mcpWrittenAppointments,
+  renameAppointment,
 } from "@/modules/appointments/record";
 import { googleCalendarToolpack } from "./google-calendar";
 import {
@@ -59,7 +60,13 @@ const UNCHECKED_ONE =
 
 type Ev = Record<string, unknown>;
 // "brought": the legacy pack can take it from here. "cancelled": the booking no longer stands.
-type Settled = "brought" | "cancelled" | "unchecked" | "unreached";
+// "elsewhere": recorded on a calendar this integration does not have, so it may be another agent's.
+type Settled =
+  | "brought"
+  | "cancelled"
+  | "elsewhere"
+  | "unchecked"
+  | "unreached";
 
 const asRecord = (v: unknown): Ev | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Ev) : null;
@@ -127,11 +134,12 @@ async function bring(
 ): Promise<Settled> {
   const { token, caller, allowed } = access;
   const missed: Settled = row.cancelled ? "cancelled" : "unchecked";
-  if (!row.reachable) return missed;
   const recorded =
     calendarOf(row, caller, allowed) ??
     (allowed.length === 1 ? (allowed[0] as string) : null);
-  if (!recorded || !allowed.includes(recorded)) return missed;
+  if (recorded && !allowed.includes(recorded))
+    return row.cancelled ? "cancelled" : "elsewhere";
+  if (!row.reachable || !recorded) return missed;
   const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
   let at = recorded;
   let res = await get(recorded);
@@ -256,6 +264,33 @@ async function bringAll(
   return { rows, settled, more: all.length > MAX_ROWS };
 }
 
+// The pack re-states the record only on a move, and the MCP integration tells a booking a /reset closed
+// by its title. The answer of an edit that went through is the event.
+async function keepTitle(
+  ctx: ToolpackCtx,
+  eventId: string,
+  done: Outcome,
+): Promise<void> {
+  let ev: Ev | null = null;
+  try {
+    ev = typeof done === "string" ? asRecord(JSON.parse(done)) : null;
+  } catch {
+    // A refusal, in words.
+  }
+  if (ev?.id !== eventId || typeof ev.summary !== "string") return;
+  await renameAppointment(ctx.tenantId, eventId, ev.summary, ctx.base).catch(
+    (err) => {
+      logger.warn({ err }, "gcal: saving the appointment's title failed");
+      ctx.onSideEffectError?.({
+        tool: "calendar_update_event",
+        phase: "appointment_record",
+        detail: { eventId },
+        err,
+      });
+    },
+  );
+}
+
 type Inner = StructuredToolInterface & {
   func: (
     input: unknown,
@@ -274,7 +309,7 @@ function around(
   const listing = inner.name === "calendar_list_events";
   return failableTool(
     async (
-      input: { eventId?: string },
+      input: { eventId?: string; start?: string },
       config,
     ): Promise<Outcome | ToolFailure> => {
       let got: Awaited<ReturnType<typeof bringAll>>;
@@ -287,14 +322,22 @@ function around(
       if (got.settled.includes("unreached")) return toolFailure(UNREACHED);
       if (!listing) {
         const [one] = got.settled;
-        if (one === "unchecked") return didNothing(UNCHECKED_ONE);
+        if (one === "unchecked" || one === "elsewhere")
+          return didNothing(UNCHECKED_ONE);
         if (one === "cancelled")
           return inner.name === "calendar_cancel_event"
             ? acted("The appointment was already cancelled.")
             : didNothing(
                 "That appointment was cancelled, so there is nothing to change.",
               );
-        return run(input, config);
+        const done = await run(input, config);
+        if (
+          inner.name === "calendar_update_event" &&
+          input.start === undefined &&
+          input.eventId
+        )
+          await keepTitle(ctx, input.eventId, done);
+        return done;
       }
       const out = await run(input, config);
       // A past booking that cannot be checked changes nothing the customer may ask for now.

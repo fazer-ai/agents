@@ -3678,8 +3678,9 @@
     "addTitle": "New integration",
     "calendarSwitch": {
       "agents": "Agents that use it: {{names}}.",
-      "bookings": "Upcoming appointments with no customer linked: {{total}}. They keep their time, but the agent will not find them for the customer.",
-      "bookingsUnknown": "We could not check whether every upcoming appointment is linked to its customer. One that is not linked keeps its time, but the agent will not find it for the customer.",
+      "bookings": "Upcoming appointments the new integration will not find for the customer: {{total}}. They keep their time.",
+      "bookingsUnknown": "We could not check whether the new integration finds every upcoming appointment for its customer. One it does not find keeps its time.",
+      "cancelledBlocking": "Upcoming appointments that the agent cancelled on a calendar that also blocks time on the others: {{total}}. With the legacy integration, their times stay closed on those calendars. To free them, delete these events in Google Calendar.",
       "confirm": "Switch",
       "confirmAnyway": "Switch anyway",
       "done": "Integration switched.",

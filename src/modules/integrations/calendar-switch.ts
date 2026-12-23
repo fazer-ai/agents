@@ -6,7 +6,11 @@ import { AppError, NotFoundError } from "@/lib/errors";
 import { fetchBounded } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
-import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
+import {
+  type CalendarCaller,
+  cancelledOverMcp,
+  reachableAppointments,
+} from "@/modules/appointments/record";
 import { auditMutation } from "@/modules/audit/service";
 import {
   ensureFreshGoogleAccessToken,
@@ -14,6 +18,7 @@ import {
 } from "@/modules/vault/google-oauth";
 import { readVaultRefId, vaultRefWhere } from "@/modules/vault/service";
 import {
+  type CalendarType,
   calendarPathOf,
   type GoogleCalendarPath,
   otherCalendarType,
@@ -28,6 +33,7 @@ import {
   type GoogleConnectionStep,
   testGoogleConnection,
 } from "./google-mcp/connection-test";
+import { CANCELLED_PREFIX } from "./toolpacks/google-calendar-mcp";
 
 // Turning a Google Calendar integration into the other one, in either direction. The row keeps its
 // id, so the tools granted to each agent and the whole configuration stay. An agent uses one of the
@@ -104,6 +110,9 @@ export interface CalendarSwitchPlan {
   }[];
   // Bookings ahead that the new integration cannot tie to a customer. null: Google did not say.
   bookingsWithoutCustomer: number | null;
+  // Appointments ahead that the new integration cancelled on a blocking calendar. Their events stay
+  // there, marked free, and the legacy one counts them as busy on the other calendars.
+  cancelledStillBlocking: number;
 }
 
 export interface CalendarSwitchDeps {
@@ -133,6 +142,7 @@ const ROW_SELECT = {
 async function together(
   db: ScopedDb,
   id: bigint,
+  target: CalendarType,
 ): Promise<{ rows: Row[]; agents: { id: bigint; name: string }[] }> {
   const first = await db.integrationInstance.findUnique({
     where: { id },
@@ -149,6 +159,14 @@ async function together(
       "only a Google Calendar integration can be switched",
       400,
       "errors.integrationSwitchNotCalendar",
+    );
+  // A repeated request, or a screen opened before someone else switched, never takes it back.
+  if (to !== target)
+    throw new AppError(
+      `"${first.name}" is already an integration of that type`,
+      409,
+      "errors.integrationSwitchAlready",
+      { name: first.name },
     );
   const rows = new Map([[first.id, first]]);
   const agents = new Map<bigint, string>();
@@ -235,6 +253,15 @@ function configuredCalendars(config: unknown): { id: string; label: string }[] {
   }));
 }
 
+// The blocking calendars that close time on another calendar of the same integration.
+function blockingOthers(config: unknown): string[] {
+  const c = (config ?? {}) as Record<string, unknown>;
+  const own = configuredCalendars({ calendarIds: c.calendarIds });
+  return configuredCalendars({ calendarIds: c.blockingCalendarIds })
+    .map((b) => b.id)
+    .filter((id) => own.some((o) => o.id !== id));
+}
+
 async function entryIdOf(
   db: ScopedDb,
   row: Row,
@@ -256,16 +283,20 @@ async function entryIdOf(
   );
 }
 
+function openedCredential(secret: string): GoogleOAuthCredential | null {
+  try {
+    return decryptJson<GoogleOAuthCredential>(secret);
+  } catch {
+    return null;
+  }
+}
+
 async function lacksApproval(
   db: ScopedDb,
-  entry: { id: bigint; secret: string },
+  entry: { id: bigint },
+  cred: GoogleOAuthCredential | null,
 ): Promise<boolean> {
-  let cred: GoogleOAuthCredential;
-  try {
-    cred = decryptJson<GoogleOAuthCredential>(entry.secret);
-  } catch {
-    return true;
-  }
+  if (!cred) return true;
   const approvals = await readApprovals(db, entry.id, granteeOf(cred));
   const now = new Date();
   return APPROVABLE_TOOLS.some((tool) =>
@@ -290,16 +321,19 @@ async function fillContacts(db: ScopedDb): Promise<void> {
     WHERE a."contact_id" IS NULL AND ${CONTACT_FROM_THREAD}`;
 }
 
-// The events ahead that carry the legacy integration's stamp and have no record naming a customer.
+// The events ahead that carry the legacy integration's stamp and that the MCP tools would not reach for
+// any customer: no record names one, the record was closed, or it is another Google account's.
 async function countWithoutCustomer(
   ctx: TenantContext,
-  rows: { row: Row; entryId: bigint }[],
+  rows: { row: Row; entryId: bigint; caller: CalendarCaller }[],
   base: PrismaClient,
   deps: CalendarSwitchDeps,
 ): Promise<number | null> {
-  const stamped = new Set<string>();
+  const seen: { caller: CalendarCaller; ids: Set<string> }[] = [];
   try {
-    for (const { row, entryId } of rows) {
+    for (const { row, entryId, caller } of rows) {
+      const stamped = new Set<string>();
+      seen.push({ caller, ids: stamped });
       const { calendarIds } = (row.config ?? {}) as Record<string, unknown>;
       const ids = configuredCalendars({ calendarIds });
       if (ids.length === 0) continue;
@@ -315,7 +349,8 @@ async function countWithoutCustomer(
               singleEvents: "true",
               timeMin: new Date().toISOString(),
               maxResults: "2500",
-              fields: "nextPageToken,items(id,extendedProperties/private)",
+              fields:
+                "nextPageToken,items(id,summary,extendedProperties/private)",
               ...(pageToken ? { pageToken } : {}),
             },
           )}`;
@@ -341,12 +376,15 @@ async function countWithoutCustomer(
             nextPageToken?: string;
             items?: {
               id?: string;
+              summary?: string;
               extendedProperties?: { private?: { secv4Contact?: string } };
             }[];
           };
           for (const ev of page.items ?? [])
             if (
               ev.id &&
+              // One cancelled through the MCP integration stays in the calendar, marked.
+              !ev.summary?.startsWith(CANCELLED_PREFIX.trim()) &&
               ev.extendedProperties?.private?.secv4Contact?.startsWith(
                 `${ctx.tenantId}:`,
               )
@@ -361,53 +399,69 @@ async function countWithoutCustomer(
     logger.warn({ err }, "calendar switch: counting the bookings failed");
     return null;
   }
-  if (stamped.size === 0) return 0;
-  // One whose contact the switch itself fills in (fillContacts) is not missing.
-  const known = await runScopedOn(
-    base,
-    ctx,
-    (db) => db.$queryRaw<{ external_id: string }[]>`
-      SELECT a."external_id" FROM "appointments" AS a
-      WHERE a."provider" = ${GOOGLE_CALENDAR_PROVIDER}
-        AND a."external_id" = ANY(${[...stamped]})
-        AND (a."contact_id" IS NOT NULL
-          OR EXISTS (SELECT 1 FROM "conversations" AS c WHERE ${CONTACT_FROM_THREAD}))`,
-  );
-  return stamped.size - known.length;
+  const missing = new Set(seen.flatMap((s) => [...s.ids]));
+  await runScopedOn(base, ctx, async (db) => {
+    for (const { caller, ids } of seen) {
+      if (ids.size === 0) continue;
+      const reached = await reachableAppointments(db, [...ids], caller);
+      // One whose contact the switch itself fills in (fillContacts) is not missing.
+      const known = await db.$queryRaw<{ external_id: string }[]>`
+        SELECT a."external_id" FROM "appointments" AS a
+        WHERE a."id" = ANY(${reached})
+          AND (a."contact_id" IS NOT NULL
+            OR EXISTS (SELECT 1 FROM "conversations" AS c WHERE ${CONTACT_FROM_THREAD}))`;
+      for (const k of known) missing.delete(k.external_id);
+    }
+  });
+  return missing.size;
 }
 
 // What the switch would do, or the refusal it would answer with. Changes nothing.
 export async function planCalendarSwitch(
   ctx: TenantContext,
   id: bigint,
+  to: CalendarType,
   base: PrismaClient = basePrisma,
   deps: CalendarSwitchDeps = {},
 ): Promise<CalendarSwitchPlan> {
-  return (await review(ctx, id, base, deps)).plan;
+  return (await review(ctx, id, to, base, deps)).plan;
 }
 
 async function review(
   ctx: TenantContext,
   id: bigint,
+  to: CalendarType,
   base: PrismaClient,
   deps: CalendarSwitchDeps,
 ): Promise<{ plan: CalendarSwitchPlan; reviewed: Row[] }> {
   const found = await runScopedOn(base, ctx, async (db) => {
-    const { rows, agents } = await together(db, id);
-    const to = otherCalendarType((rows[0] as Row).catalogType) as string;
+    const { rows, agents } = await together(db, id, to);
     const checked = [];
     if (calendarPathOf(to) === "mcp")
       for (const row of rows) {
         const entry = await entryIdOf(db, row);
+        const cred = openedCredential(entry.secret);
         checked.push({
           row,
           entryId: entry.id,
-          lacks: await lacksApproval(db, entry),
+          caller: {
+            credentialRef: row.credentialRef,
+            googleAccount: cred?.email ?? null,
+            googleSubject: cred?.sub ?? null,
+          },
+          lacks: await lacksApproval(db, entry, cred),
         });
       }
-    return { rows, agents, to, checked };
+    const cancelledStillBlocking =
+      calendarPathOf(to) === "rest"
+        ? await cancelledOverMcp(
+            db,
+            rows.flatMap((r) => blockingOthers(r.config)),
+          )
+        : 0;
+    return { rows, agents, checked, cancelledStillBlocking };
   });
-  const { rows, agents, to, checked } = found;
+  const { rows, agents, checked, cancelledStillBlocking } = found;
   const named = (r: Row) => ({ id: String(r.id), name: r.name });
   const plan: CalendarSwitchPlan = {
     from: (rows[0] as Row).catalogType,
@@ -419,6 +473,7 @@ async function review(
       .map((c) => ({ ...named(c.row), credentialId: String(c.entryId) })),
     unreadableCalendars: [],
     bookingsWithoutCustomer: 0,
+    cancelledStillBlocking,
   };
   if (checked.length === 0) return { plan, reviewed: rows };
   const readable = new Map<bigint, Set<string>>();
@@ -472,12 +527,13 @@ function notReady(
 export async function switchCalendarIntegration(
   ctx: TenantContext,
   id: bigint,
-  // The operator saw which integrations lack the write permission and goes on.
-  opts: { confirmed?: boolean } = {},
+  // `to` is the type the caller means to end on. `confirmed`: the operator saw which integrations lack
+  // the write permission and goes on.
+  opts: { to: CalendarType; confirmed?: boolean },
   base: PrismaClient = basePrisma,
   deps: CalendarSwitchDeps = {},
 ): Promise<CalendarSwitchPlan> {
-  const { plan, reviewed } = await review(ctx, id, base, deps);
+  const { plan, reviewed } = await review(ctx, id, opts.to, base, deps);
   if (plan.missingApproval.length > 0 && !opts.confirmed) {
     const names = plan.missingApproval.map((i) => i.name).join(", ");
     throw new AppError(
@@ -493,7 +549,7 @@ export async function switchCalendarIntegration(
       SELECT 1 FROM "integration_instances" WHERE "id" = ANY(${ids}) ORDER BY "id" FOR UPDATE`;
     // Asked again under the lock: an agent saved meanwhile may have tied another one in, and the
     // account tested may no longer be the one in use.
-    const { rows } = await together(db, id);
+    const { rows } = await together(db, id, opts.to);
     const same =
       rows.length === reviewed.length &&
       reviewed.every((seen) => {

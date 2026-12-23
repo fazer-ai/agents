@@ -1551,6 +1551,9 @@
             }
           ]
         },
+        "cancelledStillBlocking": {
+          "type": "number"
+        },
         "from": {
           "type": "string"
         },
@@ -1627,6 +1630,7 @@
       "required": [
         "agents",
         "bookingsWithoutCustomer",
+        "cancelledStillBlocking",
         "from",
         "integrations",
         "missingApproval",

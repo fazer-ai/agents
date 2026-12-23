@@ -22,6 +22,7 @@ import {
   switchCalendarIntegration,
 } from "@/modules/integrations/calendar-switch";
 import { isKnownCatalogType } from "@/modules/integrations/catalog";
+import type { CalendarType } from "@/modules/integrations/google-calendar-paths";
 import {
   assertFetchBackTool,
   assertIntegrationCreatable,
@@ -962,6 +963,7 @@ export async function integrationSwitch(
   principal: VerifiedToken,
   args: {
     integration_id: string;
+    to: CalendarType;
     confirm_missing_permission?: boolean;
     dry_run?: boolean;
   },
@@ -978,12 +980,12 @@ export async function integrationSwitch(
       return ok({
         dryRun: true,
         target,
-        plan: await planCalendarSwitch(ctx, id, base, deps),
+        plan: await planCalendarSwitch(ctx, id, args.to, base, deps),
       });
     const plan = await switchCalendarIntegration(
       ctx,
       id,
-      { confirmed: args.confirm_missing_permission === true },
+      { to: args.to, confirmed: args.confirm_missing_permission === true },
       base,
       deps,
     );

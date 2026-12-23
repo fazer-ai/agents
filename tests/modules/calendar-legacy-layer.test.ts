@@ -473,6 +473,65 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
     }).toEqual({ note: true, asked: 0 });
   });
 
+  test("one recorded on a calendar this integration does not have says nothing in the list, and is told by its id", async () => {
+    const contact = contactOf(13);
+    const ev = id("otheragent");
+    await record(ev, {
+      contactId: contact,
+      calendarId: ROOM_CALENDAR,
+      googleAccount: "outra@example.com",
+    });
+    const rest = fakeGoogleCalendarRest();
+    const ctx = { contactDbId: contact };
+    const list = await run(rest, "calendar_list_events", {}, ctx);
+    const one = await run(rest, "calendar_cancel_event", { eventId: ev }, ctx);
+    expect([said(list), said(one).includes("could not be checked")]).toEqual([
+      "[]",
+      true,
+    ]);
+  });
+
+  test("a title the legacy one changes goes to the record, one a /reset closed included", async () => {
+    const contact = contactOf(14);
+    const rest = fakeGoogleCalendarRest();
+    const seen: unknown[] = [];
+    for (const how of ["standing", "reset", "refused"] as const) {
+      const ev = id(how);
+      const threadId = `${s.tenantId()}:1:${778000 + seq}`;
+      await record(ev, { contactId: contact, threadId, googlePath: "rest" });
+      if (how === "reset")
+        await cancelThreadAppointmentRecords(
+          s.tenantId(),
+          threadId,
+          "rest",
+          s.app,
+        );
+      rest.add({
+        id: ev,
+        summary: "Consulta",
+        extendedProperties: { private: { secv4Contact: stamp(contact) } },
+      });
+      rest.refuse = (c) =>
+        how === "refused" && c.method === "PATCH" ? { status: 400 } : null;
+      await run(
+        rest,
+        "calendar_update_event",
+        { eventId: ev, summary: "Retorno" },
+        { contactDbId: contact },
+      );
+      const row = await s.su.appointment.findFirst({
+        where: { tenantId: s.tenantId(), externalId: ev },
+        select: { summary: true, cancelledAt: true },
+      });
+      seen.push([how, row?.summary, row?.cancelledAt === null]);
+    }
+    expect(seen).toEqual([
+      ["standing", "Retorno", true],
+      ["reset", "Retorno", false],
+      ["refused", "Consulta", true],
+    ]);
+  });
+
   test("a booking of the legacy one names its path and its Google account", async () => {
     const contact = contactOf(11);
     const rest = fakeGoogleCalendarRest();

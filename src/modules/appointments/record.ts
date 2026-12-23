@@ -507,6 +507,45 @@ export async function ownedAppointment(
   );
 }
 
+// The ids of the records of these events that the MCP integration would reach as this caller, whoever
+// the customer is: the standing ones, and those a /reset closed, which it settles.
+export async function reachableAppointments(
+  db: ScopedDb,
+  externalIds: string[],
+  caller: CalendarCaller,
+): Promise<bigint[]> {
+  const rows = await db.appointment.findMany({
+    where: {
+      provider: GOOGLE_CALENDAR_PROVIDER,
+      externalId: { in: externalIds },
+      AND: [
+        { OR: [{ cancelledAt: null }, { legacyResetAt: { not: null } }] },
+        reachedBy(caller),
+      ],
+    },
+    select: { id: true },
+  });
+  return rows.map((r) => r.id);
+}
+
+// How many appointments ahead, recorded on these calendars, were cancelled through the MCP integration.
+export async function cancelledOverMcp(
+  db: ScopedDb,
+  calendarIds: string[],
+): Promise<number> {
+  if (calendarIds.length === 0) return 0;
+  return db.appointment.count({
+    where: {
+      provider: GOOGLE_CALENDAR_PROVIDER,
+      googlePath: "mcp",
+      calendarId: { in: calendarIds },
+      cancelledAt: { not: null },
+      legacyResetAt: null,
+      startAt: { gt: new Date() },
+    },
+  });
+}
+
 // Every standing Google Calendar appointment of this contact recorded on these calendars. A record
 // written without a calendar id belongs to whichever calendar the caller asks about only when it is
 // the single one configured, which the caller decides by passing `includeUnplaced`.
@@ -914,7 +953,8 @@ export async function settleLegacyClosedAppointment(
   });
 }
 
-// The agent changed the title and nothing else. The start and the reminders are left alone.
+// The agent changed the title and nothing else. The start and the reminders are left alone. A record a
+// /reset closed follows too: its title is what tells the event is still this booking.
 export async function renameAppointment(
   tenantId: bigint,
   externalId: string,
@@ -927,7 +967,7 @@ export async function renameAppointment(
         tenantId,
         provider: GOOGLE_CALENDAR_PROVIDER,
         externalId,
-        cancelledAt: null,
+        OR: [{ cancelledAt: null }, { legacyResetAt: { not: null } }],
       },
       data: { summary },
     }),

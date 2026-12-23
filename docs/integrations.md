@@ -11,7 +11,7 @@ A catalog entry is data, one of four `kind`s:
 - `NATIVE` — a source module. Only when justified (Chatwoot; deep-domain integrations).
 - `WEBHOOK` — inbound only, no tools of its own: `GENERIC`, the operator's own system speaking back into a conversation (below). It is not offered as a grantable integration in the agent's tool selection, because there is nothing to grant.
 
-`IntegrationInstance.catalogType` is a plain `String` validated against this in-code registry (`isKnownCatalogType`), **not** a DB enum — a new integration needs no enum migration. Seeded entries: `GENERIC`, `ASAAS`, `GOOGLE_CALENDAR`, `GOOGLE_DRIVE`, `GOOGLE_SHEETS`, `RESEND`. An entry may exist before its mapper ships; until then inbound for it fails closed (durable `FAILED` record + log).
+`IntegrationInstance.catalogType` is a plain `String` validated against this in-code registry (`isKnownCatalogType`), **not** a DB enum — a new integration needs no enum migration. Seeded entries: `GENERIC`, `ASAAS`, `GOOGLE_CALENDAR`, `GOOGLE_CALENDAR_MCP`, `GOOGLE_DRIVE`, `GOOGLE_SHEETS`, `RESEND`. An entry may exist before its mapper ships; until then inbound for it fails closed (durable `FAILED` record + log).
 
 ### Several secrets on one request: `multi_field` and `{{secret.<field>}}` (issue #1913)
 
@@ -207,11 +207,11 @@ An installation that updates and changes nothing stays on the legacy one, and ev
 
 **One of the two per agent.** Both would offer the same tool names. Saving an agent's tools and importing an agent refuse the pair (`one-calendar-path.ts`, 409 `errors.agentTwoCalendarIntegrations`), a disabled integration included, since enabling it later passes through no agent's save. Several integrations of the same type on one agent are allowed, as before.
 
-**Switching** (`integrations/calendar-switch.ts`, `GET`/`POST /v1/integrations/instances/:id/switch`, MCP `integration_switch`, the button in the integration's editor) changes the type of the row, in either direction. The id stays, so the tools granted to each agent and the whole configuration stay.
+**Switching** (`integrations/calendar-switch.ts`, `GET`/`POST /v1/integrations/instances/:id/switch`, MCP `integration_switch`, the button in the integration's editor) changes the type of the row, in either direction. The request names the type to end on (`to`), and one that is already there is refused (409 `errors.integrationSwitchAlready`), so a repeated request never switches back. The id stays, so the tools granted to each agent and the whole configuration stay.
 
 - Integrations of the same type that share an agent go together, through every agent they share, or the switch would leave an agent with both.
-- Towards the MCP one, each Google account has to pass the connection test, and the refusal names the step to fix. A write permission not on record (`google_tool_approvals`) is confirmed once for all of them, by name, because Google does not always ask for it. The preview also names the configured calendars the MCP server does not list, and counts the upcoming events with the legacy stamp and no record naming a customer (`null` when Google did not say): those keep their time, and no customer reaches them.
-- Back to the legacy one nothing is asked of Google.
+- Towards the MCP one, each Google account has to pass the connection test, and the refusal names the step to fix. A write permission not on record (`google_tool_approvals`) is confirmed once for all of them, by name, because Google does not always ask for it. The preview also names the configured calendars the MCP server does not list, and counts the upcoming events with the legacy stamp that the MCP tools would reach for no customer (`null` when Google did not say): no record names one, the record was closed, or it is another Google account's. Those keep their time.
+- Back to the legacy one nothing is asked of Google. One limit: the legacy toolpack counts every event of a blocking calendar as busy, so an appointment cancelled through the MCP integration on a calendar that is also a blocking one keeps that hour closed on the others until its event is deleted. The preview counts them from the records (`cancelledStillBlocking`) and the confirmation says to delete those events in Google.
 - The state is read again under a row lock before the write, so an agent saved or a credential changed during the review refuses the switch instead of being left behind.
 - Records without a contact are filled from their conversation on the way to the MCP one, as the ownership migration did, for the ones an earlier release wrote during the deploy.
 

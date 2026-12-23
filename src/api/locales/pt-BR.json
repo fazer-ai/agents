@@ -194,6 +194,7 @@
     "integrationSheetsConfigMissing": "\"{{field}}\" está faltando. Escolha a planilha e a aba nas configurações da integração.",
     "integrationSignatureUnusable": "A configuração de assinatura \"{{field}}\" não pode ser usada: {{problem}}.",
     "integrationSwitchAgentConflict": "Estes agentes também usam uma integração do outro tipo: {{agents}}. Tire essa integração deles e tente de novo.",
+    "integrationSwitchAlready": "\"{{name}}\" já foi trocada. Feche e abra de novo para ver como ela está agora.",
     "integrationSwitchApproval": "O Google pode segurar o que o agente agendar, porque falta a permissão de escrita em: {{names}}. Dê a permissão na credencial do Google ou confirme para trocar mesmo assim.",
     "integrationSwitchChanged": "As integrações mudaram enquanto você conferia a troca. Confira de novo.",
     "integrationSwitchNameTaken": "Já existe uma integração chamada \"{{name}}\" do outro tipo. Renomeie uma delas e tente de novo.",

@@ -169,10 +169,10 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     const i = await integration(LEGACY, { credentialId: await credential() });
     const a = await agent(i.id);
     const { d } = deps();
-    await switchCalendarIntegration(ctx(), i.id, {}, s.app, d);
+    await switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d);
     expect(await typeOf(i.id)).toEqual([MCP]);
     const { d: back, tested } = deps({ ok: false });
-    await switchCalendarIntegration(ctx(), i.id, {}, s.app, back);
+    await switchCalendarIntegration(ctx(), i.id, { to: LEGACY }, s.app, back);
     const now = await s.su.integrationInstance.findUniqueOrThrow({
       where: { id: i.id },
     });
@@ -214,10 +214,10 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       checks: [{ check: "calendar", status: "failed", step: "agent_flag" }],
     });
     const e = await refusal(
-      switchCalendarIntegration(ctx(), i.id, {}, s.app, d),
+      switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d),
     );
     const none = await integration(LEGACY);
-    const e2 = await refusal(planCalendarSwitch(ctx(), none.id, s.app, d));
+    const e2 = await refusal(planCalendarSwitch(ctx(), none.id, MCP, s.app, d));
     expect({
       status: e.statusCode,
       key: e.translationKey,
@@ -234,7 +234,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
   test("a calendar the MCP server does not list is named, and `primary` is not one", async () => {
     const i = await integration(LEGACY, { credentialId: await credential() });
     const { d } = deps({ calendars: [{ id: "x", summary: "x" }] });
-    const plan = await planCalendarSwitch(ctx(), i.id, s.app, d);
+    const plan = await planCalendarSwitch(ctx(), i.id, MCP, s.app, d);
     expect(plan.unreadableCalendars.map((c) => c.calendarId)).toEqual(["sala"]);
   });
 
@@ -253,7 +253,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     await agent(b.id, c.id);
     await agent(alone.id);
     const { d, tested } = deps();
-    const plan = await planCalendarSwitch(ctx(), a.id, s.app, d);
+    const plan = await planCalendarSwitch(ctx(), a.id, MCP, s.app, d);
     expect(plan.integrations.map((i) => i.name)).toEqual([
       a.name,
       b.name,
@@ -262,11 +262,17 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     expect(plan.missingApproval.map((i) => i.name)).toEqual([b.name, c.name]);
     expect(tested).toEqual([ok, lacking]);
     const e = await refusal(
-      switchCalendarIntegration(ctx(), a.id, {}, s.app, d),
+      switchCalendarIntegration(ctx(), a.id, { to: MCP }, s.app, d),
     );
     expect(e.translationParams).toEqual({ names: `${b.name}, ${c.name}` });
     expect(await typeOf(a.id, b.id, c.id)).toEqual([LEGACY, LEGACY, LEGACY]);
-    await switchCalendarIntegration(ctx(), a.id, { confirmed: true }, s.app, d);
+    await switchCalendarIntegration(
+      ctx(),
+      a.id,
+      { to: MCP, confirmed: true },
+      s.app,
+      d,
+    );
     expect(await typeOf(a.id, b.id, c.id, alone.id)).toEqual([
       MCP,
       MCP,
@@ -283,7 +289,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     });
     await integration(MCP, { name });
     const e = await refusal(
-      switchCalendarIntegration(ctx(), i.id, {}, s.app, deps().d),
+      switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, deps().d),
     );
     expect([e.statusCode, e.translationKey]).toEqual([
       409,
@@ -302,12 +308,128 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       return test(...args);
     };
     const e = await refusal(
-      switchCalendarIntegration(ctx(), a.id, {}, s.app, d),
+      switchCalendarIntegration(ctx(), a.id, { to: MCP }, s.app, d),
     );
     expect([e.translationKey, await typeOf(a.id, b.id)]).toEqual([
       "errors.integrationSwitchChanged",
       [LEGACY, LEGACY],
     ]);
+  });
+
+  test("a request repeated after it went through does not take the integration back", async () => {
+    const i = await integration(LEGACY, { credentialId: await credential() });
+    const { d } = deps();
+    await switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d);
+    const again = await refusal(
+      switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d),
+    );
+    const seen = await refusal(planCalendarSwitch(ctx(), i.id, MCP, s.app, d));
+    expect([
+      again.statusCode,
+      again.translationKey,
+      seen.translationKey,
+      await typeOf(i.id),
+    ]).toEqual([
+      409,
+      "errors.integrationSwitchAlready",
+      "errors.integrationSwitchAlready",
+      [MCP],
+    ]);
+  });
+
+  test("a booking of another account, or closed with no mark, counts as not found, and a cancelled one does not", async () => {
+    const i = await integration(LEGACY, { credentialId: await credential() });
+    const t = s.tenantId();
+    const booked = async (
+      name: string,
+      over: Partial<Parameters<typeof recordAppointment>[0]>,
+      closed: { cancelledAt: Date; legacyResetAt?: Date } | null = null,
+      summary = "Consulta",
+    ) => {
+      const externalId = `${name}${t}`;
+      rest.add({
+        id: externalId,
+        summary,
+        extendedProperties: { private: { secv4Contact: `${t}:7` } },
+      });
+      await recordAppointment({
+        tenantId: t,
+        threadId: `${t}:1:6`,
+        externalId,
+        startISO: "2099-06-22T10:00:00-03:00",
+        contactId: 7n,
+        googleAccount: "clinica@example.com",
+        base: s.app,
+        ...over,
+      });
+      if (closed)
+        await s.su.appointment.updateMany({
+          where: { tenantId: t, externalId },
+          data: closed,
+        });
+    };
+    const count = async () =>
+      (await planCalendarSwitch(ctx(), i.id, MCP, s.app, deps().d))
+        .bookingsWithoutCustomer;
+    const at = new Date();
+    rest.events.length = 0;
+    const seen: unknown[] = [];
+    await booked("same", {});
+    seen.push(await count());
+    await booked("account", { googleAccount: "outra@example.com" });
+    seen.push(await count());
+    await booked("reset", {}, { cancelledAt: at, legacyResetAt: at });
+    seen.push(await count());
+    await booked("closed", {}, { cancelledAt: at });
+    seen.push(await count());
+    await booked("marked", {}, { cancelledAt: at }, "[CANCELADO] Consulta");
+    seen.push(await count());
+    rest.events.length = 0;
+    expect(seen).toEqual([0, 1, 1, 2, 2]);
+  });
+
+  test("the way back counts what was cancelled over MCP on a calendar that blocks the others", async () => {
+    const t = s.tenantId();
+    const cancelledAt = new Date();
+    const cal = `bloqueio${t}`;
+    for (const [name, over, row] of [
+      ["counts", {}, { cancelledAt }],
+      ["stands", {}, {}],
+      ["byreset", {}, { cancelledAt, legacyResetAt: cancelledAt }],
+      ["rest", { googlePath: "rest" }, { cancelledAt }],
+      ["past", { startISO: "2020-06-22T10:00:00-03:00" }, { cancelledAt }],
+      ["other", { calendarId: `livre${t}` }, { cancelledAt }],
+    ] as const) {
+      await recordAppointment({
+        tenantId: t,
+        threadId: `${t}:1:8`,
+        externalId: `block${name}${t}`,
+        startISO: "2099-06-22T10:00:00-03:00",
+        calendarId: cal,
+        googlePath: "mcp",
+        base: s.app,
+        ...over,
+      });
+      await s.su.appointment.updateMany({
+        where: { tenantId: t, externalId: `block${name}${t}` },
+        data: row,
+      });
+    }
+    const count = async (calendarIds: string[], type = MCP) => {
+      const i = await integration(type, { credentialId: await credential() });
+      await s.su.integrationInstance.update({
+        where: { id: i.id },
+        data: { config: { calendarIds, blockingCalendarIds: [cal] } },
+      });
+      const to = type === MCP ? LEGACY : MCP;
+      return (await planCalendarSwitch(ctx(), i.id, to, s.app, deps().d))
+        .cancelledStillBlocking;
+    };
+    expect([
+      await count([cal, "sala"]),
+      await count([cal]),
+      await count([cal, "sala"], LEGACY),
+    ]).toEqual([1, 0, 0]);
   });
 
   test("the bookings ahead with no customer on record are counted, and unknown when Google does not say", async () => {
@@ -361,9 +483,9 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       base: s.app,
     });
     const { d } = deps();
-    const before = await planCalendarSwitch(ctx(), i.id, s.app, d);
+    const before = await planCalendarSwitch(ctx(), i.id, MCP, s.app, d);
     rest.refuse = () => ({ status: 500 });
-    const mute = await planCalendarSwitch(ctx(), i.id, s.app, d);
+    const mute = await planCalendarSwitch(ctx(), i.id, MCP, s.app, d);
     rest.refuse = () => null;
     rest.events.length = 0;
     expect([
@@ -371,7 +493,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       mute.bookingsWithoutCustomer,
     ]).toEqual([1, null]);
     expect((await s.row(late))?.contactId).toBeNull();
-    await switchCalendarIntegration(ctx(), i.id, {}, s.app, d);
+    await switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d);
     expect((await s.row(late))?.contactId).toBe(contact.id);
   });
 
@@ -393,7 +515,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     });
     const count = async (last: number) => {
       rest.refuse = (c) => page(Number(c.query.get("pageToken") ?? 1), last);
-      const plan = await planCalendarSwitch(ctx(), i.id, s.app, deps().d);
+      const plan = await planCalendarSwitch(ctx(), i.id, MCP, s.app, deps().d);
       rest.refuse = () => null;
       return plan.bookingsWithoutCustomer;
     };
@@ -413,20 +535,20 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       return test(...args);
     };
     const changed = await refusal(
-      switchCalendarIntegration(ctx(), i.id, {}, s.app, d),
+      switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d),
     );
     await s.su.vaultEntry.update({
       where: { id: other },
       data: { kind: "api_key" },
     });
     const kind = await refusal(
-      planCalendarSwitch(ctx(), i.id, s.app, deps().d),
+      planCalendarSwitch(ctx(), i.id, MCP, s.app, deps().d),
     );
     // No save of an agent allows both, so this one is written past it.
     const mcp = await integration(MCP);
     const a = await agent(i.id, mcp.id);
     const both = await refusal(
-      planCalendarSwitch(ctx(), i.id, s.app, deps().d),
+      planCalendarSwitch(ctx(), i.id, MCP, s.app, deps().d),
     );
     expect([
       changed.translationKey,
@@ -452,7 +574,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       scopes: ["mcp:write"],
     } as never;
     const all = { ...deps().d, base: s.app };
-    const args = { integration_id: String(i.id) };
+    const args = { integration_id: String(i.id), to: MCP } as const;
     const preview = await integrationSwitch(principal, args, all);
     expect(preview).toMatchObject({
       ok: true,

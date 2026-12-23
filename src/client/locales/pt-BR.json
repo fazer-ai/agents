@@ -3796,8 +3796,9 @@
     "addTitle": "Nova integração",
     "calendarSwitch": {
       "agents": "Agentes que usam: {{names}}.",
-      "bookings": "Agendamentos futuros sem cliente vinculado: {{total}}. Eles continuam ocupando o horário, mas o agente não vai encontrá-los para o cliente.",
-      "bookingsUnknown": "Não conseguimos conferir se todos os agendamentos futuros estão vinculados ao cliente. Um que não esteja continua ocupando o horário, mas o agente não vai encontrá-lo para o cliente.",
+      "bookings": "Agendamentos futuros que a integração nova não vai encontrar para o cliente: {{total}}. Eles continuam ocupando o horário.",
+      "bookingsUnknown": "Não conseguimos conferir se a integração nova encontra todos os agendamentos futuros para o cliente. Um que ela não encontre continua ocupando o horário.",
+      "cancelledBlocking": "Agendamentos futuros que o agente cancelou em uma agenda que também bloqueia horários nas outras: {{total}}. Na integração legada, esses horários continuam fechados nessas agendas. Para liberar, apague esses eventos no Google Agenda.",
       "confirm": "Trocar",
       "confirmAnyway": "Trocar mesmo assim",
       "done": "Integração trocada.",

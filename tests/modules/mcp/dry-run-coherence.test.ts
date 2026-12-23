@@ -335,7 +335,7 @@ const TABLE: Record<string, Row> = {
       "measured on an integration GRANTED to an agent: the grant cascades.",
   },
   integration_switch: {
-    args: { integration_id: NOPE },
+    args: { integration_id: NOPE, to: "GOOGLE_CALENDAR_MCP" },
     why: "instance does not exist",
     pastOwnership:
       "the preview and the apply run the same review (calendar-switch.ts); the apply adds only the confirmation of a missing permission, which the preview lists.",

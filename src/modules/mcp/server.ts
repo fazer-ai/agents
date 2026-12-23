@@ -33,6 +33,11 @@ import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
 import { FLOW_LEVELS, SELECTABLE_STAGES } from "@/modules/flowlog/stages";
 import { ALERT_CATEGORIES } from "@/modules/instance-health/categories";
+import {
+  type CalendarType,
+  LEGACY_CALENDAR_TYPE,
+  MCP_CALENDAR_TYPE,
+} from "@/modules/integrations/google-calendar-paths";
 import { mcpHeadersArg } from "@/modules/mcp-connections/headers";
 import {
   runPlaygroundAudioTurn,
@@ -3060,9 +3065,10 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "integration_switch",
       {
         description:
-          "Switch a Google Calendar integration to its other type (GOOGLE_CALENDAR, GOOGLE_CALENDAR_MCP), with every one of its type that shares an agent. Towards GOOGLE_CALENDAR_MCP the connection test has to pass. When missingApproval is not empty, applying needs confirm_missing_permission. Previews and applies NOTHING unless dry_run is false.",
+          "Switch a Google Calendar integration to the other type, `to`, with every one of its type that shares an agent. Towards GOOGLE_CALENDAR_MCP the connection test has to pass. When missingApproval is not empty, applying needs confirm_missing_permission. Previews and applies NOTHING unless dry_run is false.",
         inputSchema: {
           integration_id: z.string(),
+          to: z.enum([LEGACY_CALENDAR_TYPE, MCP_CALENDAR_TYPE]),
           confirm_missing_permission: z.boolean().optional(),
           dry_run: z.boolean().optional(),
         },
@@ -3070,6 +3076,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       async (
         args: {
           integration_id: string;
+          to: CalendarType;
           confirm_missing_permission?: boolean;
           dry_run?: boolean;
         },

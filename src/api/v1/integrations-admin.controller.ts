@@ -39,6 +39,14 @@ import {
   testReception,
 } from "@/modules/webhooks/inbound/test-reception";
 
+const switchTarget = t.Union(
+  [t.Literal(LEGACY_CALENDAR_TYPE), t.Literal(MCP_CALENDAR_TYPE)],
+  {
+    description:
+      "The type to end on. An integration that is already of it is refused with 409, so a repeated request never switches back.",
+  },
+);
+
 // The inbound URL to show next to a route token, from PUBLIC_URL (see inbound-url.ts).
 function inboundUrlOf(routeToken: string | null): string | null {
   return routeToken
@@ -77,6 +85,7 @@ function inboundUrlOf(routeToken: string | null): string | null {
 // translate('errors.integrationSwitchAgentConflict', 'These agents also use an integration of the other type: {{agents}}. Remove it from them and try again.')
 // translate('errors.integrationSwitchNoCredential', 'Choose a connected Google account for "{{name}}" before switching.')
 // translate('errors.integrationSwitchApproval', 'Google may still hold what the agent books, because the write permission was not given for: {{names}}. Give it on the Google credential, or confirm to switch anyway.')
+// translate('errors.integrationSwitchAlready', '"{{name}}" was already switched. Close it and open it again to see how it is now.')
 // translate('errors.integrationSwitchChanged', 'The integrations changed while you were reviewing the switch. Review it again.')
 // translate('errors.googleSwitchReconnect', '"{{name}}" cannot switch yet: connect the Google account again on its credential.')
 // translate('errors.googleSwitchAgentFlag', '"{{name}}" cannot switch yet: mark the OAuth client "Use this client for an AI-powered agent" in Google Cloud and wait a few minutes.')
@@ -444,13 +453,18 @@ export const integrationsAdminController = new Elysia({
   )
   .get(
     "/instances/:id/switch",
-    async ({ tenantContext, params }) => ({
-      instance: instanceIdentity,
-      plan: await planCalendarSwitch(
-        ctxOrThrow(tenantContext),
-        requireDbId(params.id),
-      ),
-    }),
+    async ({ tenantContext, params, query, request, server }) => {
+      // The connection test and the read of every calendar can outlast the server's idle timeout.
+      server?.timeout(request, 0);
+      return {
+        instance: instanceIdentity,
+        plan: await planCalendarSwitch(
+          ctxOrThrow(tenantContext),
+          requireDbId(params.id),
+          query.to,
+        ),
+      };
+    },
     {
       requireRole: "TENANT_ADMIN",
       detail: doc(
@@ -463,19 +477,23 @@ export const integrationsAdminController = new Elysia({
             "Integration instance id (BigInt serialized as a string).",
         }),
       }),
-      response: errors(400, 401, 403, 404, 409),
+      query: t.Object({ to: switchTarget }),
+      response: errors(400, 401, 403, 404, 409, 422),
     },
   )
   .post(
     "/instances/:id/switch",
-    async ({ tenantContext, params, body }) => ({
-      instance: instanceIdentity,
-      plan: await switchCalendarIntegration(
-        ctxOrThrow(tenantContext),
-        requireDbId(params.id),
-        { confirmed: body?.confirmed === true },
-      ),
-    }),
+    async ({ tenantContext, params, body, request, server }) => {
+      server?.timeout(request, 0);
+      return {
+        instance: instanceIdentity,
+        plan: await switchCalendarIntegration(
+          ctxOrThrow(tenantContext),
+          requireDbId(params.id),
+          { to: body.to, confirmed: body.confirmed === true },
+        ),
+      };
+    },
     {
       requireRole: "TENANT_ADMIN",
       detail: doc(
@@ -488,16 +506,15 @@ export const integrationsAdminController = new Elysia({
             "Integration instance id (BigInt serialized as a string).",
         }),
       }),
-      body: t.Optional(
-        t.Object({
-          confirmed: t.Optional(
-            t.Boolean({
-              description:
-                "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
-            }),
-          ),
-        }),
-      ),
+      body: t.Object({
+        to: switchTarget,
+        confirmed: t.Optional(
+          t.Boolean({
+            description:
+              "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
+          }),
+        ),
+      }),
       response: errors(400, 401, 403, 404, 409, 422),
     },
   )

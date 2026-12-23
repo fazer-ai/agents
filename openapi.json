@@ -1587,6 +1587,9 @@
               }
             ]
           },
+          "cancelledStillBlocking": {
+            "type": "number"
+          },
           "from": {
             "type": "string"
           },
@@ -1663,6 +1666,7 @@
         "required": [
           "agents",
           "bookingsWithoutCustomer",
+          "cancelledStillBlocking",
           "from",
           "integrations",
           "missingApproval",
@@ -54746,6 +54750,18 @@
             }
           },
           {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GOOGLE_CALENDAR",
+                "GOOGLE_CALENDAR_MCP"
+              ]
+            }
+          },
+          {
             "$ref": "#/components/parameters/TenantId"
           }
         ],
@@ -54802,6 +54818,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
           }
         },
         "operationId": "getV1IntegrationsInstancesByIdSwitch"
@@ -54832,7 +54851,17 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "to"
+                ],
                 "properties": {
+                  "to": {
+                    "type": "string",
+                    "enum": [
+                      "GOOGLE_CALENDAR",
+                      "GOOGLE_CALENDAR_MCP"
+                    ]
+                  },
                   "confirmed": {
                     "description": "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
                     "type": "boolean"
@@ -54843,7 +54872,17 @@
             "application/x-www-form-urlencoded": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "to"
+                ],
                 "properties": {
+                  "to": {
+                    "type": "string",
+                    "enum": [
+                      "GOOGLE_CALENDAR",
+                      "GOOGLE_CALENDAR_MCP"
+                    ]
+                  },
                   "confirmed": {
                     "description": "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
                     "type": "boolean"
@@ -54854,7 +54893,17 @@
             "multipart/form-data": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "to"
+                ],
                 "properties": {
+                  "to": {
+                    "type": "string",
+                    "enum": [
+                      "GOOGLE_CALENDAR",
+                      "GOOGLE_CALENDAR_MCP"
+                    ]
+                  },
                   "confirmed": {
                     "description": "Goes on although the Google write permission is missing on some of the integrations. The preview lists them.",
                     "type": "boolean"

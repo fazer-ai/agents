@@ -4,6 +4,9 @@
 
 export const LEGACY_CALENDAR_TYPE = "GOOGLE_CALENDAR";
 export const MCP_CALENDAR_TYPE = "GOOGLE_CALENDAR_MCP";
+export type CalendarType =
+  | typeof LEGACY_CALENDAR_TYPE
+  | typeof MCP_CALENDAR_TYPE;
 
 // What an appointment's record keeps (`appointments.google_path`): the integration that last wrote it.
 export type GoogleCalendarPath = "rest" | "mcp";

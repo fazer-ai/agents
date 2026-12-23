@@ -18,6 +18,11 @@ import {
   emailDomain,
   isPersonalGoogleDomain,
 } from "@/client/lib/google-account";
+import {
+  type CalendarType,
+  LEGACY_CALENDAR_TYPE,
+  MCP_CALENDAR_TYPE,
+} from "@/modules/integrations/google-calendar-paths";
 
 // Turning a Google Calendar integration into the other one (src/modules/integrations/calendar-switch.ts):
 // what goes, what the operator has to know first, and the confirmation.
@@ -27,6 +32,9 @@ const switchApi = (id: string) =>
 type Plan = NonNullable<
   Awaited<ReturnType<ReturnType<typeof switchApi>["get"]>>["data"]
 >["plan"];
+
+const targetOf = (toMcp: boolean): CalendarType =>
+  toMcp ? MCP_CALENDAR_TYPE : LEGACY_CALENDAR_TYPE;
 
 // Shown on an integration of the type that Google's requirement is about.
 export function LegacyCalendarNotice() {
@@ -87,12 +95,15 @@ export function CalendarSwitchModal({
   const [busy, setBusy] = useState(false);
   const id = modal.payload?.id;
   const toMcp = modal.payload?.toMcp ?? false;
+  const to = targetOf(toMcp);
 
   const review = useCallback(
-    async (target: string) => {
+    async (target: string, type: CalendarType) => {
       setPlan(null);
       setRefused(null);
-      const { data, error } = await switchApi(target).get();
+      const { data, error } = await switchApi(target).get({
+        query: { to: type },
+      });
       if (data) setPlan(data.plan);
       else
         setRefused(
@@ -107,7 +118,8 @@ export function CalendarSwitchModal({
   );
 
   useOnModalOpen(modal, () => {
-    if (modal.payload) void review(modal.payload.id);
+    if (modal.payload)
+      void review(modal.payload.id, targetOf(modal.payload.toMcp));
   });
 
   async function apply() {
@@ -115,6 +127,7 @@ export function CalendarSwitchModal({
     setBusy(true);
     try {
       const { error } = await switchApi(id).post({
+        to,
         confirmed: plan.missingApproval.length > 0,
       });
       if (error) {
@@ -168,7 +181,7 @@ export function CalendarSwitchModal({
             {t("common.cancel", "Cancel")}
           </Button>
           {refused ? (
-            <Button onClick={() => id && void review(id)}>
+            <Button onClick={() => id && void review(id, to)}>
               {t("common.retry", "Retry")}
             </Button>
           ) : (
@@ -258,7 +271,7 @@ export function CalendarSwitchModal({
               <p>
                 {t(
                   "integrations.calendarSwitch.bookingsUnknown",
-                  "We could not check whether every upcoming appointment is linked to its customer. One that is not linked keeps its time, but the agent will not find it for the customer.",
+                  "We could not check whether the new integration finds every upcoming appointment for its customer. One it does not find keeps its time.",
                 )}
               </p>
             </Warning>
@@ -268,12 +281,23 @@ export function CalendarSwitchModal({
                 <p>
                   {t(
                     "integrations.calendarSwitch.bookings",
-                    "Upcoming appointments with no customer linked: {{total}}. They keep their time, but the agent will not find them for the customer.",
+                    "Upcoming appointments the new integration will not find for the customer: {{total}}. They keep their time.",
                     { total: plan.bookingsWithoutCustomer },
                   )}
                 </p>
               </Warning>
             )
+          )}
+          {plan.cancelledStillBlocking > 0 && (
+            <Warning>
+              <p>
+                {t(
+                  "integrations.calendarSwitch.cancelledBlocking",
+                  "Upcoming appointments that the agent cancelled on a calendar that also blocks time on the others: {{total}}. With the legacy integration, their times stay closed on those calendars. To free them, delete these events in Google Calendar.",
+                  { total: plan.cancelledStillBlocking },
+                )}
+              </p>
+            </Warning>
           )}
           {plan.missingApproval.length > 0 && (
             <>

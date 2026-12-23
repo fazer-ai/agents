@@ -18,6 +18,7 @@ import { IntegrationEditModal } from "@/client/pages/resources/IntegrationEditMo
 
 const realFetch = globalThis.fetch;
 const posts: { url: string; body: unknown }[] = [];
+const reviews: (string | null)[] = [];
 let plan: Record<string, unknown> = {};
 let refusal: { status: number; message: string } | null = null;
 let onPost: (() => { status: number; message: string } | null) | null = null;
@@ -45,7 +46,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "POST") {
       posts.push({ url, body: JSON.parse(String(init.body)) });
       no = onPost?.() ?? null;
-    }
+    } else reviews.push(new URL(url, "http://x").searchParams.get("to"));
     return no
       ? json({ error: no.message, message: no.message }, no.status)
       : json({ plan });
@@ -82,6 +83,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 afterEach(() => {
   cleanup();
   posts.length = 0;
+  reviews.length = 0;
   refusal = null;
   onPost = null;
   type = "GOOGLE_CALENDAR";
@@ -97,6 +99,7 @@ const base = {
   missingApproval: [],
   unreadableCalendars: [],
   bookingsWithoutCustomer: 0,
+  cancelledStillBlocking: 0,
 };
 
 const saved: unknown[] = [];
@@ -138,12 +141,16 @@ test("a legacy one shows the notice and what the switch brings, and switches", a
     "Agents that use it: Bia.",
     "Agenda, Sala 2",
     "Feriados",
-    "no customer linked: 3",
+    "will not find for the customer: 3",
   ])
     expect(text()).toContain(said);
   fireEvent.click(confirm);
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0]?.body).toEqual({ confirmed: false });
+  expect(posts[0]?.body).toEqual({
+    to: "GOOGLE_CALENDAR_MCP",
+    confirmed: false,
+  });
+  expect(reviews).toEqual(["GOOGLE_CALENDAR_MCP"]);
   await waitFor(() => expect(saved).toHaveLength(1));
 });
 
@@ -161,7 +168,10 @@ test("a missing write permission is one confirmation, naming who lacks it", asyn
   expect(text()).toContain("was not given for: Agenda, Sala 2");
   fireEvent.click(anyway);
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0]?.body).toEqual({ confirmed: true });
+  expect(posts[0]?.body).toEqual({
+    to: "GOOGLE_CALENDAR_MCP",
+    confirmed: true,
+  });
 });
 
 test("a refusal takes the place of the plan, and a new review clears it", async () => {
@@ -193,4 +203,16 @@ test("the new one offers the way back with no notice, and an unsaved change bloc
   });
   expect(back.hasAttribute("disabled")).toBe(true);
   expect(text()).toContain("Save or discard your changes");
+});
+
+test("the way back says how many cancelled appointments keep their time closed, and what to do", async () => {
+  type = "GOOGLE_CALENDAR_MCP";
+  plan = { ...base, to: "GOOGLE_CALENDAR", cancelledStillBlocking: 2 };
+  render(<Harness />);
+  fireEvent.click(await button("Go back to the legacy integration"));
+  const confirm = await button("Switch");
+  await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+  expect(text()).toContain("time on the others: 2.");
+  expect(text()).toContain("delete these events in Google Calendar");
+  expect(reviews).toEqual(["GOOGLE_CALENDAR"]);
 });

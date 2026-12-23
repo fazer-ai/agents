@@ -194,6 +194,7 @@
     "integrationSheetsConfigMissing": "\"{{field}}\" is missing. Choose the spreadsheet and the tab in the integration settings.",
     "integrationSignatureUnusable": "The signature setting \"{{field}}\" cannot be used: {{problem}}.",
     "integrationSwitchAgentConflict": "These agents also use an integration of the other type: {{agents}}. Remove it from them and try again.",
+    "integrationSwitchAlready": "\"{{name}}\" was already switched. Close it and open it again to see how it is now.",
     "integrationSwitchApproval": "Google may still hold what the agent books, because the write permission was not given for: {{names}}. Give it on the Google credential, or confirm to switch anyway.",
     "integrationSwitchChanged": "The integrations changed while you were reviewing the switch. Review it again.",
     "integrationSwitchNameTaken": "There is already an integration named \"{{name}}\" of the other type. Rename one of them and try again.",

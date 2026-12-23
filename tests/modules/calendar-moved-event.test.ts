@@ -175,10 +175,11 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
       "copy",
       "many",
       "reset",
+      "resetmoved",
     ].entries()) {
       const { h, ev } = await moved(
         BigInt(60 + i),
-        how === "copy" || how === "many" ? B : null,
+        how === "copy" || how === "many" || how === "resetmoved" ? B : null,
       );
       if (how === "blind")
         h.fake.refuse = (_t, args) =>
@@ -192,14 +193,15 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
           start: at("10:00"),
           end: at("11:00"),
         });
-      if (how === "reset") {
+      if (how === "reset" || how === "resetmoved") {
         const closed = new Date("2026-12-01T12:00:00Z");
         await s.su.appointment.updateMany({
           where: { tenantId: s.tenantId(), externalId: ev.id },
           data: { cancelledAt: closed, legacyResetAt: closed },
         });
-        h.fake.refuse = (_t, args) =>
-          args.calendarId === C ? NOT_FOUND : null;
+        if (how === "reset")
+          h.fake.refuse = (_t, args) =>
+            args.calendarId === C ? NOT_FOUND : null;
       }
       const out = said(
         await h.tool("calendar_list_events", config).invoke({
@@ -213,14 +215,16 @@ describe.skipIf(!s.dbUp)("a booking the team moved to another calendar", () => {
         listedIds(out).length,
         out.includes("may still stand"),
         out.includes("most likely cancelled"),
+        out.includes("stands on another calendar"),
       ]);
     }
     expect(seen).toEqual([
-      ["gone", 0, false, false],
-      ["blind", 0, true, false],
-      ["copy", 0, true, false],
-      ["many", 0, true, false],
-      ["reset", 0, false, true],
+      ["gone", 0, false, false, false],
+      ["blind", 0, true, false, false],
+      ["copy", 0, true, false, false],
+      ["many", 0, true, false, false],
+      ["reset", 0, false, true, false],
+      ["resetmoved", 0, false, false, true],
     ]);
   });
 

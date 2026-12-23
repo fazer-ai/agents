@@ -1680,6 +1680,7 @@ function buildListEventsTool(
       };
       let unfound = missing.slice(MAX_TRACED).some((m) => !m.closed);
       let closedUnfound = missing.slice(MAX_TRACED).some((m) => m.closed);
+      let closedMoved = false;
       // One at a time: each trace already reads the other calendars at once.
       for (const { row, closed } of missing.slice(0, MAX_TRACED)) {
         const at = await traceMissing(
@@ -1689,10 +1690,11 @@ function buildListEventsTool(
           calendarOf(row, caller, allowed) ?? calendarId,
           row,
         );
-        // A record closed before is not listed: whether it still stands could not be checked, and most
-        // of them were really cancelled.
-        if (closed) closedUnfound ||= at !== "gone";
-        else if (at === "unsure") unfound = true;
+        // A record closed before is not listed. Unfound, most of them were really cancelled.
+        if (closed) {
+          if (at === "unsure") closedUnfound = true;
+          else if (at !== "gone") closedMoved = true;
+        } else if (at === "unsure") unfound = true;
         else if (at !== "gone") addMoved(at.ev, at.calendarId);
       }
       const hereKey = calendarKeyOf(calendarId, caller) ?? calendarId;
@@ -1767,6 +1769,11 @@ function buildListEventsTool(
         ...(closedUnfound
           ? [
               "An earlier booking of this customer, closed before, was not found where it was booked. It was most likely cancelled, but that could not be checked, so it is not in this list. If it is the one the customer means, tell them the team will check it.",
+            ]
+          : []),
+        ...(closedMoved
+          ? [
+              "An earlier booking of this customer stands on another calendar, where the team moved it, and it is not in this list. Do not say the customer has nothing booked, and do not book it again. If it is the one the customer means, tell them the team will confirm it.",
             ]
           : []),
         ...(listed.some((e) => "movedTo" in e)

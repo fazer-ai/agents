@@ -1749,8 +1749,19 @@ function cancelledHere(ev: Record<string, unknown>): boolean {
   );
 }
 
+// An invitation the calendar's owner turned down: Google keeps the event on the calendar, and its own
+// free/busy leaves the hour free.
+function declinedByOwner(ev: Record<string, unknown>): boolean {
+  const list = Array.isArray(ev.attendees) ? ev.attendees : [];
+  return list.some((a) => {
+    const r = asRecord(a);
+    return r?.self === true && r.responseStatus === "declined";
+  });
+}
+
 function takesTime(ev: Record<string, unknown>): boolean {
   if (ev.status === "cancelled") return false;
+  if (declinedByOwner(ev)) return false;
   if (ev.transparency === "transparent") return false;
   if (ev.availability === "AVAILABILITY_FREE") return false;
   return true;

@@ -28,12 +28,12 @@ export interface AttendanceCut {
   open: BaseMessage[];
 }
 
-// Marks a send record a rewrite kept under another message's id, the slot it took to stay in order.
+// Marks a send record a rewrite kept, under another message's id when it took that slot to stay in order.
 export const RETAINED_SLOT_KEY = "proactive_record_retained";
 
 // What a summary names its last message by (`AttendanceSummary.lastMessageId`): its id, except for a
-// record kept in another message's slot. That slot's id may be the end of an earlier summary, and a
-// record kept later may take the same slot, so it is named by its dispatch too.
+// record a compaction kept. The slot it took may be the end of an earlier summary, and a record kept
+// later may take the same slot, so it is named by its dispatch too.
 export function summaryBoundaryId(message: BaseMessage): string | undefined {
   if (
     message.id === undefined ||

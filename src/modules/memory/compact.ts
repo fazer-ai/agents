@@ -442,11 +442,18 @@ export async function runCompaction(
     }),
   );
   // A summary written by a pass whose rewrite did not land may have left out a record that was still
-  // open then and is closed now. Which one is not known, so every record of the stretch stays, for the
-  // next compaction to summarize.
+  // open then and is closed now. Which one is not known, so every record of the stretch but the one the
+  // summary ends at stays, for the next compaction to summarize.
   if (existing && cut.closed.length - existing.messageCount > keptIds.size)
     for (const m of cut.closed)
-      if (m.id !== undefined && isProactiveRecord(m)) keptIds.add(m.id);
+      if (
+        m.id !== undefined &&
+        isProactiveRecord(m) &&
+        summaryBoundaryId(m) !== lastMessageId
+      )
+        keptIds.add(m.id);
+  // How many messages the summary describes, which a pass that reuses it does not change.
+  const messageCount = existing?.messageCount ?? summarized.length;
   // Whether the folded stretch, or the head it rewrites, holds a sensitive tool's call or result (its
   // mark, or a name the agent flags now). The head stays out of the transcript, but a reply in the
   // stretch can quote what a marked head held. The transcript flattens it into plain text the
@@ -542,13 +549,13 @@ export async function runCompaction(
             conversationId: segmentConversationId,
             lastMessageId,
             summary,
-            messageCount: summarized.length,
+            messageCount,
             attendanceAt: segmentAt,
             sensitive: stretchSensitive,
           },
           update: {
             summary,
-            messageCount: summarized.length,
+            messageCount,
             ...(stretchSensitive ? { sensitive: true } : {}),
           },
         });
@@ -653,7 +660,7 @@ export async function runCompaction(
       const slot = slots[stays.length];
       if (slot === undefined) break;
       stays.push(
-        slot === m.id
+        slot === m.id && m.additional_kwargs?.[RETAINED_SLOT_KEY] === true
           ? m
           : new HumanMessage({
               id: slot,

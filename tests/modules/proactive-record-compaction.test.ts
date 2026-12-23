@@ -17,12 +17,14 @@ import {
   conversationStamp,
   isMemoryHead,
   isProactiveRecord,
+  memoryHeadMessage,
   proactiveRecordMessage,
   refusedProactiveRecord,
 } from "@/graph/markers";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { runCompaction } from "@/modules/memory/compact";
+import { RETAINED_SLOT_KEY } from "@/modules/memory/cut";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
@@ -335,21 +337,44 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
       expect(String(after[0]?.content)).toContain(s);
   });
 
-  // The summary is written before the thread is rewritten, and a turn in between puts the rewrite off.
+  // The summary is written before the thread is rewritten, and a turn in between puts the rewrite off,
+  // here twice. The record's window closes between the two.
+  const DAY = 86_400_000;
+  const inDays = (n: number) => new Date(NOW.getTime() + n * DAY);
+  const ENDED = "Registro: mensagem encerrada, pitanga-5520";
   test.each([
-    ["open", 1, 7106, true],
-    ["closed", -1, 7107, false],
+    ["open", 7106, thread(inDays(1)), true],
+    ["closed", 7107, thread(inDays(-1)), false],
+    // It keeps its own place after the head, and the summary ends at another record.
+    [
+      "open, between a head and another record",
+      7108,
+      [
+        memoryHeadMessage("Resumo anterior.", "ingest:9300"),
+        proactiveRecordMessage(
+          708,
+          RECORD_TEXT,
+          { dispatchId: "1", answerUntil: inDays(1) },
+          "ingest:9301",
+        ),
+        proactiveRecordMessage(
+          708,
+          ENDED,
+          { dispatchId: "2", answerUntil: inDays(-1) },
+          "ingest:9302",
+        ),
+        conversationDividerMessage(709, "oi, voltei"),
+      ],
+      true,
+    ],
   ] as const)(
     "a rewrite put off, with the record's window %s when the summary was written, loses no record",
-    async (_, days, contactInboxId, omitted) => {
-      const DAY = 86_400_000;
-      const { saver, threadId } = await seed(
-        contactInboxId,
-        thread(new Date(NOW.getTime() + days * DAY)),
-      );
-      const pass = async (model: SummarizerModel, after: number) =>
-        (
-          await runCompaction(
+    async (_, contactInboxId, messages, omitted) => {
+      const { saver, threadId } = await seed(contactInboxId, [...messages]);
+      const pass = async (reply: string, days: number, busy: boolean) => {
+        const model = new SummarizerModel(reply);
+        try {
+          const r = await runCompaction(
             tenantId,
             {
               instanceId,
@@ -362,29 +387,33 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
             {
               checkpointer: saver,
               makeModel: () => model,
-              now: () => new Date(NOW.getTime() + after * DAY),
+              // Read after the check that no turn is running, and before the rewrite.
+              now: () => {
+                if (busy) markTurnInFlight(threadId);
+                return inDays(days);
+              },
             },
-          )
-        ).outcome;
-      const first = new SummarizerModel("Paciente confirmou presença.");
-      first.meanwhile = async () => markTurnInFlight(threadId);
-      try {
-        expect(await pass(first, 0)).toBe("reschedule");
-      } finally {
-        clearTurnInFlight(threadId);
-      }
-      expect(first.seen.join("\n").includes("toranja-8812")).toBe(!omitted);
-      const retry = new SummarizerModel("não devia ser chamado");
-      expect(await pass(retry, 2)).toBe("done");
-      expect(retry.seen).toEqual([]);
+          );
+          expect(r.outcome).toBe(busy ? "reschedule" : "done");
+        } finally {
+          if (busy) clearTurnInFlight(threadId);
+        }
+        return model.seen.join("\n");
+      };
+      const first = await pass("Primeira parte.", 0, true);
+      expect(first.includes("toranja-8812")).toBe(!omitted);
+      expect(await pass("não devia ser chamado", 2, true)).toBe("");
+      expect(await pass("não devia ser chamado", 2, false)).toBe("");
       const left = await read(saver, threadId);
-      expect(left.some(isProactiveRecord)).toBe(omitted);
-      expect(left.map((m) => String(m.content))).not.toContain(
-        "obrigado, vou sim",
+      const records = left.filter(isProactiveRecord);
+      expect(records.map((m) => m.content)).toEqual(
+        omitted ? [RECORD_TEXT] : [],
       );
-      const last = new SummarizerModel("Recebeu o lembrete.");
-      expect(await pass(last, 3)).toBe("done");
-      expect(last.seen.join("\n").includes("toranja-8812")).toBe(omitted);
+      // Named as a kept one wherever it sits, so it neither dates the open attendance nor ends a summary.
+      for (const m of records)
+        expect(m.additional_kwargs[RETAINED_SLOT_KEY]).toBe(true);
+      const last = await pass("Recebeu o lembrete.", 3, false);
+      expect(last.includes("toranja-8812")).toBe(omitted);
       expect((await read(saver, threadId)).some(isProactiveRecord)).toBe(false);
     },
   );

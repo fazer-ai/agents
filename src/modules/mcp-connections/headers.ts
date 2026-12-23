@@ -7,15 +7,8 @@ import { resolveSecretInjection } from "@/modules/vault/secret-types";
 // with any number of `{{placeholders}}` naming the conversation variables an HTTP tool header reads
 // (CONTEXT_VAR_NAMES), resolved per tools/call from the turn, never from the model.
 
-export const MCP_HEADERS_DESCRIPTION = [
-  "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.",
-  "Each variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.",
-  "Tool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins.",
-].join("\n\n");
-
-// The same, in the length the published API reference holds a description to.
-export const MCP_HEADERS_FIELD_DESCRIPTION =
-  "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the conversation variables an HTTP tool header accepts ({{contact_id}}), never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins.";
+export const MCP_HEADERS_DESCRIPTION =
+  "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use the variables `POST /v1/code-tools/test` lists, such as {{contact_id}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins.";
 
 export const MAX_MCP_HEADERS = 20;
 const MAX_VALUE_CHARS = 2000;

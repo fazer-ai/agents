@@ -5,7 +5,7 @@ import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
-import { MCP_HEADERS_FIELD_DESCRIPTION } from "@/modules/mcp-connections/headers";
+import { MCP_HEADERS_DESCRIPTION } from "@/modules/mcp-connections/headers";
 import {
   createMcpConnection,
   deleteMcpConnection,
@@ -94,7 +94,7 @@ const writeBody = t.Object({
     // passed through unparsed and validated by the service.
     t.Unknown({
       patternProperties: { "^(.*)$": { type: "string" } },
-      description: MCP_HEADERS_FIELD_DESCRIPTION,
+      description: MCP_HEADERS_DESCRIPTION,
     }),
   ),
   enabled: t.Optional(

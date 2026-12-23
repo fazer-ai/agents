@@ -279,6 +279,61 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
     expect(texts).toContain(RECORD_TEXT);
   });
 
+  // The record and the customer's answer are the whole first attendance, so the record is kept under the
+  // answer's id, the one the first summary ends at. Later attendances hold only records and answers too.
+  test("a record kept under the id a summary ended at gets a summary of its own, and so does the next one kept there", async () => {
+    const DAY = 86_400_000;
+    const contactInboxId = 7105;
+    const record = (dispatchId: string, conversation: number, text: string) =>
+      proactiveRecordMessage(
+        conversation,
+        text,
+        {
+          dispatchId,
+          answerUntil: new Date(NOW.getTime() + Number(dispatchId) * 3 * DAY),
+        },
+        `ingest:910${dispatchId}`,
+      );
+    const { saver, threadId } = await seed(contactInboxId, [
+      record("1", 708, RECORD_TEXT),
+      new HumanMessage({
+        id: "ingest:9200",
+        content: "obrigado, vou sim",
+        additional_kwargs: conversationStamp(708),
+      }),
+      record("2", 708, "Registro: segunda via, caqui-3301"),
+      conversationDividerMessage(709, "oi, voltei"),
+    ]);
+    const pass = async (reply: string, days: number) => {
+      const model = new SummarizerModel(reply);
+      const r = await runCompaction(
+        tenantId,
+        {
+          instanceId,
+          contactInboxId,
+          conversationId: 708,
+          agentId,
+          reason: "new_attendance",
+        },
+        appDb,
+        {
+          checkpointer: saver,
+          makeModel: () => model,
+          now: () => new Date(NOW.getTime() + days * DAY),
+        },
+      );
+      expect(r.outcome).toBe("done");
+      return model.seen.join("\n");
+    };
+    expect(await pass("Confirmou presença.", 0)).toContain("vou sim");
+    expect(await pass("Recebeu o lembrete.", 4)).toContain("toranja-8812");
+    expect(await pass("Recebeu a segunda via.", 7)).toContain("caqui-3301");
+    const after = await read(saver, threadId);
+    expect(after.some(isProactiveRecord)).toBe(false);
+    for (const s of ["Confirmou", "o lembrete", "a segunda via"])
+      expect(String(after[0]?.content)).toContain(s);
+  });
+
   test("a record whose window closed is summarized with the rest and leaves the thread", async () => {
     const { saver, threadId } = await seed(
       7102,

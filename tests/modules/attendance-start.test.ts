@@ -14,6 +14,7 @@ import {
   burstStartStamp,
   conversationStamp,
   memoryHeadMessage,
+  proactiveRecordMessage,
   sentAtStamp,
 } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
@@ -24,6 +25,7 @@ import {
   liveThreadMessages,
   openAttendanceStart,
 } from "@/modules/memory/attendance-start";
+import { RETAINED_SLOT_KEY, summaryBoundaryId } from "@/modules/memory/cut";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
@@ -71,6 +73,30 @@ describe("openAttendanceStart", () => {
     expect(openAttendanceStart([said(7, null)])).toBeNull();
     expect(openAttendanceStart([])).toBeNull();
   });
+  test("a send record kept under the id the last summary ends at is not where that summary ended", () => {
+    const record = proactiveRecordMessage(
+      7,
+      "registro",
+      { dispatchId: "1", answerUntil: null },
+      "m1",
+    );
+    record.additional_kwargs = {
+      ...record.additional_kwargs,
+      ...sentAtStamp(new Date("2026-10-05T09:00:00Z")),
+      [RETAINED_SLOT_KEY]: true,
+    };
+    const thread = [record, said(7, "2026-10-05T10:00:00Z")];
+    expect(openAttendanceStart(thread, "m1")?.toISOString()).toBe(
+      "2026-10-05T09:00:00.000Z",
+    );
+    expect(
+      openAttendanceStart(
+        thread,
+        summaryBoundaryId(record) as string,
+      )?.toISOString(),
+    ).toBe("2026-10-05T10:00:00.000Z");
+  });
+
   test("a late message from an earlier attendance, dated but unstamped, does not move the start", () => {
     const late = new HumanMessage({
       content: "atrasada",

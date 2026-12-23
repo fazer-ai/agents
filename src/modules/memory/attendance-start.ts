@@ -11,7 +11,7 @@ import {
 } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { selectClosedPrefix } from "./cut";
+import { selectClosedPrefix, summaryBoundaryId } from "./cut";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -33,7 +33,7 @@ export function openAttendanceStart(
   });
   const headOffset = messages[0] && isMemoryHead(messages[0]) ? 1 : 0;
   const owedIndex = owedLastMessageId
-    ? messages.findIndex((m) => m.id === owedLastMessageId)
+    ? messages.findIndex((m) => summaryBoundaryId(m) === owedLastMessageId)
     : -1;
   const from = Math.max(
     headOffset + natural.closed.length,

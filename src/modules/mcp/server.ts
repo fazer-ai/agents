@@ -28,6 +28,8 @@ import {
 } from "@/modules/agents/settings-schema";
 import { exportAgent } from "@/modules/agents/transfer";
 import { listConversations } from "@/modules/conversations/service";
+import { COLUMN_TYPES } from "@/modules/data-tables/columns";
+import { DATA_TABLE_VERSION_RANGE } from "@/modules/data-tables/limits";
 import { NEXT_NUMBER_RANGE } from "@/modules/documents/numbering";
 import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
@@ -52,6 +54,19 @@ import {
   WEBHOOK_ATTEMPTS_RANGE,
   WEBHOOK_RETRY_WINDOW_MINUTES_RANGE,
 } from "@/modules/webhooks/outbound/limits";
+import {
+  type DataTableRowsListArgs,
+  type DataTableWriteArgs,
+  dataTableCreate,
+  dataTableDelete,
+  dataTableGet,
+  dataTableList,
+  dataTableRowsAdd,
+  dataTableRowsDelete,
+  dataTableRowsList,
+  dataTableRowUpdate,
+  dataTableUpdate,
+} from "./data-tables";
 import { hasScope, type VerifiedToken } from "./oauth/tokens";
 import {
   type ProactiveWriteArgs,
@@ -190,6 +205,22 @@ import {
   instanceHealthGet,
   instanceThresholdSet,
 } from "./write-instance-health";
+
+// Loose about sizes, which the service refuses with the number it got and the limit.
+const dataTableColumnsArg = z.array(
+  z.object({
+    id: z.string().optional(),
+    name: z.string(),
+    type: z.enum(COLUMN_TYPES),
+    required: z.boolean().optional(),
+    description: z.string().nullable().optional(),
+    options: z.array(z.string()).optional(),
+    agentVisible: z
+      .boolean()
+      .optional()
+      .describe("false: hidden from every agent."),
+  }),
+);
 
 // `input_schema`, with the one field name that cannot survive being parsed. `z.record` rebuilds the
 // map by assignment, so an own `__proto__` key hits the prototype setter and is GONE before any
@@ -927,6 +958,51 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { code_tool_id: string }, eff) =>
         writeContent(await codeToolGet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_list",
+      {
+        description:
+          "List the tenant's data tables: rows the operator keeps (prices, fees, stock) for agents to look up exactly. Each with its columns and row count.",
+        inputSchema: {},
+      },
+      async (_args, eff) => writeContent(await dataTableList(eff)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_get",
+      {
+        description:
+          "Get one data table: its columns with their ids, schemaVersion and row count.",
+        inputSchema: { table_id: z.string() },
+      },
+      async (args: { table_id: string }, eff) =>
+        writeContent(await dataTableGet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_rows_list",
+      {
+        description:
+          "One page of a data table's rows, each with its id and version. search finds text in any cell, whatever the case or accents; order_by is a column name.",
+        inputSchema: {
+          table_id: z.string(),
+          limit: z.number().int().optional().describe("1 to 200, default 50."),
+          offset: z.number().int().optional(),
+          search: z.string().optional(),
+          order_by: z.string().optional(),
+          descending: z.boolean().optional(),
+        },
+      },
+      async (args: DataTableRowsListArgs, eff) =>
+        writeContent(await dataTableRowsList(eff, args)),
     );
 
     registerTenantTool(
@@ -2348,6 +2424,154 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { code_tool_id: string; dry_run?: boolean }, eff) =>
         writeContent(await codeToolDelete(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_create",
+      {
+        description:
+          "Create an empty data table, then fill it with data_table_rows_add. Previews and creates NOTHING unless dry_run is false. Column types: text, number, boolean, date (YYYY-MM-DD), option (one of options). slug names the agent's tool, is derived from name when omitted and never changes.",
+        inputSchema: {
+          name: z.string(),
+          slug: z.string().optional(),
+          description: z
+            .string()
+            .nullable()
+            .optional()
+            .describe("What it holds and when to look it up, for the agent."),
+          columns: dataTableColumnsArg,
+          enabled: z.boolean().optional(),
+          sensitive: z
+            .boolean()
+            .optional()
+            .describe("true: what agents look up here is never logged."),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: DataTableWriteArgs, eff) =>
+        writeContent(await dataTableCreate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_update",
+      {
+        description:
+          "Update a data table. Previews and applies NOTHING unless dry_run is false. columns is the whole list and needs schema_version, both from data_table_get: keep a column's id to rename it, leave the column out to remove it. Removing filled cells is refused without confirm_data_loss.",
+        inputSchema: {
+          table_id: z.string(),
+          name: z.string().optional(),
+          description: z.string().nullable().optional(),
+          columns: dataTableColumnsArg.optional(),
+          schema_version: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max)
+            .optional(),
+          confirm_data_loss: z.boolean().optional(),
+          enabled: z.boolean().optional(),
+          sensitive: z.boolean().optional(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: DataTableWriteArgs & {
+          table_id: string;
+          schema_version?: number;
+          confirm_data_loss?: boolean;
+        },
+        eff,
+      ) => writeContent(await dataTableUpdate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_delete",
+      {
+        description:
+          "Delete a data table and all its rows. Previews and deletes NOTHING unless dry_run is false.",
+        inputSchema: { table_id: z.string(), dry_run: z.boolean().optional() },
+      },
+      async (args: { table_id: string; dry_run?: boolean }, eff) =>
+        writeContent(await dataTableDelete(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_rows_add",
+      {
+        description:
+          "Add 1 to 200 rows to a data table, all or none. Previews and adds NOTHING unless dry_run is false. Each row maps column names to values.",
+        inputSchema: {
+          table_id: z.string(),
+          rows: z.array(z.record(z.string(), z.unknown())),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          rows: Record<string, unknown>[];
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await dataTableRowsAdd(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_row_update",
+      {
+        description:
+          "Change cells of one row; columns left out keep theirs and null clears one. Previews and applies NOTHING unless dry_run is false. version comes from data_table_rows_list and is refused if the row changed since.",
+        inputSchema: {
+          table_id: z.string(),
+          row_id: z.string(),
+          version: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max),
+          values: z.record(z.string(), z.unknown()),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          row_id: string;
+          version: number;
+          values: Record<string, unknown>;
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await dataTableRowUpdate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_rows_delete",
+      {
+        description:
+          "Delete 1 to 200 rows of a data table by id, all or none. Previews and deletes NOTHING unless dry_run is false.",
+        inputSchema: {
+          table_id: z.string(),
+          row_ids: z.array(z.string()),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: { table_id: string; row_ids: string[]; dry_run?: boolean },
+        eff,
+      ) => writeContent(await dataTableRowsDelete(eff, args)),
     );
 
     registerTenantTool(

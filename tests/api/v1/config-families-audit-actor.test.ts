@@ -48,6 +48,7 @@ const conns = await import("@/modules/mcp-connections/service");
 const integrations = await import("@/modules/integrations/service");
 const experiments = await import("@/modules/experiments/service");
 const templates = await import("@/modules/documents/templates");
+const dataTables = await import("@/modules/data-tables/service");
 // COPIES taken before the mocks are installed: Bun updates the imported namespace in place, so a
 // wrapper that called the module by name would call itself.
 const realTools = { ...tools };
@@ -55,6 +56,7 @@ const realConns = { ...conns };
 const realIntegrations = { ...integrations };
 const realExperiments = { ...experiments };
 const realTemplates = { ...templates };
+const realDataTables = { ...dataTables };
 
 mock.module("@/modules/tool-definitions/service", () => ({
   ...realTools,
@@ -78,6 +80,30 @@ mock.module("@/modules/tool-definitions/service", () => ({
     realTools.listToolDefinitions(ctx, app),
   getToolDefinition: (ctx: TenantContext, id: bigint) =>
     realTools.getToolDefinition(ctx, id, app),
+}));
+
+mock.module("@/modules/data-tables/service", () => ({
+  ...realDataTables,
+  createDataTable: mock(
+    (
+      ctx: TenantContext,
+      input: Parameters<typeof dataTables.createDataTable>[1],
+    ) => realDataTables.createDataTable(ctx, input, app),
+  ),
+  updateDataTable: mock(
+    (
+      ctx: TenantContext,
+      id: bigint,
+      patch: Parameters<typeof dataTables.updateDataTable>[2],
+    ) => realDataTables.updateDataTable(ctx, id, patch, app),
+  ),
+  deleteDataTable: mock((ctx: TenantContext, id: bigint) =>
+    realDataTables.deleteDataTable(ctx, id, app),
+  ),
+  listDataTables: (ctx: TenantContext) =>
+    realDataTables.listDataTables(ctx, app),
+  getDataTable: (ctx: TenantContext, id: bigint) =>
+    realDataTables.getDataTable(ctx, id, app),
 }));
 
 mock.module("@/modules/mcp-connections/service", () => ({
@@ -246,6 +272,18 @@ const REST: RestFamily[] = [
     }),
     idOf: (j) => String((j.tool as { id: string }).id),
     itemPath: (id) => `/tools/${id}`,
+    patchBody: { enabled: false },
+  },
+  {
+    key: "data_table",
+    entity: "data_table",
+    createPath: "/data-tables",
+    createBody: () => ({
+      name: `dt${uniq()}`,
+      columns: [{ name: "a", type: "text" }],
+    }),
+    idOf: (j) => String((j.table as { id: string }).id),
+    itemPath: (id) => `/data-tables/${id}`,
     patchBody: { enabled: false },
   },
   {

@@ -3730,6 +3730,170 @@
       ],
       "type": "object"
     },
+    "DataTableColumn": {
+      "properties": {
+        "agentVisible": {
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "boolean",
+            "date",
+            "number",
+            "option",
+            "text"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentVisible",
+        "description",
+        "id",
+        "name",
+        "options",
+        "required",
+        "type"
+      ],
+      "type": "object"
+    },
+    "DataTableDto": {
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/components/schemas/DataTableColumn"
+          },
+          "type": "array"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "rowCount": {
+          "type": "number"
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "columns",
+        "createdAt",
+        "description",
+        "enabled",
+        "id",
+        "name",
+        "revision",
+        "rowCount",
+        "schemaVersion",
+        "sensitive",
+        "slug",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "DataTableRowDto": {
+      "properties": {
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        "version": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "createdAt",
+        "id",
+        "updatedAt",
+        "values",
+        "version"
+      ],
+      "type": "object"
+    },
     "DatabaseSignalDto": {
       "properties": {
         "at": {
@@ -13765,6 +13929,72 @@
         "type": "object"
       }
     },
+    "DELETE /v1/data-tables/{id}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "instance",
+          "success"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /v1/data-tables/{id}/rows/{rowId}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "instance",
+          "success"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /v1/document-templates/{id}": {
       "200": {
         "properties": {
@@ -18088,6 +18318,123 @@
     "GET /v1/conversations/{id}/tool-results/{lineId}": {
       "200": {
         "$ref": "#/components/schemas/ConversationToolResult"
+      }
+    },
+    "GET /v1/data-tables": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/DataTableDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance",
+          "tables"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/data-tables/{id}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "table": {
+            "$ref": "#/components/schemas/DataTableDto"
+          }
+        },
+        "required": [
+          "instance",
+          "table"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/data-tables/{id}/rows": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "matched": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DataTableRowDto"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "instance",
+          "matched",
+          "revision",
+          "rows",
+          "total"
+        ],
+        "type": "object"
       }
     },
     "GET /v1/document-approvals": {
@@ -22874,6 +23221,72 @@
         "type": "object"
       }
     },
+    "PATCH /v1/data-tables/{id}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "table": {
+            "$ref": "#/components/schemas/DataTableDto"
+          }
+        },
+        "required": [
+          "instance",
+          "table"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /v1/data-tables/{id}/rows/{rowId}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "row": {
+            "$ref": "#/components/schemas/DataTableRowDto"
+          }
+        },
+        "required": [
+          "instance",
+          "row"
+        ],
+        "type": "object"
+      }
+    },
     "PATCH /v1/document-templates/{id}": {
       "200": {
         "properties": {
@@ -26535,6 +26948,108 @@
         "required": [
           "instance",
           "success"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/data-tables": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "table": {
+            "$ref": "#/components/schemas/DataTableDto"
+          }
+        },
+        "required": [
+          "instance",
+          "table"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/data-tables/{id}/rows": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DataTableRowDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance",
+          "rows"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/data-tables/{id}/rows/delete": {
+      "200": {
+        "properties": {
+          "deleted": {
+            "type": "number"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "deleted",
+          "instance"
         ],
         "type": "object"
       }

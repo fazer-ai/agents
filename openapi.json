@@ -3766,6 +3766,170 @@
         ],
         "type": "object"
       },
+      "DataTableColumn": {
+        "properties": {
+          "agentVisible": {
+            "type": "boolean"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "type": {
+            "enum": [
+              "boolean",
+              "date",
+              "number",
+              "option",
+              "text"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentVisible",
+          "description",
+          "id",
+          "name",
+          "options",
+          "required",
+          "type"
+        ],
+        "type": "object"
+      },
+      "DataTableDto": {
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/DataTableColumn"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "rowCount": {
+            "type": "number"
+          },
+          "schemaVersion": {
+            "type": "number"
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "columns",
+          "createdAt",
+          "description",
+          "enabled",
+          "id",
+          "name",
+          "revision",
+          "rowCount",
+          "schemaVersion",
+          "sensitive",
+          "slug",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "DataTableRowDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
+          },
+          "version": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "createdAt",
+          "id",
+          "updatedAt",
+          "values",
+          "version"
+        ],
+        "type": "object"
+      },
       "DatabaseSignalDto": {
         "properties": {
           "at": {
@@ -31895,6 +32059,1639 @@
             "$ref": "#/components/parameters/TenantId"
           }
         ]
+      }
+    },
+    "/v1/data-tables": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "List data tables",
+        "description": "List the workspace's data tables with their columns and row counts.",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "tables": {
+                      "items": {
+                        "$ref": "#/components/schemas/DataTableDto"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "tables"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1Data-tables",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Create data table",
+        "description": "Create an empty table. A workspace holds up to 50 tables and 50000 rows across them.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "columns"
+                ],
+                "properties": {
+                  "name": {
+                    "description": "Up to 80 characters, unique in the workspace.",
+                    "type": "string"
+                  },
+                  "slug": {
+                    "description": "What the agent's tool is named after (`query_<slug>`). Derived from the name when omitted, with a number when taken. It never changes afterwards.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What the table holds and when to look it up, read by the agent. Up to 600 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "columns": {
+                    "description": "From 1 to 30 columns, in the order they are shown.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Up to 40 characters, unique in the table (case and accents do not count).",
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "number",
+                            "boolean",
+                            "date",
+                            "option"
+                          ]
+                        },
+                        "required": {
+                          "description": "Whether every row must fill it. Default false.",
+                          "type": "boolean"
+                        },
+                        "description": {
+                          "description": "What the column holds, read by the agent. Up to 200 characters.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "options": {
+                          "description": "The values an `option` column takes: up to 50, of up to 60 characters each.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agentVisible": {
+                          "description": "Off, no agent ever learns the column exists: not its name, not its cells. Default true.",
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "enabled": {
+                    "description": "Whether agents can look it up. Default true.",
+                    "type": "boolean"
+                  },
+                  "sensitive": {
+                    "description": "Whether what an agent looks up in this table is kept out of the logs and of Langfuse. Default false.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "columns"
+                ],
+                "properties": {
+                  "name": {
+                    "description": "Up to 80 characters, unique in the workspace.",
+                    "type": "string"
+                  },
+                  "slug": {
+                    "description": "What the agent's tool is named after (`query_<slug>`). Derived from the name when omitted, with a number when taken. It never changes afterwards.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What the table holds and when to look it up, read by the agent. Up to 600 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "columns": {
+                    "description": "From 1 to 30 columns, in the order they are shown.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Up to 40 characters, unique in the table (case and accents do not count).",
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "number",
+                            "boolean",
+                            "date",
+                            "option"
+                          ]
+                        },
+                        "required": {
+                          "description": "Whether every row must fill it. Default false.",
+                          "type": "boolean"
+                        },
+                        "description": {
+                          "description": "What the column holds, read by the agent. Up to 200 characters.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "options": {
+                          "description": "The values an `option` column takes: up to 50, of up to 60 characters each.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agentVisible": {
+                          "description": "Off, no agent ever learns the column exists: not its name, not its cells. Default true.",
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "enabled": {
+                    "description": "Whether agents can look it up. Default true.",
+                    "type": "boolean"
+                  },
+                  "sensitive": {
+                    "description": "Whether what an agent looks up in this table is kept out of the logs and of Langfuse. Default false.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "columns"
+                ],
+                "properties": {
+                  "name": {
+                    "description": "Up to 80 characters, unique in the workspace.",
+                    "type": "string"
+                  },
+                  "slug": {
+                    "description": "What the agent's tool is named after (`query_<slug>`). Derived from the name when omitted, with a number when taken. It never changes afterwards.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What the table holds and when to look it up, read by the agent. Up to 600 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "columns": {
+                    "description": "From 1 to 30 columns, in the order they are shown.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Up to 40 characters, unique in the table (case and accents do not count).",
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "number",
+                            "boolean",
+                            "date",
+                            "option"
+                          ]
+                        },
+                        "required": {
+                          "description": "Whether every row must fill it. Default false.",
+                          "type": "boolean"
+                        },
+                        "description": {
+                          "description": "What the column holds, read by the agent. Up to 200 characters.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "options": {
+                          "description": "The values an `option` column takes: up to 50, of up to 60 characters each.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agentVisible": {
+                          "description": "Off, no agent ever learns the column exists: not its name, not its cells. Default true.",
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "enabled": {
+                    "description": "Whether agents can look it up. Default true.",
+                    "type": "boolean"
+                  },
+                  "sensitive": {
+                    "description": "Whether what an agent looks up in this table is kept out of the logs and of Langfuse. Default false.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "table": {
+                      "$ref": "#/components/schemas/DataTableDto"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "table"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1Data-tables",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ]
+      }
+    },
+    "/v1/data-tables/{id}": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Get data table",
+        "description": "Fetch one data table by id.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "table": {
+                      "$ref": "#/components/schemas/DataTableDto"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "table"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1Data-tablesById"
+      },
+      "patch": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Update data table",
+        "description": "Update fields of a table. `columns` is the whole list: a column left out is removed with its cells.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "description": "Up to 80 characters, unique in the workspace.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What the table holds and when to look it up, read by the agent. Up to 600 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "columns": {
+                    "description": "From 1 to 30 columns, in the order they are shown.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Up to 40 characters, unique in the table (case and accents do not count).",
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "number",
+                            "boolean",
+                            "date",
+                            "option"
+                          ]
+                        },
+                        "required": {
+                          "description": "Whether every row must fill it. Default false.",
+                          "type": "boolean"
+                        },
+                        "description": {
+                          "description": "What the column holds, read by the agent. Up to 200 characters.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "options": {
+                          "description": "The values an `option` column takes: up to 50, of up to 60 characters each.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agentVisible": {
+                          "description": "Off, no agent ever learns the column exists: not its name, not its cells. Default true.",
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "enabled": {
+                    "description": "Whether agents can look it up. Default true.",
+                    "type": "boolean"
+                  },
+                  "sensitive": {
+                    "description": "Whether what an agent looks up in this table is kept out of the logs and of Langfuse. Default false.",
+                    "type": "boolean"
+                  },
+                  "schemaVersion": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Required with `columns`: the `schemaVersion` the table was read with. A 409 means the columns changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "Required with `columns`: the `schemaVersion` the table was read with. A 409 means the columns changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "confirmDataLoss": {
+                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "description": "Up to 80 characters, unique in the workspace.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What the table holds and when to look it up, read by the agent. Up to 600 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "columns": {
+                    "description": "From 1 to 30 columns, in the order they are shown.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Up to 40 characters, unique in the table (case and accents do not count).",
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "number",
+                            "boolean",
+                            "date",
+                            "option"
+                          ]
+                        },
+                        "required": {
+                          "description": "Whether every row must fill it. Default false.",
+                          "type": "boolean"
+                        },
+                        "description": {
+                          "description": "What the column holds, read by the agent. Up to 200 characters.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "options": {
+                          "description": "The values an `option` column takes: up to 50, of up to 60 characters each.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agentVisible": {
+                          "description": "Off, no agent ever learns the column exists: not its name, not its cells. Default true.",
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "enabled": {
+                    "description": "Whether agents can look it up. Default true.",
+                    "type": "boolean"
+                  },
+                  "sensitive": {
+                    "description": "Whether what an agent looks up in this table is kept out of the logs and of Langfuse. Default false.",
+                    "type": "boolean"
+                  },
+                  "schemaVersion": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Required with `columns`: the `schemaVersion` the table was read with. A 409 means the columns changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "Required with `columns`: the `schemaVersion` the table was read with. A 409 means the columns changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "confirmDataLoss": {
+                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "description": "Up to 80 characters, unique in the workspace.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What the table holds and when to look it up, read by the agent. Up to 600 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "columns": {
+                    "description": "From 1 to 30 columns, in the order they are shown.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Up to 40 characters, unique in the table (case and accents do not count).",
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "number",
+                            "boolean",
+                            "date",
+                            "option"
+                          ]
+                        },
+                        "required": {
+                          "description": "Whether every row must fill it. Default false.",
+                          "type": "boolean"
+                        },
+                        "description": {
+                          "description": "What the column holds, read by the agent. Up to 200 characters.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "options": {
+                          "description": "The values an `option` column takes: up to 50, of up to 60 characters each.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agentVisible": {
+                          "description": "Off, no agent ever learns the column exists: not its name, not its cells. Default true.",
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "enabled": {
+                    "description": "Whether agents can look it up. Default true.",
+                    "type": "boolean"
+                  },
+                  "sensitive": {
+                    "description": "Whether what an agent looks up in this table is kept out of the logs and of Langfuse. Default false.",
+                    "type": "boolean"
+                  },
+                  "schemaVersion": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Required with `columns`: the `schemaVersion` the table was read with. A 409 means the columns changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "Required with `columns`: the `schemaVersion` the table was read with. A 409 means the columns changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "confirmDataLoss": {
+                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "table": {
+                      "$ref": "#/components/schemas/DataTableDto"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "table"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "patchV1Data-tablesById"
+      },
+      "delete": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Delete data table",
+        "description": "Delete a table and all its rows.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "success"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "operationId": "deleteV1Data-tablesById"
+      }
+    },
+    "/v1/data-tables/{id}/rows": {
+      "get": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "List rows",
+        "description": "One page of a table's rows, with how many there are (`total`) and how many match the search (`matched`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Rows per page, 1 to 200. Default 50.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Rows to skip. Default 0.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Only rows with this text in some cell. Case and accents do not count.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "orderBy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The name of a column to sort by. Default: the order the rows were created in.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "descending",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "`true` sorts from the highest down.",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "matched": {
+                      "type": "number"
+                    },
+                    "revision": {
+                      "type": "number"
+                    },
+                    "rows": {
+                      "items": {
+                        "$ref": "#/components/schemas/DataTableRowDto"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "matched",
+                    "revision",
+                    "rows",
+                    "total"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1Data-tablesByIdRows"
+      },
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Add rows",
+        "description": "Add from 1 to 200 rows, all of them or none. A table holds up to 5000 rows and 4194304 bytes, a row up to 4096 bytes, and a text cell up to 1000 characters.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                    }
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                    }
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rows"
+                ],
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "rows": {
+                      "items": {
+                        "$ref": "#/components/schemas/DataTableRowDto"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "rows"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1Data-tablesByIdRows"
+      }
+    },
+    "/v1/data-tables/{id}/rows/{rowId}": {
+      "patch": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Update row",
+        "description": "Change cells of one row.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "rowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Row id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version",
+                  "values"
+                ],
+                "properties": {
+                  "version": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `version` the row was read with. A 409 means the row changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `version` the row was read with. A 409 means the row changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "values": {
+                    "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version",
+                  "values"
+                ],
+                "properties": {
+                  "version": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `version` the row was read with. A 409 means the row changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `version` the row was read with. A 409 means the row changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "values": {
+                    "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version",
+                  "values"
+                ],
+                "properties": {
+                  "version": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "The `version` the row was read with. A 409 means the row changed since.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "The `version` the row was read with. A 409 means the row changed since.",
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "values": {
+                    "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "row": {
+                      "$ref": "#/components/schemas/DataTableRowDto"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "row"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "patchV1Data-tablesByIdRowsByRowId"
+      },
+      "delete": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Delete row",
+        "description": "Delete one row.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "rowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Row id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "success"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "operationId": "deleteV1Data-tablesByIdRowsByRowId"
+      }
+    },
+    "/v1/data-tables/{id}/rows/delete": {
+      "post": {
+        "tags": [
+          "Resources"
+        ],
+        "summary": "Delete rows",
+        "description": "Delete from 1 to 200 rows by id, all of them or none.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Table id (BigInt as a string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "description": "Row id (BigInt as a string).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "description": "Row id (BigInt as a string).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "description": "Row id (BigInt as a string).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "deleted": {
+                      "type": "number"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "deleted",
+                    "instance"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1Data-tablesByIdRowsDelete"
       }
     },
     "/v1/mcp-connections": {

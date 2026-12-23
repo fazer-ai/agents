@@ -1,0 +1,291 @@
+import { describe, expect, test } from "bun:test";
+import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
+import { AppError } from "@/lib/errors";
+import {
+  type ColumnType,
+  cellText,
+  type DataTableColumn,
+  foldText,
+  parseCell,
+  type RowData,
+} from "@/modules/data-tables/columns";
+import {
+  dataTableToolNames,
+  numberedSlug,
+  slugifyDataTableName,
+  slugUsesBuiltInName,
+} from "@/modules/data-tables/slug";
+import { moveRows, normalizeColumns } from "@/modules/data-tables/structure";
+
+const column = (
+  type: ColumnType,
+  over: Partial<DataTableColumn> = {},
+): DataTableColumn => ({
+  id: "c1",
+  name: "Coluna",
+  type,
+  required: false,
+  description: null,
+  options: [],
+  agentVisible: true,
+  ...over,
+});
+
+const value = (type: ColumnType, raw: unknown, options: string[] = []) => {
+  const read = parseCell({ type, options }, raw);
+  return read.ok ? read.value : read.problem.key;
+};
+
+function refusalOf(run: () => unknown): AppError {
+  try {
+    run();
+  } catch (e) {
+    if (e instanceof AppError) return e;
+    throw e;
+  }
+  throw new Error("nothing was refused");
+}
+
+describe("the canonical form of a cell", () => {
+  test.each([
+    ["text", "  Pão\r\nfrancês ", "Pão\nfrancês"],
+    ["text", "   ", null],
+    ["text", null, null],
+    ["number", 10.5, 10.5],
+    ["number", "10,50", 10.5],
+    ["number", "1234.56", 1234.56],
+    ["number", "0.125", 0.125],
+    ["number", "-3", -3],
+    ["number", "", null],
+    ["boolean", "Sim", true],
+    ["boolean", "não", false],
+    ["boolean", false, false],
+    ["date", "2028-02-29", "2028-02-29"],
+  ] as const)("%s %p is stored as %p", (type, raw, stored) => {
+    expect(value(type, raw)).toBe(stored);
+  });
+
+  test.each([
+    ["number", "1.234", "errors.dataTableAmbiguousNumber"],
+    ["number", "1,234", "errors.dataTableAmbiguousNumber"],
+    ["number", "R$ 10", "errors.dataTableNotNumber"],
+    ["number", "1e5", "errors.dataTableNotNumber"],
+    ["number", "1.234,56", "errors.dataTableNotNumber"],
+    ["number", "12345678901234567", "errors.dataTableNumberTooLong"],
+    ["number", 0.1 + 0.2, "errors.dataTableNumberTooLong"],
+    ["number", Number.POSITIVE_INFINITY, "errors.dataTableNumberTooLong"],
+    ["number", 1e300, "errors.dataTableNumberTooLong"],
+    ["number", 1e-300, "errors.dataTableNumberTooLong"],
+    ["number", true, "errors.dataTableExpectsNumber"],
+    ["boolean", "talvez", "errors.dataTableNotBoolean"],
+    ["boolean", 1, "errors.dataTableExpectsBoolean"],
+    ["date", "2026-02-29", "errors.dataTableNotDate"],
+    ["date", "31/12/2026", "errors.dataTableNotDate"],
+    ["text", 12, "errors.dataTableExpectsText"],
+    ["text", "a\u0000b", "errors.unstorableReason"],
+    ["text", "x".repeat(1001), "errors.dataTableCellTooLong"],
+  ] as const)("%s %p is refused with %s", (type, raw, key) => {
+    expect(value(type, raw)).toBe(key);
+  });
+
+  test("an option matches without case or accents and is stored as the option is spelled", () => {
+    expect(value("option", "disponivel", ["Disponível", "Esgotado"])).toBe(
+      "Disponível",
+    );
+    expect(value("option", "outro", ["Disponível"])).toBe(
+      "errors.dataTableNotOption",
+    );
+  });
+
+  test("a stored cell written out reads back as itself", () => {
+    for (const [type, stored] of [
+      ["number", 1234.56],
+      ["number", 0.000001],
+      ["number", 999_999_999_999_999],
+      ["boolean", true],
+      ["date", "2026-12-31"],
+      ["text", "a\nb"],
+    ] as const) {
+      expect(value(type, cellText(stored))).toBe(stored);
+    }
+  });
+
+  test("text is compared without case, accents or runs of space", () => {
+    expect(foldText("  Água   Fria\n")).toBe("agua fria");
+  });
+});
+
+describe("the columns of a table", () => {
+  const written = [
+    { name: "Produto", type: "text" as const, required: true },
+    { name: "Preço", type: "number" as const },
+  ];
+
+  test("a column keeps its id through a rename by id and through a list matched by name", () => {
+    const first = normalizeColumns(written, []);
+    const [product, price] = first as [DataTableColumn, DataTableColumn];
+    expect(product.id).not.toBe(price.id);
+
+    const renamed = normalizeColumns(
+      [{ id: price.id, name: "Valor", type: "number" }],
+      first,
+    );
+    expect(renamed[0]).toMatchObject({ id: price.id, name: "Valor" });
+
+    const byName = normalizeColumns([{ name: "preco", type: "number" }], first);
+    expect(byName[0]?.id).toBe(price.id);
+  });
+
+  test("a new column named like one renamed in the same save is a new column", () => {
+    const first = normalizeColumns(written, []);
+    const id = (first[1] as DataTableColumn).id;
+    const next = normalizeColumns(
+      [
+        { name: "Preço", type: "number" },
+        { id, name: "Preço antigo", type: "number" },
+      ],
+      first,
+    );
+    expect(next[1]?.id).toBe(id);
+    expect(next[0]?.id).not.toBe(id);
+  });
+
+  test.each([
+    ["no column at all", [], "errors.dataTableNoColumns"],
+    [
+      "the same name in another spelling",
+      [
+        { name: "Preço", type: "text" },
+        { name: "PRECO", type: "text" },
+      ],
+      "errors.dataTableColumnRepeated",
+    ],
+    [
+      "a name that sets the prototype",
+      [{ name: "__proto__", type: "text" }],
+      "errors.dataTableColumnNameReserved",
+    ],
+    [
+      "a name of two lines",
+      [{ name: "a\nb", type: "text" }],
+      "errors.dataTableColumnNameOneLine",
+    ],
+    [
+      "an option column without options",
+      [{ name: "a", type: "option", options: [" "] }],
+      "errors.dataTableOptionsMissing",
+    ],
+    [
+      "two options that read the same",
+      [{ name: "a", type: "option", options: ["Não", "nao"] }],
+      "errors.dataTableOptionRepeated",
+    ],
+    [
+      "an id of no column",
+      [{ id: "zzz", name: "a", type: "text" }],
+      "errors.dataTableColumnUnknown",
+    ],
+  ])("refuses %s", (_what, columns, reason) => {
+    const refusal = refusalOf(() => normalizeColumns(columns, []));
+    expect(refusal.translatedParams?.reason?.key).toBe(reason as never);
+    expect(refusal.field).toBe("columns");
+  });
+
+  test("the 31st column is refused with both numbers", () => {
+    const columns = Array.from({ length: 31 }, (_, i) => ({
+      name: `c${i}`,
+      type: "text",
+    }));
+    const refusal = refusalOf(() => normalizeColumns(columns, []));
+    expect(refusal.message).toContain("31");
+    expect(refusal.message).toContain("30");
+  });
+});
+
+describe("moving rows to new columns", () => {
+  const rows: { id: bigint; data: RowData }[] = [
+    { id: 1n, data: { c1: "10,5" } },
+    { id: 2n, data: { c1: "20" } },
+    { id: 3n, data: {} },
+  ];
+
+  test("a type change converts every cell that converts", () => {
+    const move = moveRows(rows, [column("text")], [column("number")]);
+    expect([...move.changed]).toEqual([
+      [1n, { c1: 10.5 }],
+      [2n, { c1: 20 }],
+    ]);
+    expect(move.lost).toEqual([]);
+  });
+
+  test("a value the new type does not take refuses the change, counted and shown", () => {
+    const bad = [...rows, { id: 4n, data: { c1: "a combinar" } }];
+    const refusal = refusalOf(() =>
+      moveRows(bad, [column("text")], [column("number")]),
+    );
+    expect(refusal.translationKey).toBe("errors.dataTableTypeUnfit");
+    expect(refusal.translationParams).toMatchObject({
+      count: 1,
+      examples: '"a combinar"',
+    });
+  });
+
+  test("a column cannot become required while a row has it empty", () => {
+    const refusal = refusalOf(() =>
+      moveRows(rows, [column("text")], [column("text", { required: true })]),
+    );
+    expect(refusal.translationParams).toMatchObject({ count: 1 });
+  });
+
+  test("removing a filled column and a used option reports what is lost", () => {
+    const option = (options: string[]) =>
+      column("option", { id: "c2", name: "Estado", options });
+    const filled: { id: bigint; data: RowData }[] = [
+      { id: 1n, data: { c1: "a", c2: "Novo" } },
+      { id: 2n, data: { c2: "Usado" } },
+    ];
+    const move = moveRows(
+      filled,
+      [column("text"), option(["Novo", "Usado"])],
+      [option(["novo"])],
+    );
+    expect(move.lost).toEqual([
+      { column: "Coluna", count: 1 },
+      { column: "Estado", count: 1 },
+    ]);
+    // The option kept under another spelling takes its cells along.
+    expect([...move.changed]).toEqual([
+      [1n, { c2: "novo" }],
+      [2n, {}],
+    ]);
+  });
+});
+
+describe("the slug of a table", () => {
+  test("is a tool name in every spelling of the table's name", () => {
+    expect(slugifyDataTableName("Preços & Fretes 2026")).toBe(
+      "precos_fretes_2026",
+    );
+    expect(slugifyDataTableName("2026")).toBe("t_2026");
+    expect(slugifyDataTableName("★")).toBe("tabela");
+    const long = slugifyDataTableName("a".repeat(100));
+    for (const name of dataTableToolNames(numberedSlug(long, 12))) {
+      expect(name.length).toBeLessThanOrEqual(64);
+    }
+  });
+
+  test("never lands on a built-in tool", () => {
+    expect(slugUsesBuiltInName("contact")).toBe(true);
+    expect(slugUsesBuiltInName("precos")).toBe(false);
+  });
+
+  test("no built-in tool takes a prefix the tables answer under", () => {
+    expect(NATIVE_TOOL_NAMES.filter((n) => /^(query|insert)_/.test(n))).toEqual(
+      [],
+    );
+    expect(NATIVE_TOOL_NAMES.filter((n) => n.startsWith("update_"))).toEqual([
+      "update_kanban_task",
+      "update_contact",
+    ]);
+  });
+});

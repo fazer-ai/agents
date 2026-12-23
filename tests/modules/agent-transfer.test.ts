@@ -3035,7 +3035,7 @@ describe.skipIf(!dbUp)("agent export/import with components", () => {
     ]);
   });
 
-  // The namespace the import writes into is four kinds, not two: a document template publishes
+  // The namespace the import writes into is five kinds, not two: a document template publishes
   // `send_<slug>` and is assembled BEFORE either tool table, so a bundled tool landing on that name
   // is the one the assembly drops, and the grant survives pointing at a row the model never sees.
   test("a bundled code tool named after a document's tool moves out of its way", async () => {
@@ -3091,6 +3091,36 @@ describe.skipIf(!dbUp)("agent export/import with components", () => {
     await suDb.documentTemplate.deleteMany({
       where: { tenantId: dstTenant, slug: "laudo_tecnico" },
     });
+  });
+
+  // A data table answers under `query_<slug>` and holds the two write names of its slug as well.
+  test("a bundled code tool named after a data table's tool moves out of its way", async () => {
+    const exp = await exportAgent(srcCtx(), srcAgentId, appDb, {
+      includeComponents: true,
+    });
+    const bundle = structuredClone(exp);
+    const code = bundle.components?.codeTools?.find(
+      (c) => c.name === "validar_cpf",
+    );
+    const grant = bundle.agent.tools.find(
+      (g) => g?.source === "CODE" && g.tool === "validar_cpf",
+    );
+    if (!code || grant?.source !== "CODE") {
+      throw new Error("bundle missing validar_cpf");
+    }
+    code.name = "insert_estoque";
+    code.label = "Insert estoque";
+    grant.tool = "insert_estoque";
+    await suDb.dataTable.create({
+      data: { tenantId: dstTenant, name: "Estoque", slug: "estoque" },
+    });
+    await importAgent(dstCtx(), bundle, appDb);
+    const row = await suDb.codeToolDefinition.findFirst({
+      where: { tenantId: dstTenant, name: { startsWith: "insert_estoque" } },
+      select: { name: true },
+    });
+    expect(row?.name).toBe("insert_estoque_2");
+    await suDb.dataTable.deleteMany({ where: { tenantId: dstTenant } });
   });
 
   // Two more names the bundle can carry that the model already answers with something else: a RAG

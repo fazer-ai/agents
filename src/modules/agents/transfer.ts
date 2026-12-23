@@ -101,10 +101,10 @@ import {
   unsupportedBodyShape,
 } from "@/modules/tool-definitions/body-shape";
 import {
-  documentHoldingToolName,
   isRagToolName,
   lockToolNames,
   lockToolNamesShared,
+  resourceHoldingToolName,
   toolHoldingName,
   toolsUnderModelName,
   toolUnderModelName,
@@ -2520,7 +2520,7 @@ async function createMissingComponents(
           // bundle's own templates count too: they are inserted after this loop, so the database
           // cannot be asked about them yet.
           bundledDocumentNames.has(n) ||
-          (await documentHoldingToolName(db, n)) !== null,
+          (await resourceHoldingToolName(db, n)) !== null,
         async (n) => (await toolUnderModelName(db, n, "http")).kind !== "none",
         async (n) => {
           const row = await toolRenamedFrom(db, n, "http");
@@ -2777,7 +2777,7 @@ async function createMissingComponents(
         async (n) =>
           (await toolsUnderModelName(db, n)).httpIds.length > 0 ||
           bundledDocumentNames.has(n) ||
-          (await documentHoldingToolName(db, n)) !== null,
+          (await resourceHoldingToolName(db, n)) !== null,
         async (n) => (await toolUnderModelName(db, n, "code")).kind !== "none",
         async (n) => {
           const row = await toolRenamedFrom(db, n, "code");

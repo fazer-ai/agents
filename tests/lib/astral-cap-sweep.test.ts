@@ -532,6 +532,12 @@ const BARE_SLICES: Record<
   "src/modules/cross-inbox-case/carry-attachments.ts": [2, "array"],
   // The operator's case labels capped as an ARRAY of labels, never a string.
   "src/modules/cross-inbox-case/settings.ts": [1, "array"],
+  // A quoted value, cut over an ARRAY of its code points.
+  "src/modules/data-tables/columns.ts": [1, "array"],
+  // The slug, after the name was reduced to [a-z0-9_].
+  "src/modules/data-tables/slug.ts": [2, "ascii"],
+  // How many example values a refusal quotes: an array bound.
+  "src/modules/data-tables/structure.ts": [1, "array"],
   "src/modules/debounce/handler.ts": [2, "array"],
   // The approval page's last messages: an array bound.
   "src/modules/documents/approval-context.ts": [1, "array"],

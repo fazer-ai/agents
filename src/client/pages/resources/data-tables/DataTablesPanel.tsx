@@ -1,0 +1,194 @@
+import { Plus, Table2, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Link, useNavigate } from "react-router";
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  type ConfirmPayload,
+  DataBoundary,
+  EmptyState,
+  useModalController,
+  useToast,
+} from "@/client/components";
+import { api } from "@/client/lib/api";
+import { apiErrorMessage } from "@/client/lib/apiError";
+import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
+import { TableModal, type TableModalPayload } from "./TableModal";
+import type { DataTable } from "./types";
+
+// Components → Tables: the workspace's tables, each opening on its own page of rows.
+export function DataTablesPanel() {
+  const { t, i18n } = useTranslation();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+  const [items, setItems] = useState<DataTable[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const editModal = useModalController<TableModalPayload>();
+  const confirm = useModalController<ConfirmPayload>();
+  const nf = new Intl.NumberFormat(i18n.language);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(false);
+    try {
+      const { data, error: err } = await api.api.v1["data-tables"].get();
+      if (err || !data) {
+        setError(true);
+        return;
+      }
+      setItems(data.tables);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function askDelete(table: DataTable) {
+    confirm.open({
+      title: t("dataTables.deleteTitle", "Delete table"),
+      message: t(
+        "dataTables.deleteMessage",
+        'Delete "{{name}}" and its rows ({{rows}})? This cannot be undone.',
+        { name: table.name, rows: nf.format(table.rowCount) },
+      ),
+      danger: true,
+      confirmLabel: t("common.delete", "Delete"),
+      onConfirm: async () => {
+        const fallback = t(
+          "dataTables.deleteError",
+          "Could not delete the table.",
+        );
+        try {
+          const { error: err } = await api.api.v1["data-tables"]({
+            id: table.id,
+          }).delete();
+          if (err) throw err;
+        } catch (e) {
+          showToast(apiErrorMessage(e) ?? fallback, "error");
+          throw e;
+        }
+        showToast(t("dataTables.deleted", "Table deleted."), "success");
+        void load();
+      },
+    });
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-text-muted text-sm">
+          {t(
+            "dataTables.subtitle",
+            "Prices, delivery fees, stock: rows your agents look up exactly instead of guessing.",
+          )}
+        </p>
+        <Button size="sm" onClick={() => editModal.open({})}>
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          {t("dataTables.add", "New table")}
+        </Button>
+      </div>
+
+      <DataBoundary
+        loading={loading}
+        error={error}
+        isEmpty={items.length === 0}
+        onRetry={load}
+        empty={
+          <EmptyState
+            icon={Table2}
+            title={t("dataTables.emptyTitle", "No tables yet")}
+            description={t(
+              "dataTables.emptyDesc",
+              "Create a table with the columns you need and fill in its rows. Up to {{tables}} tables of {{rows}} rows.",
+              {
+                tables: nf.format(DATA_TABLE_LIMITS.tablesPerTenant),
+                rows: nf.format(DATA_TABLE_LIMITS.rows),
+              },
+            )}
+          />
+        }
+      >
+        <div className="flex flex-col gap-3">
+          {items.map((table) => (
+            <Card
+              key={table.id}
+              className="flex items-center justify-between gap-4"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    to={`/resources/tables/${table.id}`}
+                    className="text-text-primary hover:text-accent truncate font-medium"
+                  >
+                    {table.name}
+                  </Link>
+                  <TableBadges table={table} />
+                </div>
+                <p className="text-text-muted mt-0.5 text-xs">
+                  {t(
+                    "dataTables.shape",
+                    "Rows: {{rows}} · Columns: {{columns}}",
+                    {
+                      rows: nf.format(table.rowCount),
+                      columns: table.columns.map((c) => c.name).join(", "),
+                    },
+                  )}
+                </p>
+              </div>
+              <div className="flex shrink-0 gap-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigate(`/resources/tables/${table.id}`)}
+                >
+                  {t("dataTables.open", "Open")}
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => askDelete(table)}
+                  aria-label={t("dataTables.deleteNamed", "Delete {{name}}", {
+                    name: table.name,
+                  })}
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </Card>
+          ))}
+        </div>
+      </DataBoundary>
+
+      <TableModal
+        modal={editModal}
+        onSaved={(table) => navigate(`/resources/tables/${table.id}`)}
+      />
+      <ConfirmDialog modal={confirm} />
+    </div>
+  );
+}
+
+export function TableBadges({ table }: { table: DataTable }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {!table.enabled && (
+        <Badge variant="warning">{t("dataTables.off", "Off")}</Badge>
+      )}
+      {table.sensitive && (
+        <Badge variant="info">
+          {t("dataTables.sensitiveBadge", "Sensitive")}
+        </Badge>
+      )}
+    </>
+  );
+}

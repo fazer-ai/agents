@@ -1,0 +1,212 @@
+/// <reference lib="dom" />
+
+import { afterEach, expect, test } from "bun:test";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
+
+// The page of one table: what each control sends, and what the operator is told when the server
+// refuses. The rules themselves are the server's.
+
+const { DataTablePage } = await import(
+  "@/client/pages/resources/data-tables/DataTablePage"
+);
+const { ToastProvider } = await import("@/client/components");
+
+const realFetch = globalThis.fetch;
+
+const column = (id: string, name: string, type: string, extra = {}) => ({
+  id,
+  name,
+  type,
+  required: false,
+  description: null,
+  options: [],
+  agentVisible: true,
+  ...extra,
+});
+
+const TABLE = {
+  id: "7",
+  name: "Prices",
+  slug: "prices",
+  description: null,
+  columns: [
+    column("c1", "Product", "text", { required: true }),
+    column("c2", "Price", "number"),
+    column("c3", "Active", "boolean"),
+  ],
+  enabled: true,
+  sensitive: false,
+  schemaVersion: 4,
+  revision: 9,
+  rowCount: 1,
+};
+const ROW = {
+  id: "31",
+  version: 2,
+  values: { Product: "Coffee", Price: 7.5, Active: true },
+};
+
+interface Call {
+  method: string;
+  url: URL;
+  body: Record<string, unknown>;
+}
+let calls: Call[] = [];
+
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = realFetch;
+  calls = [];
+});
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
+// `refuse` answers a write with a refusal, or null to accept it.
+async function open(refuse: (call: Call) => Response | null = () => null) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call = {
+      method: (init?.method ?? "GET").toUpperCase(),
+      url: new URL(String(input), "http://localhost"),
+      body: JSON.parse(String(init?.body ?? "{}")),
+    };
+    calls.push(call);
+    if (call.method !== "GET") {
+      return refuse(call) ?? json({ table: TABLE, row: ROW, rows: [ROW] });
+    }
+    return call.url.pathname.endsWith("/rows")
+      ? json({ rows: [ROW], total: 1, matched: 1, revision: 9 })
+      : json({ table: TABLE });
+  }) as unknown as typeof fetch;
+  render(
+    <MemoryRouter initialEntries={["/resources/tables/7"]}>
+      <ToastProvider>
+        <Routes>
+          <Route path="/resources/tables/:id" element={<DataTablePage />} />
+        </Routes>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByText("Coffee");
+}
+
+const writes = () => calls.filter((c) => c.method !== "GET");
+const click = (name: string | RegExp, within_: HTMLElement = document.body) =>
+  fireEvent.click(within(within_).getByRole("button", { name }));
+
+test("an edit sends only the cell that changed, typed, with the version it was read at", async () => {
+  await open();
+  click("Edit row 1");
+  fireEvent.change(await screen.findByLabelText("Price"), {
+    target: { value: "1.234" },
+  });
+  click("Save");
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.url.pathname).toEndWith("/data-tables/7/rows/31");
+  expect(writes()[0]?.body).toEqual({ version: 2, values: { Price: 1.234 } });
+});
+
+test("a refused row stays open with the server's sentence", async () => {
+  await open(() => json({ error: "This row changed." }, 409));
+  click("Edit row 1");
+  fireEvent.change(await screen.findByLabelText("Active"), {
+    target: { value: "" },
+  });
+  click("Save");
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "This row changed.",
+  );
+  expect(writes()[0]?.body).toEqual({ version: 2, values: { Active: null } });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("a new row waits for its required cell", async () => {
+  await open();
+  click("Add row");
+  const product = await screen.findByLabelText(/^Product/);
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(product, { target: { value: "Tea" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.body).toEqual({ rows: [{ Product: "Tea" }] });
+});
+
+test("sorting names the column to the server and goes up, down and off", async () => {
+  await open();
+  const sorts = () =>
+    calls
+      .filter((c) => c.url.pathname.endsWith("/rows"))
+      .map((c) => [
+        c.url.searchParams.get("orderBy"),
+        c.url.searchParams.get("descending"),
+      ]);
+  for (let n = 2; n <= 4; n++) {
+    click("Price");
+    await waitFor(() => expect(sorts()).toHaveLength(n));
+  }
+  expect(sorts()).toEqual([
+    [null, null],
+    ["Price", null],
+    ["Price", "true"],
+    [null, null],
+  ]);
+});
+
+test("removing a filled column is saved only after the loss the server counted is accepted", async () => {
+  await open((call) =>
+    call.body.confirmDataLoss
+      ? null
+      : json(
+          { error: 'This erases "Price" (1).', field: "confirmDataLoss" },
+          409,
+        ),
+  );
+  click("Edit table");
+  click("Remove Price", await screen.findByRole("dialog"));
+  click("Save");
+  await screen.findByText('This erases "Price" (1).');
+  click("Erase and save");
+  await waitFor(() => expect(writes()).toHaveLength(2));
+  const [first, second] = writes();
+  expect(first?.body).toMatchObject({ schemaVersion: 4 });
+  expect(first?.body.confirmDataLoss).toBeUndefined();
+  expect(second?.body.confirmDataLoss).toBe(true);
+  expect(second?.body.columns).toMatchObject([{ id: "c1" }, { id: "c3" }]);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("an edit of the switches alone sends no columns", async () => {
+  await open();
+  click("Edit table");
+  fireEvent.click(await screen.findByLabelText("Sensitive content"));
+  click("Save");
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.body).toEqual({
+    name: "Prices",
+    description: null,
+    enabled: true,
+    sensitive: true,
+  });
+});
+
+test("the selected rows are deleted together, after a confirmation", async () => {
+  await open();
+  fireEvent.click(screen.getByLabelText("Select every row on this page"));
+  click("Delete selected (1)");
+  click("Delete", await screen.findByRole("dialog"));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.url.pathname).toEndWith("/rows/delete");
+  expect(writes()[0]?.body).toEqual({ ids: ["31"] });
+});

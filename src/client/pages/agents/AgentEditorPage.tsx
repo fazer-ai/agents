@@ -77,7 +77,9 @@ import {
 } from "@/client/lib/fieldRefusal";
 import {
   agentStopPreview,
+  type HeldNotice,
   type HeldPreview,
+  heldOnSaveText,
   heldText,
   releaseLabel,
   stillHeldText,
@@ -4928,12 +4930,11 @@ function AgentEditor() {
   const savedOn = syncedAgentRef.current?.enabled;
   const [stopPreview, setStopPreview] = useState<HeldPreview | null>(null);
   const [heldUnread, setHeldUnread] = useState(false);
-  // The agent some inbox has as its own, as last read. Kept while the number is read again or dropped:
-  // what its switch does has not changed.
-  const [answersFor, setAnswersFor] = useState<string | null>(null);
   const [releasing, setReleasing] = useState(false);
+  const [released, setReleased] = useState(false);
   useEffect(() => {
     setStopPreview(null);
+    setReleased(false);
     setHeldUnread(false);
     if (!id || enabled || savedOn === undefined) return;
     let alive = true;
@@ -4941,7 +4942,6 @@ function AgentEditor() {
       if (!alive) return;
       setStopPreview(preview);
       setHeldUnread(preview === null);
-      if (preview) setAnswersFor(preview.answers ? id : null);
     });
     return () => {
       alive = false;
@@ -4955,11 +4955,7 @@ function AgentEditor() {
         .agents({ id })
         ["held-conversations"].release.post();
       if (err) throw err;
-      setStopPreview(null);
-      showToast(
-        t("held.released", "The conversations are leaving this agent."),
-        "success",
-      );
+      setReleased(true);
     } catch (e) {
       showToast(
         apiErrorMessage(e) ||
@@ -4970,23 +4966,45 @@ function AgentEditor() {
       setReleasing(false);
     }
   }
-  const asked = stopPreview !== null || heldUnread;
-  const stopText = asked && savedOn ? heldText(t, stopPreview) : null;
-  const heldNote = stopText
-    ? `${t("editor.stopOnSave", "When you save:")} ${stopText}`
-    : null;
-  const stillHeld =
-    !enabled && savedOn === false ? stillHeldText(t, stopPreview) : null;
   // Only for the agent some inbox has as its own, whatever its mode: with no inbox, or only watching one
   // another agent answers, its switch opens nothing. Nor does a voice agent's.
   const offNote =
-    enabled || voiceAgent || !id || answersFor !== id
+    voiceAgent || !stopPreview?.answers
       ? null
       : t(
           "editor.offNote",
-          "While it is off, a customer's message opens the conversation for the team, with no reply. Turning it on again takes back nothing the team has.",
+          "While it is off, a customer's message opens the conversation for the team.",
         );
-  const stopNote = [heldNote, offNote].filter(Boolean).join(" ") || null;
+  // One notice at a time, and none for an agent that is off and holds nothing.
+  function heldNotice(): HeldNotice | null {
+    if (enabled || savedOn === undefined) return null;
+    if (savedOn) {
+      const text = [
+        stopPreview !== null || heldUnread
+          ? heldOnSaveText(t, stopPreview)
+          : null,
+        offNote,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return text ? { text } : null;
+    }
+    if (released)
+      return {
+        text: t("held.released", "The conversations are leaving this agent."),
+        done: true,
+      };
+    const text = stillHeldText(t, stopPreview);
+    if (text === null || stopPreview === null) return null;
+    return {
+      text,
+      action: {
+        label: releaseLabel(t, stopPreview),
+        busy: releasing,
+        run: releaseHeld,
+      },
+    };
+  }
 
   // Shared onScheduleSaved handler: re-fetches hours then sets the saved id.
   const onScheduleSaved = (savedId: string, setter: (v: string) => void) => {
@@ -5389,17 +5407,7 @@ function AgentEditor() {
                   setSystemPrompt={setSystemPrompt}
                   enabled={enabled}
                   setEnabled={setEnabled}
-                  stopNote={stopNote}
-                  stillHeld={
-                    stillHeld && stopPreview
-                      ? {
-                          text: stillHeld,
-                          label: releaseLabel(t, stopPreview),
-                          releasing,
-                          release: releaseHeld,
-                        }
-                      : null
-                  }
+                  heldNotice={heldNotice()}
                   mode={agentMode}
                   setMode={setAgentMode}
                   model={model}

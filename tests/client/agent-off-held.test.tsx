@@ -49,17 +49,15 @@ const AGENT = {
 };
 
 let releases = 0;
-// What a read of the held conversations waits for after the agent was saved.
-let saved = false;
-let readAfterSave: Promise<void> = Promise.resolve();
+let reads = 0;
 function stubApi(
   agent: typeof AGENT,
   count: number,
   more: Record<string, unknown>,
 ): void {
   releases = 0;
-  saved = false;
-  readAfterSave = Promise.resolve();
+  reads = 0;
+  let saved = false;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const routes: Record<string, unknown> = {
@@ -93,8 +91,16 @@ function stubApi(
       },
     };
     if (url.pathname.endsWith("/release")) releases += 1;
-    if (saved && url.pathname.endsWith("/held-conversations"))
-      await readAfterSave;
+    if (url.pathname.endsWith("/held-conversations")) {
+      reads += 1;
+      if (more.fails) delete routes["GET /api/v1/agents/1/held-conversations"];
+      else if (saved)
+        routes["GET /api/v1/agents/1/held-conversations"] = {
+          held: { count, goesTo: "team", ...more, underway: true },
+        };
+    }
+    if (more.refuses)
+      delete routes["POST /api/v1/agents/1/held-conversations/release"];
     if (init?.method === "PATCH") {
       saved = true;
       routes["PATCH /api/v1/agents/1"] = {
@@ -140,40 +146,52 @@ function renderEditor(
 const page = () => document.body.textContent ?? "";
 const enabledSwitch = () => screen.findByRole("switch", { name: "Enabled" });
 
+// What the notice under the switch says, or null when there is none. Nothing about the switch is said
+// anywhere else on the page.
+const notice = () => {
+  const text = document.querySelector('[role="status"] .border')?.textContent;
+  const said = page()
+    .split(text ?? "\0")
+    .join("");
+  if (/While it is off|When you save|still waiting on this agent/.test(said))
+    throw new Error("said outside the notice");
+  return text ?? null;
+};
+const says = (text: string | null) =>
+  waitFor(() => expect(notice()).toBe(text));
+const OFF =
+  "While it is off, a customer's message opens the conversation for the team.";
+
 test("turning it off says how many conversations are opened, before the save", async () => {
   renderEditor(AGENT, 4, { answers: true });
   const sw = await enabledSwitch();
-  expect(page().includes("While it is off")).toBe(false);
+  expect(notice()).toBeNull();
   fireEvent.click(sw);
-  await waitFor(() =>
-    expect(
-      page().includes(
-        "When you save: 4 conversations in progress are opened for the team.",
-      ),
-    ).toBe(true),
+  await says(
+    `When you save, 4 conversations in progress are opened for the team. ${OFF}`,
   );
-  expect(page().includes("While it is off")).toBe(true);
   expect(page().includes("Open for the team")).toBe(false);
   fireEvent.click(await enabledSwitch());
-  await waitFor(() => expect(page().includes("When you save:")).toBe(false));
+  await says(null);
 });
 
-test("an agent already off shows what it still holds, and opens it on request", async () => {
-  renderEditor({ ...AGENT, enabled: false }, 3);
-  const open = await screen.findByRole("button", { name: "Open for the team" });
-  expect(page().includes("3 conversations are still waiting")).toBe(true);
-  expect(page().includes("When you save:")).toBe(false);
-  fireEvent.click(open);
-  await waitFor(() => expect(releases).toBe(1));
-  await waitFor(() =>
-    expect(page().includes("still waiting on this agent")).toBe(false),
+test("turning off an agent with nothing in progress says only what comes next, and nothing when no inbox has it", async () => {
+  renderEditor(AGENT, 0, { answers: true });
+  fireEvent.click(await enabledSwitch());
+  await says(OFF);
+  cleanup();
+  renderEditor(AGENT, 0);
+  fireEvent.click(await enabledSwitch());
+  await waitFor(() => expect(reads).toBe(1));
+  await says(null);
+});
+
+test("when the number cannot be read, it says so", async () => {
+  renderEditor(AGENT, 4, { fails: true });
+  fireEvent.click(await enabledSwitch());
+  await says(
+    "When you save, the conversations in progress move too. Their number could not be read now.",
   );
-});
-
-test("an agent already off with nothing held offers nothing", async () => {
-  renderEditor({ ...AGENT, enabled: false }, 0, { answers: true });
-  await waitFor(() => expect(page().includes("While it is off")).toBe(true));
-  expect(page().includes("Open for the team")).toBe(false);
 });
 
 test("an agent just switched off, with the pass running, says nothing is waiting", () => {
@@ -186,62 +204,54 @@ test("an agent just switched off, with the pass running, says nothing is waiting
 test("where they go to two places, both are said, and the button only says they leave", async () => {
   renderEditor(AGENT, 4, { toAgent: 2 });
   fireEvent.click(await enabledSwitch());
-  await waitFor(() =>
-    expect(
-      page().includes(
-        "4 conversations in progress are opened for the team. 2 more go to the agent that has their inbox.",
-      ),
-    ).toBe(true),
+  await says(
+    "When you save, 4 conversations in progress are opened for the team. 2 more go to the agent that has their inbox.",
   );
   cleanup();
   renderEditor({ ...AGENT, enabled: false }, 4, { toAgent: 2 });
   await screen.findByRole("button", { name: "Release them" });
-  expect(page().includes("6 conversations are still waiting")).toBe(true);
+  expect(notice()).toContain("6 conversations are still waiting");
 });
 
-for (const mode of ["reply", "monitoring"])
-  test(`mode ${mode}: what its switch does is said only when an inbox has it as its agent`, async () => {
-    const off = { ...AGENT, mode, enabled: false };
-    renderEditor(off, 1, { answers: true });
-    await waitFor(() => expect(page().includes("While it is off")).toBe(true));
-    cleanup();
-    // No inbox, or only watching one another agent answers: the server says the same of both.
-    renderEditor(off, 1);
-    await screen.findByRole("button", { name: "Open for the team" });
-    expect(page().includes("While it is off")).toBe(false);
-  });
-
 for (const mode of ["production", "monitoring"]) {
-  test(`mode ${mode}: opening what it holds leaves what its switch does on screen`, async () => {
+  test(`mode ${mode}: already off, the notice has what it holds and the button, and then says they are leaving`, async () => {
     renderEditor({ ...AGENT, mode, enabled: false }, 3, { answers: true });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Open for the team" }),
+    const open = await screen.findByRole("button", {
+      name: "Open for the team",
+    });
+    expect(open.closest('[role="status"]') !== null).toBe(true);
+    expect(notice()).toBe(
+      "3 conversations are still waiting on this agent, and the team is not told.Open for the team",
     );
-    await waitFor(() =>
-      expect(page().includes("still waiting on this agent")).toBe(false),
-    );
+    fireEvent.click(open);
+    await says("The conversations are leaving this agent.");
     expect(releases).toBe(1);
-    expect(page().includes("While it is off")).toBe(true);
+    // Said once, in the notice.
+    expect(page().split("are leaving this agent").length).toBe(2);
   });
 
-  test(`mode ${mode}: saving it off leaves what its switch does on screen while the number is read again`, async () => {
+  test(`mode ${mode}: already off with nothing held, or saved off, it says nothing`, async () => {
+    renderEditor({ ...AGENT, mode, enabled: false }, 0, { answers: true });
+    await enabledSwitch();
+    await waitFor(() => expect(reads).toBe(1));
+    await says(null);
+    cleanup();
     renderEditor({ ...AGENT, mode }, 3, { answers: true });
-    let read = () => {};
-    readAfterSave = new Promise((resolve) => {
-      read = resolve;
-    });
     fireEvent.click(await enabledSwitch());
-    await waitFor(() => expect(page().includes("When you save:")).toBe(true));
+    await waitFor(() => expect(notice()).toContain("When you save"));
     fireEvent.click(await screen.findByRole("button", { name: "Save" }));
-    await waitFor(() => expect(saved).toBe(true));
-    await waitFor(() => expect(page().includes("When you save:")).toBe(false));
-    expect(page().includes("While it is off")).toBe(true);
-    // The number from before the save is not shown as what is still held.
-    expect(page().includes("still waiting on this agent")).toBe(false);
-    read();
-    await waitFor(() =>
-      expect(page().includes("still waiting on this agent")).toBe(true),
-    );
-    expect(page().includes("While it is off")).toBe(true);
+    // The pass the save arms is moving them.
+    await waitFor(() => expect(reads).toBe(2));
+    await says(null);
   });
 }
+
+test("a refused release keeps the notice and its button", async () => {
+  renderEditor({ ...AGENT, enabled: false }, 3, { refuses: true });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open for the team" }),
+  );
+  await waitFor(() => expect(releases).toBe(1));
+  await screen.findByRole("button", { name: "Open for the team" });
+  expect(notice()).toContain("3 conversations are still waiting");
+});

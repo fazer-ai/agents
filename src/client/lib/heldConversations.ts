@@ -16,6 +16,14 @@ export interface HeldPreview {
   answers?: true;
 }
 
+// What the agent's General tab says under the switch: what saving does, what is still held with the way
+// to open it, or that it is being opened (`done`).
+export interface HeldNotice {
+  text: string;
+  done?: true;
+  action?: { label: string; busy: boolean; run: () => Promise<void> };
+}
+
 export async function agentStopPreview(
   agentId: string,
 ): Promise<HeldPreview | null> {
@@ -74,6 +82,20 @@ export function heldText(
     { count: preview.toAgent },
   );
   return `${toTeam} ${toAgent}`;
+}
+
+// The same, of a switch turned off in the form and not saved yet.
+export function heldOnSaveText(
+  t: TFunction,
+  preview: HeldPreview | null,
+): string | null {
+  if (preview === null)
+    return t(
+      "held.onSaveUnknown",
+      "When you save, the conversations in progress move too. Their number could not be read now.",
+    );
+  const what = heldText(t, preview);
+  return what && t("held.onSave", "When you save, {{what}}", { what });
 }
 
 export function heldConfirm(

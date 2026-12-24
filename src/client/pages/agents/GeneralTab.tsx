@@ -1,4 +1,11 @@
-import { Eye, FlaskConical, MessagesSquare, Trash2 } from "lucide-react";
+import {
+  CircleCheck,
+  Eye,
+  FlaskConical,
+  MessagesSquare,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { useContext } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -18,7 +25,9 @@ import {
 } from "@/client/components";
 import { useActiveTenantName } from "@/client/hooks/useActiveTenantName";
 import { credentialCompat } from "@/client/lib/credentialCompat";
+import type { HeldNotice } from "@/client/lib/heldConversations";
 import { providerLabel } from "@/client/lib/providerLabels";
+import { cn } from "@/client/lib/utils";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import { MODEL_PROVIDERS, TEMPERATURE_RANGE } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
@@ -68,15 +77,7 @@ interface GeneralTabProps {
   setSystemPrompt: (v: string) => void;
   enabled: boolean;
   setEnabled: (v: boolean) => void;
-  // What saving this switched off does to the conversations in progress. Null when it changes nothing.
-  stopNote?: string | null;
-  // Conversations an agent that is already off still holds, and the way to open them for the team.
-  stillHeld?: {
-    text: string;
-    label: string;
-    releasing: boolean;
-    release: () => Promise<void>;
-  } | null;
+  heldNotice?: HeldNotice | null;
   mode: AgentMode;
   setMode: (v: AgentMode) => void;
   model: ModelState;
@@ -130,8 +131,7 @@ export function GeneralTab({
   setSystemPrompt,
   enabled,
   setEnabled,
-  stopNote,
-  stillHeld,
+  heldNotice,
   mode,
   setMode,
   model,
@@ -270,24 +270,46 @@ export function GeneralTab({
             className="h-10 shrink-0"
           />
         </div>
-        {stopNote && (
-          <p role="status" className="text-text-secondary text-sm">
-            {stopNote}
-          </p>
-        )}
-        {stillHeld && (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-text-primary text-sm">{stillHeld.text}</p>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={stillHeld.releasing}
-              onClick={() => void stillHeld.release()}
+        {/* Mounted empty, so a screen reader announces each notice that comes into it. */}
+        <div role="status" className="empty:hidden">
+          {heldNotice && (
+            <div
+              className={cn(
+                "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-4 py-3",
+                heldNotice.done
+                  ? "border-success bg-success-soft"
+                  : "border-warning bg-warning-soft",
+              )}
             >
-              {stillHeld.label}
-            </Button>
-          </div>
-        )}
+              <div className="flex min-w-0 flex-1 basis-56 items-start gap-2">
+                {heldNotice.done ? (
+                  <CircleCheck
+                    className="text-success mt-0.5 h-4 w-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <TriangleAlert
+                    className="text-warning mt-0.5 h-4 w-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <p className="text-text-primary min-w-0 text-sm">
+                  {heldNotice.text}
+                </p>
+              </div>
+              {heldNotice.action && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={heldNotice.action.busy}
+                  onClick={() => void heldNotice.action?.run()}
+                >
+                  {heldNotice.action.label}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
         <FormField label={t("editor.mode", "Mode")} group>
           <ChoiceCards
             value={mode}

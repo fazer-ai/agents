@@ -107,6 +107,8 @@ describe.skipIf(!dbUp)(
     let cw = heldChatwoot();
     // Where the passes of this test got to, ahead of the real time.
     let clock = new Date(0);
+    // What the agents remember, kept between the turns of one test.
+    let memory = new MemorySaver();
     // What the next look at the clock adds: the time a turn took.
     let took = 0;
 
@@ -170,6 +172,7 @@ describe.skipIf(!dbUp)(
       cw = heldChatwoot();
       clock = new Date(0);
       took = 0;
+      memory = new MemorySaver();
       turns = 0;
       auth = { status: 200, authorized: true };
       modelDown = false;
@@ -297,7 +300,7 @@ describe.skipIf(!dbUp)(
     const deps = () => ({
       makeModel: () => model,
       makeClient: cw.makeClient as never,
-      checkpointer: new MemorySaver(),
+      checkpointer: memory,
       contactAuthFetch: (async () => {
         await duringAuth?.();
         return new Response(JSON.stringify({ authorized: auth.authorized }), {
@@ -1011,6 +1014,22 @@ describe.skipIf(!dbUp)(
       expect((await previewAgentStop(ctx, agentA, appDb)).count).toBe(1);
     });
 
+    test("a change of agent, and one Chatwoot no longer has: it is let go, and the job ends", async () => {
+      const id = await held(bot(BOT_A));
+      cw.gone.add(id);
+      await bind(agentB);
+      const before = await alerts();
+      await runPass(inboxId);
+      expect((await jobOf(inboxId))?.status).toBe("DONE");
+      expect(
+        await suDb.conversation.findFirst({
+          where: { tenantId, chatwootConversationId: id },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "resolved" });
+      expect(await alerts()).toBe(before);
+    });
+
     // A message the change caught, for an agent that refuses it: what a delivery refused the same way
     // does with the conversation.
     const settingsOf = (contactAuth: Record<string, unknown>) =>
@@ -1510,7 +1529,7 @@ describe.skipIf(!dbUp)(
     const calling = (name: string, args: Record<string, unknown>) =>
       new AIMessage({
         content: "",
-        tool_calls: [{ id: `call-${name}`, name, args }],
+        tool_calls: [{ id: crypto.randomUUID(), name, args }],
       });
     const NOTE = { content: "Cliente pediu desconto." };
     const caughtTurn = async (messageId: number, minutesAgo = 0) => {

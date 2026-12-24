@@ -371,20 +371,26 @@ export async function releaseHeldConversation(p: {
       if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {
-      if (!(err instanceof ChatwootStatusConflictError)) {
-        if (
-          await forgetIfGone({
-            tenantId,
-            conversationDbId: held.id,
-            base,
-            err,
-            ...deps,
-          })
-        )
-          return "stays";
-        throw err;
-      }
-      await readBack(tenantId, held, deps, base);
+      // A conflict is also what a move answers when the conversation it reads is not there.
+      let failure = err;
+      if (err instanceof ChatwootStatusConflictError)
+        try {
+          await readBack(tenantId, held, deps, base);
+          continue;
+        } catch (unread) {
+          failure = unread;
+        }
+      if (
+        await forgetIfGone({
+          tenantId,
+          conversationDbId: held.id,
+          base,
+          err: failure,
+          ...deps,
+        })
+      )
+        return "stays";
+      throw failure;
     }
   }
   // Whoever is working on it has it, unless it is still ours to move: then the caller tries again.

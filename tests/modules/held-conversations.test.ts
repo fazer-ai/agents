@@ -42,6 +42,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
 import { heldChatwoot } from "../utils/held-chatwoot";
+import { outboundUrl } from "../utils/outbound";
 
 // What an agent was holding when it was switched off, replaced, removed or deleted: the change
 // arms one pass per inbox, in its own transaction, and the pass moves every conversation.
@@ -2180,6 +2181,85 @@ describe.skipIf(!dbUp)(
       await runPass(inboxId, 0, 20);
       expect(cw.at(t.ids[1] ?? 0).status).toBe("open");
       expect(await t.told()).toBe(1);
+    });
+
+    // The inbox's agent calls an HTTP tool on every turn, and the model fails right after it. Returns how
+    // many requests the tool made.
+    const toolThenFailure = async (ackMessage: string | null) => {
+      const tool = await suDb.toolDefinition.create({
+        data: {
+          tenantId,
+          name: "reserva_lenta",
+          label: "Reserva",
+          method: "POST",
+          urlTemplate: outboundUrl("/v1/reserva"),
+          allowedHosts: [new URL(outboundUrl()).hostname],
+          ackEnabled: ackMessage !== null,
+          ackMessage,
+        },
+      });
+      for (const agentId of [agentA, agentB])
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId,
+            source: "HTTP",
+            toolDefinitionId: tool.id,
+            enabledTools: [],
+            knowledgeBaseIds: [],
+          },
+        });
+      let requests = 0;
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        requests += 1;
+        return Response.json({ ok: true });
+      }) as unknown as typeof globalThis.fetch;
+      let call = 0;
+      duringModel = async () => {
+        call += 1;
+        modelDown = call % 2 === 0;
+        if (!modelDown)
+          script = [
+            calling(
+              "reserva_lenta",
+              ackMessage === null ? {} : { __wait_message: ackMessage },
+            ),
+          ];
+      };
+      return {
+        requests: () => requests,
+        end: async () => {
+          globalThis.fetch = realFetch;
+          await suDb.toolDefinition.delete({ where: { id: tool.id } });
+        },
+      };
+    };
+
+    test.failing("the new agent says it will look, and fails: the team gets the conversation", async () => {
+      const t = await failingTurns([0], 0);
+      const tool = await toolThenFailure("Um momento, vou verificar.");
+      try {
+        await runPass(inboxId);
+      } finally {
+        await tool.end();
+      }
+      expect(sends().map((w) => w.content)).toEqual([
+        "Um momento, vou verificar.",
+      ]);
+      expect(cw.at(t.ids[0] ?? 0).status).toBe("open");
+    });
+
+    test.failing("the new agent acts outside and fails: it does not act again", async () => {
+      const t = await failingTurns([0], 0);
+      const tool = await toolThenFailure(null);
+      try {
+        await runPass(inboxId);
+      } finally {
+        await tool.end();
+      }
+      expect(cw.at(t.ids[0] ?? 0).status).toBe("open");
+      expect(tool.requests()).toBe(1);
     });
 
     test("changes in a row: the message of the first one is opened at its own ten minutes, not at the last look", async () => {

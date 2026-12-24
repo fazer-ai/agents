@@ -291,6 +291,22 @@ export function ComboBox(props: ComboBoxProps) {
   const renderItem = (m: ComboItem) => {
     const checked = selectedSet.has(m.id);
     const action = itemAction?.(m);
+    const hint = m.hint ?? (m.label ? m.id : "");
+    const text = (
+      <>
+        <span className="min-w-0 flex-1 truncate">{m.label ?? m.id}</span>
+        {hint && (
+          <span
+            className={cn("text-text-muted truncate text-xs", {
+              "sm:max-w-[45%]": Boolean(searchItems),
+              "max-w-[45%]": !searchItems,
+            })}
+          >
+            {hint}
+          </span>
+        )}
+      </>
+    );
     const item = (
       <DropdownMenuPrimitive.Item
         key={m.id}
@@ -310,25 +326,13 @@ export function ComboBox(props: ComboBoxProps) {
         <ColorDot color={m.color} />
         {/* On a phone a searched source's hint goes under the name: it is what tells two options of the
             same name apart, and beside the name it would be cut. */}
-        <span
-          className={cn("flex min-w-0 flex-1", {
-            "flex-col sm:flex-row sm:items-center sm:gap-2":
-              Boolean(searchItems),
-            "items-center gap-2": !searchItems,
-          })}
-        >
-          <span className="min-w-0 flex-1 truncate">{m.label ?? m.id}</span>
-          {(m.hint ?? (m.label ? m.id : "")) && (
-            <span
-              className={cn("text-text-muted truncate text-xs", {
-                "sm:max-w-[45%]": Boolean(searchItems),
-                "max-w-[45%]": !searchItems,
-              })}
-            >
-              {m.hint ?? m.id}
-            </span>
-          )}
-        </span>
+        {searchItems ? (
+          <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
+            {text}
+          </span>
+        ) : (
+          text
+        )}
       </DropdownMenuPrimitive.Item>
     );
     if (!action) return item;

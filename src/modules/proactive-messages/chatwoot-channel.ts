@@ -31,6 +31,28 @@ function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }
 
+// One WhatsApp number in one spelling: WhatsApp writes some Brazilian and Argentine mobiles without the
+// 9 that others write, and some Mexican ones with a 1 after the country code.
+function numberKey(digits: string): string {
+  return digits
+    .replace(/^(55\d{2})9(\d{8})$/, "$1$2")
+    .replace(/^549(\d{10})$/, "54$1")
+    .replace(/^521(\d{10})$/, "52$1");
+}
+
+// Whether a conversation is proven to be of another number than `phone`: a contact that two were merged
+// into, or whose number was changed, keeps the conversations of the other one. A source id that is no
+// number proves nothing.
+export function ofAnotherNumber(
+  sourceId: string | null | undefined,
+  phone: string,
+): boolean {
+  const digits = /^(?:whatsapp:)?\+?(\d{8,15})$/.exec(sourceId ?? "")?.[1];
+  return (
+    digits !== undefined && numberKey(digits) !== numberKey(phone.slice(1))
+  );
+}
+
 // The rule the fork applies to an incoming message on the inbox (`conversation_by_inbox_config` in
 // `incoming_message_base_service.rb`): the contact's last conversation when the inbox locks to a single
 // one, whatever its status, otherwise the last one that is not resolved. Null means a new one.
@@ -194,7 +216,9 @@ export function chatwootProactiveChannel(p: {
         });
       }
       const ofInbox = (await client.listContactConversations(contactId)).filter(
-        (c) => c.inboxId === inbox.chatwootInboxId,
+        (c) =>
+          c.inboxId === inbox.chatwootInboxId &&
+          !ofAnotherNumber(c.sourceId, phone),
       );
       const lock = await client.inboxLocksToSingleConversation(
         inbox.chatwootInboxId,
@@ -232,6 +256,8 @@ export function chatwootProactiveChannel(p: {
         status: "pending",
         customAttributes: {},
       });
+      // An inbox that locks to a single conversation answers the contact's latest one instead.
+      if (ofAnotherNumber(created.sourceId, phone)) return null;
       return located(client, inbox, {
         displayId: created.id,
         status: created.status ?? "pending",

@@ -628,23 +628,48 @@ describe.skipIf(!dbUp)(
       expect(sends().map((w) => [w.id, w.as])).toEqual([[id, `BOT-${BOT_B}`]]);
     });
 
-    test("an answer that never goes out spends the attempts, and the provider back sends it once", async () => {
+    test("the new agent fails every time: after the last pass the team gets the conversation, told by the bot", async () => {
       const caught = await held(bot(BOT_A), {
         extra: { lastInboundMessageId: 506, lastInboundAt: new Date() },
       });
       customerWrote(caught, 506);
       await bind(agentB);
       modelDown = true;
-      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
-      for (let i = 2; i <= MAX_ATTEMPTS; i++)
-        await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
-      // The scheduler takes a job no further than this, and the failure of the last one alerts.
-      expect((await jobOf(inboxId))?.attempts).toBe(MAX_ATTEMPTS);
-      // One billed call per pass and one per attempt after the first, which only fails the job.
-      expect(turns).toBe(5 + (MAX_ATTEMPTS - 1));
+      const runs = await runPass(inboxId);
+      expect(turns).toBe(5);
+      expect(Math.max(...runs.map((r) => Number(r.passes ?? 0)))).toBe(4);
+      expect(cw.at(caught)).toMatchObject({ status: "open", assigneeId: null });
+      expect(cw.writes.at(-1)).toMatchObject({ as: `BOT-${BOT_B}` });
+      expect(sends()).toEqual([]);
+    });
+
+    test("the new agent fails once and the provider comes back: it answers, once", async () => {
+      const caught = await held(bot(BOT_A), {
+        extra: { lastInboundMessageId: 508, lastInboundAt: new Date() },
+      });
+      customerWrote(caught, 508);
+      await bind(agentB);
+      modelDown = true;
+      await runPass(inboxId, 0, 2);
+      expect(cw.at(caught).status).toBe("pending");
       modelDown = false;
       await runPass(inboxId);
       expect(sends().map((w) => w.id)).toEqual([caught]);
+    });
+
+    test("Chatwoot down while the new agent fails: the team gets the conversation once it is back", async () => {
+      const caught = await held(bot(BOT_B), {
+        extra: { lastInboundMessageId: 509, lastInboundAt: new Date() },
+      });
+      customerWrote(caught, 509);
+      await bind(agentB);
+      modelDown = true;
+      cw.failing.add(caught);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      cw.failing.delete(caught);
+      await runPass(inboxId);
+      expect(cw.at(caught).status).toBe("open");
     });
 
     test("one that Chatwoot no longer has is no progress, and is not counted again", async () => {
@@ -729,10 +754,21 @@ describe.skipIf(!dbUp)(
       await settingsOf({});
       auth = { status: 500, authorized: false };
       await bind(agentB);
-      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      await runPass(inboxId, 0, 2);
+      expect(cw.at(caught).status).toBe("pending");
       auth = { status: 200, authorized: true };
       await runPass(inboxId);
       expect(sends().map((w) => w.id)).toEqual([caught]);
+    });
+
+    test("a gate that never answers: after the last pass the team gets the conversation", async () => {
+      const caught = await caughtNow(608);
+      await settingsOf({});
+      auth = { status: 500, authorized: false };
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(sends()).toEqual([]);
+      expect(cw.at(caught).status).toBe("open");
     });
 
     test("over the month's ceiling: the conversation goes to the team", async () => {
@@ -1551,14 +1587,17 @@ describe.skipIf(!dbUp)(
       });
     }
 
-    test("a cut turn whose new agent has a gate that does not answer is still owed", async () => {
+    test("a cut turn whose new agent has a gate that does not answer is still owed, and in the end the team's", async () => {
       const id = await caughtNow(739);
       changeAt(1);
       await turnOfA(id, 739);
       await settingsOf({});
       auth = { status: 500, authorized: false };
-      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      await runPass(inboxId, 0, 2);
       expect(Object.values(await cutsLeft())).toEqual(["answer"]);
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
+      expect(await cutsLeft()).toEqual({});
     });
 
     test("the new agent decides not to reply to a cut turn: it is not asked again by the passes another conversation keeps going", async () => {
@@ -1585,13 +1624,16 @@ describe.skipIf(!dbUp)(
       expect(await cutsLeft()).toEqual({});
     });
 
-    test("a cut turn whose answer fails is still owed", async () => {
+    test("a cut turn whose answer fails is still owed, and in the end the team's", async () => {
       const id = await caughtTurn(735);
       changeAt(1);
       await turnOfA(id, 735);
       modelDown = true;
-      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      await runPass(inboxId, 0, 2);
       expect(Object.values(await cutsLeft())).toEqual(["answer"]);
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
+      expect(await cutsLeft()).toEqual({});
     });
 
     test("a newer message by the time the answer is out keeps its entry", async () => {
@@ -1608,6 +1650,65 @@ describe.skipIf(!dbUp)(
       await runPass(inboxId, 0, 2);
       expect(sends()).toHaveLength(1);
       expect(Object.values(await cutsLeft())).toEqual(["answer"]);
+    });
+
+    test("a turn that had acted, and Chatwoot down until the job is dead: the next change still owes the opening", async () => {
+      const id = await caughtTurn(740);
+      script = [calling("private_note", NOTE)];
+      changeAt(2);
+      await turnOfA(id, 740);
+      const spent = turns;
+      cw.failing.add(id);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      for (let i = 2; i <= MAX_ATTEMPTS; i++)
+        await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      // The scheduler takes a job no further than this, and the failure of the last one alerts.
+      expect((await jobOf(inboxId))?.attempts).toBe(MAX_ATTEMPTS);
+      await suDb.schedulerJob.updateMany({
+        where: { tenantId, kind: "HELD_CONVERSATIONS" },
+        data: { status: "DEAD" },
+      });
+      cw.failing.delete(id);
+      // The fake lists the bots that are on some inbox.
+      cw.attached.set(INBOX + 90, BOT_A);
+      await bind(agentA);
+      await runPass(inboxId);
+      expect(turns).toBe(spent);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("open");
+      expect(cw.notes.at(-1)?.content).toContain("Ele já tinha executado");
+    });
+
+    test("a message owed by a pass that died: a change long after leaves it to the team", async () => {
+      const id = await caughtTurn(741);
+      changeAt(1);
+      await turnOfA(id, 741);
+      const hoursAgo = (n: number) => new Date(Date.now() - n * 60 * 60_000);
+      const own = await held(bot(BOT_A), {
+        extra: { lastInboundMessageId: 742, lastInboundAt: hoursAgo(1) },
+      });
+      customerWrote(own, 742);
+      const job = await jobOf(inboxId);
+      await suDb.schedulerJob.update({
+        where: { id: job?.id },
+        data: {
+          status: "DEAD",
+          payload: {
+            ...(job?.payload as Prisma.JsonObject),
+            answerSince: hoursAgo(2).toISOString(),
+          },
+        },
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { lastInboundAt: hoursAgo(1) },
+      });
+      // The fake lists the bots that are on some inbox.
+      cw.attached.set(INBOX + 90, BOT_A);
+      await bind(agentA);
+      await runPass(inboxId);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("open");
     });
 
     test("opened by a retry after the passes ran out, and given back by the team: it is not opened again", async () => {

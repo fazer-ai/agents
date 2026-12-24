@@ -412,27 +412,42 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    test("a new message where a turn was cut after an action: the team gets it, and nobody answers", async () => {
-      await suDb.schedulerJob.deleteMany({ where: { tenantId } });
-      hold(bot(BOT_B));
-      await bound(agentB, BOT_B);
-      await write([BOT_B], "conversation_updated");
-      const { id } = await row();
-      await runScopedOn(
-        appDb,
-        { tenantId, userId: null, role: "TENANT_ADMIN" },
-        (db) =>
-          armHeldConversations(db, {
-            tenantId,
-            inboxId: inboxDbId,
-            cut: { [String(id)]: "open" },
-          }),
-      );
-      await write([BOT_B]);
-      expect(cw.at(conv).status).toBe("open");
-      expect(cw.notes).toHaveLength(1);
-      expect(await flushes()).toHaveLength(0);
-    });
+    for (const pass of ["PENDING", "DEAD"] as const)
+      test(`a new message where a turn was cut after an action, the pass being ${pass}: the team gets it, and nobody answers`, async () => {
+        await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+        hold(bot(BOT_B));
+        await bound(agentB, BOT_B);
+        await write([BOT_B], "conversation_updated");
+        const { id } = await row();
+        await runScopedOn(
+          appDb,
+          { tenantId, userId: null, role: "TENANT_ADMIN" },
+          (db) =>
+            armHeldConversations(db, {
+              tenantId,
+              inboxId: inboxDbId,
+              cut: { [String(id)]: "open" },
+            }),
+        );
+        await suDb.schedulerJob.updateMany({
+          where: { tenantId, kind: "HELD_CONVERSATIONS" },
+          data: { status: pass },
+        });
+        await write([BOT_B]);
+        expect(cw.at(conv).status).toBe("open");
+        expect(cw.notes).toHaveLength(1);
+        expect(await flushes()).toHaveLength(0);
+        // Given back by the team, it is the agent's again.
+        cw.move(conv, {
+          status: "pending",
+          assigneeType: "AgentBot",
+          assigneeId: BOT_B,
+        });
+        await write([BOT_B], "conversation_updated");
+        await write([BOT_B]);
+        expect(cw.at(conv).status).toBe("pending");
+        expect(await flushes()).toHaveLength(1);
+      });
 
     // Out of the pass's reach when the agent changed, and back in the previous one's name later.
     for (const [path, away] of [

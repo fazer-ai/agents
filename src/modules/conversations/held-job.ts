@@ -105,7 +105,8 @@ export async function heldConversationsHandler(
   if (state === null) return { outcome: "done" };
   const { inbox, responder } = state;
 
-  const answering = { p, tenantId, inboxId, responder, base, deps, now };
+  const last = Boolean(p.gaveUp) || (p.passes ?? 0) + 1 >= MAX_PASSES;
+  const answering = { p, tenantId, inboxId, responder, base, deps, now, last };
   if (p.phase === "answer") {
     const res = await answerCaught({ ...answering, cursor: p.cursor });
     const unfinished = (p.unfinished ?? 0) + res.unfinished;
@@ -388,6 +389,8 @@ async function answerCaught(a: {
   deps: RuntimeDeps;
   now: () => Date;
   cursor: string | undefined;
+  // No pass comes after this one: what the agent still fails to answer is the team's.
+  last: boolean;
 }): Promise<{
   // Without the entries this run settled.
   p: PassPayload;
@@ -476,10 +479,26 @@ async function answerCaught(a: {
       (conv.lastInboundAt?.getTime() ?? 0) <
         since.getTime() - ANSWER_LOOKBACK_MS;
     try {
-      const { outcome, refusal } =
+      const answer =
         silent || tooOld || (await agentCannotAnswer(tenantId, conv.id, base))
           ? { outcome: "agent-unavailable", refusal: "team" }
-          : await reengageConversation(sysCtx(tenantId), conv.id, a.deps, base);
+          : await reengageConversation(
+              sysCtx(tenantId),
+              conv.id,
+              a.deps,
+              base,
+            ).catch((err: unknown) => {
+              if (!a.last) throw err;
+              logger.warn(
+                "held conversations: the new agent kept failing, so the team gets it (conv=%s): %s",
+                String(conv.chatwootConversationId),
+                err instanceof Error ? err.message : String(err),
+              );
+              return { outcome: "failed", refusal: "team" };
+            });
+      const { outcome } = answer;
+      const refusal =
+        a.last && answer.refusal === "retry" ? "team" : answer.refusal;
       // As the bot: a customer wrote and got no answer, so the team is told.
       const went =
         refusal === "team"

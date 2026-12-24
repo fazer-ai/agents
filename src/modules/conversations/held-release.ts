@@ -20,6 +20,7 @@ import {
   inboxResponder,
   ourBotIds,
   owesOpening,
+  settleCutTurn,
   unansweredSince,
 } from "./held";
 import {
@@ -320,7 +321,18 @@ export async function releaseHeldConversation(p: {
         },
       );
       record(tenantId, held, base, { outcome: "opened_for_team", reason });
-      if (held.acted) await noteCutTurn(tenantId, held, deps, base);
+      if (held.acted) {
+        await noteCutTurn(tenantId, held, deps, base);
+        // Whoever got here first: given back by the team, it is the agent's to answer.
+        await runScopedOn(base, ctx, (db) =>
+          settleCutTurn(db, {
+            tenantId,
+            inboxId: held.inboxDbId,
+            conversationDbId: held.id,
+            was: "open",
+          }),
+        );
+      }
       return "team";
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) {

@@ -197,7 +197,7 @@ export type CutTurns = Record<string, "missed" | "answer" | "open">;
 const CUT_RANK = { missed: 0, answer: 1, open: 2 };
 
 // Whether a pass still owes this conversation its opening, after a turn that had acted. Whoever gets
-// here before that pass must not have the message answered again.
+// here before that pass must not have the message answered again. A pass that died still owes it.
 export async function owesOpening(
   db: ScopedDb,
   inboxId: bigint,
@@ -207,7 +207,7 @@ export async function owesOpening(
     where: {
       kind: "HELD_CONVERSATIONS",
       dedupeKey: heldConversationsKey(inboxId),
-      status: { in: ["PENDING", "CLAIMED"] },
+      status: { in: ["PENDING", "CLAIMED", "DEAD"] },
     },
     select: { payload: true },
   });
@@ -242,7 +242,7 @@ export async function settleCutTurn(
      WHERE tenant_id = ${p.tenantId}
        AND kind = 'HELD_CONVERSATIONS'
        AND dedupe_key = ${heldConversationsKey(p.inboxId)}
-       AND status IN ('PENDING', 'CLAIMED')
+       AND status IN ('PENDING', 'CLAIMED', 'DEAD')
        AND payload->'cut'->>${id} = ${p.was}`;
   return true;
 }
@@ -332,20 +332,30 @@ export async function armHeldConversations(
   // Two arms at once, with no open row to lock below, would each write a payload without the other's.
   await withEntityLock(db, dedupeKey, async () => {});
   const [open] = await db.$queryRaw<
-    Array<{ since: string | null; until: string | null; cut: CutTurns | null }>
+    Array<{
+      dead: boolean;
+      since: string | null;
+      until: string | null;
+      cut: CutTurns | null;
+    }>
   >`
-    SELECT payload->>'answerSince' AS since, payload->>'answerUntil' AS until,
+    SELECT status = 'DEAD' AS dead, payload->>'answerSince' AS since, payload->>'answerUntil' AS until,
            payload->'cut' AS cut
       FROM scheduler_jobs
      WHERE tenant_id = ${params.tenantId}
        AND kind = 'HELD_CONVERSATIONS'
        AND dedupe_key = ${dedupeKey}
-       AND status IN ('PENDING', 'CLAIMED')
+       AND status IN ('PENDING', 'CLAIMED', 'DEAD')
        FOR UPDATE`;
   const now = params.answerSince?.toISOString() ?? null;
-  const since = open?.since ?? now;
-  const until = now ?? open?.until ?? since;
+  // Of a pass that died, only what it owed: its span is over, and an answer it owed goes by its age.
+  const span = open?.dead ? undefined : open;
+  const since = span?.since ?? now;
+  const until = now ?? span?.until ?? since;
   const cut = { ...open?.cut };
+  if (open?.dead)
+    for (const [id, what] of Object.entries(cut))
+      if (what === "answer") cut[id] = "missed";
   // A turn that acted stays one that acted, whatever cuts the same conversation again.
   for (const [id, what] of Object.entries(params.cut ?? {})) {
     const was = cut[id];

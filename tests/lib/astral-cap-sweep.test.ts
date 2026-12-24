@@ -597,7 +597,7 @@ const BARE_SLICES: Record<
   "src/modules/memory/cut.ts": [2, "index + array"],
   // Three: the notes window, the label-change window and the note ids a note turn keeps. All slice
   // an ARRAY, so none can land inside a surrogate pair.
-  "src/modules/observe/job.ts": [5, "array"],
+  "src/modules/observe/job.ts": [3, "array"],
   // The conversations kept for the block: an array of conversation refs.
   "src/modules/other-inboxes/context.ts": [1, "array"],
   "src/modules/other-inboxes/read.ts": [1, "array"],

@@ -953,7 +953,7 @@ export const agentsController = new Elysia({
         settingsMode: t.Optional(
           t.Literal("replace", {
             description:
-              'A `settings` bag REPLACES the column, so every block it omits is deleted. Omit this field and a bag that would drop blocks the agent has configured is refused with 400, naming them; send `"replace"` to say the bag is complete and the omitted blocks are meant to go. A caller that meant to change one block sends the stored bag with that block changed (GET /v1/agents/{id} answers it).',
+              "Says the `settings` bag is complete. The bag REPLACES the stored one, so every block it omits is deleted: without this field, a write that would drop blocks the agent has configured is refused with 400, naming them. To change one block, send the stored bag (GET /v1/agents/{id} answers it) with that block changed.",
           }),
         ),
       }),

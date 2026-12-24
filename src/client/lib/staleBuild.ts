@@ -15,10 +15,18 @@ import {
 // to this tab's build clears it. Separate from the release check in UpdatesContext, which compares
 // the INSTALLED server with the newest release.
 
-export type StaleBuildState = { stale: boolean; serverVersion: string };
+export type StaleBuildState = {
+  stale: boolean;
+  serverVersion: string;
+  serverBuild: string;
+};
 
 export function createBuildWatch(ownBuild: string) {
-  let state: StaleBuildState = { stale: false, serverVersion: "" };
+  let state: StaleBuildState = {
+    stale: false,
+    serverVersion: "",
+    serverBuild: "",
+  };
   const listeners = new Set<() => void>();
 
   return {
@@ -31,9 +39,10 @@ export function createBuildWatch(ownBuild: string) {
       const next: StaleBuildState = {
         stale: served !== ownBuild,
         serverVersion: response.headers.get(SERVED_VERSION_HEADER) ?? "",
+        serverBuild: served,
       };
       if (
-        next.stale === state.stale &&
+        next.serverBuild === state.serverBuild &&
         next.serverVersion === state.serverVersion
       ) {
         return;

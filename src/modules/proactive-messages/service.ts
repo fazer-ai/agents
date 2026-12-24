@@ -342,11 +342,15 @@ async function assertTeamsStayInAccount(
   );
 }
 
-function definitionChanged(): AppError {
+// `field` tells a client that named the revision it edited that this is what was refused, apart from
+// the other 409 of a save (a key already taken).
+function definitionChanged(expected: Date | undefined): AppError {
   return new AppError(
     "this proactive message was changed by someone else since it was read; load it again and repeat the change",
     409,
     "errors.proactiveDefinitionChanged",
+    undefined,
+    expected ? "expectedUpdatedAt" : undefined,
   );
 }
 
@@ -475,6 +479,7 @@ export async function assertProactiveDefinitionUpdatable(
   id: bigint,
   patch: ProactiveDefinitionPatch,
   deps: ProactiveServiceDeps = {},
+  expectedUpdatedAt?: Date,
 ): Promise<{
   current: ProactiveDefinitionDto;
   next: ProactiveDefinitionInput;
@@ -487,6 +492,11 @@ export async function assertProactiveDefinitionUpdatable(
     ),
   );
   const current = await getProactiveDefinition(ctx, id, base);
+  if (
+    expectedUpdatedAt &&
+    current.updatedAt.getTime() !== expectedUpdatedAt.getTime()
+  )
+    throw definitionChanged(expectedUpdatedAt);
   const merged = parseInput(proactiveDefinitionWriteSchema, {
     key: current.key,
     name: current.name,
@@ -519,18 +529,24 @@ export async function assertProactiveDefinitionUpdatable(
   return { current, next: merged };
 }
 
+// `expectedUpdatedAt`: the revision the caller edited. Another one stored refuses the write, before the
+// patch is checked against fields the caller never saw. Without it, only the fields sent are written
+// over whatever is stored.
 export async function updateProactiveDefinition(
   ctx: TenantContext,
   id: bigint,
   patch: ProactiveDefinitionPatch,
   deps: ProactiveServiceDeps = {},
+  opts: { expectedUpdatedAt?: Date } = {},
 ): Promise<ProactiveDefinitionDto> {
   const base = deps.base ?? basePrisma;
+  const expected = opts.expectedUpdatedAt;
   const { current, next } = await assertProactiveDefinitionUpdatable(
     ctx,
     id,
     patch,
     deps,
+    expected,
   );
   try {
     return await runScopedOn(base, ctx, async (db) => {
@@ -549,7 +565,7 @@ export async function updateProactiveDefinition(
           answerWindowHours: next.answerWindowHours,
         },
       });
-      if (written.count === 0) throw definitionChanged();
+      if (written.count === 0) throw definitionChanged(expected);
       const row = await db.proactiveMessageDefinition.findUniqueOrThrow({
         where: { id },
         select: SELECT,

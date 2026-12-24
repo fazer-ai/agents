@@ -130,6 +130,22 @@ describe.skipIf(!dbUp)("a never-dead sweep", () => {
     await appDb.$disconnect();
   });
 
+  test("HELD_CONVERSATIONS that keeps failing is announced once", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await enqueueJob({
+      tenantId,
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: "held",
+      runAt: new Date(),
+      rearm: "same-work",
+      base: appDb,
+    });
+    for (let i = 1; i <= 8; i++)
+      await runOnce("HELD_CONVERSATIONS", "held", failing);
+    expect((await rowOf("HELD_CONVERSATIONS", "held")).status).toBe("PENDING");
+    expect((await deadLetterLines("HELD_CONVERSATIONS")).length).toBe(1);
+  });
+
   test("keeps backing off and announcing past the budget, then runs again once the cause goes", async () => {
     await clearFlowLog(suDb, { tenantId });
     await enqueueJob({

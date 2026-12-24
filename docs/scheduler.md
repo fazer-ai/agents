@@ -27,6 +27,16 @@ Not deleted, whatever their age:
 
 The delete repeats its predicate outside the batch's `id = ANY(...)`, so a row re-armed between the select and the delete is re-checked under its row lock and kept, and a short batch is re-asked before the table is called done. `tests/modules/scheduler-done-retention.test.ts` holds each of these, the race included.
 
+## A unit of work that never dies
+
+`JOB_NEVER_DEAD` is for a row that reschedules itself forever, one per tenant, whose death stops a whole class of work. `HELD_CONVERSATIONS` is the one exception: a unit of work, one per inbox whose agent changed ([`chatwoot.md`](chatwoot.md) § A conversation held by an agent that does not answer). It is there because nothing else opens those conversations. Dead after a Chatwoot outage longer than its budget, it would leave customers waiting on a bot that does not answer, with nobody on the team told, which is the defect it exists to end.
+
+What keeps the exception from being an endless loop:
+
+- **It has an end that does not depend on Chatwoot.** An inbox deleted, or an account disconnected or removed, ends it on the next run. So does nobody left waiting. A newer change replaces it: one row per inbox.
+- **It reschedules itself instead of failing** when Chatwoot refuses, a minute later and then up to five. After ten minutes the agent's turn is no longer asked, so a long outage costs a few Chatwoot reads per run and no model call.
+- **One alert per outage**, ten minutes into it. `alerted` is written on the row before the line, and an arm during the outage copies it, so neither a retry nor another change repeats the alert. A round with no failure clears it. A failure of the job itself (the database, the deadline) goes through the ordinary ladder and is announced once, when the budget runs out.
+
 ## The hot reads and their indexes
 
 The claims and the reaper run as the fleet; the prefix reads run under the tenant policy. The enum columns are the trap in both, as on the delivery ledger ([`tenancy.md`](tenancy.md) § A scoped read cannot index an enum column). As the fleet, the policy hides the statistics of `status` and the planner took PENDING for a third of the table and scanned it. Under the tenant policy, neither `kind` nor `status` nor `LIKE` reaches an index at all. Deleting DONE rows does not fix either one: the heap keeps its pages after a `DELETE`, and a scan reads them all.

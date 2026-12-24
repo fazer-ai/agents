@@ -1649,6 +1649,25 @@ async function runScopedTurnBody(
         );
     return left === "owed";
   };
+  // The message this turn chose not to answer, for whoever later asks whether its customer waits
+  // (../modules/conversations/held-evidence.ts). Unwritten, the answer is yes, and the team gets it.
+  const rememberSilence = async (): Promise<void> => {
+    const claim = params.claimReply;
+    if (!claim) return;
+    await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.update({
+        where: { id: claim.conversationDbId },
+        data: {
+          silencedMessageId: Math.max(claim.toMessageId, ...claim.messageIds),
+        },
+      }),
+    ).catch((err: unknown) =>
+      logger.warn(
+        { err, conv: conversationId },
+        "turn: could not record the message the agent chose not to answer",
+      ),
+    );
+  };
   const buildInvoke = async () => {
     const tools = await loadTools();
     for (const name of sensitiveToolNames(tools)) sensitiveTools.add(name);
@@ -3364,6 +3383,7 @@ async function runScopedTurnBody(
         const silenceChosen = silenceWasChosen(
           result.messages as BaseMessage[],
         );
+        if (silenceChosen) await rememberSilence();
         const unexplained = silenceIsUnexplained({
           delivered: sent,
           // NOTE: `completed`, not `handedOff`: that one asks whether the transfer supplied text, while

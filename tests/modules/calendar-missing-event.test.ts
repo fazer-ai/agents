@@ -54,4 +54,28 @@ describe.skipIf(!s.dbUp)("an appointment Google does not find", () => {
       }
     }
   });
+
+  test("two closed records looked for on a calendar the account cannot see both keep their mark", async () => {
+    const unseen = "sala@example.com";
+    const h = s.harness(30n);
+    const ids: string[] = [];
+    for (const hour of ["10:00", "12:00"]) {
+      const ev = h.fake.addEvent({
+        calendarId: CAL,
+        start: at(hour),
+        end: at(hour.replace(":00", ":30")),
+      });
+      await s.closedBefore(h, ev);
+      ids.push(ev.id);
+    }
+    h.fake.events.splice(0, h.fake.events.length);
+    h.fake.refuse = (_tool, a) => (a.calendarId === unseen ? NOT_FOUND : null);
+    const out = said(
+      await h
+        .tool("calendar_list_events", { calendarIds: [CAL, unseen] })
+        .invoke({ calendarId: CAL }),
+    );
+    expect(out).toContain("could not be checked");
+    for (const id of ids) expect((await s.row(id))?.marked).toBe(true);
+  });
 });

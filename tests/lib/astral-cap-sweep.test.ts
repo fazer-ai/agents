@@ -496,6 +496,8 @@ const BARE_SLICES: Record<
   "src/modules/analytics/days.ts": [1, "ascii"],
   // The date the reminder says it was sent on, cut from `toISOString()`: a fixed-width ASCII
   // `YYYY-MM-DD` the runtime produces, never operator or customer text.
+  // Records to read in Google, capped at a count: arrays.
+  "src/modules/appointments/record.ts": [2, "array"],
   "src/modules/appointments/reminders.ts": [1, "ascii"],
   "src/modules/api-keys/verify.ts": [1, "ascii"],
   "src/modules/appointments/settings.ts": [1, "array"],
@@ -566,7 +568,7 @@ const BARE_SLICES: Record<
   // The events listed for the model, the closed records settled per call and the bookings looked for on
   // other calendars, capped at a count.
   "src/modules/integrations/toolpacks/google-calendar-legacy.ts": [1, "array"],
-  "src/modules/integrations/toolpacks/google-calendar-mcp.ts": [6, "array"],
+  "src/modules/integrations/toolpacks/google-calendar-mcp.ts": [3, "array"],
   // The tabs whose header row is read in one batch: a list of tabs, never text.
   // The drift signal's left-out statements: an array of rows, capped at a count.
   "src/modules/instance-health/database/drift.ts": [1, "array"],

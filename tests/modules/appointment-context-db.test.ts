@@ -324,17 +324,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
     expect(before.map((e) => e.eventId)).toEqual(["ev_ctx2"]);
     expect(before[0]?.summary).toBe("Retorno");
 
-    const marked = () =>
-      runScopedOn(appDb, sysCtx(), (db) =>
-        db.appointment.count({
-          where: { externalId: "ev_ctx2", legacyResetAt: { not: null } },
-        }),
-      );
-    // No calendar held the event: closed, with the mark that says it was not cancelled.
-    await cancelAppointment(tenantId, "ev_ctx2", appDb, undefined, true);
-    expect(await marked()).toBe(1);
     await cancelAppointment(tenantId, "ev_ctx2", appDb);
-    expect(await marked()).toBe(0);
     const after = await runScopedOn(appDb, sysCtx(), (db) =>
       loadAppointmentContext(db, tenantId, threadOf(103)),
     );

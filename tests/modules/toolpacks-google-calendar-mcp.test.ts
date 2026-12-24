@@ -1301,6 +1301,34 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("an eleventh closed record left to read is told, and read by the next list", async () => {
+      const h = harness(728n);
+      for (let i = 0; i < 11; i++)
+        await closedBefore(h, 728n, {
+          key: `many${i}`,
+          eventSummary: "[CANCELADO] Consulta",
+        });
+      const lists = [];
+      for (let i = 0; i < 3; i++) {
+        const before = h.fake.callsTo("get_event").length;
+        const out = String(await h.tool("calendar_list_events").invoke({}));
+        lists.push([
+          out.includes("could not be checked"),
+          h.fake.callsTo("get_event").length - before,
+        ]);
+      }
+      // The ten lost their mark, and their starts are ahead, so they are read again after the eleventh.
+      expect(lists).toEqual([
+        [true, 10],
+        [true, 10],
+        [true, 10],
+      ]);
+      const left = await suDb.appointment.count({
+        where: { tenantId, contactId: 728n, legacyResetAt: { not: null } },
+      });
+      expect(left).toBe(0);
+    });
+
     test("no reopen while the same contact has a live booking at that start, the mark kept, and the unique id keeps a second row off the event", async () => {
       const h = harness(723n);
       const ev = await closedBefore(h, 723n);

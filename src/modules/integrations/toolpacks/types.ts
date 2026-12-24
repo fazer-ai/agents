@@ -137,8 +137,7 @@ export interface ToolpackCtx {
   // appointmentBooked.
   cancelAppointment?: (
     eventId: string,
-    // `unconfirmed`: no calendar holds the event, and nothing says it was cancelled.
-    opts?: { provider?: string; tool?: string; unconfirmed?: boolean },
+    opts?: { provider?: string; tool?: string },
   ) => Promise<void>;
   // NOTE: Reports a side effect that failed INSIDE a tool that still returns success to the model
   // (e.g. the Asaas charge exists but persisting the correlation ref failed). prepare.ts binds this to a

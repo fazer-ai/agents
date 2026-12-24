@@ -345,9 +345,8 @@ export async function cancelAppointment(
   eventId: string,
   base: PrismaClient = basePrisma,
   provider: string = GOOGLE_CALENDAR_PROVIDER,
-  unconfirmed = false,
 ): Promise<void> {
-  await cancelAppointmentRecord(tenantId, eventId, base, provider, unconfirmed);
+  await cancelAppointmentRecord(tenantId, eventId, base, provider);
   // NOTE: No arm follows a cancel, so the tombstone stands alone and the in-flight run keeps its token.
   await retireReminderJobs(tenantId, provider, eventId, base, false);
 }

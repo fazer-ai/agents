@@ -2746,6 +2746,10 @@ model Appointment {
   // was). An event of "mcp" may lack the private property the legacy integration finds it by
   // (toolpacks/google-calendar-legacy.ts).
   googlePath    String?   @map("google_path")
+  // Google confirmed that the event of a standing record ended or is gone, so the lists stop looking for
+  // it. Cleared when the appointment is booked again or moved, on either integration, and when a closed
+  // record is reopened. NULL: not confirmed yet, whatever the start on the record says.
+  endedAt       DateTime? @map("ended_at")
   // Set when the appointment stops standing (cancelled, or gone from the calendar). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")

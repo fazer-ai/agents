@@ -12,7 +12,9 @@ import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import {
   type CalendarCaller,
   calendarOf,
+  closedSince,
   type McpWrittenAppointment,
+  markAppointmentsRead,
   markGooglePath,
   mcpWrittenAppointments,
   renameAppointment,
@@ -20,10 +22,13 @@ import {
 import { isEventItself } from "./calendar-copy";
 import { googleCalendarToolpack } from "./google-calendar";
 import {
+  beyondProof,
   CANCELLED_PREFIX,
   mapPool,
   NO_LONGER_STANDS,
+  PAST_EVENT,
   resolveAllowedCalendarIds,
+  unnamedPrimary,
 } from "./google-calendar-mcp";
 import {
   type IntegrationSelection,
@@ -61,13 +66,16 @@ const UNCHECKED_ONE =
   "That appointment was changed by the team in Google, or could not be checked with the connected Google account. It may still stand, and nothing was changed. Do not call this again for it now, the answer would be the same, and do not book it again. Tell the customer the team has to confirm it.";
 
 type Ev = Record<string, unknown>;
-// "brought": the legacy pack can take it from here. "cancelled": the booking was cancelled. "gone": no
-// allowed calendar holds it any more, and nothing says whether it was cancelled.
+// "brought": the legacy pack can take it from here. "cancelled": the calendar shows it cancelled. "gone": no
+// allowed calendar holds it any more, and nothing says whether it was cancelled. "past": it stands, and its
+// time has passed. "ahead": it stands, and the team has to confirm it.
 // "elsewhere": recorded on a calendar this integration does not have, so it may be another agent's.
 type Settled =
   | "brought"
   | "cancelled"
   | "gone"
+  | "past"
+  | "ahead"
   | "elsewhere"
   | "unchecked"
   | "unreached";
@@ -145,15 +153,21 @@ const hasLeft = (res: { status: number; json: Ev | null }) =>
 const titledCancelled = (ev: Ev) =>
   typeof ev.summary === "string" &&
   ev.summary.trim().startsWith(CANCELLED_PREFIX.trim());
-// An event that is the booking, seen with its title and not cancelled.
-const stands = (ev: Ev | null) =>
-  ev !== null &&
-  isEventItself(ev) &&
-  ev.status !== "cancelled" &&
-  typeof ev.summary === "string" &&
-  !titledCancelled(ev);
+// When an event ends, or null when it cannot be told. An all-day one ends at a date, read with a day to
+// spare for the calendar's zone.
+function endOf(ev: Ev): number | null {
+  const end = asRecord(ev.end);
+  const ms =
+    typeof end?.dateTime === "string"
+      ? Date.parse(end.dateTime)
+      : typeof end?.date === "string"
+        ? Date.parse(end.date) + 86_400_000
+        : Number.NaN;
+  return Number.isNaN(ms) ? null : ms;
+}
 
-// Brings one record's event up to date with the legacy pack.
+// Brings one record's event up to date with the legacy pack. One the team moved to another calendar is
+// not followed: the pack reads the calendar the model names, which is the recorded one.
 async function bring(
   ctx: ToolpackCtx,
   access: { token: string; caller: CalendarCaller; allowed: string[] },
@@ -161,59 +175,92 @@ async function bring(
   row: McpWrittenAppointment,
 ): Promise<Settled> {
   const { token, caller, allowed } = access;
-  const missed: Settled = row.cancelled ? "cancelled" : "unchecked";
   const recorded =
     calendarOf(row, caller, allowed) ??
     (allowed.length === 1 ? (allowed[0] as string) : null);
-  if (recorded && !allowed.includes(recorded))
-    return row.cancelled ? "cancelled" : "elsewhere";
-  if (!row.reachable || !recorded) return missed;
+  if (recorded && !allowed.includes(recorded)) return "elsewhere";
+  // A closed one of another account is not this account's to tell about.
+  if (!row.reachable) return row.cancelled ? "elsewhere" : "unchecked";
+  if (!recorded) return "unchecked";
+  const close = async () => {
+    if (!row.cancelled) await ctx.cancelAppointment?.(row.externalId);
+  };
+  // Its time passed on another calendar, or it is gone with no answer that says so: nothing to bring, now
+  // or later.
+  const over = async (): Promise<Settled> => {
+    if (row.reset) await close();
+    else if (!row.cancelled)
+      await markGooglePath(ctx.tenantId, row.externalId, "rest", ctx.base);
+    return "past";
+  };
+  const standing = async (ev: Ev): Promise<Settled> => {
+    const end = endOf(ev);
+    if (end === null || end > Date.now()) return "ahead";
+    return over();
+  };
   const get = (id: string) => call(ctx, token, "GET", id, row.externalId);
   const res = await get(recorded);
-  const elsewhere = !isEventItself(res.json) || isMissing(res);
-  // Cancelled, and not on its calendar: only the team brings such an event back, on another one.
-  if (row.cancelled && (elsewhere || hasLeft(res))) {
-    const reads = await mapPool(
-      allowed.filter((id) => id !== recorded),
-      CONCURRENCY,
-      get,
-    );
-    return reads.some((r) => r.status === 200 && stands(r.json))
-      ? "unchecked"
-      : "cancelled";
-  }
-  // A guest's copy says the event is on some other calendar, and a 404 nothing about where it is.
-  if (elsewhere) return missed;
-  if (hasLeft(res)) {
-    // Deleted, or moved by the team to another calendar, which keeps the id. One that was moved is not
-    // followed: the legacy pack reads the calendar the model names, which is the recorded one, so the
-    // team has to confirm it. It left for good only when every allowed calendar says it does not hold
-    // the event. A 404 says it too on a calendar this account cannot see, so that one has to answer for
-    // itself.
+  if (mayPass(res)) return "unreached";
+  if (res.status !== 200 || hasLeft(res) || !isEventItself(res.json)) {
     const others = allowed.filter((id) => id !== recorded);
     const reads = await mapPool(others, CONCURRENCY, get);
+    const itself = reads.flatMap((r) =>
+      r.status === 200 && r.json && !hasLeft(r) && isEventItself(r.json)
+        ? [r.json]
+        : [],
+    );
+    const live = itself.filter((ev) => !titledCancelled(ev));
+    if (live.length > 0) {
+      const at = await Promise.all(live.map(standing));
+      return at.includes("ahead") ? "ahead" : "past";
+    }
     if (reads.some(mayPass)) return "unreached";
-    if (!reads.every((r) => isMissing(r) || hasLeft(r))) return missed;
+    // It left for good only when every allowed calendar says it does not hold the event. A 404 says it
+    // too on a calendar this account cannot see, so that one has to answer for itself. On the recorded one
+    // it says nothing, and a guest's copy there says the event is on some other calendar.
+    if (
+      !reads.every(
+        (r) =>
+          isMissing(r) ||
+          hasLeft(r) ||
+          (r.json && isEventItself(r.json) && titledCancelled(r.json)),
+      )
+    )
+      return "unchecked";
     const silent = others.filter((_, i) => isMissing(reads[i] as typeof res));
     const answers = await mapPool(silent, CONCURRENCY, (id) =>
       call(ctx, token, "GET", id, null),
     );
     if (answers.some(mayPass)) return "unreached";
-    if (answers.some((r) => r.status !== 200)) return missed;
-    if (!row.reset)
-      await ctx.cancelAppointment?.(row.externalId, { unconfirmed: true });
+    if (answers.some((r) => r.status !== 200)) return "unchecked";
+    if (itself.length > 0) {
+      await close();
+      return "cancelled";
+    }
+    // A calendar that answers and does not know the event is proof only for one whose time has passed,
+    // and not for the primary one of an account the record does not name.
+    if (isMissing(res) && row.startAt <= new Date()) {
+      if (beyondProof(row)) return "elsewhere";
+      if (!unnamedPrimary(row)) {
+        const own = await call(ctx, token, "GET", recorded, null);
+        if (mayPass(own)) return "unreached";
+        if (own.status === 200) return over();
+      }
+    }
+    if (!hasLeft(res) || !isEventItself(res.json)) return "unchecked";
+    await close();
     return "gone";
   }
-  if (mayPass(res)) return "unreached";
-  const ev = res.status === 200 ? res.json : null;
-  if (!ev) return missed;
+  const ev = res.json;
+  if (!ev) return "unchecked";
   const held = privateOf(ev, CONTACT_KEY);
-  if (held !== null && held !== stamp) return missed;
+  if (held !== null && held !== stamp) return "unchecked";
   // Seen without its details: whose it is, and whether it was cancelled, cannot be told.
-  if (typeof ev.summary !== "string" && row.summary !== null) return missed;
+  if (typeof ev.summary !== "string" && row.summary !== null)
+    return "unchecked";
   const gone = titledCancelled(ev);
   // The team brought it back in Google.
-  if (row.cancelled && !gone) return "unchecked";
+  if (row.cancelled && !gone) return standing(ev);
   const patch = async (value: string | null) => {
     const out = await call(ctx, token, "PATCH", recorded, row.externalId, {
       extendedProperties: {
@@ -235,8 +282,7 @@ async function bring(
       const out = await patch(null);
       if (out !== "written") return out;
     }
-    if (!row.cancelled && !row.reset)
-      await ctx.cancelAppointment?.(row.externalId);
+    await close();
     return "cancelled";
   }
   if (
@@ -288,6 +334,11 @@ async function bringAll(
   };
   const all = await read(caller);
   const rows = all.slice(0, MAX_ROWS);
+  await markAppointmentsRead(
+    ctx.tenantId,
+    rows.map((r) => r.externalId),
+    ctx.base,
+  );
   const stamp = `${ctx.tenantId}:${ctx.contactDbId}`;
   const allowed = resolveAllowedCalendarIds(sel.config);
   const settled = await mapPool(rows, CONCURRENCY, (row) =>
@@ -357,10 +408,18 @@ function around(
         logger.warn({ err }, "gcal: reading the records to bring failed");
         return toolFailure(UNREACHED);
       }
-      if (got.settled.includes("unreached")) return toolFailure(UNREACHED);
+      // A closed record that could not be read is told, and never takes the list down with it.
+      const isClosed = (r: McpWrittenAppointment) => r.cancelled || r.reset;
+      if (
+        got.rows.some(
+          (r, i) => got.settled[i] === "unreached" && !(listing && isClosed(r)),
+        )
+      )
+        return toolFailure(UNREACHED);
       if (!listing) {
         const [one] = got.settled;
-        if (one === "unchecked" || one === "elsewhere")
+        if (one === "past") return didNothing(PAST_EVENT);
+        if (one === "unchecked" || one === "ahead" || one === "elsewhere")
           return didNothing(UNCHECKED_ONE);
         if (one === "gone")
           return inner.name === "calendar_cancel_event"
@@ -382,13 +441,18 @@ function around(
         return done;
       }
       const out = await run(input, config);
-      // A past booking that cannot be checked changes nothing the customer may ask for now.
+      // One that cannot be checked is told, since the team may have moved it ahead. A cancelled one only
+      // for CLOSED_READ_DAYS.
       const unchecked =
         got.more ||
-        got.rows.some(
-          (r, i) =>
-            got.settled[i] === "unchecked" && r.startAt.getTime() > Date.now(),
-        );
+        got.rows.some((r, i) => {
+          const at = got.settled[i];
+          if (at === "ahead") return true;
+          return (
+            (at === "unchecked" || at === "unreached") &&
+            (!r.cancelled || r.startAt > closedSince())
+          );
+        });
       if (got.rows.length === 0 || typeof out !== "string") return out;
       try {
         const listed = JSON.parse(out);

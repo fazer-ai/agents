@@ -595,21 +595,82 @@ describe.skipIf(!s.dbUp)("back on the legacy calendar integration", () => {
     ]);
   });
 
-  test("a past booking that cannot be checked says nothing", async () => {
-    const contact = contactOf(19);
-    const ev = id("past");
-    await record(ev, {
-      contactId: contact,
-      startISO: "2020-06-22T10:00:00-03:00",
-    });
+  test("a past booking is asked about until Google says where it ended, and told while it does not", async () => {
+    const seen = [];
+    for (const [n, how] of (
+      ["not there", "ended elsewhere", "denied"] as const
+    ).entries()) {
+      const contact = contactOf(190 + n);
+      const ev = id("past");
+      await record(ev, {
+        contactId: contact,
+        calendarId: HOUSE_CALENDAR,
+        startISO: "2020-06-22T10:00:00-03:00",
+      });
+      const rest = fakeGoogleCalendarRest();
+      if (how === "ended elsewhere")
+        rest.add({
+          id: ev,
+          calendarId: ROOM_CALENDAR,
+          start: { dateTime: "2020-06-29T10:00:00-03:00" },
+          end: { dateTime: "2020-06-29T11:00:00-03:00" },
+        });
+      if (how === "denied")
+        rest.refuse = (c) => (c.eventId ? { status: 403 } : null);
+      const list = () =>
+        run(
+          rest,
+          "calendar_list_events",
+          { calendarId: HOUSE_CALENDAR },
+          {
+            contactDbId: contact,
+            calendarIds: [HOUSE_CALENDAR, ROOM_CALENDAR],
+          },
+        );
+      const out = said(await list());
+      const first = rest.calls.filter((c) => c.eventId).length;
+      await list();
+      seen.push([
+        how,
+        out.includes('"note"'),
+        await pathOf(ev),
+        rest.calls.filter((c) => c.eventId).length > first,
+      ]);
+    }
+    expect(seen).toEqual([
+      ["not there", false, "rest", false],
+      ["ended elsewhere", false, "rest", false],
+      ["denied", true, "mcp", true],
+    ]);
+  });
+
+  test("a booking past the fifty read at once is told, and brought by the next list", async () => {
+    const contact = contactOf(90);
     const rest = fakeGoogleCalendarRest();
-    const out = await run(
-      rest,
-      "calendar_list_events",
-      {},
-      { contactDbId: contact },
-    );
-    expect(said(out)).toBe("[]");
+    for (let i = 0; i < 50; i++) {
+      const ev = id("closed");
+      await record(ev, { contactId: contact });
+      rest.add({ id: ev, summary: "[CANCELADO] Consulta" });
+    }
+    await s.su.appointment.updateMany({
+      where: { tenantId: s.tenantId(), contactId: contact },
+      data: { cancelledAt: new Date() },
+    });
+    const last = id("last");
+    await record(last, { contactId: contact });
+    rest.add({ id: last });
+    const lists = [];
+    for (let i = 0; i < 2; i++) {
+      const out = said(
+        await run(rest, "calendar_list_events", {}, { contactDbId: contact }),
+      );
+      lists.push([listedIds(out).includes(last), out.includes('"note"')]);
+    }
+    // One closed record is still left at the second.
+    expect(lists).toEqual([
+      [false, true],
+      [true, true],
+    ]);
   });
 
   test("one of another Google account is told, not dropped", async () => {

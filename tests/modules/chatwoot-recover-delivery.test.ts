@@ -6935,7 +6935,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       inboundMessageId: messageId,
     });
     const stub = stubChatwoot({
-      page: pageWith([{ id: messageId, content: "ainda aí?" }]),
+      page: pageWith([
+        {
+          id: messageId,
+          content: "ainda aí?",
+          // Dated here: SENT_AT is read when the file loads, minutes before this on a busy machine.
+          createdAt: Math.floor(Date.now() / 1000) - 60 * 60,
+        },
+      ]),
     });
 
     const outcome = await recoverStrandedDelivery({

@@ -257,9 +257,9 @@ export function jobLossLine(
 // HELD_CONVERSATIONS, told once per outage (`failures` counts this one), as its own handler does.
 function announceJobStillFailing(
   job: ClaimedJob,
-  failures: number,
   error: string,
   base: PrismaClient,
+  failures = job.attempts + 1,
 ): void {
   if (job.kind === "HELD_CONVERSATIONS" && failures > MAX_ATTEMPTS) return;
   emitDeadLetter({
@@ -293,7 +293,7 @@ export async function announceReaped(
       await dispatchDeadLetter(job, REAPED_DEATH_ERROR, base);
       // `attempts` here already counts this reaped claim, so the budget is spent at MAX_ATTEMPTS.
     } else if (JOB_NEVER_DEAD[job.kind] && job.attempts >= MAX_ATTEMPTS) {
-      announceJobStillFailing(job, job.attempts, REAPED_DEATH_ERROR, base);
+      announceJobStillFailing(job, REAPED_DEATH_ERROR, base, job.attempts);
     }
   }
 }
@@ -333,7 +333,7 @@ async function fail(
     );
   }
   if (deadLettered) await dispatchDeadLetter(job, error, base);
-  if (exhausted) announceJobStillFailing(job, job.attempts + 1, error, base);
+  if (exhausted) announceJobStillFailing(job, error, base);
 }
 
 // Runs one claimed job through its handler, under a deadline, and records the outcome (under the

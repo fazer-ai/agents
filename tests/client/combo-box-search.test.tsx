@@ -42,6 +42,22 @@ describe("a ComboBox driven by the keyboard", () => {
     expect(focused()).toBe("Alfaa");
     fireEvent.keyDown(document.activeElement as Element, { key: "z" });
     expect(document.activeElement === box).toBe(true);
+    for (const paste of [
+      { key: "v", metaKey: true },
+      { key: "v", ctrlKey: true },
+      { key: "Insert", shiftKey: true },
+    ]) {
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      expect(focused()).toBe("Alfaa");
+      fireEvent.keyDown(document.activeElement as Element, paste);
+      expect(document.activeElement === box).toBe(true);
+    }
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement as Element, {
+      key: "c",
+      metaKey: true,
+    });
+    expect(focused()).toBe("Alfaa");
   });
 });
 

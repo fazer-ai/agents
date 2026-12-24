@@ -392,6 +392,47 @@ describe("the Sheets settings", () => {
     expect(cfg.spreadsheetName).toBe("Orçamento 2019");
   });
 
+  test("a name with the shape of an id is still searched for, and Enter does not take it as the id", async () => {
+    const name = "Relatorio_de_Vendas_por_Regiao_2024";
+    const { l, calls } = loaders({
+      spreadsheets: async (_ref, search) => {
+        calls.push(`list:${search}`);
+        return search === name
+          ? [{ id: PRECOS, name, modifiedTime: null }]
+          : [];
+      },
+    });
+    let cfg: Record<string, unknown> = {};
+    render(<Harness initial={{}} l={l} onCfg={(c) => (cfg = c)} />);
+    const box = await openList();
+    fireEvent.change(box, { target: { value: name } });
+    await waitFor(() =>
+      expect(options()).toEqual(["Use the pasted spreadsheet", name]),
+    );
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(cfg.spreadsheetId).toBeUndefined();
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+    await waitFor(() => expect(cfg.spreadsheetId).toBe(PRECOS));
+  });
+
+  test("a bare id is chosen with Enter, and a refused list is not said over it", async () => {
+    const { l } = loaders({
+      spreadsheets: async () => {
+        throw new Error("refused");
+      },
+    });
+    let cfg: Record<string, unknown> = {};
+    render(<Harness initial={{}} l={l} onCfg={(c) => (cfg = c)} />);
+    const box = await openList();
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).not.toBe(""),
+    );
+    fireEvent.change(box, { target: { value: SID } });
+    expect(screen.getByRole("status").textContent).toBe("");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(cfg.spreadsheetId).toBe(SID));
+  });
+
   test("the first listing answers by any part of the name while Google is asked", async () => {
     const { l } = loaders();
     render(<Harness initial={{}} l={l} onCfg={() => {}} />);

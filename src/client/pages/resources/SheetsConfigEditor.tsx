@@ -61,8 +61,8 @@ const apiLoaders: SheetsLoaders = {
   },
 };
 
-// The id out of a pasted spreadsheet URL, or the text itself when it can only be an id: long, with
-// digits and both cases, which a spreadsheet's name typed to search is not.
+// The id out of a pasted spreadsheet URL, or the text itself when it has an id's shape: long, with
+// digits and both cases, which few names typed to search have.
 export function spreadsheetIdFrom(input: string): string | null {
   const s = input.trim();
   const fromUrl = /\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]+)/.exec(
@@ -198,6 +198,8 @@ export function SheetsConfigEditor({
     if (id)
       return {
         id,
+        // A long file name with digits and underscores reads the same as a bare id.
+        maybeName: id === text,
         label: t("integrations.sheets.usePasted", "Use the pasted spreadsheet"),
       };
     return /^https?:\/\//i.test(text)

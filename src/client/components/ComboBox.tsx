@@ -40,8 +40,12 @@ type LoadState =
   | { status: "error" };
 
 // What a typed text means when it is a value rather than a name to look for (a pasted address): the
-// value to choose, with the sentence its row shows, or why it cannot be one.
-export type ComboTextValue = { id: string; label: string } | { error: string };
+// value to choose, with the sentence its row shows, or why it cannot be one. `maybeName` is a text that
+// could also be an option's name: it is searched for too, and Enter chooses it only when no option
+// matches.
+export type ComboTextValue =
+  | { id: string; label: string; maybeName?: boolean }
+  | { error: string };
 
 type CommonProps = {
   items?: ComboItem[];
@@ -52,7 +56,7 @@ type CommonProps = {
   // `loader`. Opening the menu calls it with "". See `useItemSearch`.
   searchItems?: (term: string) => Promise<ComboItem[]>;
   // Reads the typed text as a value. Its row is chosen with Enter from the search box, and the text is
-  // not searched for.
+  // not searched for unless it could be a name.
   readText?: (text: string) => ComboTextValue | null;
   // What the menu says when the source has no option at all, when none matches the typed text, and
   // when it fails. Each has a generic default.
@@ -186,9 +190,14 @@ export function ComboBox(props: ComboBoxProps) {
     search: searchItems,
     sourceKey: loaderKey,
     open,
-    term: typedValue ? null : searchTrimmed,
+    term:
+      !typedValue || ("id" in typedValue && typedValue.maybeName)
+        ? searchTrimmed
+        : null,
   });
-  const failed = loadState.status === "error" || searched.error !== null;
+  // A value read from the text stands on its own, whatever its search as a name comes to.
+  const failed =
+    loadState.status === "error" || (searched.error !== null && !typedValue);
 
   const loaded = searchItems
     ? searched.items
@@ -218,7 +227,7 @@ export function ComboBox(props: ComboBoxProps) {
   // them down.
   const loading =
     loadState.status === "loading" ||
-    (searched.loading && filtered.length === 0);
+    (searched.loading && filtered.length === 0 && !typedValue);
   const showCustom =
     allowCustom &&
     !typedValue &&
@@ -280,12 +289,27 @@ export function ComboBox(props: ComboBoxProps) {
           </span>
         )}
         <ColorDot color={m.color} />
-        <span className="flex-1 truncate">{m.label ?? m.id}</span>
-        {(m.hint ?? (m.label ? m.id : "")) && (
-          <span className="text-text-muted max-w-[45%] truncate text-xs">
-            {m.hint ?? m.id}
-          </span>
-        )}
+        {/* On a phone a searched source's hint goes under the name: it is what tells two options of the
+            same name apart, and beside the name it would be cut. */}
+        <span
+          className={cn("flex min-w-0 flex-1", {
+            "flex-col sm:flex-row sm:items-center sm:gap-2":
+              Boolean(searchItems),
+            "items-center gap-2": !searchItems,
+          })}
+        >
+          <span className="min-w-0 flex-1 truncate">{m.label ?? m.id}</span>
+          {(m.hint ?? (m.label ? m.id : "")) && (
+            <span
+              className={cn("text-text-muted truncate text-xs", {
+                "sm:max-w-[45%]": Boolean(searchItems),
+                "max-w-[45%]": !searchItems,
+              })}
+            >
+              {m.hint ?? m.id}
+            </span>
+          )}
+        </span>
       </DropdownMenuPrimitive.Item>
     );
     if (!action) return item;
@@ -375,12 +399,16 @@ export function ComboBox(props: ComboBoxProps) {
               searchRef.current?.focus({ preventScroll: true });
             }}
             // Typing on an option goes back to the search box: moving the focus before the key acts
-            // puts the character there, and the menu's own jump-by-letter does not run.
+            // puts the character there, and the menu's own jump-by-letter does not run. The paste
+            // shortcut moves it too, or the paste would land on the option and be lost.
             onKeyDownCapture={(e) => {
               if (e.target === searchRef.current) return;
-              if (e.ctrlKey || e.metaKey || e.altKey) return;
+              const pastes =
+                ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") ||
+                (e.shiftKey && e.key === "Insert");
+              if (!pastes && (e.ctrlKey || e.metaKey || e.altKey)) return;
               const types = e.key.length === 1 && e.key !== " ";
-              if (!types && e.key !== "Backspace") return;
+              if (!pastes && !types && e.key !== "Backspace") return;
               e.stopPropagation();
               searchRef.current?.focus({ preventScroll: true });
             }}
@@ -425,7 +453,12 @@ export function ComboBox(props: ComboBoxProps) {
                   if (e.key === "Enter") {
                     // NOTE: the menu is a portal of the form's dialog, which must not take this Enter.
                     e.preventDefault();
-                    if (typedValue && "id" in typedValue) pick(typedValue.id);
+                    if (
+                      typedValue &&
+                      "id" in typedValue &&
+                      filtered.length === 0
+                    )
+                      pick(typedValue.id);
                   }
                 }}
                 placeholder={searchPlaceholder ?? t("common.search", "Search")}

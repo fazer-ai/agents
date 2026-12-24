@@ -223,7 +223,11 @@ export function SheetsConfigEditor({
   }, [credentialRef, spreadsheetId]);
 
   function pickSpreadsheet(id: string, name: string) {
-    if (id === spreadsheetId) return;
+    if (id === spreadsheetId) {
+      // Picked again from the list: it can bring the name a saved or pasted id did not have.
+      if (name && name !== spreadsheetName) setCfg({ spreadsheetName: name });
+      return;
+    }
     setCfg({
       spreadsheetId: id,
       spreadsheetName: name,

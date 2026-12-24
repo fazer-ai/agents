@@ -217,6 +217,29 @@ describe("the Sheets settings", () => {
     expect(field().textContent).toBe("Preços");
   });
 
+  test("picking the chosen spreadsheet again names it and keeps its tab", async () => {
+    const { l } = loaders({
+      tabs: async () => {
+        throw new Error("network");
+      },
+    });
+    let cfg: Record<string, unknown> = {};
+    render(
+      <Harness
+        initial={{ spreadsheetId: SID, sheetId: 42, sheetTitle: "Vazia" }}
+        l={l}
+        onCfg={(c) => (cfg = c)}
+      />,
+    );
+    await paste(PASTED);
+    expect(field().textContent).toBe(`Selected spreadsheet(${SID})`);
+    await openList();
+    fireEvent.click(await screen.findByRole("menuitem", { name: /CRM/ }));
+    expect(field().textContent).toBe("CRM");
+    expect(cfg.sheetId).toBe(42);
+    expect(cfg.sheetTitle).toBe("Vazia");
+  });
+
   test("the open list marks the chosen spreadsheet, and nothing when none is", async () => {
     const { l } = loaders();
     const marked = () =>

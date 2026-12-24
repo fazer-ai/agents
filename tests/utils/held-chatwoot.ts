@@ -95,7 +95,13 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         const sent = { id: 990_000 + writes.length };
         messages.set(id, [
           ...(messages.get(id) ?? []),
-          { ...sent, content, message_type: 1, private: false },
+          {
+            ...sent,
+            content,
+            message_type: 1,
+            private: false,
+            sender: { id: Number(token.slice(4)), type: "agent_bot" },
+          },
         ]);
         return sent;
       },

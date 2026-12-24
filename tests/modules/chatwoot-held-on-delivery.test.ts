@@ -398,7 +398,6 @@ describe.skipIf(!dbUp)(
           expect((await row()).lastHandledMessageId).toBeNull();
           expect((await pass())?.payload).toMatchObject({
             answerSince: expect.any(String),
-            cut: { [String((await row()).id)]: "missed" },
           });
         });
 
@@ -418,7 +417,10 @@ describe.skipIf(!dbUp)(
         hold(bot(BOT_B));
         await bound(agentB, BOT_B);
         await write([BOT_B], "conversation_updated");
-        const { id } = await row();
+        await suDb.conversation.update({
+          where: { id: (await row()).id },
+          data: { cutAfterAction: true },
+        });
         await runScopedOn(
           appDb,
           { tenantId, userId: null, role: "TENANT_ADMIN" },
@@ -426,7 +428,6 @@ describe.skipIf(!dbUp)(
             armHeldConversations(db, {
               tenantId,
               inboxId: inboxDbId,
-              cut: { [String(id)]: "open" },
             }),
         );
         await suDb.schedulerJob.updateMany({
@@ -484,14 +485,30 @@ describe.skipIf(!dbUp)(
       });
     }
 
+    // What the change itself arms, in a test that writes the binding by hand.
+    const armed = () =>
+      runScopedOn(
+        appDb,
+        { tenantId, userId: null, role: "TENANT_ADMIN" },
+        (db) =>
+          armHeldConversations(db, {
+            tenantId,
+            inboxId: inboxDbId,
+          }),
+      );
+
     // Without debounce the delivery runs the turn itself, and the change lands in one of its waits.
-    for (const wait of ["the model", "the contact gate"] as const) {
+    for (const wait of [
+      "the model",
+      "the contact gate",
+      "the contact gate, and the pass has not moved it yet",
+    ] as const) {
       test(`a change of agent while the previous one waits for ${wait}: the new one answers, once`, async () => {
         await suDb.schedulerJob.deleteMany({ where: { tenantId } });
         const settings = {
           debounce: { enabled: false },
           contactAuth: {
-            enabled: wait === "the contact gate",
+            enabled: wait.startsWith("the contact gate"),
             // An address, so the SSRF guard has no name to resolve.
             url: "https://203.0.113.9:9443/check",
           },
@@ -500,11 +517,18 @@ describe.skipIf(!dbUp)(
           where: { id: agentA },
         });
         await suDb.agent.update({ where: { id: agentA }, data: { settings } });
+        // The one that takes over runs its turns in the delivery too.
+        const direct = { debounce: { enabled: !wait.endsWith("yet") } };
+        await suDb.agent.update({
+          where: { id: agentB },
+          data: { settings: direct },
+        });
         let changed = false;
         const change = async (now: string) => {
-          if (changed || now !== wait) return;
+          if (changed || !wait.startsWith(now)) return;
           changed = true;
           await bound(agentB, BOT_B);
+          if (wait.endsWith("yet")) return armed();
           cw.move(conv, { assigneeId: BOT_B });
           await suDb.conversation.updateMany({
             where: { tenantId, chatwootConversationId: conv },
@@ -540,7 +564,7 @@ describe.skipIf(!dbUp)(
         try {
           await write([BOT_A], "message_created", deps);
           expect(changed).toBe(true);
-          expect(cw.writes).toEqual([]);
+          expect(cw.writes.filter((w) => w.call === "send")).toEqual([]);
           if (wait === "the model")
             expect((await row()).lastHandledMessageId).toBeNull();
           for (let i = 0; i < 2; i++) {
@@ -557,14 +581,14 @@ describe.skipIf(!dbUp)(
               });
           }
         } finally {
-          await suDb.agent.update({
-            where: { id: agentA },
+          await suDb.agent.updateMany({
+            where: { tenantId },
             data: { settings: was.settings as Prisma.InputJsonValue },
           });
         }
-        expect(cw.writes.map((w) => [w.call, w.id, w.as])).toEqual([
-          ["send", conv, `BOT-${BOT_B}`],
-        ]);
+        expect(
+          cw.writes.filter((w) => w.call === "send").map((w) => [w.id, w.as]),
+        ).toEqual([[conv, `BOT-${BOT_B}`]]);
       });
     }
 

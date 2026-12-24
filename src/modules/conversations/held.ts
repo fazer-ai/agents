@@ -1,7 +1,7 @@
 import type { Prisma } from "@/../generated/prisma/client";
 import { withEntityLock } from "@/lib/locks";
 import type { ScopedDb } from "@/lib/tenancy";
-import { isMonitoring, normalizeAgentMode } from "@/modules/agents/mode";
+import { isMonitoring } from "@/modules/agents/mode";
 import { upsertJobRow } from "@/modules/scheduler/service";
 
 // The conversations an inbox's bot is holding for an agent that will not answer them.
@@ -95,25 +95,20 @@ export function heldWhere(
   };
 }
 
-// What the pass over an inbox moves, and where: the rule above as a query, over the responder the inbox
+// What the pass over an inbox moves: the rule above as a query, over the responder the inbox
 // has or is about to have. The pass and every number shown before a change read this one.
 export function heldMoves(
   inboxId: bigint,
   bots: Set<number>,
   responder: InboxResponder | null,
-): { where: Prisma.ConversationWhereInput; goesTo: "team" | "agent" } {
+): Prisma.ConversationWhereInput {
   const where = heldWhere([inboxId], bots);
-  if (!responder?.enabled) return { where, goesTo: "team" };
+  if (!responder?.enabled) return where;
+  // The agent that answers keeps its own, and answers a conversation nobody holds.
   return {
-    // The agent that answers keeps its own, and answers a conversation nobody holds.
-    where: {
-      ...where,
-      assigneeType: "AgentBot",
-      assigneeId: { not: responder.botId },
-    },
-    // On in test or monitoring it takes nothing from another bot, so those are opened.
-    goesTo:
-      normalizeAgentMode(responder.mode) === "production" ? "agent" : "team",
+    ...where,
+    assigneeType: "AgentBot",
+    assigneeId: { not: responder.botId },
   };
 }
 
@@ -189,102 +184,17 @@ export function heldConversationsKey(inboxId: bigint): string {
   return `held-conversations:${inboxId}`;
 }
 
-// The turns the change stopped before their reply, by conversation row: "answer", and the inbox's agent
-// answers the message; "open", because a tool that writes outside had already run and running the turn
-// again could repeat it, so the team decides. "missed" is no turn: a message only the previous agent's
-// route received, which the inbox's agent answers unless something already decided about it.
-export type CutTurns = Record<string, "missed" | "answer" | "open">;
-const CUT_RANK = { missed: 0, answer: 1, open: 2 };
-
-// Whether a pass still owes this conversation its opening, after a turn that had acted. Whoever gets
-// here before that pass must not have the message answered again.
+// Whether the team is still owed this conversation, after a turn that had acted. Whoever gets here before
+// the pass must not have the message answered again.
 export async function owesOpening(
   db: ScopedDb,
-  inboxId: bigint,
   conversationDbId: bigint,
 ): Promise<boolean> {
-  const job = await db.schedulerJob.findFirst({
-    where: {
-      kind: "HELD_CONVERSATIONS",
-      dedupeKey: heldConversationsKey(inboxId),
-      status: { in: ["PENDING", "CLAIMED"] },
-    },
-    select: { payload: true },
+  const conv = await db.conversation.findUnique({
+    where: { id: conversationDbId },
+    select: { cutAfterAction: true },
   });
-  const cut = (job?.payload as { cut?: CutTurns } | undefined)?.cut;
-  return cut?.[String(conversationDbId)] === "open";
-}
-
-// Takes one entry off the pass once it is settled, on the row itself: a run that fails keeps no payload
-// of its own, and an arm during the run copies what is stored. False, and the entry stays, when a newer
-// message than the one settled (`messageId`) is already there: its own turn may have been cut since.
-export async function settleCutTurn(
-  db: ScopedDb,
-  p: {
-    tenantId: bigint;
-    inboxId: bigint;
-    conversationDbId: bigint;
-    was: CutTurns[string];
-    messageId?: number | null;
-  },
-): Promise<boolean> {
-  if (p.messageId !== undefined) {
-    const conv = await db.conversation.findUnique({
-      where: { id: p.conversationDbId },
-      select: { lastInboundMessageId: true },
-    });
-    if (conv && conv.lastInboundMessageId !== p.messageId) return false;
-  }
-  const id = String(p.conversationDbId);
-  await db.$executeRaw`
-    UPDATE scheduler_jobs
-       SET payload = payload #- ARRAY['cut', ${id}]::text[], updated_at = now()
-     WHERE tenant_id = ${p.tenantId}
-       AND kind = 'HELD_CONVERSATIONS'
-       AND dedupe_key = ${heldConversationsKey(p.inboxId)}
-       AND status IN ('PENDING', 'CLAIMED')
-       AND payload->'cut'->>${id} = ${p.was}`;
-  return true;
-}
-
-// The conversations a pass opened for the team, with the message each was opened on, by conversation row.
-// Given back while the pass still runs for another one, it is the agent's, and is not opened again.
-export type OpenedTurns = Record<string, number>;
-
-// On the row itself, as `settleCutTurn` does and for the same reason.
-export async function noteOpened(
-  db: ScopedDb,
-  p: {
-    tenantId: bigint;
-    inboxId: bigint;
-    conversationDbId: bigint;
-    messageId: number;
-  },
-): Promise<void> {
-  await db.$executeRaw`
-    UPDATE scheduler_jobs
-       SET payload = jsonb_set(payload, '{opened}', COALESCE(payload->'opened', '{}'::jsonb)
-                       || jsonb_build_object(${String(p.conversationDbId)}::text, ${p.messageId}::int)),
-           updated_at = now()
-     WHERE tenant_id = ${p.tenantId}
-       AND kind = 'HELD_CONVERSATIONS'
-       AND dedupe_key = ${heldConversationsKey(p.inboxId)}
-       AND status IN ('PENDING', 'CLAIMED')`;
-}
-
-export async function openedByPass(
-  db: ScopedDb,
-  inboxId: bigint,
-): Promise<OpenedTurns> {
-  const job = await db.schedulerJob.findFirst({
-    where: {
-      kind: "HELD_CONVERSATIONS",
-      dedupeKey: heldConversationsKey(inboxId),
-      status: { in: ["PENDING", "CLAIMED"] },
-    },
-    select: { payload: true },
-  });
-  return (job?.payload as { opened?: OpenedTurns } | undefined)?.opened ?? {};
+  return conv?.cutAfterAction === true;
 }
 
 // The private note of a turn stopped after a tool had already written outside.
@@ -348,57 +258,61 @@ export async function passCutTurnOn(
     !(await ourBotIds(db, params.instanceId)).has(conv.assigneeId)
   )
     return null;
+  if (params.acted)
+    await db.conversation.update({
+      where: { id: conv.id },
+      data: { cutAfterAction: true },
+    });
   await armHeldConversations(db, {
     tenantId: params.tenantId,
     inboxId: conv.inbox.id,
-    answerSince: new Date(),
-    cut: { [String(conv.id)]: params.acted ? "open" : "answer" },
   });
   // Its own agent's turn keeps the outcome it had: the pass opens the conversation, or has the message
   // answered if the agent is on again by then.
   return changed ? "owed" : null;
 }
 
+// What the pass over an inbox carries (./held-job.ts).
+export type PassPayload = {
+  inboxId: string;
+  // The first and the last change it covers: the messages between them are the ones it looks at.
+  answerSince?: string;
+  answerUntil?: string;
+  // Armed only by an agent switched on: what was waiting since long before is left as it was.
+  recentOnly?: true;
+  phase?: "look";
+  cursor?: string;
+  // In this round, what could not be asked or written, and what still has a customer waiting.
+  failed?: number;
+  waiting?: number;
+  rounds?: number;
+  // Nothing left but the last look, ten minutes after the last change.
+  settled?: true;
+  // Since when Chatwoot has not let it finish, and whether the operator was told of this outage.
+  failingSince?: string;
+  alerted?: true;
+};
+
 // Arms the pass over one inbox, inside the caller's transaction, so a change that commits always has
-// its pass and one that rolls back has none. `answerSince` is set by a change of agent: from that
-// moment the new agent also answers what the change caught in the middle. A pass that has not finished
-// keeps the span it still owes, whatever arms it again (the old agent switched off right after).
+// its pass and one that rolls back has none. One pass per inbox: a newer change moves the end of the
+// one that has not finished, and its last look with it, and never its start.
 export async function armHeldConversations(
   db: ScopedDb,
-  params: {
-    tenantId: bigint;
-    inboxId: bigint;
-    answerSince?: Date;
-    cut?: CutTurns;
-  },
+  params: { tenantId: bigint; inboxId: bigint; recentOnly?: boolean },
 ): Promise<void> {
   const dedupeKey = heldConversationsKey(params.inboxId);
   // Two arms at once, with no open row to lock below, would each write a payload without the other's.
   await withEntityLock(db, dedupeKey, async () => {});
-  const [open] = await db.$queryRaw<
-    Array<{
-      since: string | null;
-      until: string | null;
-      cut: CutTurns | null;
-    }>
-  >`
-    SELECT payload->>'answerSince' AS since, payload->>'answerUntil' AS until,
-           payload->'cut' AS cut
+  const [open] = await db.$queryRaw<Array<{ payload: PassPayload }>>`
+    SELECT payload
       FROM scheduler_jobs
      WHERE tenant_id = ${params.tenantId}
        AND kind = 'HELD_CONVERSATIONS'
        AND dedupe_key = ${dedupeKey}
        AND status IN ('PENDING', 'CLAIMED')
        FOR UPDATE`;
-  const now = params.answerSince?.toISOString() ?? null;
-  const since = open?.since ?? now;
-  const until = now ?? open?.until ?? since;
-  const cut = { ...open?.cut };
-  // A turn that acted stays one that acted, whatever cuts the same conversation again.
-  for (const [id, what] of Object.entries(params.cut ?? {})) {
-    const was = cut[id];
-    if (!was || CUT_RANK[was] < CUT_RANK[what]) cut[id] = what;
-  }
+  const was = open?.payload;
+  const now = new Date().toISOString();
   await upsertJobRow(db, {
     tenantId: params.tenantId,
     kind: "HELD_CONVERSATIONS",
@@ -407,10 +321,25 @@ export async function armHeldConversations(
     runAt: new Date(),
     payload: {
       inboxId: String(params.inboxId),
-      ...(since ? { answerSince: since, answerUntil: until } : {}),
-      ...(Object.keys(cut).length > 0 ? { cut } : {}),
+      answerSince: was?.answerSince ?? now,
+      answerUntil: now,
+      ...(params.recentOnly && (!was || was.recentOnly)
+        ? { recentOnly: true }
+        : {}),
+      ...(was?.failingSince ? { failingSince: was.failingSince } : {}),
+      ...(was?.alerted ? { alerted: true } : {}),
     },
   });
+}
+
+// Switched on: a message that arrived while it was off may have been let go by a delivery or a flush
+// that still saw it off.
+export async function armSwitchedOn(
+  db: ScopedDb,
+  params: { tenantId: bigint; agentId: bigint },
+): Promise<void> {
+  const { bound } = await inboxesHeldByAgent(db, params.agentId);
+  await armInboxes(db, params.tenantId, bound, { recentOnly: true });
 }
 
 export async function armHeldByAgent(
@@ -418,25 +347,18 @@ export async function armHeldByAgent(
   params: { tenantId: bigint; agentId: bigint },
 ): Promise<void> {
   const { bound, former } = await inboxesHeldByAgent(db, params.agentId);
-  await armInboxes(db, params.tenantId, bound, former);
+  await armInboxes(db, params.tenantId, [...bound, ...former]);
 }
 
 async function armInboxes(
   db: ScopedDb,
   tenantId: bigint,
-  bound: HeldInbox[],
-  former: HeldInbox[],
+  inboxes: HeldInbox[],
+  how: { recentOnly?: boolean } = {},
 ): Promise<void> {
-  // Another agent answers a former one now, so this is a change of agent for what is still held there.
-  const answerSince = new Date();
-  const all = [
-    ...bound.map((inbox) => ({ inboxId: inbox.id })),
-    ...former.map((inbox) => ({ inboxId: inbox.id, answerSince })),
-  ];
   // In one order, since each of these rows is locked until the caller commits.
-  const ordered = all.toSorted((a, b) => (a.inboxId < b.inboxId ? -1 : 1));
-  for (const one of ordered)
-    await armHeldConversations(db, { tenantId, ...one });
+  for (const { id } of inboxes.toSorted((a, b) => (a.id < b.id ? -1 : 1)))
+    await armHeldConversations(db, { tenantId, inboxId: id, ...how });
 }
 
 // The account rows first, for `retireAgent` below, which writes them: a bind takes the account and then

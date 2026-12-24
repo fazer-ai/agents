@@ -100,8 +100,6 @@ export type ReengageOutcome =
   // this path is an operator pressing a button: they are owed the reason, and it is one they can
   // act on from the settings page.
   | "over-ceiling"
-  // Only for a caller that passes `overdue`: there is a message to answer, and its time is up.
-  | "overdue"
   // Outro turno já estava lendo esta thread de memória quando o botão foi apertado. Recusar, e não
   // enfileirar, porque a rota é síncrona e o console segura o botão: uma espera sem teto vira
   // spinner eterno e 502 do proxy, que diz ao operador menos do que este desfecho diz. Ele clica de
@@ -114,6 +112,50 @@ export interface ReengageResult {
   // conversation: "team" opens it, "stays" is the operator's setting not to, "retry" is a gate that
   // could not answer. Nothing is done here, because an operator is looking at the button.
   refusal?: "team" | "stays" | "retry";
+  // A turn ran to one of its own ends, so asking again would run it again.
+  ran?: true;
+}
+
+const TURN_ENDED = new Set<RunAgentTurnOutcome>([
+  "posted",
+  "posted-partial",
+  "skipped",
+  "empty",
+  "blocked",
+]);
+
+// Whether a turn is reading this conversation's memory now, here or on another replica.
+export async function turnRunning(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: {
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+        contactInboxId: true,
+      },
+    }),
+  );
+  if (!conv) return false;
+  const { chatwootInstanceId: instanceId, contactInboxId } = conv;
+  const graphThreadId = resolveGraphThreadId(
+    tenantId,
+    instanceId,
+    conv.chatwootConversationId,
+    contactInboxId,
+  );
+  if (isTurnInFlight(graphThreadId) || isFlushHeld(graphThreadId)) return true;
+  return (
+    contactInboxId !== null &&
+    turnOwnsThread(
+      { tenantId, instanceId, contactInboxId, graphThreadId },
+      base,
+    )
+  );
 }
 
 // Scoped read: resolve the conversation + its inbox's agent config (DB only; network is the turn).
@@ -228,8 +270,6 @@ export async function reengageConversation(
   conversationDbId: bigint,
   deps: RuntimeDeps = {},
   base: PrismaClient = basePrisma,
-  // The agent is no longer to answer: only whether the customer is still waiting is asked, with no turn.
-  opts: { overdue?: boolean } = {},
 ): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
 
@@ -387,22 +427,6 @@ export async function reengageConversation(
   // decide é a checagem adjacente ao invoke, abaixo; esta é a barata e otimista.
   if (isTurnInFlight(graphThreadId) || isFlushHeld(graphThreadId)) {
     return recusaOcupada("cedo");
-  }
-  if (opts.overdue) {
-    const taken =
-      contactInboxId !== null &&
-      (await turnOwnsThread(
-        {
-          tenantId,
-          instanceId: resolved.instanceId,
-          contactInboxId,
-          graphThreadId,
-        },
-        base,
-      ));
-    return taken
-      ? recusaOcupada("adjacente")
-      : { outcome: "overdue", refusal: "team" };
   }
 
   // The contact-authorization gate in two stages (docs/contact-auth.md): the RULE first, before the
@@ -642,7 +666,10 @@ export async function reengageConversation(
         });
       }
     }
-    return { outcome: outcome === "agent-changed" ? "taken-over" : outcome };
+    return {
+      outcome: outcome === "agent-changed" ? "taken-over" : outcome,
+      ...(TURN_ENDED.has(outcome) ? { ran: true as const } : {}),
+    };
   } finally {
     clearFlushHold(graphThreadId);
   }

@@ -3488,11 +3488,7 @@ export async function bindInbox(
         // What the previous agent was holding goes to the new one, or to the team when there is none
         // or it cannot answer (modules/conversations/held.ts). Armed with the binding, so a bind that
         // rolls back moves nobody's conversations.
-        await armHeldConversations(db, {
-          tenantId,
-          inboxId,
-          ...(agentId !== null ? { answerSince: new Date() } : {}),
-        });
+        await armHeldConversations(db, { tenantId, inboxId });
       }
       return { dto, retiredObserverBotId };
     });

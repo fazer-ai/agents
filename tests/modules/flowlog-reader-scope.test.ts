@@ -256,6 +256,8 @@ const FLOWLOG_READERS: Record<string, number> = {
   // NOTE: One reader answering both directions on the same query: the line that names a colleague's reply
   // nobody remembered, and its absence on the customer's own lost ingestion, which keeps the report
   // from naming the wrong message.
+  // NOTE: Tenant-wide on purpose: its subject is HOW MANY alerts an outage wrote.
+  "tests/modules/held-conversations.test.ts": 1,
   "tests/modules/human-agent-ingest.test.ts": 1,
   "tests/modules/inbound-sweep.test.ts": 1,
   // NOTE: The `human_reply_recovery_gone` line, the only durable record that a colleague's reply will not be

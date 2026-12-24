@@ -1828,8 +1828,6 @@ async function answerHeldConversation(p: {
         armHeldConversations(db, {
           tenantId,
           inboxId: responder.inboxId,
-          answerSince: new Date(),
-          cut: { [String(conversationDbId)]: "missed" },
         }),
       );
     // An agent that is off answers nothing: this route opens the conversation, as the inbox's would.
@@ -1843,7 +1841,7 @@ async function answerHeldConversation(p: {
       : !responder.enabled ||
         (heldBy !== null && heldBy !== responderBot) ||
         (await runScopedOn(base, sysCtx(tenantId), (db) =>
-          owesOpening(db, responder.inboxId, conversationDbId),
+          owesOpening(db, conversationDbId),
         ));
   if (!mustMove) return null;
   // Another vendor's bot has it by the payload's word. The mirror can still name ours (an assignment
@@ -1880,7 +1878,6 @@ async function answerHeldConversation(p: {
         await armHeldConversations(db, {
           tenantId,
           inboxId: conv.inboxId,
-          answerSince: new Date(),
         });
     });
     // An agent that is on owes this message an answer, so the delivery stays open for the sweep too,

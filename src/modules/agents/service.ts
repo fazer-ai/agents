@@ -68,6 +68,7 @@ import { invalidateRouteTokenCache } from "@/modules/chatwoot/route-token-cache"
 import { invalidContactAuthRule } from "@/modules/contact-auth/settings";
 import {
   armHeldByAgent,
+  armSwitchedOn,
   lockAccountsOfAgent,
   retireAgent,
 } from "@/modules/conversations/held";
@@ -2685,9 +2686,15 @@ export async function updateAgentAndGrants(
       throw new NotFoundError("agent not found");
     }
     // Switched off: what its bot was holding goes to the team, armed with the switch so neither
-    // happens without the other. Switching on arms nothing: what the team got stays with the team.
-    if (before?.enabled && rest.enabled === false && ctx.tenantId !== null)
-      await armHeldByAgent(db, { tenantId: ctx.tenantId, agentId: id });
+    // happens without the other. Switched on, only what the switch caught in the middle is looked at:
+    // what the team got stays with the team.
+    if (before && ctx.tenantId !== null) {
+      const switched = { tenantId: ctx.tenantId, agentId: id };
+      if (before.enabled && rest.enabled === false)
+        await armHeldByAgent(db, switched);
+      if (!before.enabled && rest.enabled === true)
+        await armSwitchedOn(db, switched);
+    }
     const view =
       grants && tenantId !== null
         ? await writeGrantSet(db, ctx, tenantId, id, grants)

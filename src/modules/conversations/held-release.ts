@@ -18,13 +18,12 @@ import {
   heldDestination,
   type InboxResponder,
   inboxResponder,
-  noteOpened,
   OVERDUE_NOTE,
   ourBotIds,
   owesOpening,
-  settleCutTurn,
   unansweredSince,
 } from "./held";
+import { customerWaitingOn } from "./held-evidence";
 import {
   handoffConversation,
   requireAnsweringResponder,
@@ -66,12 +65,6 @@ const CANNOT_ANSWER = new Set<string>([
   "errors.returnAgentNotAttached",
 ]);
 
-// The customer's message, and the mark of what was handled, as the caller saw them.
-interface Overdue {
-  messageId: number | null;
-  handled: number | null;
-}
-
 interface Held {
   id: bigint;
   chatwootInstanceId: bigint;
@@ -85,8 +78,6 @@ interface Held {
   waited: boolean;
   // A turn the change stopped had already written outside, so the team gets it, with a note.
   acted: boolean;
-  // `overdue`: the message was answered, or a newer one came, since the caller looked.
-  moot: boolean;
   lastInboundMessageId: number | null;
 }
 
@@ -94,7 +85,7 @@ async function readHeld(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
-  p: { answersFrom?: Date; acted?: boolean; overdue?: Overdue },
+  p: { answersFrom?: Date },
 ): Promise<Held | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
@@ -108,7 +99,8 @@ async function readHeld(
         assigneeType: true,
         assigneeId: true,
         lastInboundMessageId: true,
-        lastHandledMessageId: true,
+        openedForTeamMessageId: true,
+        cutAfterAction: true,
         inbox: {
           select: { id: true, agentId: true, chatwootInstanceId: true },
         },
@@ -126,11 +118,13 @@ async function readHeld(
       return null;
     const responder = await inboxResponder(db, conv.inbox);
     const destination = heldDestination(holderBotId, responder);
-    const acted = p.acted || (await owesOpening(db, conv.inbox.id, conv.id));
+    const acted = conv.cutAfterAction;
     const waited =
       !acted &&
       destination === "agent" &&
       p.answersFrom !== undefined &&
+      // Given back by the team since, it is the agent's.
+      conv.openedForTeamMessageId !== conv.lastInboundMessageId &&
       (await db.conversation.count({
         where: { id: conv.id, ...unansweredSince(db, p.answersFrom) },
       })) > 0;
@@ -145,10 +139,6 @@ async function readHeld(
       destination: acted || waited ? "team" : destination,
       waited,
       acted,
-      moot:
-        p.overdue !== undefined &&
-        (conv.lastInboundMessageId !== p.overdue.messageId ||
-          conv.lastHandledMessageId !== p.overdue.handled),
       lastInboundMessageId: conv.lastInboundMessageId,
     };
   });
@@ -222,20 +212,38 @@ async function leaveNote(
   }
 }
 
-// False when Chatwoot could not be asked, so the caller's own error is the one that is reported.
-async function isGone(
-  tenantId: bigint,
-  held: Held,
-  err: unknown,
-  deps: LoadChatwootClientDeps,
-  base: PrismaClient,
-): Promise<boolean> {
+// Deleted in Chatwoot: there is no conversation to move, now or on a retry, and no event will ever move the
+// mirror either, so it stops saying somebody waits there. False when Chatwoot could not be asked, so the
+// caller's own error is the one that is reported.
+export async function forgetIfGone(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  err: unknown;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<boolean> {
+  const { tenantId, base } = p;
   try {
-    const client = await loadChatwootClient(tenantId, held.chatwootInstanceId, {
-      ...deps,
+    const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.findUnique({
+        where: { id: p.conversationDbId },
+        select: { chatwootInstanceId: true, chatwootConversationId: true },
+      }),
+    );
+    if (!conv) return true;
+    const client = await loadChatwootClient(tenantId, conv.chatwootInstanceId, {
+      ...(p.makeClient ? { makeClient: p.makeClient } : {}),
       base,
     });
-    return await conversationIsGone(client, held.chatwootConversationId, err);
+    if (!(await conversationIsGone(client, conv.chatwootConversationId, p.err)))
+      return false;
+    await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.updateMany({
+        where: { id: p.conversationDbId, status: "pending" },
+        data: { status: "resolved" },
+      }),
+    );
+    return true;
   } catch {
     return false;
   }
@@ -250,16 +258,12 @@ export async function releaseHeldConversation(p: {
   // then tells every member of the inbox. Absent for the background pass, which opens many at once and
   // must not send one notification per conversation to each of them.
   announceAs?: number | null;
-  // The inbox's own agent holds it, or nobody does, and the agent will not answer it: it goes to the
-  // team all the same.
-  refused?: boolean;
   // Going to the inbox's agent, a message from before this that nobody answered goes to the team instead.
   answersFrom?: Date;
-  // A turn the change stopped had already written outside: the team gets it, with a note saying so.
-  acted?: boolean;
-  // The customer's message nobody answered in time: the team gets it, with a note, unless it was
-  // answered meanwhile.
-  overdue?: Overdue;
+  // The inbox's own agent holds it, or nobody does, and this message of the customer's will get no answer
+  // from it: it goes to the team all the same, unless Chatwoot shows it settled by the time of the write.
+  // `late`, because nobody answered in time, with a note saying so.
+  unanswered?: { messageId: number; late: boolean };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
@@ -268,11 +272,15 @@ export async function releaseHeldConversation(p: {
     : {};
   const read = async (): Promise<Held | null> => {
     const held = await readHeld(tenantId, p.conversationDbId, base, p);
-    if (held?.moot) return null;
-    return held !== null &&
-      p.refused &&
-      (held.holder.assigneeId === null ||
-        held.holder.assigneeId === held.responder?.botId)
+    if (held === null || !p.unanswered || held.destination !== "stays")
+      return held;
+    const waitingOn = await customerWaitingOn({
+      tenantId,
+      conversationDbId: held.id,
+      base,
+      ...deps,
+    });
+    return waitingOn === p.unanswered.messageId
       ? { ...held, destination: "team" }
       : held;
   };
@@ -283,7 +291,7 @@ export async function releaseHeldConversation(p: {
     if (held === null || held.destination === "stays") return "stays";
     let reason = held.acted
       ? "turn_cut_after_action"
-      : held.waited || p.overdue !== undefined
+      : held.waited || p.unanswered?.late
         ? "unanswered_too_long"
         : held.responder === null
           ? "no_agent"
@@ -344,43 +352,36 @@ export async function releaseHeldConversation(p: {
         },
       );
       record(tenantId, held, base, { outcome: "opened_for_team", reason });
-      const messageId = held.lastInboundMessageId;
-      if ((held.acted || p.refused) && messageId !== null)
-        await runScopedOn(base, ctx, (db) =>
-          noteOpened(db, {
-            tenantId,
-            inboxId: held.inboxDbId,
-            conversationDbId: held.id,
-            messageId,
-          }),
-        );
-      if (held.acted) {
-        await leaveNote(tenantId, held, CUT_TURN_NOTE, deps, base);
-        // Whoever got here first: given back by the team, it is the agent's to answer.
-        await runScopedOn(base, ctx, (db) =>
-          settleCutTurn(db, {
-            tenantId,
-            inboxId: held.inboxDbId,
-            conversationDbId: held.id,
-            was: "open",
-          }),
-        );
-      } else if (p.overdue !== undefined)
-        await leaveNote(tenantId, held, OVERDUE_NOTE, deps, base);
+      await runScopedOn(base, ctx, (db) =>
+        db.conversation.update({
+          where: { id: held.id },
+          data: {
+            openedForTeamMessageId:
+              p.unanswered?.messageId ?? held.lastInboundMessageId,
+            // Whoever got here first: given back by the team, it is the agent's to answer.
+            cutAfterAction: false,
+          },
+        }),
+      );
+      const note = held.acted
+        ? CUT_TURN_NOTE
+        : p.unanswered?.late
+          ? OVERDUE_NOTE
+          : null;
+      if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) {
-        // Deleted in Chatwoot: there is no conversation to move, now or on a retry.
-        // No event will ever move the mirror either, so it stops saying somebody waits there.
-        if (await isGone(tenantId, held, err, deps, base)) {
-          await runScopedOn(base, ctx, (db) =>
-            db.conversation.updateMany({
-              where: { id: held.id, status: "pending" },
-              data: { status: "resolved" },
-            }),
-          );
+        if (
+          await forgetIfGone({
+            tenantId,
+            conversationDbId: held.id,
+            base,
+            err,
+            ...deps,
+          })
+        )
           return "stays";
-        }
         throw err;
       }
       await readBack(tenantId, held, deps, base);
@@ -427,7 +428,7 @@ export async function settleHolder(p: {
     return {
       conv,
       responder: await inboxResponder(db, conv.inbox),
-      acted: await owesOpening(db, conv.inbox.id, conv.id),
+      acted: await owesOpening(db, conv.id),
     };
   });
   if (at?.responder == null) return null;

@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { ConflictError, NotFoundError } from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
@@ -14,9 +14,10 @@ import {
   inboxesHeldByAgent,
   inboxResponder,
   ourBotIds,
+  type PassPayload,
   unansweredSince,
 } from "./held";
-import { whyNotRunnable } from "./runnable";
+import { outOfHours, whyNotRunnable } from "./runnable";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
 // the MCP previews all read this. The number comes from the same definition the pass uses (./held.ts),
@@ -44,38 +45,33 @@ async function countHeldMoves(
   responder: InboxResponder | null,
   binding = false,
 ): Promise<{ team: number; agent: number }> {
-  const { where, goesTo } = heldMoves(
+  const where = heldMoves(
     inbox.id,
     await ourBotIds(db, inbox.chatwootInstanceId),
     responder,
   );
   const count = await db.conversation.count({ where });
-  const before = new Date(Date.now() - ANSWER_LOOKBACK_MS);
-  // Nobody's, with a customer waiting since long before: the change opens those too.
-  const forgotten = responder?.enabled
-    ? await db.conversation.count({
-        where: {
-          AND: [
-            { inboxId: inbox.id, status: "pending", assigneeType: null },
-            unansweredSince(db, before),
-          ],
-        },
-      })
-    : 0;
+  if (!responder?.enabled) return { team: count, agent: 0 };
+  // Nobody's, or already this agent's: the change moves none of them, and opens the ones left waiting.
+  const stays: Prisma.ConversationWhereInput = {
+    inboxId: inbox.id,
+    status: "pending",
+    OR: [
+      { assigneeType: null },
+      { assigneeType: "AgentBot", assigneeId: null },
+      { assigneeType: "AgentBot", assigneeId: responder.botId },
+    ],
+  };
+  const mode = normalizeAgentMode(responder.mode);
   // An agent in test answers the conversations where it was activated, and takes those.
-  const inTest =
-    responder !== null && normalizeAgentMode(responder.mode) === "test";
-  if (responder === null || count === 0 || (goesTo === "team" && !inTest))
-    return { team: count + forgotten, agent: 0 };
-  const takes = inTest
-    ? { AND: [where, { testActivatedAt: { not: null } }] }
-    : where;
-  const taken = inTest ? await db.conversation.count({ where: takes }) : count;
+  const answers: Prisma.ConversationWhereInput =
+    mode === "test" ? { testActivatedAt: { not: null } } : {};
   const one = await db.conversation.findFirst({
-    where: takes,
+    where: { AND: [{ OR: [where, stays] }, answers] },
     select: { chatwootConversationId: true, threadId: true },
   });
   const stopped =
+    mode === "monitoring" ||
     (responder.botId === null && !binding) ||
     (one !== null &&
       (await whyNotRunnable(db, {
@@ -85,12 +81,27 @@ async function countHeldMoves(
         agentId: responder.agentId,
         threadId: one.threadId,
       })) !== null);
-  if (stopped) return { team: count + forgotten, agent: 0 };
-  const waited = await db.conversation.count({
-    where: { AND: [takes, unansweredSince(db, before)] },
+  // What it answers waits its ten minutes. The rest, and all of it for an agent that will not answer now,
+  // is opened as soon as the pass gets there.
+  const now = new Date();
+  const waited = (ofWhich: Prisma.ConversationWhereInput, before: Date) =>
+    db.conversation.count({
+      where: { AND: [ofWhich, unansweredSince(db, before)] },
+    });
+  if (stopped) return { team: count + (await waited(stays, now)), agent: 0 };
+  const before = (await outOfHours(db, responder.agentId, now))
+    ? now
+    : new Date(now.getTime() - ANSWER_LOOKBACK_MS);
+  const taken = await db.conversation.count({
+    where: { AND: [where, answers] },
   });
-  const agent = taken - waited;
-  return { team: count - agent + forgotten, agent };
+  const agent = taken - (await waited({ AND: [where, answers] }, before));
+  const left =
+    (await waited({ AND: [stays, answers] }, before)) +
+    (mode === "test"
+      ? await waited({ AND: [stays, { testActivatedAt: null }] }, now)
+      : 0);
+  return { team: count - agent + left, agent };
 }
 
 function asPreview(split: { team: number; agent: number }): HeldPreview {
@@ -130,7 +141,7 @@ async function countHeldByAgent(
     total.team += split.team;
     total.agent += split.agent;
   }
-  const armed = await db.schedulerJob.count({
+  const armed = await db.schedulerJob.findMany({
     where: {
       kind: "HELD_CONVERSATIONS",
       dedupeKey: {
@@ -138,8 +149,14 @@ async function countHeldByAgent(
       },
       status: { in: ["PENDING", "CLAIMED"] },
     },
+    select: { payload: true },
   });
-  return { ...total, underway: armed > 0, answers: bound.length > 0 };
+  return {
+    ...total,
+    // One that only has its last look left moves nothing by itself.
+    underway: armed.some((job) => !(job.payload as PassPayload).settled),
+    answers: bound.length > 0,
+  };
 }
 
 async function heldByAgent(

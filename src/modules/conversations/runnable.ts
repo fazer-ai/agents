@@ -3,6 +3,7 @@ import { createChatModel } from "@/graph/models";
 import { loadAgentConfig } from "@/graph/prepare";
 import { AppError } from "@/lib/errors";
 import type { ScopedDb } from "@/lib/tenancy";
+import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
 
 // Whether the agent has a config that actually builds, asked with the runtime's own loader
 // (`skipExperiment`, so the probe enrols the thread in no experiment): the reason it cannot run, or null.
@@ -47,4 +48,22 @@ export async function whyNotRunnable(
     return "the model could not be built";
   }
   return null;
+}
+
+// Outside its Availability the agent does not answer, and the re-engage does not ask.
+export async function outOfHours(
+  db: ScopedDb,
+  agentId: bigint,
+  at: Date,
+): Promise<boolean> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    select: { businessHoursId: true },
+  });
+  if (!agent?.businessHoursId) return false;
+  const hours = await db.businessHours.findUnique({
+    where: { id: agent.businessHoursId },
+    select: { windows: true, exceptions: true, timezone: true },
+  });
+  return hours ? isOutOfHoursNow(parseSchedule(hours), at) : false;
 }

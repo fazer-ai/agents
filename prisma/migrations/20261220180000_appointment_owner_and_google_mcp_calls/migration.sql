@@ -1,47 +1,26 @@
 -- The Calendar tools decide who owns an appointment by the local record instead of a private
 -- property on the Google event: Google's Calendar MCP server neither writes nor filters by one.
--- So each record names its contact, backfilled from the conversation its thread points at, and
--- keeps the attendance confirmation that used to live on the event. It also names the credential
--- that booked it, since `primary` is another calendar under another Google account: the tools reach
--- a record only through that credential. Records from before stay NULL, reached by any credential
--- until one reads their event.
+-- So each record names its contact, and keeps the attendance confirmation that used to live on the
+-- event. It also names the credential that booked it, since `primary` is another calendar under another
+-- Google account: the tools reach a record only through that credential. Records from before stay NULL,
+-- reached by any credential until one reads their event.
+--
+-- No backfill of `contact_id`: the previous release still writes while this runs, so what it wrote
+-- after would stay without one. The tools fill it when they read (record.ts, ofContact).
 --
 -- Plus a per-credential, per-day count of the calls made to Google's MCP servers.
 --
--- One transaction: the backfill lifts FORCE on the two tables it reads and writes, and a failure in
--- the middle must not leave either one without it (.claude/rules/prisma.md).
-BEGIN;
-
-ALTER TABLE "appointments" ADD COLUMN "contact_id" BIGINT;
-ALTER TABLE "appointments" ADD COLUMN "confirmed_at" TIMESTAMP(3);
-ALTER TABLE "appointments" ADD COLUMN "credential_ref" TEXT;
+-- No statement here waits for one table while holding another that the previous release uses: its
+-- follow-up sweep reads `conversations` and `appointments` in one statement, and a deadlock would leave
+-- this file marked as failed.
+ALTER TABLE "appointments" ADD COLUMN "contact_id" BIGINT,
+ADD COLUMN "confirmed_at" TIMESTAMP(3),
+ADD COLUMN "credential_ref" TEXT;
 
 CREATE INDEX "appointments_tenant_id_contact_id_idx" ON "appointments"("tenant_id", "contact_id");
 
-ALTER TABLE "appointments" NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE "conversations" NO FORCE ROW LEVEL SECURITY;
-
--- The thread is `<tenant>:<chatwoot instance>:<chatwoot conversation>`. A thread that does not
--- parse, or whose conversation is gone or has no contact, keeps a NULL owner: no contact reaches it.
--- The casts sit behind a CASE because Postgres does not evaluate WHERE conjuncts in order, and the
--- digit counts keep each one inside its type: a cast that raises aborts the deploy.
-UPDATE "appointments" AS a
-SET "contact_id" = c."contact_id"
-FROM "conversations" AS c
-WHERE a."contact_id" IS NULL
-  AND c."tenant_id" = a."tenant_id"
-  AND c."chatwoot_instance_id" = CASE
-    WHEN a."thread_id" ~ '^[0-9]{1,18}:[0-9]{1,18}:[0-9]{1,9}$'
-    THEN split_part(a."thread_id", ':', 2)::bigint
-  END
-  AND c."chatwoot_conversation_id" = CASE
-    WHEN a."thread_id" ~ '^[0-9]{1,18}:[0-9]{1,18}:[0-9]{1,9}$'
-    THEN split_part(a."thread_id", ':', 3)::integer
-  END
-  AND c."contact_id" IS NOT NULL;
-
-ALTER TABLE "appointments" FORCE ROW LEVEL SECURITY;
-ALTER TABLE "conversations" FORCE ROW LEVEL SECURITY;
+-- The table is never seen without its policies.
+BEGIN;
 
 CREATE TABLE "google_mcp_call_counts" (
     "tenant_id" BIGINT NOT NULL,
@@ -60,9 +39,6 @@ CREATE TABLE "google_mcp_call_counts" (
     CONSTRAINT "google_mcp_call_counts_pkey" PRIMARY KEY ("tenant_id","vault_entry_id","day")
 );
 
-ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-
 ALTER TABLE "google_mcp_call_counts" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "google_mcp_call_counts" FORCE ROW LEVEL SECURITY;
 
@@ -80,3 +56,7 @@ BEGIN
 END $$;
 
 COMMIT;
+
+ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;

@@ -532,6 +532,59 @@ function onRenamedPrimary(
   ];
 }
 
+// Every read of a contact's records goes through here. A release from before `contact_id` still writes
+// while a deploy or a rollback goes on, so the records that name no contact, booked in a conversation
+// of this one, are filled first. One whose conversation has another record naming someone else is left
+// empty, since nothing says whose it is. The threads go in as values: joined, the tenant policy keeps the
+// comparison out of the index and every unnamed record of the tenant is walked (docs/tenancy.md). The
+// order keeps two reads at once from locking the same rows crosswise.
+function ofContact<T>(
+  tenantId: bigint,
+  contactId: bigint,
+  base: PrismaClient,
+  read: (db: ScopedDb) => Promise<T>,
+): Promise<T> {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const conversations = await db.conversation.findMany({
+      where: { tenantId, contactId },
+      select: { threadId: true },
+    });
+    const threads = conversations.map((c) => c.threadId);
+    if (threads.length > 0)
+      await db.$executeRaw`
+        UPDATE "appointments" SET "contact_id" = ${contactId}
+         WHERE "contact_id" IS NULL AND "id" IN (
+           SELECT a."id" FROM "appointments" AS a
+            WHERE a."tenant_id" = ${tenantId} AND a."thread_id" = ANY(${threads})
+              AND a."contact_id" IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM "appointments" AS o
+                 WHERE o."tenant_id" = a."tenant_id" AND o."thread_id" = a."thread_id"
+                   AND o."contact_id" <> ${contactId})
+            ORDER BY a."id" FOR UPDATE)`;
+    return read(db);
+  });
+}
+
+// The ones of these records that a customer can reach: they name a contact, or ofContact will find it.
+export async function withContact<
+  T extends { threadId: string; contactId: bigint | null },
+>(db: ScopedDb, rows: T[]): Promise<T[]> {
+  const threads = [
+    ...new Set(rows.filter((r) => r.contactId === null).map((r) => r.threadId)),
+  ];
+  if (threads.length === 0) return rows;
+  const found = await db.$queryRaw<{ thread_id: string }[]>`
+    SELECT c."thread_id" FROM "conversations" AS c
+     WHERE c."thread_id" = ANY(${threads}) AND c."contact_id" IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM "appointments" AS o
+          WHERE o."tenant_id" = c."tenant_id" AND o."thread_id" = c."thread_id"
+            AND o."contact_id" <> c."contact_id")`;
+  const known = new Set(found.map((f) => f.thread_id));
+  return rows.filter((r) => r.contactId !== null || known.has(r.threadId));
+}
+
 // THE Google Calendar appointment `externalId` when it is still standing AND belongs to this contact,
 // or null. The Calendar tools' ownership gate: an event with no record (made by the staff, or before
 // records existed) and a record of another contact answer the same null.
@@ -542,7 +595,7 @@ export async function ownedAppointment(
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<OwnedAppointment | null> {
-  return runScopedOn(base, sysCtx(tenantId), (db) =>
+  return ofContact(tenantId, contactId, base, (db) =>
     db.appointment.findFirst({
       where: {
         tenantId,
@@ -564,7 +617,15 @@ export async function reachableAppointments(
   db: ScopedDb,
   externalIds: string[],
   caller: CalendarCaller,
-): Promise<Array<LegacyClosedAppointment & { id: bigint; marked: boolean }>> {
+): Promise<
+  Array<
+    LegacyClosedAppointment & {
+      threadId: string;
+      contactId: bigint | null;
+      marked: boolean;
+    }
+  >
+> {
   const rows = await db.appointment.findMany({
     where: {
       provider: GOOGLE_CALENDAR_PROVIDER,
@@ -576,7 +637,12 @@ export async function reachableAppointments(
         reachedBy(caller),
       ],
     },
-    select: { ...LEGACY_SELECT, id: true, cancelledAt: true },
+    select: {
+      ...LEGACY_SELECT,
+      threadId: true,
+      contactId: true,
+      cancelledAt: true,
+    },
   });
   return rows.map(({ cancelledAt, ...r }) => ({
     ...r,
@@ -613,7 +679,7 @@ export async function ownedAppointments(
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<StandingAppointment[]> {
-  return runScopedOn(base, sysCtx(tenantId), (db) =>
+  return ofContact(tenantId, contactId, base, (db) =>
     db.appointment.findMany({
       where: {
         tenantId,
@@ -772,7 +838,7 @@ export async function closedAppointments(
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<Array<LegacyClosedAppointment & { marked: boolean }>> {
-  const rows = await runScopedOn(base, sysCtx(tenantId), (db) =>
+  const rows = await ofContact(tenantId, contactId, base, (db) =>
     db.appointment.findMany({
       where: {
         tenantId,

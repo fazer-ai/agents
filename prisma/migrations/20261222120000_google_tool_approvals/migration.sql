@@ -1,5 +1,6 @@
 -- A person's "always allow" for a Google MCP tool, answered in the credential's screen. A row with no
--- `approved_at` only says that Google refused that tool. New table only.
+-- `approved_at` only says that Google refused that tool. New table only. The foreign keys come after
+-- the transaction, one at a time, so none is waited for while another table is held.
 BEGIN;
 
 CREATE TABLE "google_tool_approvals" (
@@ -21,8 +22,6 @@ CREATE TABLE "google_tool_approvals" (
 );
 
 CREATE UNIQUE INDEX "google_tool_approvals_tenant_id_vault_entry_id_tool_oauth_c_key" ON "google_tool_approvals"("tenant_id", "vault_entry_id", "tool", "oauth_client_id", "account_key");
-ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 ALTER TABLE "google_tool_approvals" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "google_tool_approvals" FORCE ROW LEVEL SECURITY;
@@ -41,3 +40,7 @@ BEGIN
 END $$;
 
 COMMIT;
+
+ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;

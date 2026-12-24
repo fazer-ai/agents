@@ -1,4 +1,4 @@
-import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
@@ -11,6 +11,7 @@ import {
   calendarOf,
   cancelledOverMcp,
   reachableAppointments,
+  withContact,
 } from "@/modules/appointments/record";
 import { auditMutation } from "@/modules/audit/service";
 import {
@@ -21,7 +22,6 @@ import { readVaultRefId, vaultRefWhere } from "@/modules/vault/service";
 import {
   type CalendarType,
   calendarPathOf,
-  type GoogleCalendarPath,
   otherCalendarType,
 } from "./google-calendar-paths";
 import {
@@ -310,21 +310,6 @@ async function lacksApproval(
   );
 }
 
-const CONTACT_FROM_THREAD = Prisma.sql`
-  c."tenant_id" = a."tenant_id"
-  AND a."thread_id" = concat_ws(':', c."tenant_id", c."chatwoot_instance_id", c."chatwoot_conversation_id")
-  AND c."contact_id" IS NOT NULL`;
-
-// Fills the contact of the records that name none, from the conversation they were booked in: what
-// the migration did once, for the rows a previous release still wrote while the deploy was going on.
-async function fillContacts(db: ScopedDb): Promise<void> {
-  await db.$executeRaw`
-    UPDATE "appointments" AS a
-    SET "contact_id" = c."contact_id"
-    FROM "conversations" AS c
-    WHERE a."contact_id" IS NULL AND ${CONTACT_FROM_THREAD}`;
-}
-
 // The events ahead that carry the legacy integration's stamp and that the MCP tools would not reach for
 // any customer: no record names one, the record was closed, or it is another Google account's.
 interface Stamped {
@@ -430,15 +415,10 @@ async function countWithoutCustomer(
             (recorded === null || recorded === at.calendarId) &&
             stillAsBooked(at.ev, r) === "stands"
           );
-        })
-        .map((r) => r.id);
-      // One whose contact the switch itself fills in (fillContacts) is not missing.
-      const known = await db.$queryRaw<{ external_id: string }[]>`
-        SELECT a."external_id" FROM "appointments" AS a
-        WHERE a."id" = ANY(${reached})
-          AND (a."contact_id" IS NOT NULL
-            OR EXISTS (SELECT 1 FROM "conversations" AS c WHERE ${CONTACT_FROM_THREAD}))`;
-      for (const k of known) missing.delete(k.external_id);
+        });
+      // One whose contact the tools fill when they read (withContact) is not missing.
+      for (const r of await withContact(db, reached))
+        missing.delete(r.externalId);
     }
   });
   return missing.size;
@@ -594,8 +574,6 @@ export async function switchCalendarIntegration(
         409,
         "errors.integrationSwitchChanged",
       );
-    const path = calendarPathOf(plan.to) as GoogleCalendarPath;
-    if (path === "mcp") await fillContacts(db);
     await db.integrationInstance.updateMany({
       where: { id: { in: ids } },
       data: { catalogType: plan.to },

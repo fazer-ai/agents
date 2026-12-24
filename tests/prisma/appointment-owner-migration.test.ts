@@ -2,12 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { Client } from "pg";
 import { dbProbeFailed } from "@/tests/db-gate";
 
-// The owner backfill of 20261220180000_appointment_owner_and_google_mcp_calls, run VERBATIM inside
-// a rolled-back transaction against rows shaped like production's. The thread id is free text on
-// old rows, so a value that does not parse, or whose numbers do not fit the column types, must
-// leave the owner NULL instead of raising, which would abort `migrate deploy` and keep the
-// container from starting. Foreign keys are switched off for the transaction only, so the seeded
-// conversations need no instance, contact or deployment behind them.
+// The appointment columns of the Google Calendar MCP release, and the marking of what the earlier
+// release's /reset closed, run VERBATIM inside a rolled-back transaction against rows shaped like
+// production's. Foreign keys are switched off for the transaction only.
 
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 const MIGRATION =
@@ -17,7 +14,6 @@ const MARKING =
   "prisma/migrations/20261221120000_appointment_google_account_and_legacy_reset/migration.sql";
 
 let dbUp = false;
-let sql = "";
 let marking = "";
 let su: Client | undefined;
 if (suUrl) {
@@ -25,7 +21,6 @@ if (suUrl) {
     su = new Client({ connectionString: suUrl });
     await su.connect();
     await su.query("SELECT 1");
-    sql = await Bun.file(MIGRATION).text();
     marking = await Bun.file(MARKING).text();
     dbUp = true;
   } catch (err) {
@@ -33,13 +28,6 @@ if (suUrl) {
   }
 }
 const db = su as Client;
-
-function backfillStatement(text: string): string {
-  const start = text.indexOf('UPDATE "appointments"');
-  const end = text.indexOf(";", start);
-  if (start < 0 || end < 0) throw new Error("backfill statement not found");
-  return text.slice(start, end + 1);
-}
 
 // The marking, with the bound it reads first: the whole DO block.
 function markingBlock(text: string): string {
@@ -50,114 +38,50 @@ function markingBlock(text: string): string {
   return text.slice(start, end + close.length);
 }
 
-describe.skipIf(!dbUp)("migration: the appointment owner backfill", () => {
-  test("the casts are fenced by a CASE, not by an AND chain", () => {
-    const stmt = backfillStatement(sql);
-    expect(
-      stmt.match(/WHEN[\s\S]{0,120}THEN[\s\S]{0,80}::(bigint|integer)/g),
-    ).toHaveLength(2);
-    expect(stmt).not.toMatch(/AND\s+a\."thread_id"\s*~/);
-  });
-
-  test("each record gets its thread's contact, and an unparsable or unmatched thread keeps none", async () => {
-    await db.query("BEGIN");
-    try {
-      await db.query("SET LOCAL session_replication_role = replica");
-      const t = await db.query<{ id: string }>(
-        "INSERT INTO tenants (name, slug, updated_at) VALUES ($1, $2, now()) RETURNING id",
-        [`ApOwner ${process.pid}`, `apowner-${process.pid}`],
+describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
+  // The earlier release serves while this runs. Its follow-up sweep holds `conversations` and waits for
+  // `appointments`, so a file that holds one and waits for the other is a deadlock, and a migration that
+  // loses one stays marked as failed.
+  test("no transaction of the calendar migrations holds two tables the earlier release uses", async () => {
+    const files = [
+      MIGRATION,
+      MARKING,
+      "prisma/migrations/20261222120000_google_tool_approvals/migration.sql",
+      "prisma/migrations/20261222180000_calendar_create_attempts/migration.sql",
+      "prisma/migrations/20261223120000_appointment_google_path/migration.sql",
+      "prisma/migrations/20261223200000_appointment_ended_at/migration.sql",
+    ];
+    const held: Record<string, string[][]> = {};
+    for (const file of files) {
+      const text = (await Bun.file(file).text()).replace(/--.*$/gm, "");
+      const made = new Set(
+        [...text.matchAll(/CREATE TABLE "(\w+)"/g)].map((m) => m[1]),
       );
-      const tenantId = t.rows[0]?.id as string;
-      const other = await db.query<{ id: string }>(
-        "INSERT INTO tenants (name, slug, updated_at) VALUES ($1, $2, now()) RETURNING id",
-        [`ApOwner2 ${process.pid}`, `apowner2-${process.pid}`],
+      const blocks = [...text.matchAll(/^BEGIN;([\s\S]*?)^COMMIT;/gm)].map(
+        (m) => m[1] as string,
       );
-      const otherId = other.rows[0]?.id as string;
-      const conv = (
-        tenant: string,
-        inst: number,
-        cv: number,
-        contact: number | null,
-      ) =>
-        db.query(
-          `INSERT INTO conversations (tenant_id, chatwoot_instance_id, chatwoot_conversation_id, contact_id, status, thread_id, updated_at)
-           VALUES ($1, $2, $3, $4, 'open', $5, now())`,
-          [tenant, inst, cv, contact, `${tenant}:${inst}:${cv}`],
-        );
-      await conv(tenantId, 1, 10, 501);
-      await conv(tenantId, 1, 11, null);
-      // Same instance and conversation numbers in another tenant: never a match across tenants.
-      await conv(otherId, 1, 12, 777);
-      const rows: Array<[string, string, number | null]> = [
-        ["matched", `${tenantId}:1:10`, 501],
-        ["already owned", `${tenantId}:1:10`, 999],
-        ["no contact on the conversation", `${tenantId}:1:11`, null],
-        ["no conversation", `${tenantId}:1:99`, null],
-        ["another tenant's conversation", `${tenantId}:1:12`, null],
-        ["playground thread", `${tenantId}:playground:abc`, null],
-        ["conversation id past int4", `${tenantId}:1:99999999999`, null],
-        ["instance id past int8", `${tenantId}:99999999999999999999:10`, null],
-        ["garbage", "not-a-thread", null],
-      ];
-      for (const [label, thread] of rows) {
-        await db.query(
-          `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, contact_id, updated_at)
-           VALUES ($1, $2, $3, now(), '2099-01-01T10:00:00Z', 'google', $4, now())`,
+      held[file.split("/")[2] as string] = blocks.map((b) => [
+        ...new Set(
           [
-            tenantId,
-            thread,
-            `ev-${label}`,
-            label === "already owned" ? 999 : null,
-          ],
-        );
-      }
-      await db.query(backfillStatement(sql));
-      const got = await db.query<{
-        external_id: string;
-        contact_id: string | null;
-      }>(
-        "SELECT external_id, contact_id FROM appointments WHERE tenant_id = $1",
-        [tenantId],
-      );
-      const byId = new Map(
-        got.rows.map((r) => [
-          r.external_id,
-          r.contact_id === null ? null : Number(r.contact_id),
-        ]),
-      );
-      for (const [label, , want] of rows) {
-        expect([label, byId.get(`ev-${label}`)]).toEqual([label, want]);
-      }
-
-      // The repair docs/deploy.md gives for a rollback and re-upgrade: a record the earlier
-      // release wrote without an owner after the backfill ran is owned by a second run of the
-      // same statement, and the rows already settled do not move.
-      await db.query(
-        `INSERT INTO appointments (tenant_id, thread_id, external_id, start_at, start_iso, provider, contact_id, updated_at)
-         VALUES ($1, $2, 'ev-written by the earlier release', now(), '2099-01-01T10:00:00Z', 'google', NULL, now())`,
-        [tenantId, `${tenantId}:1:10`],
-      );
-      await db.query(backfillStatement(sql));
-      const again = await db.query<{
-        external_id: string;
-        contact_id: string | null;
-      }>(
-        "SELECT external_id, contact_id FROM appointments WHERE tenant_id = $1",
-        [tenantId],
-      );
-      const after = new Map(
-        again.rows.map((r) => [
-          r.external_id,
-          r.contact_id === null ? null : Number(r.contact_id),
-        ]),
-      );
-      expect(after.get("ev-written by the earlier release")).toBe(501);
-      for (const [label, , want] of rows) {
-        expect([label, after.get(`ev-${label}`)]).toEqual([label, want]);
-      }
-    } finally {
-      await db.query("ROLLBACK");
+            ...b.matchAll(
+              /(?:ALTER TABLE|UPDATE|FROM|JOIN|REFERENCES|INDEX "\w+" ON) "(\w+)"/g,
+            ),
+          ]
+            .map((m) => m[1] as string)
+            .filter((t) => !made.has(t) && t !== "_prisma_migrations"),
+        ),
+      ]);
     }
+    expect(held).toEqual({
+      "20261220180000_appointment_owner_and_google_mcp_calls": [[]],
+      "20261221120000_appointment_google_account_and_legacy_reset": [
+        ["appointments"],
+      ],
+      "20261222120000_google_tool_approvals": [[]],
+      "20261222180000_calendar_create_attempts": [["tenants"]],
+      "20261223120000_appointment_google_path": [],
+      "20261223200000_appointment_ended_at": [],
+    });
   });
 
   // Additive on top of 20261220180000: run again over a schema that already has its columns, the

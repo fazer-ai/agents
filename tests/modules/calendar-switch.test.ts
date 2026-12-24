@@ -505,7 +505,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       base: s.app,
     });
     // A record a previous release left without its contact, in a conversation that has one: not
-    // counted, and the switch fills it.
+    // counted, since its customer's first read fills it.
     const threadId = await conversation(null);
     const contact = await s.su.contact.create({
       data: {
@@ -531,6 +531,29 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       startISO: "2099-06-22T10:00:00-03:00",
       base: s.app,
     });
+    // Another, in a conversation where a second record names someone else: nobody's, so it is counted.
+    const shared = await conversation(null);
+    await s.su.conversation.updateMany({
+      where: { tenantId: t, threadId: shared },
+      data: { contactId: contact.id },
+    });
+    const doubt = `doubt${t}`;
+    rest.add({
+      id: doubt,
+      extendedProperties: { private: { secv4Contact: `${t}:${contact.id}` } },
+    });
+    for (const [externalId, contactId] of [
+      [doubt, null],
+      [`named${t}`, 7n],
+    ] as const)
+      await recordAppointment({
+        tenantId: t,
+        threadId: shared,
+        externalId,
+        startISO: "2099-06-22T11:00:00-03:00",
+        contactId,
+        base: s.app,
+      });
     const { d } = deps();
     const before = await planCalendarSwitch(ctx(), i.id, MCP, s.app, d);
     rest.refuse = () => ({ status: 500 });
@@ -540,10 +563,9 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     expect([
       before.bookingsWithoutCustomer,
       mute.bookingsWithoutCustomer,
-    ]).toEqual([1, null]);
+    ]).toEqual([2, null]);
     expect((await s.row(late))?.contactId).toBeNull();
     await switchCalendarIntegration(ctx(), i.id, { to: MCP }, s.app, d);
-    expect((await s.row(late))?.contactId).toBe(contact.id);
   });
 
   test("the count reads every page of a calendar, and gives up past its limit", async () => {

@@ -62,6 +62,14 @@ export function poolShares(): PoolShare[] {
       url: config.langgraphDatabaseUrl ?? "",
       note: "checkpoint reconciler and retention locks",
     },
+    // The connection that holds a customer while a proactive message opens their contact or
+    // conversation (src/modules/proactive-messages/customer-hold.ts). One per process, on any replica.
+    {
+      env: "DATABASE_URL",
+      size: 1,
+      url: config.databaseUrl ?? "",
+      note: "proactive message customer hold",
+    },
   ];
 }
 

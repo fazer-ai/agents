@@ -7,6 +7,7 @@ import {
 } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph-checkpoint";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { Client } from "pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
@@ -42,6 +43,7 @@ import {
   chatwootProactiveChannel,
   PROACTIVE_AT_ATTRIBUTE,
 } from "@/modules/proactive-messages/chatwoot-channel";
+import { CustomerHolds } from "@/modules/proactive-messages/customer-hold";
 import type { ProactiveDefinitionWrite } from "@/modules/proactive-messages/definition";
 import {
   observeProactiveDelivery,
@@ -100,6 +102,13 @@ if (appUrl && suUrl) {
 const appDb = app as PrismaClient;
 const suDb = su as PrismaClient;
 
+const holdConnection = async () => {
+  const client = new Client({ connectionString: appUrl });
+  await client.connect();
+  return client;
+};
+const testHolds = new CustomerHolds({ connect: holdConnection });
+
 const SLUG = `proactive-${process.pid}`;
 const SECRET = "proactive-hmac-secret";
 const sign = (body: string) =>
@@ -130,6 +139,7 @@ interface FakeConversation {
   sourceId?: string;
   // No message yet, so the listing does not say the source id.
   empty?: boolean;
+  customAttributes?: Record<string, unknown>;
 }
 // Ids keep growing across resets, as Chatwoot's do: a message id names one message of the account.
 let nextChatwootId = 5000;
@@ -176,6 +186,10 @@ function fakeChatwoot() {
     // Runs before each listing of a contact's conversations, with how many there were so far.
     beforeList: null as ((calls: number) => void) | null,
     listCalls: 0,
+    // Runs between the look for a contact and its create.
+    beforeCreate: null as ((phone: string) => Promise<void> | void) | null,
+    // Runs between the listing of a contact's conversations and the opening of one.
+    beforeOpen: null as ((contactId: number) => Promise<void>) | null,
     // Runs after Chatwoot took a template and before its answer reaches the dispatch.
     onSent: null as
       | ((sent: {
@@ -199,6 +213,10 @@ function fakeChatwoot() {
     findContactIdByPhone: async (phone: string) =>
       state.contacts.get(phone) ?? null,
     createContactInInbox: async (p: { inboxId: number; phone: string }) => {
+      await state.beforeCreate?.(p.phone);
+      // As Chatwoot refuses a phone another contact of the account holds.
+      if (state.contacts.has(p.phone))
+        throw new ChatwootApiError(422, "POST /contacts");
       const id = state.nextId++;
       state.contacts.set(p.phone, id);
       return id;
@@ -245,6 +263,7 @@ function fakeChatwoot() {
           status: c.status,
           canReply: null,
           sourceId: c.empty ? null : (c.sourceId ?? null),
+          customAttributes: c.customAttributes ?? {},
         }));
     },
     // Every pairing of the contact on the inbox, a merged contact's of both numbers included.
@@ -264,7 +283,9 @@ function fakeChatwoot() {
       inboxId: number;
       contactId: number;
       status?: string;
+      customAttributes?: Record<string, unknown>;
     }) => {
+      await state.beforeOpen?.(p.contactId);
       const last = state.conversations
         .filter((x) => x.contactId === p.contactId && x.inboxId === p.inboxId)
         .at(-1);
@@ -280,6 +301,7 @@ function fakeChatwoot() {
         contactId: p.contactId,
         status: p.status ?? "open",
         assigneeId: null,
+        customAttributes: p.customAttributes,
       };
       state.conversations.push(c);
       return { id: c.id, inboxId: c.inboxId, status: c.status, canReply: null };
@@ -352,6 +374,7 @@ const channelFor = (p: { tenantId: bigint; agentId: bigint }) =>
       makeClient: async () => cw.client,
       // One look when no report is coming.
       ...(cw.state.noPairing ? { pairingWaitMs: 0 } : {}),
+      holds: testHolds,
     },
   });
 const serviceDeps = () => ({
@@ -2123,6 +2146,244 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(cw.state.attributeWrites).toHaveLength(1);
   });
 
+  // One dispatch channel per process of the app: each has a hold of its own.
+  const channelOfProcess = () => {
+    const holds = new CustomerHolds({ connect: holdConnection });
+    return (p: { tenantId: bigint; agentId: bigint }) =>
+      chatwootProactiveChannel({
+        ...p,
+        deps: { base: appDb, makeClient: async () => cw.client, holds },
+      });
+  };
+  test.each([
+    ["a number that is new, in one process", "new", 1, 194],
+    ["a number that is new, across two processes", "new", 2, 195],
+    [
+      "a contact with only a resolved conversation, across two",
+      "resolved",
+      2,
+      196,
+    ],
+    ["a contact that has another number too", "merged", 1, 197],
+    [
+      "a contact that has another number too, in a single-conversation inbox",
+      "merged-lock",
+      2,
+      198,
+    ],
+  ] as const)(
+    "messages sent at once for %s all go out in one conversation",
+    async (_, customer, processes, n) => {
+      cw = fakeChatwoot();
+      const phone = `+5521999990${n}`;
+      if (customer === "merged" || customer === "merged-lock") {
+        cw.state.contacts.set(phone, 9900);
+        cw.state.sourceIds = [phone.slice(1), "5521888880197"];
+        cw.state.lockToSingle = customer === "merged-lock";
+      }
+      if (customer === "resolved") {
+        cw.state.contacts.set(phone, 9900);
+        cw.state.conversations.push({
+          id: 9901,
+          inboxId: CW_INBOX,
+          contactId: 9900,
+          status: "resolved",
+          assigneeId: null,
+        });
+      }
+      // A write waits for whoever else can look before it: another writer beside it, or nobody within
+      // the time a look takes.
+      const besides = () => {
+        let writers = 0;
+        return async () => {
+          writers++;
+          const alone = Bun.nanoseconds() + 200e6;
+          await until(
+            "another writer, or none",
+            () => writers > 1 || Bun.nanoseconds() > alone,
+          );
+        };
+      };
+      cw.state.beforeCreate = besides();
+      cw.state.beforeOpen = besides();
+      const channels = Array.from({ length: processes }, channelOfProcess);
+      const ids = [0, 1, 2, 3].map((i) => `ev-once-${n}-${i}`);
+      await Promise.all(
+        ids.map((id, i) =>
+          fire(event(id, { to: { phone } }), {
+            channel: channels[i % processes],
+            turnDeadline: () => Date.now() + 10_000,
+          }),
+        ),
+      );
+      const rows = await Promise.all(ids.map(dispatchOf));
+      expect(rows.map((r) => [r.status, r.reason])).toEqual(
+        ids.map(() => ["sent", null]),
+      );
+      expect(new Set(rows.map((r) => r.chatwootConversationId)).size).toBe(1);
+      expect(
+        cw.state.conversations.filter((c) => c.status !== "resolved"),
+      ).toHaveLength(1);
+    },
+  );
+
+  test("a contact somebody else creates between the look and the create is the one used", async () => {
+    cw = fakeChatwoot();
+    const phone = "+5521999990190";
+    cw.state.beforeCreate = (p) => {
+      cw.state.contacts.set(p, 9950);
+    };
+    await fire(event("ev-phone-taken", { to: { phone } }));
+    expect(await dispatchOf("ev-phone-taken")).toMatchObject({
+      status: "sent",
+      reason: null,
+    });
+    expect(cw.state.conversations.map((c) => c.contactId)).toEqual([9950]);
+  });
+
+  test("a message for one customer does not wait for another's", async () => {
+    cw = fakeChatwoot();
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const slow = "+5521999990191";
+    cw.state.beforeCreate = (p) => (p === slow ? held : undefined);
+    const channel = channelOfProcess();
+    const first = fire(event("ev-slow", { to: { phone: slow } }), { channel });
+    await until("the first holds its customer", async () => {
+      const row = await suDb.proactiveDispatch.findFirst({
+        where: { tenantId, eventId: "ev-slow" },
+      });
+      return row?.status === "sending";
+    });
+    await fire(event("ev-other", { to: { phone: "+5521999990192" } }), {
+      channel,
+    });
+    expect((await dispatchOf("ev-other")).status).toBe("sent");
+    expect((await dispatchOf("ev-slow")).status).toBe("sending");
+    release();
+    await first;
+    expect((await dispatchOf("ev-slow")).status).toBe("sent");
+  });
+
+  test("a customer let go is free for another process while the first still holds someone else", async () => {
+    const one = new CustomerHolds({ connect: holdConnection });
+    const other = new CustomerHolds({ connect: holdConnection, waitMs: 0 });
+    let release = () => {};
+    const busy = one.run(
+      "held",
+      () =>
+        new Promise<void>((r) => {
+          release = r;
+        }),
+    );
+    await one.run("let-go", async () => {});
+    const taken: string[] = [];
+    const connection = await holdConnection();
+    try {
+      for (const key of ["held", "let-go"]) {
+        const got = await connection.query<{ ok: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok",
+          [`proactive-customer:${key}`],
+        );
+        if (got.rows[0]?.ok) taken.push(key);
+      }
+      expect(taken).toEqual(["let-go"]);
+      // Past the wait it goes on without the hold.
+      expect(await other.run("held", async () => "went on")).toBe("went on");
+    } finally {
+      release();
+      await busy;
+      await connection.end();
+    }
+  });
+
+  test("a customer with a conversation open is not held", async () => {
+    cw = fakeChatwoot();
+    const phone = "+5521999990189";
+    cw.state.contacts.set(phone, 9960);
+    cw.state.conversations.push({
+      id: 9961,
+      inboxId: CW_INBOX,
+      contactId: 9960,
+      status: "open",
+      assigneeId: null,
+    });
+    let opened = 0;
+    const holds = new CustomerHolds({
+      connect: () => {
+        opened++;
+        return holdConnection();
+      },
+    });
+    const channel = (p: { tenantId: bigint; agentId: bigint }) =>
+      chatwootProactiveChannel({
+        ...p,
+        deps: { base: appDb, makeClient: async () => cw.client, holds },
+      });
+    await fire(event("ev-known", { to: { phone } }), { channel });
+    expect(await dispatchOf("ev-known")).toMatchObject({
+      status: "sent",
+      chatwootConversationId: 9961,
+    });
+    expect(opened).toBe(0);
+  });
+
+  test("the messages queued for one customer spend one wait together", async () => {
+    const connection = await holdConnection();
+    await connection.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [
+      "proactive-customer:elsewhere",
+    ]);
+    let tries = 0;
+    const holds = new CustomerHolds({
+      waitMs: 250,
+      connect: async () => {
+        const inner = await holdConnection();
+        return {
+          end: () => inner.end(),
+          query: ((text: string, values: unknown[]) => {
+            if (text.includes("try_advisory")) tries++;
+            return inner.query(text, values);
+          }) as typeof inner.query,
+        };
+      },
+    });
+    try {
+      const perRun: number[] = [];
+      await Promise.all(
+        [0, 1, 2].map(() =>
+          holds.run("elsewhere", async () => {
+            perRun.push(tries);
+          }),
+        ),
+      );
+      // The first waits it out. The others find the wait spent and try once each.
+      const [first = 0, second, third] = perRun;
+      expect(first).toBeGreaterThan(1);
+      expect([second, third]).toEqual([first + 1, first + 2]);
+    } finally {
+      await connection.end();
+    }
+  });
+
+  test("a hold that cannot be taken does not stop the message", async () => {
+    cw = fakeChatwoot();
+    const phone = "+5521999990193";
+    const down = new CustomerHolds({
+      connect: async () => {
+        throw new Error("no connection");
+      },
+    });
+    const channel = (p: { tenantId: bigint; agentId: bigint }) =>
+      chatwootProactiveChannel({
+        ...p,
+        deps: { base: appDb, makeClient: async () => cw.client, holds: down },
+      });
+    await fire(event("ev-no-hold", { to: { phone } }), { channel });
+    expect((await dispatchOf("ev-no-hold")).status).toBe("sent");
+  });
+
   // A conversation the mirror holds with no pairing, for an agent in test.
   test.each([
     ["switched on", new Date(), "sent", 1],
@@ -2495,6 +2756,38 @@ describe.skipIf(!dbUp)("proactive messages", () => {
         status,
         reason: status === "sent" ? null : "conversation_unavailable",
       });
+    },
+  );
+
+  // The contact's number was changed, or it had none in this inbox before a merge.
+  test.each([
+    ["ev-only-other", "+5521999990116", {}],
+    // Opened for this number, on a pairing that is no longer of it.
+    [
+      "ev-only-other-stamped",
+      "+5521999990117",
+      { fazer_ai_proactive_to: "+5521999990117" },
+    ],
+  ])(
+    "%s: a conversation with no message is not used when the contact's only pairing is another number",
+    async (id, phone, customAttributes) => {
+      cw = fakeChatwoot();
+      const contactId = Number(phone.slice(-6));
+      cw.state.contacts.set(phone, contactId);
+      cw.state.sourceIds = ["5521888880116"];
+      cw.state.conversations.push({
+        id: contactId * 10,
+        inboxId: CW_INBOX,
+        contactId,
+        status: "pending",
+        assigneeId: null,
+        sourceId: "5521888880116",
+        empty: true,
+        customAttributes,
+      });
+      await fire(event(id, { to: { phone } }));
+      expect(cw.state.sent).toHaveLength(1);
+      expect(cw.state.sent[0]?.conversationId).not.toBe(contactId * 10);
     },
   );
 
@@ -3076,7 +3369,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       const work = async () => {
         const row = await dispatchOf(id);
         for (const j of await claimDueTrafficJobs(
-          50,
+          500,
           appDb,
           new Date(),
           tenantId,

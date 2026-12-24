@@ -2,9 +2,10 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import type {
-  ChatwootClient,
-  ChatwootConversationRef,
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+  type ChatwootConversationRef,
 } from "@/modules/chatwoot/client";
 import {
   type LoadChatwootClientDeps,
@@ -23,6 +24,7 @@ import {
   type ProactiveTapSignal,
   SendNotStartedError,
 } from "./channel";
+import { type CustomerHolds, customerHolds } from "./customer-hold";
 
 // The Chatwoot side of a proactive message: the contact by phone, the conversation Chatwoot would put
 // the customer's next message in, the inbox's templates, and the send as the agent's own bot.
@@ -51,6 +53,11 @@ export function ofAnotherNumber(
   return key !== null && key !== numberKey(phone.slice(1));
 }
 
+const openedFor = (attributes: Record<string, unknown> | null | undefined) => {
+  const to = attributes?.[PROACTIVE_TO_ATTRIBUTE];
+  return typeof to === "string" ? to : null;
+};
+
 // The number a source id is, or null when it is none.
 function numberKeyOf(sourceId: string | null | undefined): string | null {
   const digits = /^(?:whatsapp:)?\+?(\d{8,15})$/.exec(sourceId ?? "")?.[1];
@@ -77,9 +84,22 @@ async function conversationsForNumber(
   if (proven.length === possible.length) return { inInbox, ofNumber: proven };
   const ids = await client.listContactSourceIds(contactId, chatwootInboxId);
   const single =
-    ids.length <= 1 ||
-    ids.every((id) => numberKeyOf(id) === numberKey(phone.slice(1)));
-  return { inInbox, ofNumber: single ? possible : proven };
+    !ids.some((id) => ofAnotherNumber(id, phone)) &&
+    (ids.length <= 1 || ids.every((id) => numberKeyOf(id) !== null));
+  if (single) return { inInbox, ofNumber: possible };
+  // What a dispatch opened for this number and has not sent in yet, while the pairing is still there.
+  const key = numberKey(phone.slice(1));
+  const paired = ids.some((id) => numberKeyOf(id) === key);
+  return {
+    inInbox,
+    ofNumber: possible.filter(
+      (c) =>
+        proven.includes(c) ||
+        (paired &&
+          !c.sourceId &&
+          numberKeyOf(openedFor(c.customAttributes)) === key),
+    ),
+  };
 }
 
 // The rule the fork applies to an incoming message on the inbox (`conversation_by_inbox_config` in
@@ -121,11 +141,14 @@ export function chatwootTapOf(
 export interface ChatwootChannelDeps extends LoadChatwootClientDeps {
   base?: PrismaClient;
   pairingWaitMs?: number;
+  holds?: CustomerHolds;
 }
 
 // The conversation attribute a dispatch writes, with the instant, to have Chatwoot report the
 // conversation (`learnPairing`).
 export const PROACTIVE_AT_ATTRIBUTE = "fazer_ai_proactive_at";
+// The number a dispatch opened the conversation for: until it has a message, Chatwoot does not say it.
+export const PROACTIVE_TO_ATTRIBUTE = "fazer_ai_proactive_to";
 // How long that report is waited for. It takes under a second on an idle Chatwoot, and waits behind
 // its other jobs on a busy one.
 const PAIRING_WAIT_MS = 20_000;
@@ -231,73 +254,126 @@ export function chatwootProactiveChannel(p: {
     };
   };
 
+  // The contact of a phone, created in the inbox when there is none. Chatwoot refuses the create with
+  // 422 when the phone was taken since the look (the customer's own first message, another inbox's
+  // dispatch, a person), and the contact that took it is the one to use.
+  const contactOf = async (
+    client: ChatwootClient,
+    inbox: ProactiveInbox,
+    phone: string,
+  ): Promise<number> => {
+    const known = await client.findContactIdByPhone(phone);
+    if (known !== null) return known;
+    try {
+      return await client.createContactInInbox({
+        inboxId: inbox.chatwootInboxId,
+        phone,
+      });
+    } catch (err) {
+      if (!(err instanceof ChatwootApiError) || err.status !== 422) throw err;
+      const taken = await client.findContactIdByPhone(phone);
+      if (taken === null) throw err;
+      return taken;
+    }
+  };
+
+  // The conversation of the inbox a message to `phone` goes to, null for a new one, and all of the
+  // contact's there.
+  const conversationOf = async (
+    client: ChatwootClient,
+    inbox: ProactiveInbox,
+    contactId: number,
+    phone: string,
+  ): Promise<{
+    inInbox: ChatwootConversationRef[];
+    at: { displayId: number; status: string } | null;
+  }> => {
+    const { inInbox, ofNumber } = await conversationsForNumber(
+      client,
+      contactId,
+      inbox.chatwootInboxId,
+      phone,
+    );
+    const lock = await client.inboxLocksToSingleConversation(
+      inbox.chatwootInboxId,
+    );
+    const pick = chooseConversation(ofNumber, lock);
+    if (pick === null) return { inInbox, at: null };
+    return {
+      inInbox,
+      at: {
+        displayId: pick,
+        status: ofNumber.find((c) => c.id === pick)?.status ?? "open",
+      },
+    };
+  };
+
   return {
     supportsTemplates: inboxSupportsTemplates,
 
     async locateConversation({ inbox, phone, open }) {
       const client = await admin(inbox.chatwootInstanceId);
-      let contactId = await client.findContactIdByPhone(phone);
-      if (contactId === null) {
-        if (!open) return null;
-        contactId = await client.createContactInInbox({
-          inboxId: inbox.chatwootInboxId,
-          phone,
-        });
-      }
-      const { inInbox, ofNumber } = await conversationsForNumber(
-        client,
-        contactId,
-        inbox.chatwootInboxId,
-        phone,
-      );
-      const lock = await client.inboxLocksToSingleConversation(
-        inbox.chatwootInboxId,
-      );
-      const pick = chooseConversation(ofNumber, lock);
-      if (pick !== null) {
-        if (!open) {
-          // Opens nothing. The pairing is asked for only where the test was switched on, the one place
-          // a send can follow.
-          const mirror = await mirrorOf(inbox, pick);
-          const contactInboxId =
-            mirror?.contactInboxId ??
-            (mirror?.testActivatedAt
-              ? await learnPairing(client, inbox, pick)
-              : null);
-          return {
-            chatwootInstanceId: inbox.chatwootInstanceId,
-            chatwootConversationId: pick,
-            conversationDbId: mirror?.id ?? null,
-            contactInboxId,
-            testActivatedAt: mirror?.testActivatedAt ?? null,
-            opened: false,
-          };
-        }
-        return located(client, inbox, {
-          displayId: pick,
-          status: ofNumber.find((c) => c.id === pick)?.status ?? "open",
+      const known = await client.findContactIdByPhone(phone);
+      const found =
+        known === null
+          ? null
+          : (await conversationOf(client, inbox, known, phone)).at;
+      if (!open) {
+        const at = found;
+        if (at === null) return null;
+        // Opens nothing. The pairing is asked for only where the test was switched on, the one place a
+        // send can follow.
+        const mirror = await mirrorOf(inbox, at.displayId);
+        const contactInboxId =
+          mirror?.contactInboxId ??
+          (mirror?.testActivatedAt
+            ? await learnPairing(client, inbox, at.displayId)
+            : null);
+        return {
+          chatwootInstanceId: inbox.chatwootInstanceId,
+          chatwootConversationId: at.displayId,
+          conversationDbId: mirror?.id ?? null,
+          contactInboxId,
+          testActivatedAt: mirror?.testActivatedAt ?? null,
           opened: false,
-        });
+        };
       }
-      if (!open) return null;
-      const created = await client.createConversation({
-        inboxId: inbox.chatwootInboxId,
-        contactId,
-        status: "pending",
-        customAttributes: {},
-      });
-      // An inbox that locks to a single conversation answers the contact's latest one instead, which is
-      // one left out above.
-      if (
-        ofAnotherNumber(created.sourceId, phone) ||
-        inInbox.some((c) => c.id === created.id)
-      )
-        return null;
-      return located(client, inbox, {
-        displayId: created.id,
-        status: created.status ?? "pending",
-        opened: true,
-      });
+      if (found) return located(client, inbox, { ...found, opened: false });
+      // Something is missing: one dispatch at a time per customer, from a new look to the write, so the
+      // next one finds what this one opened. The wait for the pairing is outside, since by then there is
+      // nothing left to open.
+      const at = await (p.deps?.holds ?? customerHolds).run(
+        `${inbox.chatwootInstanceId}:${inbox.chatwootInboxId}:${phone}`,
+        async () => {
+          const contactId = await contactOf(client, inbox, phone);
+          const { inInbox, at: existing } = await conversationOf(
+            client,
+            inbox,
+            contactId,
+            phone,
+          );
+          if (existing) return { ...existing, opened: false };
+          const created = await client.createConversation({
+            inboxId: inbox.chatwootInboxId,
+            contactId,
+            status: "pending",
+            customAttributes: { [PROACTIVE_TO_ATTRIBUTE]: phone },
+          });
+          // An inbox that locks to a single conversation answers the contact's latest one instead, which
+          // is one left out above.
+          if (
+            ofAnotherNumber(created.sourceId, phone) ||
+            inInbox.some((c) => c.id === created.id)
+          )
+            return null;
+          return {
+            displayId: created.id,
+            status: created.status ?? "pending",
+            opened: true,
+          };
+        },
+      );
+      return at && located(client, inbox, at);
     },
 
     async templates(inbox) {

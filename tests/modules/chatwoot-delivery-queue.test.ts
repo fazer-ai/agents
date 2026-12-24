@@ -15,6 +15,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { currentPoolClass, runInPoolClass } from "@/lib/pool-class";
 import { isTransactionNeverStarted } from "@/lib/pool-retry";
 import { drainInFlight, resetShutdownForTest } from "@/lib/shutdown";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   ADMISSION_MAX_WAITING,
   admissionHolds,
@@ -27,14 +28,17 @@ import {
   STORED_DELIVERY_MAX_AGE_MS,
 } from "@/modules/chatwoot/delivery-queue";
 import {
+  inDeliverySlot,
+  leaveDeliverySlot,
+  retakeDeliverySlot,
+  runInDeliverySlot,
+} from "@/modules/chatwoot/delivery-slot";
+import {
   registerDeliverySweepHandler,
   STALE_AFTER_MS,
 } from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import {
-  deliveryRecoveryDedupeKey,
-  MAX_RECOVERY_AGE_MS,
-} from "@/modules/chatwoot/recover-delivery";
+import { MAX_RECOVERY_AGE_MS } from "@/modules/chatwoot/recover-delivery";
 import { invalidateRouteTokenCache } from "@/modules/chatwoot/route-token-cache";
 import {
   handToRecovery,
@@ -42,7 +46,12 @@ import {
   receiveChatwootWebhook,
 } from "@/modules/chatwoot/webhook";
 import type { ClaimedJob } from "@/modules/scheduler/service";
-import { getJobHandler } from "@/modules/scheduler/worker";
+import {
+  getJobHandler,
+  registerJobHandler,
+  runClaimed,
+  unregisterJobHandler,
+} from "@/modules/scheduler/worker";
 import { generateRouteToken } from "@/modules/webhooks/inbound/route-token";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -151,6 +160,126 @@ describe("admission", () => {
     expect(finished).toBe(6);
     expect(peak).toBe(2);
     expect(chatwootAdmissionState()).toMatchObject({ running: 0, waiting: 0 });
+  });
+
+  // A tap whose business system is down waits outside its slot, and goes on ahead of what arrived later.
+  test("a delivery that leaves its slot lets the next one run, stays held, and comes back before what waits", async () => {
+    resetChatwootAdmissionForTest(1);
+    const outside = held();
+    const second = held();
+    const order: string[] = [];
+    admitChatwootDelivery(1n, async () => {
+      leaveDeliverySlot();
+      await outside.gate;
+      await retakeDeliverySlot();
+      order.push("first is back");
+    });
+    admitChatwootDelivery(2n, async () => {
+      order.push("second");
+      await second.gate;
+    });
+    admitChatwootDelivery(3n, async () => {
+      order.push("third");
+    });
+    await until("the second delivery", () => order.length === 1);
+    expect(chatwootAdmissionState()).toMatchObject({
+      running: 1,
+      waiting: 1,
+      away: 1,
+    });
+    expect(admissionHolds(1n)).toBe(true);
+    outside.release();
+    await Bun.sleep(5);
+    expect(order).toEqual(["second"]);
+    second.release();
+    await until("all of them", () => order.length === 3);
+    expect(order).toEqual(["second", "first is back", "third"]);
+    await until("the lane to empty", () => !admissionHolds(3n));
+    expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  test("a delivery that ends or throws while away gives back no slot it did not hold", async () => {
+    resetChatwootAdmissionForTest(1);
+    admitChatwootDelivery(1n, async () => {
+      leaveDeliverySlot();
+      throw new Error("boom");
+    });
+    await until("it to end", () => !admissionHolds(1n));
+    expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  // A timer or a drain the delivery started keeps its context for as long as it runs.
+  test("what outlives the delivery takes no slot of it", async () => {
+    resetChatwootAdmissionForTest(1);
+    const after = held();
+    let late: Promise<void> | undefined;
+    admitChatwootDelivery(1n, async () => {
+      late = after.gate.then(async () => {
+        leaveDeliverySlot();
+        await retakeDeliverySlot();
+      });
+    });
+    await until("it to end", () => !admissionHolds(1n));
+    after.release();
+    await late;
+    expect(chatwootAdmissionState()).toMatchObject({ running: 0, away: 0 });
+  });
+
+  test("a job a delivery woke runs outside its slot", async () => {
+    const kind = "SLOT_CONTEXT" as ClaimedJob["kind"];
+    let inside: boolean | undefined;
+    registerJobHandler(kind, async () => {
+      inside = inDeliverySlot();
+      return { outcome: "done" };
+    });
+    try {
+      await runInDeliverySlot({ leave() {}, async retake() {} }, () =>
+        runClaimed(
+          {
+            // No row is read: zero is an id no sequence hands out.
+            id: 0n,
+            tenantId,
+            kind,
+            dedupeKey: "slot-context",
+            payload: {},
+            attempts: 0,
+            claimSeq: 1,
+          } as unknown as ClaimedJob,
+          appDb,
+        ),
+      );
+      expect(inside).toBe(false);
+    } finally {
+      unregisterJobHandler(kind);
+    }
+  });
+
+  // A lane full at SIGTERM may not free a slot inside the drain bound, and what is away has a customer
+  // to answer before the process exits.
+  test("a draining process lets a delivery that is away finish without a free slot", async () => {
+    resetChatwootAdmissionForTest(1);
+    const outside = held();
+    const busy = held();
+    let back = false;
+    admitChatwootDelivery(1n, async () => {
+      leaveDeliverySlot();
+      await outside.gate;
+      await retakeDeliverySlot();
+      back = true;
+    });
+    let running = false;
+    admitChatwootDelivery(2n, async () => {
+      running = true;
+      await busy.gate;
+    });
+    await until("the second delivery", () => running);
+    outside.release();
+    await Bun.sleep(5);
+    expect(back).toBe(false);
+    const drained = drainInFlight({ boundMs: 5_000 });
+    await until("the first delivery to finish", () => back);
+    busy.release();
+    expect((await drained).drained).toBe(true);
   });
 
   // A takeover reaches a running turn through these events, so they must not wait behind the turns.

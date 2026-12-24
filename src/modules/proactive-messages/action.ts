@@ -5,7 +5,7 @@ import { AppError } from "@/lib/errors";
 import { readRetryAfter, transientStatus } from "@/lib/http-retry";
 import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { clipText } from "@/lib/text";
+import { clipText, makeStorable } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
 import { walkPath } from "@/modules/tool-definitions/json-path";
 import { readResponseTemplate } from "@/modules/tool-definitions/response-template";
@@ -394,8 +394,13 @@ export async function runActionWithRetry(p: {
   sleep: (ms: number) => Promise<void>;
   // True once the process is shutting down: no pause starts, and one under way ends the retries.
   stopping?: () => boolean;
+  // Waits for the call's turn among every tap's (./action-limit.ts), for each call after the first. False:
+  // the process began to stop meanwhile.
+  turn?: () => Promise<boolean>;
+  // False once the tap was withdrawn during a pause (a `/reset`, the agent switched off): no call for it.
+  stands?: () => Promise<boolean>;
 }): Promise<{ run: ActionRun; attempts: number }> {
-  const deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
+  let deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
   let pause = ACTION_RETRY_FIRST_PAUSE_MS;
   for (let attempts = 1; ; attempts++) {
     const run = await p.call();
@@ -413,6 +418,12 @@ export async function runActionWithRetry(p: {
     // A timer can fire late, and a shutdown can begin during the pause.
     if (p.now().getTime() > deadline || p.stopping?.())
       return { run, attempts };
+    // The wait for a turn is this process being busy, not the system's time to answer: it moves the
+    // window, or a crowd of taps would take each other's retries.
+    const asked = p.now().getTime();
+    if (p.turn && !(await p.turn())) return { run, attempts };
+    deadline += p.now().getTime() - asked;
+    if (p.stands && !(await p.stands())) return { run, attempts };
     pause *= 2;
   }
 }
@@ -428,7 +439,8 @@ export function actionReplyText(
     const v = walkPath(run.response, reply.field);
     const text =
       typeof v === "string"
-        ? v.trim()
+        ? // A NUL is refused by Postgres, and the tap's outcome could not be written.
+          makeStorable(v).trim()
         : typeof v === "number" && Number.isFinite(v)
           ? String(v)
           : typeof v === "boolean"

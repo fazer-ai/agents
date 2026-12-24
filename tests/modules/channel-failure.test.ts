@@ -10,6 +10,7 @@ import {
   newerThanFailure,
   RATE_LIMITED_RESEND_DELAY_MS,
   RESEND_DELAY_MS,
+  resendExpected,
 } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import {
@@ -197,6 +198,7 @@ describe("channelFailureOf", () => {
       byOperator: false,
       rendered: false,
       wasResend: false,
+      template: false,
       replyKey: null,
     });
     expect(
@@ -253,6 +255,14 @@ describe("channelFailureOf", () => {
         BOT_ID,
       )?.text,
     ).toBeNull();
+  });
+
+  test("a refused template expects no resend, a refused reply does", () => {
+    const expected = (sendId: string | null) =>
+      resendExpected("(#131000) Something went wrong", sendId, true);
+    expect(expected("proactive:12:abc")).toBe(false);
+    expect(expected("reply:k1:a")).toBe(true);
+    expect(expected(null)).toBe(true);
   });
 
   test("a failure on one of our resends is known to be one", () => {
@@ -1194,6 +1204,27 @@ describe.skipIf(!dbUp)("a channel failure reported to the bot", () => {
     });
     expect((await linesFor(9111))[0]?.detail).toMatchObject({
       class: "delivery",
+      action: "none",
+    });
+  });
+
+  test("a refused proactive template whose dispatch is not on record is never resent as text, and the line stays", async () => {
+    await deliver(
+      updated(9116, {
+        error: "(#131000) Something went wrong",
+        content: "Seu pedido chega amanhã",
+        sendId: "proactive:12:abc",
+      }),
+    );
+    await deliver(updated(9117, { sendId: "proactive:12:def" }));
+    expect(await jobsFor(9116)).toHaveLength(0);
+    expect(await jobsFor(9117)).toHaveLength(0);
+    expect((await linesFor(9116))[0]?.detail).toMatchObject({
+      code: "131000",
+      action: "none",
+    });
+    expect((await linesFor(9117))[0]?.detail).toMatchObject({
+      class: "media",
       action: "none",
     });
   });

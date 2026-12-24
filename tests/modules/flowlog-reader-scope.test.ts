@@ -203,8 +203,9 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/playground-turn-failure.test.ts": 1,
   // NOTE: The lines of one playground thread, read by its threadId.
   "tests/modules/playground.test.ts": 1,
-  // NOTE: The proactive limit's line for the conversation the dispatch landed in.
-  "tests/modules/proactive-messages.test.ts": 1,
+  // NOTE: Two readers, both by the conversation the dispatch landed in.
+  "tests/modules/proactive-messages.test.ts": 2,
+  "tests/modules/proactive-taps-webhook.test.ts": 1,
   "tests/modules/chatwoot-also-answered-delivery.test.ts": 1,
   "tests/modules/chatwoot-command-dropped.test.ts": 2,
   "tests/modules/chatwoot-gate-trail.test.ts": 1,

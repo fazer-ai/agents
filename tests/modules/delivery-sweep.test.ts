@@ -11,6 +11,7 @@ import {
   ChatwootApiError,
   type ChatwootClient,
 } from "@/modules/chatwoot/client";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   ensureDeliverySweep,
   finish,
@@ -20,7 +21,6 @@ import {
 import { setConnectedAccounts } from "@/modules/chatwoot/management";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import * as recoverDelivery from "@/modules/chatwoot/recover-delivery";
-import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/recover-delivery";
 import { humanReplyRecoveryDedupeKey } from "@/modules/chatwoot/recover-human-reply";
 import { takeoverRecoveryDedupeKey } from "@/modules/chatwoot/recover-takeover";
 import {

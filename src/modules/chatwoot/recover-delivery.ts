@@ -26,6 +26,12 @@ import {
   type ReplyIdentity,
 } from "@/modules/debounce/watermark";
 import { writeFlowEvent } from "@/modules/flowlog/service";
+import { chatwootTapOf } from "@/modules/proactive-messages/chatwoot-channel";
+import {
+  closedByAction,
+  newestAnswering,
+  owesFixedAction,
+} from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
   enqueueJob,
@@ -38,13 +44,22 @@ import {
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
+import type { ChatwootClient } from "./client";
+import {
+  deliveryRecoveryDedupeKey,
+  WHATSAPP_RECOVERY_AGE_MS,
+} from "./constants";
 import {
   decideUnconfirmedRow,
   decisionLockKey,
   ensureUnconfirmedLine,
 } from "./delivery-sweep";
 import { agentBotChatwootId, loadChatwootClient } from "./instance";
-import { maxIncomingId, parseChatwootMessages } from "./messages";
+import {
+  type ChatwootMessageRow,
+  maxIncomingId,
+  parseChatwootMessages,
+} from "./messages";
 import {
   controlCommand,
   inboundTranscriptionOnUpdate,
@@ -72,10 +87,6 @@ export const MAX_RECOVERY_ATTEMPTS = 3;
 // PROCESSED with the customer unanswered. A ceiling well inside any window avoids a second copy of
 // `proactiveSendMode` here. Not covered: an agent whose `serviceWindow.windowHours` is below this.
 export const MAX_RECOVERY_AGE_MS = 6 * 60 * 60 * 1000;
-
-// The ceiling for a REPLY on WhatsApp. NINETY MINUTES is policy: a WhatsApp customer writes for an
-// answer now, and one that arrives hours later lands after they gave up or a person answered them.
-export const WHATSAPP_RECOVERY_AGE_MS = 90 * 60 * 1000;
 
 // The ceiling a stranded delivery is held to: the channel's, for a delivery that owes the customer a
 // reply, and `MAX_RECOVERY_AGE_MS` for one that owes only memory, since the reason for the shorter
@@ -480,6 +491,8 @@ async function runRecovery(params: {
   let caughtUp: ReturnType<typeof parseChatwootMessages> = [];
   let live: ReturnType<typeof parseLiveConversation> = null;
   let liveRaw: unknown = null;
+  // A fixed action still owed to a tap the customer has written past: it runs, and no turn does.
+  let owedTap = false;
   let canHandOverByRoute = false;
   let reconciled: Awaited<ReturnType<typeof reconcileMirrorFromLive>> | null =
     null;
@@ -604,6 +617,22 @@ async function runRecovery(params: {
           caughtUp,
         )
       : [];
+    // NOTE: a tap on a proactive message's fixed action is owed whatever the customer wrote after it:
+    // its action and its text are fixed, and no newer turn carries them. Asked before the refusals
+    // below. From here the replay runs no turn, so the rules about answering a message do not hold it.
+    if (recent.length > 0 && isPassed(recent, messageId)) {
+      owedTap = await passedTapIsOwed({
+        tenantId: params.tenantId,
+        instanceId,
+        conversationId,
+        message:
+          parseChatwootMessages(raw).find((m) => m.id === messageId) ?? null,
+        client,
+        now: params.now,
+        base,
+      });
+      if (owedTap) replayPosts = false;
+    }
   } catch (e) {
     // NOTE: the mirror's reconcile runs inside this block too, so a database with no free connection
     // lands here. That is not the account: it is waited out like a busy conversation, without
@@ -705,14 +734,36 @@ async function runRecovery(params: {
       );
       return "unrecoverable";
     }
-    // A customer who wrote again cannot be answered about the older message. Live,
-    // `shouldPost` withholds the reply and the newer message's delivery carries it; for a recovery
-    // that delivery already ran and answered the newer message only (a direct turn feeds the graph
-    // its OWN trigger text), so the replay would spend a model call, post nothing and close the loss
-    // falsely. Asked HERE, before the claim, as `unrecoverable` (a newer message never un-arrives),
-    // through `maxIncomingId`, the delivery path's own predicate: an away message or an operator's
-    // note moves the conversation forward without answering anything.
-    const newest = maxIncomingId(recent, messageId);
+    // A customer who wrote again cannot be answered about the older message: the newer one's delivery
+    // already ran and carried its own text only, so the replay would spend a model call, post nothing
+    // and close the loss falsely. Asked HERE, before the claim, as `unrecoverable` (a newer message
+    // never un-arrives), through the delivery path's own predicate: an away message, an operator's
+    // note or a tap on a fixed action moves the conversation forward without answering anything.
+    const newest = await newestAnswering({
+      tenantId: params.tenantId,
+      conversation: {
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: conversationId,
+      },
+      page: recent,
+      messageId,
+      base,
+    });
+    // Only taps came after it, and the conversation left the bot, as an action's hand-over or closing
+    // does: no turn runs there, and replayed into memory the question would be reported as recovered
+    // with nobody answering it.
+    if (
+      newest === messageId &&
+      maxIncomingId(recent, messageId) > messageId &&
+      state.status !== "pending"
+    ) {
+      logger.info(
+        "chatwoot recovery: %s is behind a tap, and conversation %d is no longer the bot's; not answered",
+        row.deliveryId,
+        conversationId,
+      );
+      return "unrecoverable";
+    }
     if (newest > messageId) {
       // Which of the two cases, said out loud, because they read the same from the row and an
       // operator does different things about them. The newer message's delivery is NOT dead: it ran
@@ -1309,11 +1360,12 @@ async function runRecovery(params: {
       receiptBindingGeneration: row.bindingGeneration,
       // NOTE: what that pass owed. The row is the only witness that no turn was going to run on it,
       // and without this the re-execution decides from ownership as it stands now.
-      owesMemoryOnly: row.owesMemoryOnly === true,
+      owesMemoryOnly: row.owesMemoryOnly === true || owedTap,
       // And its settlement scope, passed as the row holds it rather than coerced: `undefined` is
       // "the row does not say", which is a different instruction from `false`, and collapsing the
       // two would hand the widest scope to every row an older build wrote.
       settleScopedToThisDelivery: row.settleScopedToThisDelivery ?? undefined,
+      passedTap: owedTap,
       // NOTE: the claim does not revoke the original handler: `DEAD` is the sweep's verdict, and a
       // stalled handler holds no lock this side can take, so claiming from `DEAD` takes back the
       // LEDGER only (its own tx2 CAS then settles nothing). Two INVOKES are fenced: a handler in
@@ -1559,6 +1611,50 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+// Whether the conversation moved past this message: the customer wrote again, or the newest page no
+// longer reaches back to it.
+function isPassed(
+  recent: ReturnType<typeof parseChatwootMessages>,
+  messageId: number,
+): boolean {
+  return (
+    recent.every((m) => m.id > messageId) ||
+    maxIncomingId(recent, messageId) > messageId
+  );
+}
+
+// Whether the stranded message is a tap whose fixed action still has to run. A later tap on the same
+// template is the customer's last word, so the messages after this one are read for it; a full read
+// cannot say there is none.
+async function passedTapIsOwed(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  message: ChatwootMessageRow | null;
+  client: Pick<ChatwootClient, "getMessages">;
+  now: Date;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const tap = chatwootTapOf(p.message);
+  if (tap === null) return false;
+  const owed = await owesFixedAction({
+    tenantId: p.tenantId,
+    conversation: {
+      chatwootInstanceId: p.instanceId,
+      chatwootConversationId: p.conversationId,
+    },
+    tap,
+    base: p.base,
+    now: p.now,
+  });
+  if (!owed) return false;
+  const later = parseChatwootMessages(
+    await p.client.getMessages(p.conversationId, { after: tap.messageId }),
+  );
+  if (later.length >= CATCH_UP_PAGE) return false;
+  return !later.some((m) => chatwootTapOf(m)?.inReplyTo === tap.inReplyTo);
+}
+
 // The raw page item for one message id. Raw on purpose: `parseChatwootMessages` returns the shape
 // the RENDERER wants (transcriptions, attachment types, reply ids) and drops the sender object and
 // the attachment records, which is precisely what a body has to carry.
@@ -1583,10 +1679,6 @@ function findRawMessage(
 // rule: the sweep spends no provider capacity and this spends a whole turn. Folded into the sweep,
 // one pass over a backlog would start a batch's worth of agent turns inside a job whose lane is
 // sized for indexed queries.
-
-export function deliveryRecoveryDedupeKey(deliveryRowId: bigint): string {
-  return `delivery-recovery:${deliveryRowId}`;
-}
 
 // Whether a stranded row is worth arming a recovery FOR, asked of the row alone: one naming no
 // conversation or no message was written by an older build and has nothing to rebuild a body from.
@@ -2021,7 +2113,7 @@ const SUPERSEDED_MAX_PAGES = 10;
 // cannot say: a later turn retires only the rows it ran over, and one still PENDING then, or one a
 // person answered, stays DEAD. Two answers close it: a reply past the delivery path's own boundary
 // (Chatwoot's sender-less outgoing, an away message, an automation, a survey, answers nothing), or
-// the conversation resolved. Null on anything the read cannot settle, which leaves the line as it
+// the conversation resolved, unless a tap's action is what closed it, which answered nothing. Null on anything the read cannot settle, which leaves the line as it
 // was: a page about an answered customer is noise, and silence about a waiting one is the loss.
 async function supersededLive(params: {
   tenantId: bigint;
@@ -2042,7 +2134,20 @@ async function supersededLive(params: {
       },
     );
     const conv = await client.getConversation(params.conversationId);
-    if (isRecord(conv) && conv.status === "resolved") return "resolved";
+    if (
+      isRecord(conv) &&
+      conv.status === "resolved" &&
+      !(await closedByAction({
+        tenantId: params.tenantId,
+        conversation: {
+          chatwootInstanceId: params.instanceId,
+          chatwootConversationId: params.conversationId,
+        },
+        messageId: params.messageId,
+        base: params.base,
+      }))
+    )
+      return "resolved";
     // The catch-up read lists by id and stops at a page, so a reply behind a hundred notes or
     // customer messages is on a later one: walked until a reply or a short page, and bounded, since
     // a conversation that far ahead without one is left to the line as it was.

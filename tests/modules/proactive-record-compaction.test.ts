@@ -11,16 +11,20 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   conversationDividerMessage,
   conversationStamp,
   isMemoryHead,
   isProactiveRecord,
+  memoryHeadMessage,
   proactiveRecordMessage,
+  refusedProactiveRecord,
 } from "@/graph/markers";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { runCompaction } from "@/modules/memory/compact";
+import { RETAINED_SLOT_KEY } from "@/modules/memory/cut";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
@@ -53,6 +57,8 @@ const suDb = su as PrismaClient;
 
 class SummarizerModel extends BaseChatModel {
   seen: string[] = [];
+  // Runs while the summary is being written.
+  meanwhile: (() => Promise<unknown>) | null = null;
   constructor(private readonly reply: string) {
     super({});
   }
@@ -61,6 +67,7 @@ class SummarizerModel extends BaseChatModel {
   }
   async _generate(messages: BaseMessage[]): Promise<ChatResult> {
     this.seen.push(messages.map((m) => String(m.content)).join("\n"));
+    await this.meanwhile?.();
     return {
       generations: [{ text: this.reply, message: new AIMessage(this.reply) }],
     };
@@ -192,6 +199,31 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
     expect(model.seen.join("\n")).toContain("obrigado, vou sim");
   });
 
+  test("a record rewritten while the summary was being written keeps its new text", async () => {
+    const { saver, threadId } = await seed(
+      7104,
+      thread(new Date(NOW.getTime() + 3 * 86_400_000)),
+    );
+    const model = new SummarizerModel("Paciente confirmou presença.");
+    model.meanwhile = async () => {
+      const [record] = await read(saver, threadId);
+      await buildThreadStateGraph(saver).updateState(
+        { configurable: { thread_id: threadId } },
+        {
+          messages: [
+            refusedProactiveRecord(record as BaseMessage, "1", "não chegou"),
+          ],
+        },
+        THREAD_STATE_NODE,
+      );
+    };
+    expect((await compact(7104, saver, model)).outcome).toBe("done");
+    const after = await read(saver, threadId);
+    expect(isMemoryHead(after[0] as BaseMessage)).toBe(true);
+    expect(after[1]?.content).toBe("não chegou");
+    expect(after.map((m) => String(m.content))).not.toContain(RECORD_TEXT);
+  });
+
   test("a record kept under the id the summary ends at does not stop a later compaction", async () => {
     // The first attendance is only the record and the customer's answer, so the record is kept under
     // the answer's id, the very id the first summary ends at.
@@ -249,6 +281,142 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
     expect(texts).not.toContain("remarcar exame");
     expect(texts).toContain(RECORD_TEXT);
   });
+
+  // The record and the customer's answer are the whole first attendance, so the record is kept under the
+  // answer's id, the one the first summary ends at. Later attendances hold only records and answers too.
+  test("a record kept under the id a summary ended at gets a summary of its own, and so does the next one kept there", async () => {
+    const DAY = 86_400_000;
+    const contactInboxId = 7105;
+    const record = (dispatchId: string, conversation: number, text: string) =>
+      proactiveRecordMessage(
+        conversation,
+        text,
+        {
+          dispatchId,
+          answerUntil: new Date(NOW.getTime() + Number(dispatchId) * 3 * DAY),
+        },
+        `ingest:910${dispatchId}`,
+      );
+    const { saver, threadId } = await seed(contactInboxId, [
+      record("1", 708, RECORD_TEXT),
+      new HumanMessage({
+        id: "ingest:9200",
+        content: "obrigado, vou sim",
+        additional_kwargs: conversationStamp(708),
+      }),
+      record("2", 708, "Registro: segunda via, caqui-3301"),
+      conversationDividerMessage(709, "oi, voltei"),
+    ]);
+    const pass = async (reply: string, days: number) => {
+      const model = new SummarizerModel(reply);
+      const r = await runCompaction(
+        tenantId,
+        {
+          instanceId,
+          contactInboxId,
+          conversationId: 708,
+          agentId,
+          reason: "new_attendance",
+        },
+        appDb,
+        {
+          checkpointer: saver,
+          makeModel: () => model,
+          now: () => new Date(NOW.getTime() + days * DAY),
+        },
+      );
+      expect(r.outcome).toBe("done");
+      return model.seen.join("\n");
+    };
+    expect(await pass("Confirmou presença.", 0)).toContain("vou sim");
+    expect(await pass("Recebeu o lembrete.", 4)).toContain("toranja-8812");
+    expect(await pass("Recebeu a segunda via.", 7)).toContain("caqui-3301");
+    const after = await read(saver, threadId);
+    expect(after.some(isProactiveRecord)).toBe(false);
+    for (const s of ["Confirmou", "o lembrete", "a segunda via"])
+      expect(String(after[0]?.content)).toContain(s);
+  });
+
+  // The summary is written before the thread is rewritten, and a turn in between puts the rewrite off,
+  // here twice. The record's window closes between the two.
+  const DAY = 86_400_000;
+  const inDays = (n: number) => new Date(NOW.getTime() + n * DAY);
+  const ENDED = "Registro: mensagem encerrada, pitanga-5520";
+  test.each([
+    ["open", 7106, thread(inDays(1)), true],
+    ["closed", 7107, thread(inDays(-1)), false],
+    // It keeps its own place after the head, and the summary ends at another record.
+    [
+      "open, between a head and another record",
+      7108,
+      [
+        memoryHeadMessage("Resumo anterior.", "ingest:9300"),
+        proactiveRecordMessage(
+          708,
+          RECORD_TEXT,
+          { dispatchId: "1", answerUntil: inDays(1) },
+          "ingest:9301",
+        ),
+        proactiveRecordMessage(
+          708,
+          ENDED,
+          { dispatchId: "2", answerUntil: inDays(-1) },
+          "ingest:9302",
+        ),
+        conversationDividerMessage(709, "oi, voltei"),
+      ],
+      true,
+    ],
+  ] as const)(
+    "a rewrite put off, with the record's window %s when the summary was written, loses no record",
+    async (_, contactInboxId, messages, omitted) => {
+      const { saver, threadId } = await seed(contactInboxId, [...messages]);
+      const pass = async (reply: string, days: number, busy: boolean) => {
+        const model = new SummarizerModel(reply);
+        try {
+          const r = await runCompaction(
+            tenantId,
+            {
+              instanceId,
+              contactInboxId,
+              conversationId: 708,
+              agentId,
+              reason: "new_attendance",
+            },
+            appDb,
+            {
+              checkpointer: saver,
+              makeModel: () => model,
+              // Read after the check that no turn is running, and before the rewrite.
+              now: () => {
+                if (busy) markTurnInFlight(threadId);
+                return inDays(days);
+              },
+            },
+          );
+          expect(r.outcome).toBe(busy ? "reschedule" : "done");
+        } finally {
+          if (busy) clearTurnInFlight(threadId);
+        }
+        return model.seen.join("\n");
+      };
+      const first = await pass("Primeira parte.", 0, true);
+      expect(first.includes("toranja-8812")).toBe(!omitted);
+      expect(await pass("não devia ser chamado", 2, true)).toBe("");
+      expect(await pass("não devia ser chamado", 2, false)).toBe("");
+      const left = await read(saver, threadId);
+      const records = left.filter(isProactiveRecord);
+      expect(records.map((m) => m.content)).toEqual(
+        omitted ? [RECORD_TEXT] : [],
+      );
+      // Named as a kept one wherever it sits, so it neither dates the open attendance nor ends a summary.
+      for (const m of records)
+        expect(m.additional_kwargs[RETAINED_SLOT_KEY]).toBe(true);
+      const last = await pass("Recebeu o lembrete.", 3, false);
+      expect(last.includes("toranja-8812")).toBe(omitted);
+      expect((await read(saver, threadId)).some(isProactiveRecord)).toBe(false);
+    },
+  );
 
   test("a record whose window closed is summarized with the rest and leaves the thread", async () => {
     const { saver, threadId } = await seed(

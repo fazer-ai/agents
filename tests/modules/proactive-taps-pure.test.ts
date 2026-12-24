@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ingestedMessages, ingestThreadMessageId } from "@/graph/ingest";
 import { isProactiveRecord } from "@/graph/markers";
+import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { actionReplyText } from "@/modules/proactive-messages/action";
 import { chatwootTapOf } from "@/modules/proactive-messages/chatwoot-channel";
@@ -98,6 +99,29 @@ describe("reading a tap off the Chatwoot event", () => {
         }).message ?? null,
       ),
     ).toBeNull();
+  });
+
+  test("read off the message list: the customer's own tap, and nothing else that carries the marker", () => {
+    const listed = (row: object) =>
+      chatwootTapOf(parseChatwootMessages([row])[0] ?? null);
+    const item = {
+      id: 901,
+      message_type: 0,
+      private: false,
+      content_attributes: {
+        in_reply_to: 800,
+        button_reply: { type: "template_button", id: "Sim", title: "Sim" },
+      },
+    };
+    expect(listed(item)).toEqual({
+      messageId: 901,
+      inReplyTo: 800,
+      buttonId: "Sim",
+      title: "Sim",
+    });
+    expect(listed({ ...item, private: true })).toBeNull();
+    expect(listed({ ...item, message_type: 1 })).toBeNull();
+    expect(listed({ ...item, content_attributes: null })).toBeNull();
   });
 });
 

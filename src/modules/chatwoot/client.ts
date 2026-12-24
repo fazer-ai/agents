@@ -476,6 +476,9 @@ export interface ChatwootConversationRef {
   customAttributes?: Record<string, unknown> | null;
   // Chatwoot's `last_activity_at` (epoch seconds on the wire), null when the payload carries none.
   lastActivityAt?: Date | null;
+  // The source id of the contact-inbox pairing the conversation belongs to (on WhatsApp, the customer's
+  // number), which Chatwoot names only on the conversation's last message. Null when it has none.
+  sourceId?: string | null;
 }
 
 // One conversation of an inbox listing, as the reconciliation sweep reads it: who holds it and when
@@ -550,6 +553,14 @@ function epochSecondsToDate(v: unknown): Date | null {
     : null;
 }
 
+function sourceIdOf(messages: unknown): string | null {
+  const last = (Array.isArray(messages) ? messages.at(-1) : null) as {
+    conversation?: { contact_inbox?: { source_id?: unknown } | null } | null;
+  } | null;
+  const id = last?.conversation?.contact_inbox?.source_id;
+  return typeof id === "string" && id !== "" ? id : null;
+}
+
 function parseConversationRef(raw: unknown): ChatwootConversationRef | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -566,6 +577,7 @@ function parseConversationRef(raw: unknown): ChatwootConversationRef | null {
       o.custom_attributes && typeof o.custom_attributes === "object"
         ? (o.custom_attributes as Record<string, unknown>)
         : null,
+    sourceId: sourceIdOf(o.messages),
   };
 }
 
@@ -1742,6 +1754,14 @@ export class ChatwootClient {
     return res && typeof res.name === "string" && res.name.length > 0
       ? res.name
       : null;
+  }
+
+  // The account's language as Chatwoot spells it (`pt_BR`, `en`), from the same read.
+  async getAccountLocale(): Promise<string | null> {
+    const res = (await this.request(this.config.adminToken, "GET", "")) as {
+      locale?: unknown;
+    } | null;
+    return typeof res?.locale === "string" ? res.locale : null;
   }
 
   // Inbox list for the mirror sync. Response is `{ payload: [{ id, name, channel_type, … }] }`

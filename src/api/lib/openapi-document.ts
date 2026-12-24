@@ -3,6 +3,8 @@
 // one document by construction. The raw output of the `@elysiajs/openapi` plugin is normalized
 // here.
 
+import { DESCRIBED_KEYS } from "@/api/lib/openapi";
+
 // The published spec is host-agnostic: agents is self-hosted, so there is no single canonical origin.
 // We expose the API base as an editable OpenAPI server variable — Swagger UI renders `baseUrl` as a
 // free-text input so a reader can point "Try it out" at their own instance — defaulting to the local
@@ -44,6 +46,14 @@ function stripNonOpenApiKeys(node: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
     if ((NON_OPENAPI_KEYS as readonly string[]).includes(key)) continue;
+    if (key === DESCRIBED_KEYS) {
+      out.properties = Object.fromEntries(
+        Object.entries(value as Record<string, string>).map(
+          ([name, description]) => [name, { description }],
+        ),
+      );
+      continue;
+    }
     out[key] = stripNonOpenApiKeys(value);
   }
   return out;

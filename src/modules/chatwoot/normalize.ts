@@ -1197,7 +1197,7 @@ function deliveryStatusOf(raw: unknown): string | null {
 }
 
 // The button a customer tapped, as the fork records it, or null for anything that is not one.
-function buttonReplyOf(
+export function buttonReplyOf(
   raw: unknown,
 ): { type: string; id: string; title: string } | null {
   if (!isRecord(raw)) return null;

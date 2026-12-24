@@ -6,7 +6,10 @@ import {
   resendExpected,
 } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { replyKeyOf } from "@/modules/chatwoot/constants";
+import {
+  deliveryRecoveryDedupeKey,
+  replyKeyOf,
+} from "@/modules/chatwoot/constants";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import { channelErrorCode } from "@/modules/chatwoot/error-code";
 import {
@@ -18,7 +21,6 @@ import {
   hasAnswerableContent,
   parseChatwootMessages,
 } from "@/modules/chatwoot/messages";
-import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/recover-delivery";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import { foreignReplyBoundary } from "@/modules/debounce/watermark";
 

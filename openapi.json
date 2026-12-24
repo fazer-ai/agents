@@ -33876,10 +33876,23 @@
                           ]
                         },
                         "value": {
-                          "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-                          "type": [
-                            "string",
-                            "null"
+                          "anyOf": [
+                            {
+                              "description": "What to compare with, except for `is_empty`. Text ignores case and accents, a number is a JSON number or a text with a point as the decimal mark, dates are YYYY-MM-DD.",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "minimum": -999999999999999,
+                                  "maximum": 999999999999999,
+                                  "type": "number"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         }
                       }
@@ -33965,10 +33978,23 @@
                           ]
                         },
                         "value": {
-                          "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-                          "type": [
-                            "string",
-                            "null"
+                          "anyOf": [
+                            {
+                              "description": "What to compare with, except for `is_empty`. Text ignores case and accents, a number is a JSON number or a text with a point as the decimal mark, dates are YYYY-MM-DD.",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "minimum": -999999999999999,
+                                  "maximum": 999999999999999,
+                                  "type": "number"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         }
                       }
@@ -34054,10 +34080,23 @@
                           ]
                         },
                         "value": {
-                          "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-                          "type": [
-                            "string",
-                            "null"
+                          "anyOf": [
+                            {
+                              "description": "What to compare with, except for `is_empty`. Text ignores case and accents, a number is a JSON number or a text with a point as the decimal mark, dates are YYYY-MM-DD.",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "minimum": -999999999999999,
+                                  "maximum": 999999999999999,
+                                  "type": "number"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         }
                       }

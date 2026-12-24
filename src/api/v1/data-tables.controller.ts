@@ -7,6 +7,7 @@ import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
+import { MAX_NUMBER } from "@/modules/data-tables/columns";
 import {
   CSV_PROBLEMS_TOLD,
   type CsvExportOptions,
@@ -41,7 +42,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 
 // Data tables: rows an operator defines for an agent to look up exactly (docs/data-tables.md).
 // TENANT_ADMIN. The refusals of the module, registered for the i18n extractor:
-// translate('errors.dataTableAmbiguousNumber', '"{{value}}" can be read two ways; write {{whole}} or {{decimal}}')
+// translate('errors.dataTableAmbiguousNumber', 'the file does not settle which decimal mark it uses, as in "{{value}}"; say which one it is')
 // translate('errors.dataTableAmbiguousDate', '"{{value}}" can be read two ways; say whether the day or the month comes first')
 // translate('errors.dataTableBadLimit', 'The page size must be a whole number from 1 to {{max}}.')
 // translate('errors.dataTableBadOffset', 'The start of the page must be a whole number of 0 or more.')
@@ -86,7 +87,6 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableInvalidColumn', 'Column "{{column}}": {{reason}}.')
 // translate('errors.dataTableInvalidColumns', 'Columns: {{reason}}.')
 // translate('errors.dataTableInvalidText', 'This text cannot be used: {{reason}}.')
-// translate('errors.dataTableLookupComma', 'write numbers with a point as the decimal mark and no thousands separator, like 1234.56')
 // translate('errors.dataTableLookupFilters', 'A lookup takes up to {{max}} conditions; this has {{count}}.')
 // translate('errors.dataTableLookupNoValue', 'the condition needs a value; to find empty cells use is_empty')
 // translate('errors.dataTableLookupOp', 'Column "{{column}}" does not take "{{op}}". It takes: {{allowed}}.')
@@ -95,7 +95,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableNotBoolean', '"{{value}}" is neither yes nor no; write true or false')
 // translate('errors.dataTableNotDate', '"{{value}}" is not a date; write it as year-month-day, like 2026-12-31')
 // translate('errors.dataTableNotFound', 'Table not found.')
-// translate('errors.dataTableNotNumber', '"{{value}}" is not a number; write it like 1234.56, with no currency or thousands separator')
+// translate('errors.dataTableNotNumber', '"{{value}}" is not a number; write it like {{example}}, with no currency or thousands separator')
 // translate('errors.dataTableNotOption', '"{{value}}" is not one of the options: {{options}}')
 // translate('errors.dataTableNumberTooLong', 'a number has at most 15 digits; use a text column for codes and long identifiers')
 // translate('errors.dataTableOptionRepeated', 'the option "{{option}}" appears twice (case and accents do not count)')
@@ -313,10 +313,16 @@ export const queryBody = t.Object({
         }),
         value: t.Optional(
           t.Nullable(
-            t.String({
-              description:
-                "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-            }),
+            t.Union(
+              [
+                t.String(),
+                t.Number({ minimum: -MAX_NUMBER, maximum: MAX_NUMBER }),
+              ],
+              {
+                description:
+                  "What to compare with, except for `is_empty`. Text ignores case and accents, a number is a JSON number or a text with a point as the decimal mark, dates are YYYY-MM-DD.",
+              },
+            ),
           ),
         ),
       }),

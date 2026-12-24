@@ -1,12 +1,12 @@
 import { phrase } from "@/lib/errors";
 import {
-  AMBIGUOUS_NUMBER,
   type Cell,
   type CellResult,
   type ColumnType,
   type DataTableColumn,
   foldText,
   isCalendarDate,
+  notNumber,
   parseCell,
   type RowData,
 } from "./columns";
@@ -137,46 +137,52 @@ export function detectDelimiter(text: string): CsvDelimiter {
   return best?.delimiter ?? ",";
 }
 
-const escaped = (mark: string) => (mark === "." ? "\\." : mark);
-const numberShapes = (decimal: CsvDecimal) => {
-  const d = escaped(decimal);
-  const g = escaped(decimal === "," ? "." : ",");
-  // A thousands group never starts with a zero: 0.500 is half in any country.
-  return {
-    grouped: new RegExp(`^[+-]?[1-9]\\d{0,2}(?:${g}\\d{3})+(?:${d}\\d+)?$`),
-    plain: new RegExp(`^[+-]?\\d+(?:${d}\\d+)?$`),
-    // Texts only this decimal mark can have written.
-    proof: new RegExp(
-      `^[+-]?(?:[1-9]\\d{0,2}(?:${g}\\d{3})+${d}\\d+|[1-9]\\d{0,2}(?:${g}\\d{3}){2,}|\\d+${d}\\d+)$`,
-    ),
-  };
+// A number as each decimal mark writes it. A thousands group never starts with a zero: 0.500 is half
+// in any country.
+const NUMBER_BY_MARK: Record<CsvDecimal, RegExp> = {
+  ",": /^[+-]?(?:\d+|[1-9]\d{0,2}(?:\.\d{3})+)(?:,\d+)?$/,
+  ".": /^[+-]?(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?$/,
 };
-const SHAPES = { ",": numberShapes(","), ".": numberShapes(".") };
+const marksOf = (text: string) =>
+  CSV_DECIMALS.filter((mark) => NUMBER_BY_MARK[mark].test(text));
+
+// "1.234" is a thousand in one country and a bit more than one in another.
+const readsTwoWays = (text: string) =>
+  /[.,]/.test(text) && marksOf(text).length === 2;
+
+// A number no one can read before the file's decimal mark is known.
+export const needsDecimal = (raw: string) =>
+  /[.,]/.test(raw) && marksOf(raw.trim()).length > 0;
 
 // The decimal mark the numbers of the file prove, or null when none does or both do.
 export function inferDecimal(texts: string[]): CsvDecimal | null {
-  const proven = (mark: CsvDecimal) =>
-    texts.some((raw) => {
-      const text = raw.trim();
-      return SHAPES[mark].proof.test(text) && !AMBIGUOUS_NUMBER.test(text);
-    });
-  const comma = proven(",");
-  return comma === proven(".") ? null : comma ? "," : ".";
+  const proven = new Set(
+    texts.map((raw) => marksOf(raw.trim())).flatMap((m) => (m[1] ? [] : m)),
+  );
+  return proven.size === 1 ? ([...proven][0] ?? null) : null;
 }
 
-// A decimal text `parseCell` cannot take for thousands: 1.125 is written 1.1250.
-export const unambiguous = (text: string) =>
-  AMBIGUOUS_NUMBER.test(text) ? `${text}0` : text;
-
-function numberText(raw: string, decimal: CsvDecimal | null): string {
+function parseNumber(raw: string, decimal: CsvDecimal | null): CellResult {
   const text = raw.trim();
-  if (decimal === null) return text;
-  const { grouped, plain } = SHAPES[decimal];
-  if (!grouped.test(text) && !plain.test(text)) return text;
-  const digits = grouped.test(text)
-    ? text.replaceAll(decimal === "," ? "." : ",", "")
-    : text;
-  return unambiguous(digits.replace(",", "."));
+  if (text === "") return { ok: true, value: null };
+  if (decimal === null && needsDecimal(text)) {
+    return {
+      ok: false,
+      problem: phrase(
+        "errors.dataTableAmbiguousNumber",
+        `the file does not settle which decimal mark it uses, as in "${text}"; say which one it is`,
+        { value: text },
+      ),
+    };
+  }
+  if (!NUMBER_BY_MARK[decimal ?? "."].test(text)) {
+    return notNumber(text, decimal === "," ? "1234,56" : undefined);
+  }
+  const digits =
+    decimal === ","
+      ? text.replaceAll(".", "").replace(",", ".")
+      : text.replaceAll(",", "");
+  return parseCell({ type: "number", options: [] }, digits);
 }
 
 const SLASH_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/;
@@ -231,7 +237,7 @@ export function parseCsvCell(
 ): CellResult {
   switch (column.type) {
     case "number":
-      return parseCell(column, numberText(raw, reading.decimal));
+      return parseNumber(raw, reading.decimal);
     case "date":
       return parseDate(raw, reading.dates);
     case "text":
@@ -265,7 +271,9 @@ function writeCell(
 ): string {
   if (value === undefined) return "";
   if (typeof value === "number") {
-    return unambiguous(String(value)).replace(".", decimal);
+    // 1.125 goes out as 1.1250, so the file itself says it is not a thousand.
+    const text = String(value);
+    return (readsTwoWays(text) ? `${text}0` : text).replace(".", decimal);
   }
   if (typeof value === "boolean") return String(value);
   return column.type === "date" ? value : guard(value);
@@ -365,11 +373,10 @@ function suggestType(values: string[]): ColumnType {
   if (values.every((v) => SLASH_DATE.test(v) || isCalendarDate(v))) {
     return "date";
   }
-  const reading = { decimal: inferDecimal(values), dates: null };
+  const decimal = inferDecimal(values);
   const isNumber = (v: string) =>
     !/^[+-]?0\d/.test(v) &&
     !v.startsWith("+") &&
-    (AMBIGUOUS_NUMBER.test(v) ||
-      parseCsvCell({ type: "number", options: [] }, v, reading).ok);
+    (readsTwoWays(v) || parseNumber(v, decimal).ok);
   return values.every(isNumber) ? "number" : "text";
 }

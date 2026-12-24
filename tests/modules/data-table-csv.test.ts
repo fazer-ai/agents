@@ -111,10 +111,13 @@ describe("numbers and dates by what the file proves", () => {
     ["1,234", ",", 1.234],
     ["1,234", ".", 1234],
     ["-1.234.567", ",", -1234567],
-    ["10.5", ",", 10.5],
-    ["0.500", ",", 0.5],
-    ["0,500", ".", 0.5],
-    ["-0.125", ",", -0.125],
+    ["-0,125", ",", -0.125],
+    ["10.5", ",", "errors.dataTableNotNumber"],
+    ["0.500", ",", "errors.dataTableNotNumber"],
+    ["0,500", ".", "errors.dataTableNotNumber"],
+    ["7", null, 7],
+    ["10,5", null, "errors.dataTableAmbiguousNumber"],
+    ["grátis", null, "errors.dataTableNotNumber"],
     ["1.234", null, "errors.dataTableAmbiguousNumber"],
     ["1.23,4", ",", "errors.dataTableNotNumber"],
   ] as const)("%p with decimal %p is %p", (raw, decimal, value) => {
@@ -226,6 +229,24 @@ describe("what a file would do", () => {
       [4, null, "errors.dataTableCsvExtraFields"],
     ]);
     expect(p.inserts).toHaveLength(1);
+  });
+
+  test("a decimal mark the file leaves open is asked for once, and the choice settles every line", () => {
+    const csv = "Número\n1.234\n5\n2.500\ngrátis";
+    expect(problems(plan(csv))).toEqual([
+      [2, "Número", "errors.dataTableAmbiguousNumber"],
+      [5, "Número", "errors.dataTableNotNumber"],
+    ]);
+    const numbers = (decimal: "," | ".") =>
+      plan("Número\n1.234\n5\n2.500", { decimal }).inserts.map((r) => r.n);
+    expect(numbers(",")).toEqual([1234, 5, 2500]);
+    expect(numbers(".")).toEqual([1.234, 5, 2.5]);
+  });
+
+  test("a refused number is told to be written with the file's own mark", () => {
+    expect(
+      plan("Número\ngrátis", { decimal: "," }).problems[0]?.problem.message,
+    ).toContain("1234,56");
   });
 
   test("problems past the 50th are counted and not listed", () => {

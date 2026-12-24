@@ -1,5 +1,5 @@
 import { Plus, Search, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ChangeEvent, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -7,18 +7,15 @@ import {
   Input,
   Modal,
   type ModalController,
+  NumberInput,
+  RangeHolds,
   Select,
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
-import {
-  AMBIGUOUS_NUMBER,
-  cellText,
-  parseCell,
-} from "@/modules/data-tables/columns";
-import { unambiguous } from "@/modules/data-tables/csv";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { type LookupOp, OPS_BY_TYPE } from "@/modules/data-tables/lookup";
+import { NUMBER_RANGE } from "./RowModal";
 import type { DataTable, TableColumn } from "./types";
 
 // The lookup an agent would make, run by the operator: the same conditions, and the very text the
@@ -27,8 +24,6 @@ import type { DataTable, TableColumn } from "./types";
 export interface TestLookupPayload {
   table: DataTable;
 }
-
-const NUMBER = { type: "number" as const, options: [] };
 
 interface Condition {
   key: number;
@@ -58,7 +53,11 @@ export function TestLookupModal({
       size="lg"
       title={t("dataTables.testTitle", "Test a lookup")}
     >
-      {table && <LookupForm key={table.id} table={table} />}
+      {table && (
+        <RangeHolds>
+          <LookupForm key={table.id} table={table} />
+        </RangeHolds>
+      )}
     </Modal>
   );
 }
@@ -104,58 +103,27 @@ function LookupForm({ table }: { table: DataTable }) {
       all.map((c) => (c.key === key ? { ...c, ...next } : c)),
     );
 
-  // A number as this language writes it, sent in the one spelling the lookup takes. The agent's own
-  // lookup takes no comma, because nobody can ask a model which mark it meant.
-  function valueProblem(column: string, text: string): string | null {
-    if (text.trim() === "") {
-      return t(
-        "dataTables.testNoValue",
-        'Column "{{column}}": type a value, or choose “{{option}}” to find the rows without one.',
-        { column, option: t("dataTables.op.is_empty", "is empty") },
-      );
-    }
-    if (!isNumber(column)) return null;
-    const cell = parseCell(NUMBER, text);
-    if (cell.ok) return null;
-    const mark = nf.formatToParts(1.5).find((p) => p.type === "decimal");
-    const local = (n: unknown) => String(n).replace(".", mark?.value ?? ".");
-    const { params } = cell.problem;
-    return AMBIGUOUS_NUMBER.test(text.trim())
-      ? t(
-          "dataTables.testAmbiguousNumber",
-          'Column "{{column}}": "{{value}}" can be read two ways. Write {{whole}} or {{decimal}}.',
-          {
-            column,
-            value: text.trim(),
-            whole: params?.whole,
-            decimal: local(params?.decimal),
-          },
-        )
-      : t(
-          "dataTables.testNotNumber",
-          'Column "{{column}}": write a number like {{example}}, with up to 15 digits and no currency or thousands separator.',
-          { column, example: local("1234.56") },
-        );
-  }
-
-  const sent = ({ column, op, value }: Condition) => {
-    if (op === "is_empty") return { column, op };
-    const cell = isNumber(column) ? parseCell(NUMBER, value) : null;
-    const read =
-      cell?.ok && cell.value !== null
-        ? unambiguous(cellText(cell.value))
-        : value;
-    return { column, op, value: read };
-  };
+  const sent = ({ column, op, value }: Condition) =>
+    op === "is_empty"
+      ? { column, op }
+      : { column, op, value: isNumber(column) ? Number(value) : value };
 
   async function run() {
-    const problem = conditions
-      .filter((c) => c.op !== "is_empty")
-      .map((c) => valueProblem(c.column, c.value))
-      .find((p) => p !== null);
-    if (problem) {
+    const empty = conditions.find(
+      (c) => c.op !== "is_empty" && c.value.trim() === "",
+    );
+    if (empty) {
       setAnswer(null);
-      setFailure(problem);
+      setFailure(
+        t(
+          "dataTables.testNoValue",
+          'Column "{{column}}": type a value, or choose “{{option}}” to find the rows without one.',
+          {
+            column: empty.column,
+            option: t("dataTables.op.is_empty", "is empty"),
+          },
+        ),
+      );
       return;
     }
     setBusy(true);
@@ -252,20 +220,15 @@ function LookupForm({ table }: { table: DataTable }) {
                 {condition.op === "is_empty" ? (
                   <span />
                 ) : (
-                  <Input
-                    type={column?.type === "date" ? "date" : "text"}
-                    inputMode={
-                      column?.type === "number" ? "decimal" : undefined
-                    }
-                    aria-label={t(
+                  <ConditionValue
+                    type={column?.type}
+                    label={t(
                       "dataTables.testValue",
                       "Value of condition {{n}}",
                       { n },
                     )}
                     value={condition.value}
-                    onChange={(e) =>
-                      patch(condition.key, { value: e.target.value })
-                    }
+                    onChange={(value) => patch(condition.key, { value })}
                   />
                 )}
                 <Button
@@ -324,11 +287,34 @@ function LookupForm({ table }: { table: DataTable }) {
         </div>
       )}
       <div className="flex justify-end">
-        <Button type="submit" loading={busy}>
+        <Button type="submit" loading={busy} holdOnRange>
           <Search aria-hidden="true" />
           {t("dataTables.testRun", "Look up")}
         </Button>
       </div>
     </form>
+  );
+}
+
+function ConditionValue({
+  type,
+  label,
+  value,
+  onChange,
+}: {
+  type: TableColumn["type"] | undefined;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const field = {
+    "aria-label": label,
+    value,
+    onChange: (e: ChangeEvent<HTMLInputElement>) => onChange(e.target.value),
+  };
+  return type === "number" ? (
+    <NumberInput range={NUMBER_RANGE} optional {...field} />
+  ) : (
+    <Input type={type === "date" ? "date" : "text"} {...field} />
   );
 }

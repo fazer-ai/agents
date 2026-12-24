@@ -51,10 +51,7 @@ const refused = (problem: TranslatedParam): CellResult => ({
 });
 
 export const MAX_NUMBER = 999_999_999_999_999;
-const NUMBER_TEXT = /^[+-]?\d+(?:[.,]\d+)?$/;
-// One to three digits, a separator, three digits: "1.234" is a thousand in one country and a bit
-// more than one in another, and nothing in the text says which.
-export const AMBIGUOUS_NUMBER = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
+const NUMBER_TEXT = /^[+-]?\d+(?:\.\d+)?$/;
 
 // A number a double holds exactly as written and that prints without an exponent.
 function isPlainNumber(n: number): boolean {
@@ -65,6 +62,17 @@ function isPlainNumber(n: number): boolean {
 
 function significantDigits(text: string): number {
   return text.replace(/[^\d]/g, "").replace(/^0+/, "").length;
+}
+
+// `example` is spelled the way the caller's text should have been: a CSV may use a comma.
+export function notNumber(text: string, example = "1234.56"): CellResult {
+  return refused(
+    phrase(
+      "errors.dataTableNotNumber",
+      `"${clip(text)}" is not a number; write it like ${example}, with no currency or thousands separator`,
+      { value: clip(text), example },
+    ),
+  );
 }
 
 function parseNumber(raw: string | number): CellResult {
@@ -81,27 +89,8 @@ function parseNumber(raw: string | number): CellResult {
   }
   const text = raw.trim();
   if (text === "") return { ok: true, value: null };
-  if (!NUMBER_TEXT.test(text)) {
-    return refused(
-      phrase(
-        "errors.dataTableNotNumber",
-        `"${clip(text)}" is not a number; write it like 1234.56, with no currency or thousands separator`,
-        { value: clip(text) },
-      ),
-    );
-  }
-  if (AMBIGUOUS_NUMBER.test(text)) {
-    const digits = text.replace(/[.,]/, "");
-    const decimal = text.replace(",", ".");
-    return refused(
-      phrase(
-        "errors.dataTableAmbiguousNumber",
-        `"${text}" can be read two ways; write ${digits} or ${decimal}0`,
-        { value: text, whole: digits, decimal: `${decimal}0` },
-      ),
-    );
-  }
-  const n = Number(text.replace(",", "."));
+  if (!NUMBER_TEXT.test(text)) return notNumber(text);
+  const n = Number(text);
   if (significantDigits(text) > 15 || !isPlainNumber(n)) return tooLong();
   return { ok: true, value: n === 0 ? 0 : n };
 }

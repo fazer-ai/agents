@@ -19,7 +19,6 @@ const { DataTablePage } = await import(
   "@/client/pages/resources/data-tables/DataTablePage"
 );
 const { ToastProvider } = await import("@/client/components");
-const { default: i18n } = await import("@/client/lib/i18n");
 
 const realFetch = globalThis.fetch;
 
@@ -245,58 +244,36 @@ test("a lookup is tested with the agent's columns and shows the text it reads", 
   );
 });
 
-test("a number is typed as the language writes it, and goes out with a point", async () => {
-  await i18n.changeLanguage("pt-BR");
-  try {
-    await open((c) =>
-      c.url.pathname.endsWith("/query")
-        ? json({
-            matched: 0,
-            rows: [],
-            nextOffset: null,
-            revision: 9,
-            text: "",
-          })
-        : null,
-    );
-    click("Testar consulta");
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.change(screen.getByLabelText("Coluna da condição 1"), {
-      target: { value: "Price" },
+test("a number condition is the browser's number field, and goes out as a JSON number", async () => {
+  await open((c) =>
+    c.url.pathname.endsWith("/query")
+      ? json({ matched: 0, rows: [], nextOffset: null, revision: 9, text: "" })
+      : null,
+  );
+  click("Test a lookup");
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.change(screen.getByLabelText("Column of condition 1"), {
+    target: { value: "Price" },
+  });
+  const field = screen.getByLabelText("Value of condition 1");
+  expect(field.getAttribute("type")).toBe("number");
+  expect(field.getAttribute("step")).toBe("any");
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+
+  // No value: the way out is the option as this screen names it.
+  click("Look up", dialog);
+  expect(screen.getByRole("alert").textContent).toContain("is empty");
+  expect(writes()).toHaveLength(0);
+
+  for (const [n, typed, sent] of [
+    [1, "1.234", 1.234],
+    [2, "-14.5", -14.5],
+  ] as const) {
+    fireEvent.change(field, { target: { value: typed } });
+    click("Look up", dialog);
+    await waitFor(() => expect(writes()).toHaveLength(n));
+    expect(writes()[n - 1]?.body).toEqual({
+      filters: [{ column: "Price", op: "eq", value: sent }],
     });
-    const look = (value: string) => {
-      fireEvent.change(screen.getByLabelText("Valor da condição 1"), {
-        target: { value },
-      });
-      click("Consultar", dialog);
-    };
-
-    look("1.234");
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "1234 ou 1,2340",
-    );
-    look("R$ 5");
-    expect(screen.getByRole("alert").textContent).toContain("1234,56");
-    expect(writes()).toHaveLength(0);
-
-    look("14,50");
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]?.body).toEqual({
-      filters: [{ column: "Price", op: "eq", value: "14.5" }],
-    });
-
-    // No value: the way out is the option as this screen names it.
-    look(" ");
-    expect(screen.getByRole("alert").textContent).toContain("está vazia");
-    expect(writes()).toHaveLength(1);
-
-    // The spelling the refusal above tells to write.
-    look("1,2340");
-    await waitFor(() => expect(writes()).toHaveLength(2));
-    expect(writes()[1]?.body).toEqual({
-      filters: [{ column: "Price", op: "eq", value: "1.2340" }],
-    });
-  } finally {
-    await i18n.changeLanguage("en");
   }
 });

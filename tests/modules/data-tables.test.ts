@@ -139,7 +139,7 @@ describe.skipIf(!dbUp)("data tables", () => {
       [
         {
           produto: " Açaí 500ml ",
-          Preço: "18,90",
+          Preço: "18.90",
           Ativo: "sim",
           Validade: "2027-01-31",
           Situação: "disponivel",
@@ -253,7 +253,7 @@ describe.skipIf(!dbUp)("data tables", () => {
     await createDataTableRows(
       ctx,
       id,
-      [{ Bairro: "Centro", Valor: "10,50" }, { Bairro: "Sul" }],
+      [{ Bairro: "Centro", Valor: "10.50" }, { Bairro: "Sul" }],
       appDb,
     );
     const [bairro, valor] = table.columns;

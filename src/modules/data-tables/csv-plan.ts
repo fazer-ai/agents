@@ -15,6 +15,7 @@ import {
   inferDateOrder,
   inferDecimal,
   isGuarded,
+  needsDecimal,
   parseCsvCell,
   unguard,
 } from "./csv";
@@ -139,6 +140,7 @@ export function planCsv(input: CsvPlanInput): CsvPlan {
     }
   }
   const firstLineOf = new Map<string, number>();
+  let decimalAsked = false;
 
   for (const record of body) {
     const { line, fields } = record;
@@ -166,7 +168,13 @@ export function planCsv(input: CsvPlanInput): CsvPlan {
       if (raw === undefined) return;
       const cell = parseCsvCell(column, raw, reading);
       if (!cell.ok) {
-        refuse(line, column.name, cell.problem);
+        // One choice settles every number of the file, so it is asked for once.
+        const asks =
+          column.type === "number" &&
+          plan.decimal === null &&
+          needsDecimal(raw);
+        if (!asks || !decimalAsked) refuse(line, column.name, cell.problem);
+        decimalAsked ||= asks;
         clean = false;
         return;
       }

@@ -25,7 +25,7 @@ const COLUMNS = normalizeColumns(
 );
 const VISIBLE = agentColumns(COLUMNS);
 
-const one = (column: string, op: LookupFilter["op"], value?: string) =>
+const one = (column: string, op: LookupFilter["op"], value?: string | number) =>
   planLookup(VISIBLE, { filters: [{ column, op, value }] }).conditions[0]
     ?.value;
 
@@ -43,6 +43,9 @@ describe("the conditions of a lookup", () => {
   test("columns and values are read whatever their case and accents", () => {
     expect(one("PRODUTO", "contains", "  AÇAÍ ")).toBe("acai");
     expect(one("preco", "gte", "1234.50")).toBe(1234.5);
+    expect(one("Preço", "eq", "1.234")).toBe(1.234);
+    expect(one("Preço", "eq", -14.5)).toBe(-14.5);
+    expect(one("Produto", "eq", 2026)).toBe("2026");
     expect(one("situacao", "eq", "disponivel")).toBe("disponivel");
     expect(one("Situação", "contains", "dispo")).toBe("dispo");
     expect(one("Ativo", "eq", "true")).toBe(true);
@@ -61,9 +64,8 @@ describe("the conditions of a lookup", () => {
   });
 
   test.each([
-    ["Preço", "gt", "1,5", "point as the decimal mark"],
-    ["Preço", "gt", "1.234,56", "point as the decimal mark"],
-    ["Preço", "gt", "1.234", "write 1234 or 1.2340"],
+    ["Preço", "gt", "1,5", "write it like 1234.56"],
+    ["Preço", "gt", "1.234,56", "write it like 1234.56"],
     ["Preço", "gt", "abc", "not a number"],
     ["Preço", "contains", "1", "It takes: eq, gt, gte, lt, lte, is_empty"],
     ["Produto", "gt", "a", "It takes: eq, contains, is_empty"],

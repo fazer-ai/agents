@@ -56,7 +56,7 @@ describe("the canonical form of a cell", () => {
     ["text", "   ", null],
     ["text", null, null],
     ["number", 10.5, 10.5],
-    ["number", "10,50", 10.5],
+    ["number", "1.234", 1.234],
     ["number", "1234.56", 1234.56],
     ["number", "0.125", 0.125],
     ["number", "-3", -3],
@@ -70,8 +70,8 @@ describe("the canonical form of a cell", () => {
   });
 
   test.each([
-    ["number", "1.234", "errors.dataTableAmbiguousNumber"],
-    ["number", "1,234", "errors.dataTableAmbiguousNumber"],
+    ["number", "18,9", "errors.dataTableNotNumber"],
+    ["number", "1,234", "errors.dataTableNotNumber"],
     ["number", "R$ 10", "errors.dataTableNotNumber"],
     ["number", "1e5", "errors.dataTableNotNumber"],
     ["number", "1.234,56", "errors.dataTableNotNumber"],
@@ -208,7 +208,7 @@ describe("the columns of a table", () => {
 
 describe("moving rows to new columns", () => {
   const rows: { id: bigint; data: RowData }[] = [
-    { id: 1n, data: { c1: "10,5" } },
+    { id: 1n, data: { c1: "10.5" } },
     { id: 2n, data: { c1: "20" } },
     { id: 3n, data: {} },
   ];

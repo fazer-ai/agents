@@ -33,7 +33,7 @@ export interface LookupFilter {
   column: string;
   op: LookupOp;
   // Null is no value: what a model writes when it has none.
-  value?: string | null;
+  value?: string | number | null;
 }
 
 export interface LookupArgs {
@@ -125,24 +125,15 @@ function conditionOf(
     );
   }
   if (filter.op === "is_empty") return { column, op: filter.op, value: null };
-  const raw = filter.value ?? "";
-  if (raw.trim() === "") {
+  const given = filter.value ?? "";
+  // A code or a year in a text column may come as a JSON number.
+  const raw = column.type === "number" ? given : String(given);
+  if (String(raw).trim() === "") {
     throw badValue(
       column.name,
       phrase(
         "errors.dataTableLookupNoValue",
         "the condition needs a value; to find empty cells use is_empty",
-      ),
-    );
-  }
-  // A comma is a decimal mark to one writer and a thousands mark to another, and here nobody can be
-  // asked which: the model is told to write a point.
-  if (column.type === "number" && raw.includes(",")) {
-    throw badValue(
-      column.name,
-      phrase(
-        "errors.dataTableLookupComma",
-        "write numbers with a point as the decimal mark and no thousands separator, like 1234.56",
       ),
     );
   }

@@ -30,7 +30,7 @@ export interface RowModalPayload {
   row?: TableRow;
 }
 
-const NUMBER_RANGE = numberRange(-MAX_NUMBER, MAX_NUMBER);
+export const NUMBER_RANGE = numberRange(-MAX_NUMBER, MAX_NUMBER);
 
 export function RowModal({
   modal,

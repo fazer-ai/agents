@@ -35,8 +35,12 @@ describe("data-tables controller bodies vs service schemas (drift guard)", () =>
 
 // A model writes null for a value it does not have, and the agent's tool takes it with is_empty. A
 // test of the lookup has to answer the same. What null does then is planLookup's.
-describe("a condition with a null value", () => {
-  const filters = [{ column: "Preço", op: "is_empty", value: null }];
+// A number goes as JSON too, which the console sends and nobody has to spell.
+describe.each([
+  ["null", { column: "Preço", op: "is_empty", value: null }],
+  ["number", { column: "Preço", op: "gte", value: -14.5 }],
+])("a condition with a %s value", (_kind, condition) => {
+  const filters = [condition];
 
   test("goes through REST", () => {
     expect(Value.Check(queryBody as TSchema, { filters })).toBe(true);
@@ -53,7 +57,7 @@ describe("a condition with a null value", () => {
     });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
-    const client = new Client({ name: "null-value", version: "0" });
+    const client = new Client({ name: "value-kinds", version: "0" });
     await client.connect(clientSide);
     // The id is refused by the handler, past the schema and before any database.
     const out = await client.callTool({

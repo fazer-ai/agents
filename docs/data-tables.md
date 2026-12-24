@@ -27,7 +27,7 @@ REST is `/v1/data-tables`, MCP the `data_table_*` tools, the console Components 
 Every door goes through `parseCell`, so the same text means the same value wherever it came from.
 
 - **Text**: trimmed, `\r\n` becomes `\n`, empty is an empty cell. Up to 1,000 characters.
-- **Number**: up to 15 significant digits, which a double holds exactly. Longer codes belong in a text column, and the refusal says so. As text it takes a point or a comma as the decimal mark. `1.234` and `1,234` are refused as ambiguous: a thousand in one country, a bit more than one in another. A JSON number is never ambiguous.
+- **Number**: up to 15 significant digits, which a double holds exactly. Longer codes belong in a text column, and the refusal says so. As text it takes a point as the decimal mark and no thousands separator, so `1.234` is a bit more than one and any comma is refused. The console uses the browser's own number field, which follows the reader's language, and sends a JSON number. Only a CSV file may write numbers another way (see below).
 - **Yes or no**: a boolean, or one of a few words in Portuguese and English.
 - **Date**: `YYYY-MM-DD`, and a day that exists.
 - **Option**: matched without case or accents, stored as the option is spelled.
@@ -69,14 +69,14 @@ An agent is granted a table on its Tools tab (`source = DATA_TABLE` in `agent_to
 What a lookup takes:
 
 - Up to 10 conditions, all of which a row has to meet. Text and option columns take `eq` and `contains`, numbers and dates `eq`, `gt`, `gte`, `lt` and `lte`, yes or no columns `eq`, and any column `is_empty`. Text ignores case and accents.
-- Numbers with a point as the decimal mark. Any comma is refused, since nobody can be asked which mark it is, and so is `1.234`, with the two unambiguous spellings (`1234` or `1.2340`) in the answer.
+- A number as in a cell: a JSON number, or text with a point as the decimal mark.
 - `order_by`, `descending`, `limit` (10 by default, up to 50) and `offset`.
 
 It answers `matched` (every row that meets the conditions), whole rows up to 12,000 characters, `next_offset` when there are more, and the `revision`, which tells the model to start over when it moves between pages. With nothing found, the result itself says not to invent a value.
 
 A hidden column reads exactly like one that does not exist, in the refusals too. Hiding a column does not reach back: what an agent already read in a conversation stays in that conversation's history, and it can repeat it.
 
-`POST /v1/data-tables/:id/query`, `data_table_query` and "Test a lookup" on the table's page run the same code on any table, granted or off. The console reads a number the way a row's cell is read, so `14,50` works there: it sends the point the lookup takes, and refuses one that reads two ways. REST and the console also answer `text`, which is what the model would read.
+`POST /v1/data-tables/:id/query`, `data_table_query` and "Test a lookup" on the table's page run the same code on any table, granted or off. REST and the console also answer `text`, which is what the model would read.
 
 Deleting a table takes its grants with it, so it is refused with the agents' names until `confirmInUse` is sent. `GET /:id/references` lists them, and also the agents whose prompt or settings name one of its tools, which nothing rewrites.
 
@@ -101,9 +101,9 @@ An import has three modes. `append` adds every line. `replace` swaps all the row
 
 It is whole or nothing: one line with a problem refuses the file. The preview is the import run to the end and rolled back, so the two cannot disagree. It answers how every header and value was read, the counts, and up to 50 problems by line, column and reason. A refused import answers 422 with the first 20 in the same shape (`problems` and `problemCount`), and the MCP tool names the same 20. A header that matches no column is a problem until `mapping` gives it a column or leaves it out, so no data is dropped in silence.
 
-**What the file leaves open is refused, not guessed.** The delimiter is the one that splits every line like the header, and an export quotes any text holding one of the three. The decimal mark and the order of day and month are taken from values only one reading allows (`1.234,56`, `31/12/2026`), across all the number or date columns. With no such value, `1.234` and `5/4/2026` are problems, and `decimal` or `dates` settles them.
+**What the file leaves open is refused, not guessed.** The delimiter is the one that splits every line like the header, and an export quotes any text holding one of the three. The decimal mark and the order of day and month are taken from values only one reading allows (`1.234,56`, `31/12/2026`), across all the number or date columns. Every number is then read with that one mark, and one written with the other is a problem of its line. With no such value, or with values proving both marks, the file gets a single problem asking for `decimal`. `5/4/2026` is a problem of each line until `dates` settles it.
 
-**An export reads back to the same values.** A number that would be ambiguous is written with one more zero (`1.1250`), and a row with every cell empty is written as `""` so it is not taken for a blank line. A text a spreadsheet would run as a formula (one that starts with `=`, `+`, `-`, `@`, a tab or a carriage return) goes out behind an apostrophe, and so does one that already has apostrophes there. The import takes exactly one off the same texts, and `'90s` is touched by neither. The preview counts the cells that lose one.
+**An export reads back to the same values.** A number that could also be read as a thousand is written with one more zero (`1.1250`), and a row with every cell empty is written as `""` so it is not taken for a blank line. A text a spreadsheet would run as a formula (one that starts with `=`, `+`, `-`, `@`, a tab or a carriage return) goes out behind an apostrophe, and so does one that already has apostrophes there. The import takes exactly one off the same texts, and `'90s` is touched by neither. The preview counts the cells that lose one.
 
 ## The audit trail
 

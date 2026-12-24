@@ -1033,14 +1033,14 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
               z.object({
                 column: z.string(),
                 op: z.enum(LOOKUP_OPS),
-                value: z.string().nullish(),
+                value: z.union([z.string(), z.number()]).nullish(),
               }),
             )
             .optional()
-            .describe("A row meets them all."),
+            .describe("All must match"),
           order_by: z.string().optional(),
           descending: z.boolean().optional(),
-          limit: z.number().int().optional().describe("Default 10, up to 50."),
+          limit: z.number().int().optional().describe("Default 10, max 50"),
           offset: z.number().int().optional(),
         },
       },
@@ -2655,7 +2655,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "data_table_import",
       {
         description:
-          "Import CSV text into a data table, all of it or none. Previews and imports NOTHING unless dry_run is false; the preview says how each header and value was read. mode: append, replace (needs the preview's revision) or update (key_column finds the row, no match adds one). Numbers and dates the file leaves open are refused: send decimal or dates.",
+          "Import CSV text into a data table, all of it or none. Previews and imports NOTHING unless dry_run is false; the preview says how each header and value was read. mode: append, replace (needs the preview's revision) or update (key_column finds the row, no match adds one). Numbers or dates the file leaves open need decimal or dates.",
         inputSchema: {
           table_id: z.string(),
           csv: z.string(),

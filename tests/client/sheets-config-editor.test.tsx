@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useState } from "react";
 import { RangeHolds } from "@/client/components";
@@ -84,9 +85,16 @@ function Harness({
   );
 }
 
+// The closed spreadsheet field: what it shows is its text and its accessible name.
+// `hidden` because an open menu takes the page behind it out of the accessibility tree.
+const field = () =>
+  within(
+    screen.getByRole("group", { name: "Spreadsheet", hidden: true }),
+  ).getByRole("button", { hidden: true });
+
 // The spreadsheet field's menu, opened as the keyboard does, and its search box.
-async function openList(name = /^Choose (a|another) spreadsheet$/) {
-  fireEvent.keyDown(screen.getByRole("button", { name }), { key: "Enter" });
+async function openList() {
+  fireEvent.keyDown(field(), { key: "Enter" });
   return await screen.findByRole("textbox", {
     name: "Search by name, or paste a URL or id",
   });
@@ -161,7 +169,7 @@ describe("the Sheets settings", () => {
         onCfg={() => {}}
       />,
     );
-    expect(screen.getByTestId("sheets-current").textContent).toStartWith("CRM");
+    expect(field().textContent).toBe("CRM");
     await waitFor(() =>
       expect(
         screen
@@ -206,6 +214,40 @@ describe("the Sheets settings", () => {
     expect(cfg.spreadsheetName).toBe("Preços");
     expect(cfg.sheetId).toBeNull();
     expect(cfg.sheetTitle).toBe("");
+    expect(field().textContent).toBe("Preços");
+  });
+
+  test("the open list marks the chosen spreadsheet, and nothing when none is", async () => {
+    const { l } = loaders();
+    const marked = () =>
+      screen
+        .getAllByRole("menuitem")
+        .filter((el) => el.getAttribute("aria-current") === "true")
+        .map((el) => [el.textContent, el.querySelectorAll("svg").length]);
+    const view = render(
+      <Harness
+        initial={{ spreadsheetId: SID, spreadsheetName: "CRM" }}
+        l={l}
+        onCfg={() => {}}
+      />,
+    );
+    await openList();
+    await waitFor(() => expect(options().length).toBe(2));
+    expect(marked()).toEqual([[expect.stringMatching(/^CRMModified/), 1]]);
+    expect(
+      screen.getByRole("menuitem", { name: /Preços/ }).querySelectorAll("svg")
+        .length,
+    ).toBe(0);
+    view.unmount();
+
+    render(<Harness initial={{}} l={l} onCfg={() => {}} />);
+    await openList();
+    await waitFor(() => expect(options().length).toBe(2));
+    expect(marked()).toEqual([]);
+    // No empty column is kept for the mark either.
+    expect(
+      screen.getAllByRole("menuitem")[0]?.firstElementChild?.textContent,
+    ).toStartWith("CRM");
   });
 
   test("a list the scope does not allow shows the server's sentence, and pasting still works", async () => {
@@ -485,9 +527,7 @@ describe("the Sheets settings", () => {
     });
     await said("That is not a spreadsheet URL or id.");
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(screen.getByTestId("sheets-current").textContent).toBe(
-      "No spreadsheet chosen",
-    );
+    expect(field().textContent).toBe("Choose a spreadsheet");
     failing = true;
     fireEvent.change(box, { target: { value: "abc" } });
     await said(
@@ -496,7 +536,7 @@ describe("the Sheets settings", () => {
     expect(calls).toEqual(["", "xyz", "abc"]);
   });
 
-  test("the chosen spreadsheet's name opens it, on the chosen tab, even when its tabs cannot be read", async () => {
+  test("Open spreadsheet opens the chosen one, on the chosen tab, even when its tabs cannot be read", async () => {
     const { l } = loaders({
       tabs: async () => {
         throw new Error("network");
@@ -511,13 +551,46 @@ describe("the Sheets settings", () => {
     );
     await screen.findByText(/Could not read the spreadsheet's tabs/);
     const link = screen.getByRole("link", {
-      name: "CRM (opens in a new tab)",
+      name: "Open spreadsheet CRM (opens in a new tab)",
     });
     expect(link.getAttribute("href")).toBe(
       `https://docs.google.com/spreadsheets/d/${SID}/edit#gid=42`,
     );
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(field().textContent).toBe("CRM");
+  });
+
+  test("a saved spreadsheet with no name says one is selected, with its id, until its tabs name it", async () => {
+    let answer: (v: Awaited<ReturnType<SheetsLoaders["tabs"]>>) => void =
+      () => {};
+    let refuse: (e: Error) => void = () => {};
+    const { l } = loaders({
+      tabs: () =>
+        new Promise((resolve, reject) => {
+          answer = resolve;
+          refuse = reject;
+        }),
+    });
+    const saved = { spreadsheetId: ` ${SID} `, sheetId: 0 };
+    const view = render(<Harness initial={saved} l={l} onCfg={() => {}} />);
+    const link = () =>
+      screen.getByRole("link", {
+        name: `Open spreadsheet ${SID} (opens in a new tab)`,
+      });
+    expect(field().textContent).toBe(`Selected spreadsheet(${SID})`);
+    expect(link().getAttribute("href")).toBe(
+      `https://docs.google.com/spreadsheets/d/${SID}/edit#gid=0`,
+    );
+    await act(async () => refuse(new Error("network")));
+    await screen.findByText(/Could not read the spreadsheet's tabs/);
+    expect(field().textContent).toBe(`Selected spreadsheet(${SID})`);
+    expect(link()).toBeTruthy();
+    view.unmount();
+
+    render(<Harness initial={saved} l={l} onCfg={() => {}} />);
+    await act(async () => answer({ title: "CRM", tabs: [] }));
+    expect(field().textContent).toBe("CRM");
   });
 
   test("the link has no tab until one is chosen, the first tab counts, and nothing chosen has no link", () => {
@@ -528,9 +601,7 @@ describe("the Sheets settings", () => {
     const { l } = loaders();
     render(<Harness initial={{}} l={l} onCfg={() => {}} />);
     expect(screen.queryByRole("link")).toBeNull();
-    expect(screen.getByTestId("sheets-current").textContent).toBe(
-      "No spreadsheet chosen",
-    );
+    expect(field().textContent).toBe("Choose a spreadsheet");
   });
 
   test("the warning that the agent reads the whole tab is on screen", () => {

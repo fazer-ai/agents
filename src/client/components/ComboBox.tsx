@@ -89,6 +89,9 @@ type CommonProps = {
 type SingleProps = CommonProps & {
   multiple?: false;
   value: string;
+  // The chosen option as the closed field shows it, for a source that lists only once open. It is not
+  // offered in the list, which keeps its own row for the same id.
+  selected?: ComboItem;
   // `item` is the option chosen, absent for a value that was typed.
   onChange: (value: string, item?: ComboItem) => void;
 };
@@ -279,7 +282,9 @@ export function ComboBox(props: ComboBoxProps) {
   }
 
   const single = !multiple ? (props as SingleProps) : null;
-  const singleSelected = single ? itemOf(single.value) : undefined;
+  const singleSelected = single
+    ? (single.selected ?? itemOf(single.value))
+    : undefined;
   // Secondary text next to the selected label: an explicit item `hint` wins ("" = none); otherwise
   // fall back to the raw id when a label is shown, so the operator still sees what gets saved.
   const singleHint =
@@ -287,6 +292,9 @@ export function ComboBox(props: ComboBoxProps) {
     (singleSelected?.label && singleSelected.label !== single?.value
       ? (single?.value ?? "")
       : "");
+
+  // A single choice is marked only in a searched list, where the chosen one can be anywhere in it.
+  const marksChosen = multiple || Boolean(searchItems && single?.value);
 
   const renderItem = (m: ComboItem) => {
     const checked = selectedSet.has(m.id);
@@ -310,13 +318,14 @@ export function ComboBox(props: ComboBoxProps) {
     const item = (
       <DropdownMenuPrimitive.Item
         key={m.id}
+        aria-current={(marksChosen && !multiple && checked) || undefined}
         className="text-text-secondary data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors outline-none"
         onSelect={(e) => {
           if (multiple) e.preventDefault();
           pick(m.id);
         }}
       >
-        {multiple && (
+        {marksChosen && (
           <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
             {checked && (
               <Check className="text-accent h-3.5 w-3.5" aria-hidden="true" />

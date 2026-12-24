@@ -139,13 +139,13 @@ export function SheetsConfigEditor({
 }) {
   const { t, i18n } = useTranslation();
   const spreadsheetId =
-    typeof cfg.spreadsheetId === "string" ? cfg.spreadsheetId : "";
+    typeof cfg.spreadsheetId === "string" ? cfg.spreadsheetId.trim() : "";
   const spreadsheetName =
-    typeof cfg.spreadsheetName === "string" ? cfg.spreadsheetName : "";
+    typeof cfg.spreadsheetName === "string" ? cfg.spreadsheetName.trim() : "";
   const sheetId = typeof cfg.sheetId === "number" ? cfg.sheetId : null;
   const sheetTitle = typeof cfg.sheetTitle === "string" ? cfg.sheetTitle : "";
   // The server refuses an instance without both, so the modal's Save waits for them.
-  const unpicked = !spreadsheetId.trim() || sheetId === null;
+  const unpicked = !spreadsheetId || sheetId === null;
   useHoldSave(unpicked);
 
   const [tabs, setTabs] = useState<Tab[] | null>(null);
@@ -253,71 +253,72 @@ export function SheetsConfigEditor({
       <FormField
         label={t("integrations.sheets.spreadsheet", "Spreadsheet")}
         group
-      >
-        <div className="flex flex-col gap-2">
-          <p className="text-text-primary text-sm" data-testid="sheets-current">
-            {spreadsheetId ? (
-              <a
-                href={spreadsheetUrl(spreadsheetId, sheetId)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-accent inline-flex max-w-full items-center gap-1.5 underline-offset-2 hover:underline"
-              >
-                <span className="truncate">
-                  {spreadsheetName || spreadsheetId}
-                </span>
-                <ExternalLink
-                  className="h-3.5 w-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="sr-only">
-                  {t("common.opensInNewTab", "(opens in a new tab)")}
-                </span>
-              </a>
-            ) : (
-              t("integrations.sheets.noSpreadsheet", "No spreadsheet chosen")
-            )}
-          </p>
-          <ComboBox
-            value=""
-            onChange={(id, item) => pickSpreadsheet(id, item?.label ?? "")}
-            searchItems={searchSpreadsheets}
-            loaderKey={credentialRef}
-            readText={readPasted}
-            allowCustom={false}
-            placeholder={
-              spreadsheetId
-                ? t(
-                    "integrations.sheets.chooseAnother",
-                    "Choose another spreadsheet",
-                  )
-                : t("integrations.sheets.choose", "Choose a spreadsheet")
-            }
-            searchPlaceholder={t(
-              "integrations.sheets.search",
-              "Search by name, or paste a URL or id",
-            )}
-            emptyLabel={t(
-              "integrations.sheets.listEmpty",
-              "No spreadsheets found in this account. Paste the URL of one shared with it.",
-            )}
-            noMatchLabel={t(
-              "integrations.sheets.noMatch",
-              "No spreadsheet with this name. If you have its URL, paste it here.",
-            )}
-            errorLabel={(err) => (
-              <LinkifiedText
-                text={
-                  apiErrorMessage(err) ??
-                  t(
-                    "integrations.sheets.listError",
-                    "Could not list the account's spreadsheets. Paste the spreadsheet's URL instead.",
-                  )
-                }
+        action={
+          spreadsheetId && (
+            <a
+              href={spreadsheetUrl(spreadsheetId, sheetId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-accent inline-flex shrink-0 items-center gap-1 text-xs underline-offset-2 hover:underline"
+            >
+              {t("integrations.sheets.open", "Open spreadsheet")}
+              <span className="sr-only">
+                {` ${spreadsheetName || spreadsheetId} ${t("common.opensInNewTab", "(opens in a new tab)")}`}
+              </span>
+              <ExternalLink
+                className="h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
               />
-            )}
-          />
-        </div>
+            </a>
+          )
+        }
+      >
+        <ComboBox
+          value={spreadsheetId}
+          // Without a name (saved by the API, or its tabs cannot be read) the id stays beside it.
+          selected={
+            spreadsheetId
+              ? spreadsheetName
+                ? { id: spreadsheetId, label: spreadsheetName, hint: "" }
+                : {
+                    id: spreadsheetId,
+                    label: t(
+                      "integrations.sheets.chosenUnnamed",
+                      "Selected spreadsheet",
+                    ),
+                  }
+              : undefined
+          }
+          onChange={(id, item) => pickSpreadsheet(id, item?.label ?? "")}
+          searchItems={searchSpreadsheets}
+          loaderKey={credentialRef}
+          readText={readPasted}
+          allowCustom={false}
+          placeholder={t("integrations.sheets.choose", "Choose a spreadsheet")}
+          searchPlaceholder={t(
+            "integrations.sheets.search",
+            "Search by name, or paste a URL or id",
+          )}
+          emptyLabel={t(
+            "integrations.sheets.listEmpty",
+            "No spreadsheets found in this account. Paste the URL of one shared with it.",
+          )}
+          noMatchLabel={t(
+            "integrations.sheets.noMatch",
+            "No spreadsheet with this name. If you have its URL, paste it here.",
+          )}
+          errorLabel={(err) => (
+            <LinkifiedText
+              text={
+                apiErrorMessage(err) ??
+                t(
+                  "integrations.sheets.listError",
+                  "Could not list the account's spreadsheets. Paste the spreadsheet's URL instead.",
+                )
+              }
+            />
+          )}
+        />
       </FormField>
 
       <FormField label={t("integrations.sheets.tab", "Tab")} group>

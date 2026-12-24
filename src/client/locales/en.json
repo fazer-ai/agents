@@ -3830,7 +3830,7 @@
     "sharedNotice": "This is a shared integration. Changes affect every agent that uses it.",
     "sheets": {
       "choose": "Choose a spreadsheet",
-      "chooseAnother": "Choose another spreadsheet",
+      "chosenUnnamed": "Selected spreadsheet",
       "columns": "Columns: {{list}}",
       "listEmpty": "No spreadsheets found in this account. Paste the URL of one shared with it.",
       "listError": "Could not list the account's spreadsheets. Paste the spreadsheet's URL instead.",
@@ -3838,7 +3838,7 @@
       "needsCredential": "Choose the Google credential above to pick the spreadsheet.",
       "noHeader": "No header row: row 1 must name the columns",
       "noMatch": "No spreadsheet with this name. If you have its URL, paste it here.",
-      "noSpreadsheet": "No spreadsheet chosen",
+      "open": "Open spreadsheet",
       "pasteInvalid": "That is not a spreadsheet URL or id.",
       "pickSpreadsheetFirst": "Choose the spreadsheet first.",
       "pickToSave": "Choose the spreadsheet and the tab to save.",

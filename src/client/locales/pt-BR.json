@@ -3948,7 +3948,7 @@
     "sharedNotice": "Esta é uma integração compartilhada. Alterações afetam todos os agentes que a usam.",
     "sheets": {
       "choose": "Escolher uma planilha",
-      "chooseAnother": "Escolher outra planilha",
+      "chosenUnnamed": "Planilha selecionada",
       "columns": "Colunas: {{list}}",
       "listEmpty": "Nenhuma planilha encontrada nesta conta. Cole a URL de uma planilha compartilhada com ela.",
       "listError": "Não foi possível listar as planilhas da conta. Cole a URL da planilha.",
@@ -3956,7 +3956,7 @@
       "needsCredential": "Escolha a credencial Google acima para selecionar a planilha.",
       "noHeader": "Sem cabeçalho: a linha 1 precisa ter o nome das colunas",
       "noMatch": "Nenhuma planilha com esse nome. Se você tem a URL dela, cole aqui.",
-      "noSpreadsheet": "Nenhuma planilha escolhida",
+      "open": "Abrir planilha",
       "pasteInvalid": "Isso não é a URL nem o id de uma planilha.",
       "pickSpreadsheetFirst": "Escolha a planilha primeiro.",
       "pickToSave": "Escolha a planilha e a aba para salvar.",

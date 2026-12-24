@@ -119,7 +119,7 @@ A mapper is a **pure translator**: `(raw: unknown) => MapResult`. No DB, no netw
 
 ## `agent_nudge`
 
-After the deterministic core (resolve → PK correlation → status CAS), a domain event of kind `agent_nudge` injects a **normalized, sanitized** system event into the conversation's LangGraph thread through `runAgentNudge` (`src/graph/nudge.ts`), outside the processing transaction. The guardrails are the follow-up's: the ownership gate (a person holding the conversation ⇒ a private note, never a customer message), idempotency on the delivery CAS, the external bytes reaching the model only inside the `⟦external-data⟧` fence, and proactive output through the follow-up and business-hours policy. Two sources wire it today: Asaas (a confirmed payment, when the instance's `notifyOnPayment` is on) and `GENERIC`.
+After the deterministic core (resolve → PK correlation → status CAS), a domain event of kind `agent_nudge` injects a **normalized, sanitized** system event into the conversation's LangGraph thread through `runAgentNudge` (`src/graph/nudge.ts`), outside the processing transaction. The guardrails are the follow-up's: the ownership gate (a person holding the conversation ⇒ a private note, never a customer message; when the mirror says the conversation is not the bot's, the live Chatwoot state is read first, so a late status webhook does not turn the message into a note), idempotency on the delivery CAS, the external bytes reaching the model only inside the `⟦external-data⟧` fence, and proactive output through the follow-up and business-hours policy. Two sources wire it today: Asaas (a confirmed payment, when the instance's `notifyOnPayment` is on) and `GENERIC`.
 
 ## Generic webhook: the operator's own system speaking back (`GENERIC`, issue #818)
 

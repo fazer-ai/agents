@@ -33,6 +33,7 @@ import {
   UNDELIVERED_PROACTIVE_NOTE_HEAD,
 } from "@/graph/markers";
 import {
+  type AgentNudge,
   type ApprovedDocumentDelivery,
   FOLLOWUP_SKIP_SENTINEL,
   isNudgeSilent,
@@ -806,6 +807,101 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(await run).toBe("noted");
     expect(s.messages).toEqual([]);
     expect(s.notes.map(([, t]) => t)).toEqual(heldNote);
+  });
+
+  // Chatwoot already moved the conversation and its status webhook has not been processed, so the
+  // mirror is behind.
+  const runLive = async (
+    convId: number,
+    getConversation: (c: number) => Promise<unknown>,
+    nudge: AgentNudge = eventNudge,
+  ) => {
+    const s = stub();
+    let probes = 0;
+    const client = {
+      ...s.client,
+      getConversation: async (c: number) => {
+        probes++;
+        return getConversation(c);
+      },
+    } as unknown as ChatwootClient;
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:${convId}`,
+      nudge,
+      deliverToResolved: true,
+      probeLiveBeforeNote: true,
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new FakeListChatModel({ responses: ["Entraram 120 de 400."] }),
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    const conv = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+    });
+    return { s, outcome, probes, status: conv.status };
+  };
+  const livePending = async (c: number) => ({
+    id: c,
+    status: "pending",
+    meta: {},
+  });
+
+  for (const [convId, behind] of [
+    [8190, "snoozed"],
+    [8191, "resolved"],
+  ] as const) {
+    test(`a mirror still ${behind} over a conversation Chatwoot has pending messages the customer`, async () => {
+      await seedStatus(convId, behind, null);
+      const r = await runLive(convId, livePending);
+      expect(r.outcome).toBe("messaged");
+      expect(r.s.messages).toEqual([[convId, "Entraram 120 de 400."]]);
+      expect(r.s.notes).toEqual([]);
+      expect(r.status).toBe("pending");
+    });
+  }
+
+  test("an event that is not the operator's reads the live state as well", async () => {
+    await seedStatus(8192, "snoozed", null);
+    const r = await runLive(8192, livePending, {
+      source: "ASAAS",
+      status: "paid",
+    });
+    expect(r.outcome).toBe("messaged");
+    expect(r.s.messages).toEqual([[8192, "Entraram 120 de 400."]]);
+  });
+
+  test("a conversation a person holds in Chatwoot too still gets the note", async () => {
+    await seedStatus(8193, "open", "User", 55);
+    const r = await runLive(8193, async (c) => ({
+      id: c,
+      status: "open",
+      meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+    }));
+    expect(r.outcome).toBe("noted");
+    expect(r.s.messages).toEqual([]);
+    expect(r.s.notes.map(([, t]) => t)).toEqual(heldNote);
+  });
+
+  test("a live read that fails still leaves the note", async () => {
+    await seedStatus(8194, "snoozed", null);
+    const r = await runLive(8194, async () => {
+      throw new Error("chatwoot 503");
+    });
+    expect(r.outcome).toBe("noted");
+    expect(r.s.messages).toEqual([]);
+    expect(r.s.notes.map(([, t]) => t)).toEqual(heldNote);
+  });
+
+  test("a mirror that already says the bot's costs no live read", async () => {
+    await seedStatus(8195, "pending", null);
+    const r = await runLive(8195, livePending);
+    expect(r.outcome).toBe("messaged");
+    expect(r.probes).toBe(0);
   });
 
   test("bot-handling conversation → messages the customer", async () => {

@@ -542,6 +542,34 @@ describe.skipIf(!dbUp)("GENERIC inbound end to end", () => {
     expect(seen).toBe(controller.signal);
   });
 
+  test("the nudge turn asks Chatwoot before it settles for a note", async () => {
+    const minted = await ensureConversationRef({
+      tenantId,
+      integrationInstanceId: genericId,
+      threadId: THREAD(),
+      base: appDb,
+    });
+    if (!minted.ok) throw new Error("mint");
+    const r = await post(genericRoute, {
+      event_id: "ev-live-2134",
+      conversation_ref: minted.ref,
+      text: "vaga aberta",
+    });
+    let asked: boolean | undefined;
+    await processInboundDelivery({
+      deliveryId: r.deliveryId as bigint,
+      tenantId,
+      base: appDb,
+      deps: {
+        runNudge: async (args) => {
+          asked = args.probeLiveBeforeNote;
+          return "messaged";
+        },
+      },
+    });
+    expect(asked).toBe(true);
+  });
+
   // NOTE: The route runs this detached with no deadline, and a claim older than the stale window is
   // dispatched again by the sweep. So a caller that brings no signal gets one, and it fires BEFORE the
   // claim can go stale.

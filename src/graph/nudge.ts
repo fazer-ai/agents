@@ -388,9 +388,13 @@ export interface RunAgentNudgeParams {
   // mirror with what came back. The mirror alone is not trustworthy for proactive sends: a lost
   // resolve webhook leaves it pending forever, so a follow-up would fire on a conversation the
   // operator already resolved. Inactivity follow-ups set this; event nudges (payment received etc.)
-  // keep the mirror-only gate, since a private note on a human-owned or even resolved conversation
+  // keep the mirror gate, since a private note on a human-owned or even resolved conversation
   // is still useful signal.
   requireLiveBotOwnership?: boolean;
+  // Asks Chatwoot before a mirror that says "not the bot's" turns the message into a note: the
+  // status webhook may still be on its way. Unlike `requireLiveBotOwnership`, a conversation that
+  // is not the bot's, or a read that fails, still gets the note.
+  probeLiveBeforeNote?: boolean;
   // WHO HAS TO HOLD THE CONVERSATION for this nudge to speak. `bot` (the default) is every other
   // caller: the bot owns it, or a person does and the nudge only notes. `snoozed-human` is
   // the snoozed ladder: a PERSON owns it and snoozed it "until next reply", and the nudge reminds the
@@ -1039,8 +1043,8 @@ async function runAgentNudgeBody(
   closing.flow = flow;
   closing.sentIds = recorded.sentIds;
 
-  // Live-ownership probe (the opt-in requireLiveBotOwnership path): fetch the REAL
-  // conversation from Chatwoot, reconcile the mirror with what came back (the GET is fresher than
+  // Live-ownership probe (the opt-in requireLiveBotOwnership and probeLiveBeforeNote paths): fetch the
+  // REAL conversation from Chatwoot, reconcile the mirror with what came back (the GET is fresher than
   // any queued webhook, and fixing the stored status is what stops the sweep from re-enqueuing this
   // conversation), and report whether the bot still owns it. "unavailable" = cannot VERIFY ⇒ the
   // caller must not SEND (fail-closed). Used BOTH before any model spend AND again right before
@@ -1168,6 +1172,27 @@ async function runAgentNudgeBody(
     if (pre === "not-owned") return "stale";
   }
 
+  // Pre-invoke gate: may we message the customer (bot owns it), or only note (human owns it)?
+  // When the live gate ran, it already proved bot ownership with FRESH data (and reconciled the
+  // mirror), so the mirror-based check is subsumed.
+  let canMessagePre = params.requireLiveBotOwnership
+    ? true
+    : shouldBotHandle(
+        {
+          assigneeType: loaded.assigneeType,
+          status: loaded.status,
+          assigneeId: loaded.assigneeId,
+          resolvedBy: loaded.resolvedBy,
+        },
+        {
+          ourAgentBotId: cfg.agentBotId,
+          alsoResolved: params.deliverToResolved,
+        },
+      );
+  if (!canMessagePre && params.probeLiveBeforeNote) {
+    canMessagePre = (await probeLiveOwnership()) === "owned";
+  }
+
   // Absent `params.stillWanted` answers yes: a caller that schedules no work has nothing to
   // retire. `strict` (the ask inside the critical section, before any write) makes an unreadable
   // answer stop the run; see RunAgentTurnParams.stillWanted. The operator's own silences ride the
@@ -1252,42 +1277,7 @@ async function runAgentNudgeBody(
     markFollowUp("noted");
     return "noted";
   };
-  if (
-    operatorEvent &&
-    !params.requireLiveBotOwnership &&
-    !shouldBotHandle(
-      {
-        assigneeType: loaded.assigneeType,
-        status: loaded.status,
-        assigneeId: loaded.assigneeId,
-        resolvedBy: loaded.resolvedBy,
-      },
-      {
-        ourAgentBotId: cfg.agentBotId,
-        alsoResolved: params.deliverToResolved,
-      },
-    )
-  ) {
-    return noteOperatorEvent();
-  }
-
-  // Pre-invoke gate: may we message the customer (bot owns it), or only note (human owns it)?
-  // When the live gate ran, it already proved bot ownership with FRESH data (and reconciled the
-  // mirror), so the mirror-based check is subsumed.
-  const canMessagePre = params.requireLiveBotOwnership
-    ? true
-    : shouldBotHandle(
-        {
-          assigneeType: loaded.assigneeType,
-          status: loaded.status,
-          assigneeId: loaded.assigneeId,
-          resolvedBy: loaded.resolvedBy,
-        },
-        {
-          ourAgentBotId: cfg.agentBotId,
-          alsoResolved: params.deliverToResolved,
-        },
-      );
+  if (operatorEvent && !canMessagePre) return noteOperatorEvent();
 
   // An approved document over a person or outside the window is the operator's to send, and saying
   // so takes no model: decided here, before the spend ceiling, the way an operator's event is.

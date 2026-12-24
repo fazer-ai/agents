@@ -300,4 +300,65 @@ describe.skipIf(!s.dbUp)("a booking whose start has passed", () => {
       true,
     ]);
   });
+
+  test("one a /reset or a cancel closed there, of an account the record does not name, is told for thirty days too", async () => {
+    const primary = { calendarIds: ["primary", B] };
+    const seen = [];
+    for (const [i, [days, account]] of (
+      [
+        [10, null],
+        [40, null],
+        [40, "outra@example.com"],
+      ] as const
+    ).entries()) {
+      const h = s.harness(BigInt(20 + i));
+      const id = await booked(h, "0", days, null, {
+        calendarId: "primary",
+        googleAccount: account ?? null,
+      });
+      const now = new Date();
+      await s.su.appointment.updateMany({
+        where: { externalId: id },
+        data: { cancelledAt: now, legacyResetAt: now },
+      });
+      const told = (await list(h, B, primary)).out.includes('"note"');
+      const byId = said(
+        await h.tool("calendar_cancel_event", primary).invoke({ eventId: id }),
+      );
+      seen.push([told, byId.includes("may still stand")]);
+      if (account === null) expect((await s.row(id))?.marked).toBe(true);
+    }
+    // Another account's record is not this one's to tell.
+    expect(seen).toEqual([
+      [true, true],
+      [false, true],
+      [false, false],
+    ]);
+  });
+
+  test("cancelling a booking whose event is gone records that none is left, and one it marks does not", async () => {
+    for (const [i, gone] of [true, false].entries()) {
+      const h = s.harness(BigInt(30 + i));
+      const id = await booked(
+        h,
+        "0",
+        -5,
+        gone ? null : { on: A, start: inDays(5) },
+      );
+      await s.su.appointment.updateMany({
+        where: { externalId: id },
+        data: { endedAt: gone ? null : new Date() },
+      });
+      await h
+        .tool("calendar_cancel_event", { calendarIds: [A, B] })
+        .invoke({ eventId: id });
+      const row = await s.su.appointment.findFirst({
+        where: { externalId: id },
+      });
+      expect([row?.cancelledAt !== null, row?.endedAt !== null]).toEqual([
+        true,
+        gone,
+      ]);
+    }
+  });
 });

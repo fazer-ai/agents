@@ -445,6 +445,7 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
       ["counts", {}, { cancelledAt }],
       ["stands", {}, {}],
       ["byreset", {}, { cancelledAt, legacyResetAt: cancelledAt }],
+      ["noevent", {}, { cancelledAt, endedAt: cancelledAt }],
       ["rest", { googlePath: "rest" }, { cancelledAt }],
       ["past", { startISO: "2020-06-22T10:00:00-03:00" }, { cancelledAt }],
       ["other", { calendarId: `livre${t}` }, { cancelledAt }],

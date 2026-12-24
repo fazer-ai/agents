@@ -663,6 +663,8 @@ export async function cancelledOverMcp(
       calendarId: { in: calendarIds },
       cancelledAt: { not: null },
       legacyResetAt: null,
+      // Cancelled once Google showed no event left.
+      endedAt: null,
       startAt: { gt: new Date() },
     },
   });

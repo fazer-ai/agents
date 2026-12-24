@@ -1039,7 +1039,8 @@ const hasEnded = (
 // was booked. Any other event that stands ahead is left to the team, and one cancelled, past or on no
 // allowed calendar takes the mark of the /reset off.
 // `gone` needs an answer of every allowed calendar. Without one it is `unsure`, or `failed` when it may
-// answer later, and `held` is a read Google keeps for a person's approval. Never throws.
+// answer later, and `held` is a read Google keeps for a person's approval. `unproven` never will
+// (beyondProof): the list no longer tells it, and the mark stays. Never throws.
 type ClosedOutcome =
   | "reopened"
   | "waiting"
@@ -1050,6 +1051,7 @@ type ClosedOutcome =
   | "gone"
   | "past"
   | "unsure"
+  | "unproven"
   | "failed"
   | "held";
 type ClosedRecord = Awaited<ReturnType<typeof closedAppointments>>[number];
@@ -1102,7 +1104,8 @@ async function readClosed(
       if (moved !== "none") return isPast(moved.ev) ? over("past") : "moved";
       const gone = await missIsProof(sel, ctx, access, calendarId, row);
       if (gone === "proof") return over("gone");
-      return gone === "unsure" ? "unsure" : "failed";
+      if (gone !== "unsure") return "failed";
+      return beyondProof(row) ? "unproven" : "unsure";
     }
     if (titledCancelled(ev)) return over("cancelled");
     if (ev.status === "cancelled") return over("gone");
@@ -1136,6 +1139,7 @@ const CLOSED_REFUSAL: Record<
   gone: NO_LONGER_STANDS,
   past: PAST_EVENT,
   unsure: MISS_UNSURE,
+  unproven: MISS_UNSURE,
 };
 
 // What a list says of the closed records it read, so that a booking that stands is never left out without
@@ -3241,6 +3245,13 @@ function buildCancelEventTool(
           if (gone === "unsure") return didNothing(CANCEL_UNSURE);
           if (gone !== "proof") return gone.failure;
         }
+        // No event is left behind to block its hour (cancelledOverMcp).
+        await setAppointmentsEnded(
+          ctx.tenantId,
+          [own.owned],
+          !cur.cancelled,
+          ctx.base,
+        );
         await ctx.cancelAppointment?.(input.eventId);
         return acted(
           cur.cancelled
@@ -3308,6 +3319,7 @@ function buildCancelEventTool(
         );
       }
       if (!res.ok) return failureFor(res, "cancel the appointment", "write");
+      await setAppointmentsEnded(ctx.tenantId, [own.owned], false, ctx.base);
       await ctx.cancelAppointment?.(input.eventId);
       return acted(
         guestNote

@@ -100,6 +100,8 @@ export type ReengageOutcome =
   // this path is an operator pressing a button: they are owed the reason, and it is one they can
   // act on from the settings page.
   | "over-ceiling"
+  // Only for a caller that passes `overdue`: there is a message to answer, and its time is up.
+  | "overdue"
   // Outro turno já estava lendo esta thread de memória quando o botão foi apertado. Recusar, e não
   // enfileirar, porque a rota é síncrona e o console segura o botão: uma espera sem teto vira
   // spinner eterno e 502 do proxy, que diz ao operador menos do que este desfecho diz. Ele clica de
@@ -226,6 +228,8 @@ export async function reengageConversation(
   conversationDbId: bigint,
   deps: RuntimeDeps = {},
   base: PrismaClient = basePrisma,
+  // The agent is no longer to answer: only whether the customer is still waiting is asked, with no turn.
+  opts: { overdue?: boolean } = {},
 ): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
 
@@ -383,6 +387,22 @@ export async function reengageConversation(
   // decide é a checagem adjacente ao invoke, abaixo; esta é a barata e otimista.
   if (isTurnInFlight(graphThreadId) || isFlushHeld(graphThreadId)) {
     return recusaOcupada("cedo");
+  }
+  if (opts.overdue) {
+    const taken =
+      contactInboxId !== null &&
+      (await turnOwnsThread(
+        {
+          tenantId,
+          instanceId: resolved.instanceId,
+          contactInboxId,
+          graphThreadId,
+        },
+        base,
+      ));
+    return taken
+      ? recusaOcupada("adjacente")
+      : { outcome: "overdue", refusal: "team" };
   }
 
   // The contact-authorization gate in two stages (docs/contact-auth.md): the RULE first, before the

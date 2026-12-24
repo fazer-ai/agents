@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { ConflictError, NotFoundError } from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { normalizeAgentMode } from "@/modules/agents/mode";
 import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
 import {
@@ -49,10 +50,29 @@ async function countHeldMoves(
     responder,
   );
   const count = await db.conversation.count({ where });
-  if (goesTo === "team" || responder === null || count === 0)
-    return { team: count, agent: 0 };
+  const before = new Date(Date.now() - ANSWER_LOOKBACK_MS);
+  // Nobody's, with a customer waiting since long before: the change opens those too.
+  const forgotten = responder?.enabled
+    ? await db.conversation.count({
+        where: {
+          AND: [
+            { inboxId: inbox.id, status: "pending", assigneeType: null },
+            unansweredSince(db, before),
+          ],
+        },
+      })
+    : 0;
+  // An agent in test answers the conversations where it was activated, and takes those.
+  const inTest =
+    responder !== null && normalizeAgentMode(responder.mode) === "test";
+  if (responder === null || count === 0 || (goesTo === "team" && !inTest))
+    return { team: count + forgotten, agent: 0 };
+  const takes = inTest
+    ? { AND: [where, { testActivatedAt: { not: null } }] }
+    : where;
+  const taken = inTest ? await db.conversation.count({ where: takes }) : count;
   const one = await db.conversation.findFirst({
-    where,
+    where: takes,
     select: { chatwootConversationId: true, threadId: true },
   });
   const stopped =
@@ -65,16 +85,12 @@ async function countHeldMoves(
         agentId: responder.agentId,
         threadId: one.threadId,
       })) !== null);
-  if (stopped) return { team: count, agent: 0 };
+  if (stopped) return { team: count + forgotten, agent: 0 };
   const waited = await db.conversation.count({
-    where: {
-      AND: [
-        where,
-        unansweredSince(db, new Date(Date.now() - ANSWER_LOOKBACK_MS)),
-      ],
-    },
+    where: { AND: [takes, unansweredSince(db, before)] },
   });
-  return { team: waited, agent: count - waited };
+  const agent = taken - waited;
+  return { team: count - agent + forgotten, agent };
 }
 
 function asPreview(split: { team: number; agent: number }): HeldPreview {

@@ -412,7 +412,7 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    for (const pass of ["PENDING", "DEAD"] as const)
+    for (const pass of ["PENDING", "CLAIMED"] as const)
       test(`a new message where a turn was cut after an action, the pass being ${pass}: the team gets it, and nobody answers`, async () => {
         await suDb.schedulerJob.deleteMany({ where: { tenantId } });
         hold(bot(BOT_B));

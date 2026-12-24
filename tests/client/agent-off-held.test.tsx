@@ -128,7 +128,7 @@ const page = () => document.body.textContent ?? "";
 const enabledSwitch = () => screen.findByRole("switch", { name: "Enabled" });
 
 test("turning it off says how many conversations are opened, before the save", async () => {
-  renderEditor(AGENT, 4);
+  renderEditor(AGENT, 4, { answers: true });
   const sw = await enabledSwitch();
   expect(page().includes("While it is off")).toBe(false);
   fireEvent.click(sw);
@@ -158,7 +158,7 @@ test("an agent already off shows what it still holds, and opens it on request", 
 });
 
 test("an agent already off with nothing held offers nothing", async () => {
-  renderEditor({ ...AGENT, enabled: false }, 0);
+  renderEditor({ ...AGENT, enabled: false }, 0, { answers: true });
   await waitFor(() => expect(page().includes("While it is off")).toBe(true));
   expect(page().includes("Open for the team")).toBe(false);
 });
@@ -186,12 +186,14 @@ test("where they go to two places, both are said, and the button only says they 
   expect(page().includes("6 conversations are still waiting")).toBe(true);
 });
 
-test("an agent in monitoring says what its switch does only when an inbox has it as its agent", async () => {
-  const watcher = { ...AGENT, mode: "monitoring", enabled: false };
-  renderEditor(watcher, 1, { answers: true });
-  await waitFor(() => expect(page().includes("While it is off")).toBe(true));
-  cleanup();
-  renderEditor(watcher, 1);
-  await screen.findByRole("button", { name: "Open for the team" });
-  expect(page().includes("While it is off")).toBe(false);
-});
+for (const mode of ["reply", "monitoring"])
+  test(`mode ${mode}: what its switch does is said only when an inbox has it as its agent`, async () => {
+    const off = { ...AGENT, mode, enabled: false };
+    renderEditor(off, 1, { answers: true });
+    await waitFor(() => expect(page().includes("While it is off")).toBe(true));
+    cleanup();
+    // No inbox, or only watching one another agent answers: the server says the same of both.
+    renderEditor(off, 1);
+    await screen.findByRole("button", { name: "Open for the team" });
+    expect(page().includes("While it is off")).toBe(false);
+  });

@@ -18,6 +18,8 @@ import {
   heldDestination,
   type InboxResponder,
   inboxResponder,
+  noteOpened,
+  OVERDUE_NOTE,
   ourBotIds,
   owesOpening,
   settleCutTurn,
@@ -64,6 +66,12 @@ const CANNOT_ANSWER = new Set<string>([
   "errors.returnAgentNotAttached",
 ]);
 
+// The customer's message, and the mark of what was handled, as the caller saw them.
+interface Overdue {
+  messageId: number | null;
+  handled: number | null;
+}
+
 interface Held {
   id: bigint;
   chatwootInstanceId: bigint;
@@ -77,13 +85,16 @@ interface Held {
   waited: boolean;
   // A turn the change stopped had already written outside, so the team gets it, with a note.
   acted: boolean;
+  // `overdue`: the message was answered, or a newer one came, since the caller looked.
+  moot: boolean;
+  lastInboundMessageId: number | null;
 }
 
 async function readHeld(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
-  p: { answersFrom?: Date; acted?: boolean },
+  p: { answersFrom?: Date; acted?: boolean; overdue?: Overdue },
 ): Promise<Held | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
@@ -96,6 +107,8 @@ async function readHeld(
         status: true,
         assigneeType: true,
         assigneeId: true,
+        lastInboundMessageId: true,
+        lastHandledMessageId: true,
         inbox: {
           select: { id: true, agentId: true, chatwootInstanceId: true },
         },
@@ -132,6 +145,11 @@ async function readHeld(
       destination: acted || waited ? "team" : destination,
       waited,
       acted,
+      moot:
+        p.overdue !== undefined &&
+        (conv.lastInboundMessageId !== p.overdue.messageId ||
+          conv.lastHandledMessageId !== p.overdue.handled),
+      lastInboundMessageId: conv.lastInboundMessageId,
     };
   });
 }
@@ -177,9 +195,10 @@ async function readBack(
 
 // Best-effort: the conversation is already the team's, and running this again would find it open. Signed
 // by the inbox's bot, or by the one that had the conversation: a note goes out on a bot's token only.
-async function noteCutTurn(
+async function leaveNote(
   tenantId: bigint,
   held: Held,
+  note: string,
   deps: LoadChatwootClientDeps,
   base: PrismaClient,
 ): Promise<void> {
@@ -193,10 +212,10 @@ async function noteCutTurn(
       ...(token === null ? {} : { botToken: token }),
       base,
     });
-    await client.sendPrivateNote(held.chatwootConversationId, CUT_TURN_NOTE);
+    await client.sendPrivateNote(held.chatwootConversationId, note);
   } catch (err) {
     logger.warn(
-      "conversations: could not leave the note of a turn cut after an action (conv=%s): %s",
+      "conversations: could not leave the note of a conversation opened for the team (conv=%s): %s",
       String(held.chatwootConversationId),
       err instanceof Error ? err.message : String(err),
     );
@@ -238,6 +257,9 @@ export async function releaseHeldConversation(p: {
   answersFrom?: Date;
   // A turn the change stopped had already written outside: the team gets it, with a note saying so.
   acted?: boolean;
+  // The customer's message nobody answered in time: the team gets it, with a note, unless it was
+  // answered meanwhile.
+  overdue?: Overdue;
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
@@ -246,6 +268,7 @@ export async function releaseHeldConversation(p: {
     : {};
   const read = async (): Promise<Held | null> => {
     const held = await readHeld(tenantId, p.conversationDbId, base, p);
+    if (held?.moot) return null;
     return held !== null &&
       p.refused &&
       (held.holder.assigneeId === null ||
@@ -254,13 +277,13 @@ export async function releaseHeldConversation(p: {
       : held;
   };
   // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
-  // decided again. A second conflict in a row is somebody working on it, and it is theirs.
+  // decided again. A second conflict in a row is somebody working on it.
   for (let attempt = 0; attempt < 2; attempt++) {
     const held = await read();
     if (held === null || held.destination === "stays") return "stays";
     let reason = held.acted
       ? "turn_cut_after_action"
-      : held.waited
+      : held.waited || p.overdue !== undefined
         ? "unanswered_too_long"
         : held.responder === null
           ? "no_agent"
@@ -321,8 +344,18 @@ export async function releaseHeldConversation(p: {
         },
       );
       record(tenantId, held, base, { outcome: "opened_for_team", reason });
+      const messageId = held.lastInboundMessageId;
+      if ((held.acted || p.refused) && messageId !== null)
+        await runScopedOn(base, ctx, (db) =>
+          noteOpened(db, {
+            tenantId,
+            inboxId: held.inboxDbId,
+            conversationDbId: held.id,
+            messageId,
+          }),
+        );
       if (held.acted) {
-        await noteCutTurn(tenantId, held, deps, base);
+        await leaveNote(tenantId, held, CUT_TURN_NOTE, deps, base);
         // Whoever got here first: given back by the team, it is the agent's to answer.
         await runScopedOn(base, ctx, (db) =>
           settleCutTurn(db, {
@@ -332,7 +365,8 @@ export async function releaseHeldConversation(p: {
             was: "open",
           }),
         );
-      }
+      } else if (p.overdue !== undefined)
+        await leaveNote(tenantId, held, OVERDUE_NOTE, deps, base);
       return "team";
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) {
@@ -352,6 +386,10 @@ export async function releaseHeldConversation(p: {
       await readBack(tenantId, held, deps, base);
     }
   }
+  // Whoever is working on it has it, unless it is still ours to move: then the caller tries again.
+  const left = await read();
+  if (left !== null && left.destination !== "stays")
+    throw new Error("the conversation kept changing while it was being moved");
   return "stays";
 }
 

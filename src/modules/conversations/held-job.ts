@@ -16,8 +16,11 @@ import {
   heldMoves,
   type InboxResponder,
   inboxResponder,
+  type OpenedTurns,
+  openedByPass,
   ourBotIds,
   settleCutTurn,
+  unansweredSince,
 } from "./held";
 import { agentCannotAnswer, releaseHeldConversation } from "./held-release";
 import { reengageConversation } from "./reengage";
@@ -56,13 +59,14 @@ type PassPayload = {
   // The last change of agent the span covers; the first is `answerSince`.
   answerUntil?: string;
   cut?: CutTurns;
+  opened?: OpenedTurns;
   phase?: "answer";
   cursor?: string;
   // Conversations this pass could not finish (Chatwoot did not answer, or a turn was running).
   unfinished?: number;
   passes?: number;
-  // Out of passes, with this many left: from here the scheduler's ladder counts the attempts, and it is
-  // what ends in the dead-letter alert.
+  // Out of passes, with this many left: from here the scheduler's ladder counts the attempts. It never
+  // gives the job up (`JOB_NEVER_DEAD`), and alerts on every failure past its budget.
   gaveUp?: number;
   // How many times it went back to the passes from there, because conversations were moving again.
   restarts?: number;
@@ -105,8 +109,7 @@ export async function heldConversationsHandler(
   if (state === null) return { outcome: "done" };
   const { inbox, responder } = state;
 
-  const last = Boolean(p.gaveUp) || (p.passes ?? 0) + 1 >= MAX_PASSES;
-  const answering = { p, tenantId, inboxId, responder, base, deps, now, last };
+  const answering = { p, tenantId, inboxId, responder, base, deps, now };
   if (p.phase === "answer") {
     const res = await answerCaught({ ...answering, cursor: p.cursor });
     const unfinished = (p.unfinished ?? 0) + res.unfinished;
@@ -159,6 +162,7 @@ export async function heldConversationsHandler(
         acted: true,
       });
       p = await withoutCut(p, base, answering, { id: conversationDbId });
+      p = await withOpened(p, base, answering);
     } catch (err) {
       unfinished += 1;
       logger.warn(
@@ -285,6 +289,17 @@ async function withoutCut(
   return gone ? { ...p, cut } : p;
 }
 
+async function withOpened(
+  p: PassPayload,
+  base: PrismaClient,
+  at: { tenantId: bigint; inboxId: bigint },
+): Promise<PassPayload> {
+  const opened = await runScopedOn(base, sysCtx(at.tenantId), (db) =>
+    openedByPass(db, at.inboxId),
+  );
+  return { ...p, opened: { ...p.opened, ...opened } };
+}
+
 // What every payload of this inbox carries, whatever the pass is doing.
 function fresh(p: PassPayload): PassPayload {
   return {
@@ -292,6 +307,9 @@ function fresh(p: PassPayload): PassPayload {
     ...(p.answerSince ? { answerSince: p.answerSince } : {}),
     ...(p.answerUntil ? { answerUntil: p.answerUntil } : {}),
     ...(p.cut && Object.keys(p.cut).length > 0 ? { cut: p.cut } : {}),
+    ...(p.opened && Object.keys(p.opened).length > 0
+      ? { opened: p.opened }
+      : {}),
     ...(p.restarts ? { restarts: p.restarts } : {}),
   };
 }
@@ -389,8 +407,6 @@ async function answerCaught(a: {
   deps: RuntimeDeps;
   now: () => Date;
   cursor: string | undefined;
-  // No pass comes after this one: what the agent still fails to answer is the team's.
-  last: boolean;
 }): Promise<{
   // Without the entries this run settled.
   p: PassPayload;
@@ -400,12 +416,7 @@ async function answerCaught(a: {
 }> {
   const { tenantId, inboxId, responder, base, now } = a;
   let p = a.p;
-  if (
-    !p.answerSince ||
-    responder === null ||
-    !responder.enabled ||
-    responder.botId === null
-  )
+  if (!p.answerSince || responder === null || !responder.enabled)
     return { p, ended: true, cursor: undefined, unfinished: 0 };
   // Put to watch since, or outside its hours: nothing would come back for a message already here.
   const silent =
@@ -438,6 +449,13 @@ async function answerCaught(a: {
                 },
               },
               { id: { in: cutIds } },
+              {
+                assigneeType: null,
+                ...unansweredSince(
+                  db,
+                  new Date(since.getTime() - ANSWER_LOOKBACK_MS),
+                ),
+              },
             ],
           },
         ],
@@ -449,7 +467,6 @@ async function answerCaught(a: {
         lastInboundMessageId: true,
         lastInboundAt: true,
         lastHandledMessageId: true,
-        lastRepliedMessageId: true,
       },
       orderBy: { id: "asc" },
       take: PAGE,
@@ -465,40 +482,44 @@ async function answerCaught(a: {
     const cut = p.cut?.[String(conv.id)];
     // The one whose turn had acted is the release's, and it is tried again there.
     if (cut === "open") continue;
-    // A gate can have marked the message of a cut turn; only a reply settles that one.
-    const settled =
-      cut === "answer" ? conv.lastRepliedMessageId : conv.lastHandledMessageId;
-    const seen = { id: conv.id, messageId: conv.lastInboundMessageId };
-    if (settled !== null && (conv.lastInboundMessageId ?? 0) <= settled) {
+    const seen = {
+      id: conv.id,
+      messageId: conv.lastInboundMessageId,
+      handled: conv.lastHandledMessageId,
+    };
+    if (p.opened?.[String(conv.id)] === seen.messageId) continue;
+    // A gate can have marked the message of a cut turn, and a reply claimed may never have gone out:
+    // of that one only Chatwoot knows, and the re-engage reads it there.
+    if (
+      cut !== "answer" &&
+      seen.handled !== null &&
+      (seen.messageId ?? 0) <= seen.handled
+    ) {
       p = await withoutCut(p, base, a, seen);
       continue;
     }
-    // The release only sees what another bot holds, and this one can be on the agent's already.
+    // From long before the change: what the agent's own bot, or nobody, already had, which the release
+    // leaves alone.
     const tooOld =
-      cut === "missed" &&
+      cut !== "answer" &&
       (conv.lastInboundAt?.getTime() ?? 0) <
         since.getTime() - ANSWER_LOOKBACK_MS;
     try {
-      const answer =
-        silent || tooOld || (await agentCannotAnswer(tenantId, conv.id, base))
+      const { outcome, refusal } =
+        silent || (await agentCannotAnswer(tenantId, conv.id, base))
           ? { outcome: "agent-unavailable", refusal: "team" }
           : await reengageConversation(
               sysCtx(tenantId),
               conv.id,
               a.deps,
               base,
-            ).catch((err: unknown) => {
-              if (!a.last) throw err;
-              logger.warn(
-                "held conversations: the new agent kept failing, so the team gets it (conv=%s): %s",
-                String(conv.chatwootConversationId),
-                err instanceof Error ? err.message : String(err),
-              );
-              return { outcome: "failed", refusal: "team" };
-            });
-      const { outcome } = answer;
-      const refusal =
-        a.last && answer.refusal === "retry" ? "team" : answer.refusal;
+              {
+                overdue:
+                  tooOld ||
+                  now().getTime() >=
+                    answerDeadline(conv.lastInboundAt, since, until),
+              },
+            );
       // As the bot: a customer wrote and got no answer, so the team is told.
       const went =
         refusal === "team"
@@ -509,17 +530,15 @@ async function answerCaught(a: {
               makeClient: a.deps.makeClient,
               announceAs: responder.botId,
               refused: true,
+              ...(outcome === "overdue" ? { overdue: seen } : {}),
             })
           : null;
+      if (went === "team") p = await withOpened(p, base, a);
       // Decided, so a pass that goes on for another conversation does not ask the agent again.
       if (went === "team" || refusal === "stays" || DECIDED.has(outcome))
         p = await withoutCut(p, base, a, seen);
-      if (
-        outcome === "busy" ||
-        outcome === "thread-busy" ||
-        refusal === "retry"
-      )
-        unfinished += 1;
+      // Anything else is not an answer: it is tried again while the same message waits.
+      else if (await stillWaiting(tenantId, seen, cut, base)) unfinished += 1;
     } catch (err) {
       unfinished += 1;
       logger.warn(
@@ -535,6 +554,48 @@ async function answerCaught(a: {
     cursor,
     unfinished,
   };
+}
+
+// Until when the inbox's agent may still answer a message: ten minutes from the change, or from the
+// message when it came after. By the clock and not by the tries, so a slow queue does not stretch it.
+// Several changes in one span do not either.
+function answerDeadline(
+  lastInboundAt: Date | null,
+  since: Date,
+  until: Date,
+): number {
+  const from = Math.max(lastInboundAt?.getTime() ?? 0, since.getTime());
+  return Math.min(from, until.getTime()) + ANSWER_LOOKBACK_MS;
+}
+
+// Whether the message the agent was asked about is still there with nobody's answer. A newer one has a
+// turn of its own.
+async function stillWaiting(
+  tenantId: bigint,
+  seen: { id: bigint; messageId: number | null },
+  cut: CutTurns[string] | undefined,
+  base: PrismaClient,
+): Promise<boolean> {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: { id: seen.id },
+      select: {
+        status: true,
+        assigneeType: true,
+        lastInboundMessageId: true,
+        lastHandledMessageId: true,
+      },
+    });
+    if (conv?.status !== "pending") return false;
+    if (conv.assigneeType !== null && conv.assigneeType !== "AgentBot")
+      return false;
+    if (conv.lastInboundMessageId !== seen.messageId) return false;
+    return (
+      cut === "answer" ||
+      conv.lastHandledMessageId === null ||
+      conv.lastHandledMessageId < (seen.messageId ?? 0)
+    );
+  });
 }
 
 // Outside its Availability the agent does not answer, and the re-engage does not ask.

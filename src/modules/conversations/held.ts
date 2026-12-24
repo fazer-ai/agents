@@ -197,7 +197,7 @@ export type CutTurns = Record<string, "missed" | "answer" | "open">;
 const CUT_RANK = { missed: 0, answer: 1, open: 2 };
 
 // Whether a pass still owes this conversation its opening, after a turn that had acted. Whoever gets
-// here before that pass must not have the message answered again. A pass that died still owes it.
+// here before that pass must not have the message answered again.
 export async function owesOpening(
   db: ScopedDb,
   inboxId: bigint,
@@ -207,7 +207,7 @@ export async function owesOpening(
     where: {
       kind: "HELD_CONVERSATIONS",
       dedupeKey: heldConversationsKey(inboxId),
-      status: { in: ["PENDING", "CLAIMED", "DEAD"] },
+      status: { in: ["PENDING", "CLAIMED"] },
     },
     select: { payload: true },
   });
@@ -242,14 +242,58 @@ export async function settleCutTurn(
      WHERE tenant_id = ${p.tenantId}
        AND kind = 'HELD_CONVERSATIONS'
        AND dedupe_key = ${heldConversationsKey(p.inboxId)}
-       AND status IN ('PENDING', 'CLAIMED', 'DEAD')
+       AND status IN ('PENDING', 'CLAIMED')
        AND payload->'cut'->>${id} = ${p.was}`;
   return true;
+}
+
+// The conversations a pass opened for the team, with the message each was opened on, by conversation row.
+// Given back while the pass still runs for another one, it is the agent's, and is not opened again.
+export type OpenedTurns = Record<string, number>;
+
+// On the row itself, as `settleCutTurn` does and for the same reason.
+export async function noteOpened(
+  db: ScopedDb,
+  p: {
+    tenantId: bigint;
+    inboxId: bigint;
+    conversationDbId: bigint;
+    messageId: number;
+  },
+): Promise<void> {
+  await db.$executeRaw`
+    UPDATE scheduler_jobs
+       SET payload = jsonb_set(payload, '{opened}', COALESCE(payload->'opened', '{}'::jsonb)
+                       || jsonb_build_object(${String(p.conversationDbId)}::text, ${p.messageId}::int)),
+           updated_at = now()
+     WHERE tenant_id = ${p.tenantId}
+       AND kind = 'HELD_CONVERSATIONS'
+       AND dedupe_key = ${heldConversationsKey(p.inboxId)}
+       AND status IN ('PENDING', 'CLAIMED')`;
+}
+
+export async function openedByPass(
+  db: ScopedDb,
+  inboxId: bigint,
+): Promise<OpenedTurns> {
+  const job = await db.schedulerJob.findFirst({
+    where: {
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: heldConversationsKey(inboxId),
+      status: { in: ["PENDING", "CLAIMED"] },
+    },
+    select: { payload: true },
+  });
+  return (job?.payload as { opened?: OpenedTurns } | undefined)?.opened ?? {};
 }
 
 // The private note of a turn stopped after a tool had already written outside.
 export const CUT_TURN_NOTE =
   "🔁 O agente que atendia esta conversa foi trocado ou desligado no meio do atendimento. Ele já tinha executado uma ação, e a resposta não foi enviada ao cliente. Confira o que foi feito antes de responder.";
+
+// The private note of a conversation the inbox's agent did not answer in time after a change.
+export const OVERDUE_NOTE =
+  "⏰ O agente desta caixa mudou e a última mensagem do cliente ficou mais de dez minutos sem resposta. A conversa foi aberta para a equipe responder.";
 
 // Asked by a turn (or a gate before one) that stood down because the conversation is no longer its
 // agent's, or its agent was silenced. "owed": the inbox changed agents, and the message is now owed by
@@ -333,29 +377,23 @@ export async function armHeldConversations(
   await withEntityLock(db, dedupeKey, async () => {});
   const [open] = await db.$queryRaw<
     Array<{
-      dead: boolean;
       since: string | null;
       until: string | null;
       cut: CutTurns | null;
     }>
   >`
-    SELECT status = 'DEAD' AS dead, payload->>'answerSince' AS since, payload->>'answerUntil' AS until,
+    SELECT payload->>'answerSince' AS since, payload->>'answerUntil' AS until,
            payload->'cut' AS cut
       FROM scheduler_jobs
      WHERE tenant_id = ${params.tenantId}
        AND kind = 'HELD_CONVERSATIONS'
        AND dedupe_key = ${dedupeKey}
-       AND status IN ('PENDING', 'CLAIMED', 'DEAD')
+       AND status IN ('PENDING', 'CLAIMED')
        FOR UPDATE`;
   const now = params.answerSince?.toISOString() ?? null;
-  // Of a pass that died, only what it owed: its span is over, and an answer it owed goes by its age.
-  const span = open?.dead ? undefined : open;
-  const since = span?.since ?? now;
-  const until = now ?? span?.until ?? since;
+  const since = open?.since ?? now;
+  const until = now ?? open?.until ?? since;
   const cut = { ...open?.cut };
-  if (open?.dead)
-    for (const [id, what] of Object.entries(cut))
-      if (what === "answer") cut[id] = "missed";
   // A turn that acted stays one that acted, whatever cuts the same conversation again.
   for (const [id, what] of Object.entries(params.cut ?? {})) {
     const was = cut[id];

@@ -703,7 +703,10 @@ export const JOB_NEVER_DEAD: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_EXPIRY: false,
   DOCUMENT_APPROVAL_OUTCOME: false,
   SNOOZED_FOLLOWUP: false,
-  HELD_CONVERSATIONS: false,
+  // A unit of work, and the exception: it is the only thing that opens these conversations, so dying
+  // would leave their customers waiting with nobody told. Each attempt past the budget is a few Chatwoot
+  // calls: by then the ten minutes are over and no turn runs (./held-job.ts `answerDeadline`).
+  HELD_CONVERSATIONS: true,
 };
 
 // The longest a never-dead kind waits between attempts once past its budget: long enough not to

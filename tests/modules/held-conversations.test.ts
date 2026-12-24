@@ -20,6 +20,7 @@ import { ensureAgentBot } from "@/modules/chatwoot/provisioning";
 import {
   armHeldConversations,
   heldConversationsKey,
+  OVERDUE_NOTE,
   passCutTurnOn,
 } from "@/modules/conversations/held";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
@@ -101,6 +102,8 @@ describe.skipIf(!dbUp)(
     let agentB = 0n;
     let conv = 31_000;
     let cw = heldChatwoot();
+    // Where the passes of this test got to, ahead of the real time.
+    let clock = new Date(0);
 
     async function mkAgent(name: string, botId: number) {
       const agent = await suDb.agent.create({
@@ -160,6 +163,7 @@ describe.skipIf(!dbUp)(
 
     beforeEach(async () => {
       cw = heldChatwoot();
+      clock = new Date(0);
       turns = 0;
       auth = { status: 200, authorized: true };
       modelDown = false;
@@ -245,7 +249,7 @@ describe.skipIf(!dbUp)(
     // replaces the payload and clears the attempts, a failure keeps the payload and counts one, and ends
     // this call. `stepMs` is how much each look at the clock takes.
     async function runPass(id: bigint, stepMs = 0, atMost = 30) {
-      let at = new Date();
+      let at = new Date(Math.max(Date.now(), clock.getTime()));
       const runs: Record<string, unknown>[] = [];
       for (let i = 0; i < atMost; i++) {
         const job = await jobOf(id);
@@ -276,6 +280,7 @@ describe.skipIf(!dbUp)(
             : {}),
         });
         at = res.runAt > at ? res.runAt : at;
+        clock = at;
       }
       if (atMost < 30) return runs;
       throw new Error("the pass did not end");
@@ -303,6 +308,15 @@ describe.skipIf(!dbUp)(
         },
       ]);
     const sends = () => cw.writes.filter((w) => w.call === "send");
+
+    const opened = (id: number) =>
+      cw.writes.filter((w) => w.id === id && w.call === "toggle");
+    // Chatwoot does not come back within the passes, nor within the scheduler's budget for them.
+    async function downPastTheBudget() {
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      for (let i = 2; i <= MAX_ATTEMPTS + 1; i++)
+        await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+    }
 
     const off = () => updateAgent(ctx, agentA, { enabled: false }, appDb);
     const bind = (agentId: bigint | null) =>
@@ -636,12 +650,294 @@ describe.skipIf(!dbUp)(
       await bind(agentB);
       modelDown = true;
       const runs = await runPass(inboxId);
-      expect(turns).toBe(5);
+      // Within the ten minutes. The last pass comes after them, and asks nobody but the team.
+      expect(turns).toBe(4);
+      expect(opened(caught)).toHaveLength(1);
+      expect(cw.notes.map((n) => n.content)).toEqual([OVERDUE_NOTE]);
       expect(Math.max(...runs.map((r) => Number(r.passes ?? 0)))).toBe(4);
       expect(cw.at(caught)).toMatchObject({ status: "open", assigneeId: null });
       expect(cw.writes.at(-1)).toMatchObject({ as: `BOT-${BOT_B}` });
       expect(sends()).toEqual([]);
     });
+
+    // The queue took longer than the ten minutes to get to the answer.
+    const lateBy = async (minutes: number) => {
+      await runPass(inboxId, 0, 1);
+      clock = new Date(Date.now() + minutes * 60_000);
+    };
+    const waiting = async (messageId: number, holder = bot(BOT_A)) => {
+      const id = await held(holder, {
+        extra: { lastInboundMessageId: messageId, lastInboundAt: new Date() },
+      });
+      customerWrote(id, messageId);
+      return id;
+    };
+
+    test("a queue that takes longer than the ten minutes does not stretch them: the team gets it, once, with a note", async () => {
+      const id = await waiting(520);
+      const other = await waiting(521);
+      await bind(agentB);
+      await lateBy(11);
+      // Another one keeps the passes going.
+      cw.failing.add(other);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      expect(turns).toBe(0);
+      expect(cw.at(id).status).toBe("open");
+      expect(opened(id)).toHaveLength(1);
+      expect(cw.notes).toEqual([{ id, content: OVERDUE_NOTE }]);
+    });
+
+    test("a queue that is late, but not by ten minutes: the new agent answers", async () => {
+      const id = await waiting(522);
+      await bind(agentB);
+      await lateBy(9);
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual([id]);
+      expect(cw.notes).toEqual([]);
+    });
+
+    test("another change does not give an old message ten minutes more", async () => {
+      const id = await waiting(523);
+      await bind(agentB);
+      await runPass(inboxId, 0, 1);
+      const job = await jobOf(inboxId);
+      const ago = (m: number) => new Date(Date.now() - m * 60_000);
+      await suDb.schedulerJob.update({
+        where: { id: job?.id },
+        data: {
+          payload: {
+            ...(job?.payload as Prisma.JsonObject),
+            answerSince: ago(11).toISOString(),
+          },
+        },
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { lastInboundAt: ago(12) },
+      });
+      const recent = await waiting(524, bot(BOT_B));
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
+      expect(sends().map((w) => w.id)).toEqual([recent]);
+    });
+
+    for (const [who, meanwhile, end] of [
+      [
+        "the agent answered",
+        (id: number) =>
+          suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: id },
+            data: { lastHandledMessageId: 525 },
+          }),
+        { status: "pending", assigneeId: BOT_B },
+      ],
+      [
+        "a person took it",
+        async (id: number) =>
+          cw.move(id, { status: "open", assigneeType: "User", assigneeId: 5 }),
+        { status: "open", assigneeId: 5 },
+      ],
+    ] as const)
+      test(`out of time, and ${who} right before the opening: it is not opened, and there is no note`, async () => {
+        const id = await waiting(525, bot(BOT_B));
+        await bind(agentB);
+        await lateBy(11);
+        let raced = false;
+        cw.onRead(async (read) => {
+          if (read !== id || raced) return;
+          raced = true;
+          await meanwhile(id);
+        });
+        await runPass(inboxId);
+        expect(raced).toBe(true);
+        expect(cw.at(id)).toMatchObject(end);
+        expect(opened(id)).toEqual([]);
+        expect(cw.notes).toEqual([]);
+      });
+
+    test("the answer that could not be sent leaves the message claimed: in the end the team gets it", async () => {
+      const id = await waiting(526);
+      await bind(agentB);
+      cw.onSend(async () => {
+        throw new Error("chatwoot is down");
+      });
+      await runPass(inboxId);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("open");
+      expect(opened(id)).toHaveLength(1);
+    });
+
+    test("a cut turn whose answer could not be sent: the claim of the reply is not taken for one", async () => {
+      const id = await caughtTurn(530);
+      changeAt(1);
+      await turnOfA(id, 530);
+      cw.onSend(async () => {
+        throw new Error("chatwoot is down");
+      });
+      await runPass(inboxId);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("open");
+      expect(opened(id)).toHaveLength(1);
+    });
+
+    test("a cut turn whose message a gate marked as handled: the new agent answers it all the same", async () => {
+      const id = await caughtTurn(533);
+      changeAt(1);
+      await turnOfA(id, 533);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { lastHandledMessageId: 533 },
+      });
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual([id]);
+      expect(cw.at(id).status).toBe("pending");
+    });
+
+    test("opened for being out of time, and given back while the pass goes on: it is not opened again", async () => {
+      const id = await waiting(531);
+      const stuck = await held(bot(BOT_A));
+      await bind(agentB);
+      cw.failing.add(stuck);
+      await lateBy(11);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      const back = {
+        status: "pending",
+        assigneeType: "AgentBot" as const,
+        assigneeId: BOT_B,
+      };
+      cw.move(id, back);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: back,
+      });
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      expect(cw.at(id).status).toBe("pending");
+      expect(cw.notes).toHaveLength(1);
+    });
+
+    test("no inbox of its own, or only watching another's: the switch is not said to open anything", async () => {
+      await bind(agentB);
+      await runPass(inboxId);
+      expect((await previewAgentStop(ctx, agentB, appDb)).answers).toBe(true);
+      const none = await previewAgentStop(ctx, agentA, appDb);
+      expect(none.answers).toBeUndefined();
+      await suDb.inboxObserver.create({
+        data: { tenantId, inboxId, agentId: agentA, attachedAt: new Date() },
+      });
+      expect(await previewAgentStop(ctx, agentA, appDb)).toEqual(none);
+      await off();
+      const id = await waiting(532, bot(BOT_B));
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("pending");
+    });
+
+    test("nobody's, with a customer waiting since long before the change: the team gets it, and the number says so", async () => {
+      const id = await held(
+        { type: null, id: null },
+        {
+          extra: {
+            lastInboundMessageId: 527,
+            lastInboundAt: new Date(Date.now() - 3 * 3_600_000),
+          },
+        },
+      );
+      customerWrote(id, 527);
+      expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
+        count: 1,
+        goesTo: "team",
+      });
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(turns).toBe(0);
+      expect(cw.at(id).status).toBe("open");
+    });
+
+    test("the agent changed again before it answered: the one the inbox has now answers, once", async () => {
+      const id = await waiting(528);
+      await bind(agentB);
+      await runPass(inboxId, 0, 1);
+      cw.attached.set(INBOX + 90, BOT_A);
+      await bind(agentA);
+      await runPass(inboxId);
+      expect(sends().map((w) => [w.id, w.as])).toEqual([[id, `BOT-${BOT_A}`]]);
+    });
+
+    test("the new agent switched off before it answered: the team gets it", async () => {
+      const id = await waiting(529);
+      await bind(agentB);
+      await runPass(inboxId, 0, 1);
+      await updateAgent(ctx, agentB, { enabled: false }, appDb);
+      await runPass(inboxId);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("open");
+    });
+
+    test("one that keeps changing while it is moved is left for the next pass, not forgotten", async () => {
+      const id = await held(bot(BOT_A));
+      await off();
+      let flips = 0;
+      cw.onRead(async (read) => {
+        if (read === id && cw.at(id).status === "snoozed")
+          cw.move(id, { status: "pending" });
+      });
+      cw.onBeforeWrite((written) => {
+        if (written === id && flips++ < 2) cw.move(id, { status: "snoozed" });
+      });
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
+    });
+
+    test("a change to an agent in test: it takes the conversations it was activated in, and the number says so", async () => {
+      await suDb.agent.update({
+        where: { id: agentB },
+        data: { mode: "test" },
+      });
+      const active = await held(bot(BOT_A), {
+        extra: { testActivatedAt: new Date() },
+      });
+      const other = await held(bot(BOT_A));
+      const third = await held(bot(BOT_A));
+      expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
+        count: 2,
+        goesTo: "team",
+        toAgent: 1,
+      });
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.at(active)).toMatchObject({
+        status: "pending",
+        assigneeId: BOT_B,
+      });
+      for (const id of [other, third]) expect(cw.at(id).status).toBe("open");
+    });
+
+    // The late detach took the new agent's bot off, and putting it back failed.
+    for (const how of ["Chatwoot down for hours", "the process gone"])
+      test(`the bot taken off by a late detach, and ${how} before it is put back: it comes back`, async () => {
+        await deleteAgent(ctx, agentA, appDb);
+        cw.onAttach(async () => {
+          cw.onAttach(null);
+          await bind(agentB);
+          cw.attached.set(INBOX, null);
+          cw.failInboxRead(new Error("chatwoot is down"));
+          throw new Error("chatwoot is down");
+        });
+        if (how === "the process gone") {
+          // Nothing of that run is written: the row is claimed again as the bind left it.
+          await heldConversationsHandler(
+            (await jobOf(inboxId)) as unknown as ClaimedJob,
+            appDb,
+            deps(),
+          );
+          cw.failInboxRead(null);
+        } else {
+          await downPastTheBudget();
+          expect(cw.attached.get(INBOX)).toBeNull();
+          cw.failInboxRead(null);
+        }
+        await runPass(inboxId);
+        expect(cw.attached.get(INBOX)).toBe(BOT_B);
+      });
 
     test("the new agent fails once and the provider comes back: it answers, once", async () => {
       const caught = await held(bot(BOT_A), {
@@ -1652,26 +1948,16 @@ describe.skipIf(!dbUp)(
       expect(Object.values(await cutsLeft())).toEqual(["answer"]);
     });
 
-    test("a turn that had acted, and Chatwoot down until the job is dead: the next change still owes the opening", async () => {
+    test("a turn that had acted, and Chatwoot down for longer than any budget: opened with the note once it is back", async () => {
       const id = await caughtTurn(740);
       script = [calling("private_note", NOTE)];
       changeAt(2);
       await turnOfA(id, 740);
       const spent = turns;
       cw.failing.add(id);
-      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
-      for (let i = 2; i <= MAX_ATTEMPTS; i++)
-        await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
-      // The scheduler takes a job no further than this, and the failure of the last one alerts.
-      expect((await jobOf(inboxId))?.attempts).toBe(MAX_ATTEMPTS);
-      await suDb.schedulerJob.updateMany({
-        where: { tenantId, kind: "HELD_CONVERSATIONS" },
-        data: { status: "DEAD" },
-      });
+      await downPastTheBudget();
+      expect(Object.values(await cutsLeft())).toEqual(["open"]);
       cw.failing.delete(id);
-      // The fake lists the bots that are on some inbox.
-      cw.attached.set(INBOX + 90, BOT_A);
-      await bind(agentA);
       await runPass(inboxId);
       expect(turns).toBe(spent);
       expect(sends()).toEqual([]);
@@ -1679,7 +1965,7 @@ describe.skipIf(!dbUp)(
       expect(cw.notes.at(-1)?.content).toContain("Ele já tinha executado");
     });
 
-    test("a message owed by a pass that died: a change long after leaves it to the team", async () => {
+    test("a message a pass still owes hours later: another change leaves it to the team", async () => {
       const id = await caughtTurn(741);
       changeAt(1);
       await turnOfA(id, 741);
@@ -1692,7 +1978,6 @@ describe.skipIf(!dbUp)(
       await suDb.schedulerJob.update({
         where: { id: job?.id },
         data: {
-          status: "DEAD",
           payload: {
             ...(job?.payload as Prisma.JsonObject),
             answerSince: hoursAgo(2).toISOString(),

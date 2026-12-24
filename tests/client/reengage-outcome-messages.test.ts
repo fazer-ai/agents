@@ -35,6 +35,8 @@ const FRASE: Record<ReengageOutcome, ReengageKey> = {
   superseded: "noReply",
   "answered-elsewhere": "noReply",
   blocked: "noReply",
+  // Never the button's: only the background pass asks with a time that is up.
+  overdue: "noReply",
 };
 
 const CATALOGOS = { en, "pt-BR": ptBR } as const;

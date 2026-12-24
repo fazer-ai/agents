@@ -105,7 +105,9 @@ async function deadLetterLines(kind: SchedulerJobKind) {
 
 test("a never-dead kind never spends a provider per run (catches a billing sweep retried every few minutes forever)", () => {
   for (const [kind, never] of Object.entries(JOB_NEVER_DEAD)) {
-    if (never)
+    // The exception runs no turn past its budget (tests/modules/held-conversations.test.ts, "a queue that
+    // takes longer than the ten minutes").
+    if (never && kind !== "HELD_CONVERSATIONS")
       expect(JOB_SPENDS_PROVIDER[kind as SchedulerJobKind]).toBe(false);
   }
   expect(JOB_NEVER_DEAD.FOLLOWUP_SWEEP).toBe(true);

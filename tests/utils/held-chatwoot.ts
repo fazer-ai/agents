@@ -92,7 +92,12 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         signed();
         await onSend?.();
         writes.push({ call: "send", id, content, as: token });
-        return { id: 990_000 + writes.length };
+        const sent = { id: 990_000 + writes.length };
+        messages.set(id, [
+          ...(messages.get(id) ?? []),
+          { ...sent, content, message_type: 1, private: false },
+        ]);
+        return sent;
       },
       getAccountName: async () => "Fake",
       inboxAgentBotId: async (inboxId: number) => {

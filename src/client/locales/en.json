@@ -4649,6 +4649,7 @@
     "website": "fazer.ai"
   },
   "numberInput": {
+    "misread": "The browser dropped the point or comma. Erase the number and type it again with the other one.",
     "range": "Between {{min}} and {{max}}.",
     "whole": "Use a whole number."
   },

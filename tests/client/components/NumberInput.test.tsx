@@ -368,9 +368,22 @@ describe("NumberInput", () => {
       );
     }
     render(<Reset />);
-    fireEvent.keyDown(screen.getByLabelText("window"), { key: "a" });
+    const field = screen.getByLabelText("window");
+    const discard = () =>
+      fireEvent.click(screen.getByRole("button", { name: "discard" }));
+    fireEvent.keyDown(field, { key: "a" });
     expect(save()).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "discard" }));
+    discard();
+    expect(save()).not.toBeDisabled();
+    // The same for a decimal mark.
+    fireEvent.keyDown(field, { key: "," });
+    fireEvent.input(field, {
+      target: { value: "75" },
+      data: "5",
+      inputType: "insertText",
+    });
+    expect(save()).toBeDisabled();
+    discard();
     expect(save()).not.toBeDisabled();
   });
 
@@ -383,6 +396,89 @@ describe("NumberInput", () => {
     expect(save()).not.toBeDisabled();
     paste("abc");
     expect(save()).toBeDisabled();
+  });
+
+  // A browser whose language writes 14.5 drops the comma of "14,5" and goes on: the field says 145.
+  // The events are the ones each browser fires, measured in Chromium and WebKit in English.
+  describe("a decimal mark the browser dropped", () => {
+    const LOST = /dropped the point or comma/;
+    const insert = (value: string, data: string | null, inputType: string) =>
+      fireEvent.input(screen.getByLabelText("window"), {
+        target: { value },
+        data,
+        inputType,
+      });
+    const digit = (value: string) =>
+      insert(value, value.slice(-1), "insertText");
+    const mark = (key: string) =>
+      fireEvent.keyDown(screen.getByLabelText("window"), { key });
+    const paste = (text: string, value: string) => {
+      fireEvent.paste(screen.getByLabelText("window"), {
+        clipboardData: { getData: () => text },
+      });
+      insert(value, null, "insertFromPaste");
+    };
+    const wide = numberRange(-1000, 100_000);
+
+    test.each([
+      ["Chromium, no event for the comma", () => {}],
+      ["Safari, an event with no text", () => insert("14", "", "insertText")],
+    ])("holds Save until the value is erased (%s)", (_browser, dropped) => {
+      render(<Form initial="" optional range={wide} />);
+      digit("1");
+      digit("14");
+      mark(",");
+      dropped();
+      digit("145");
+      expect(save()).toBeDisabled();
+      expect(screen.getByText(LOST)).toBeInTheDocument();
+      digit("1450");
+      expect(save()).toBeDisabled();
+      insert("145", null, "deleteContentBackward");
+      expect(save()).toBeDisabled();
+      insert("14", null, "deleteContentBackward");
+      expect(save()).not.toBeDisabled();
+    });
+
+    test("a mark the browser took holds nothing", () => {
+      render(<Form initial="" optional range={wide} />);
+      digit("14");
+      mark(",");
+      insert("14", ",", "insertText");
+      digit("14.5");
+      expect(save()).not.toBeDisabled();
+    });
+
+    test("typing over the whole value releases it", () => {
+      render(<Form initial="" optional range={wide} />);
+      digit("14");
+      mark(",");
+      digit("145");
+      digit("7");
+      expect(save()).not.toBeDisabled();
+    });
+
+    test("in a field of whole numbers too, where 2,5 would pass as 25", () => {
+      render(<Form initial="2" />);
+      mark(",");
+      digit("25");
+      expect(save()).toBeDisabled();
+    });
+
+    test.each([
+      ["14,5", "145", true],
+      ["1.234,5", "1.2345", true],
+      ["1,234.5", "1234.5", false],
+      ["-14,5", "-14.5", false],
+      ["14.5", "14.5", false],
+      ["42", "42", false],
+    ])("pasting %p that reads as %p holds Save: %p", (text, value, held) => {
+      render(<Form initial="" optional range={wide} />);
+      paste(text, value);
+      expect(save().hasAttribute("disabled")).toBe(held);
+      paste("7", "7");
+      expect(save()).not.toBeDisabled();
+    });
   });
 
   test("only a holdOnRange button is held", () => {

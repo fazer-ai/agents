@@ -4796,6 +4796,7 @@
     "website": "fazer.ai"
   },
   "numberInput": {
+    "misread": "O navegador descartou o ponto ou a vírgula. Apague o número e digite de novo com o outro sinal.",
     "range": "Entre {{min}} e {{max}}.",
     "whole": "Use um número inteiro."
   },

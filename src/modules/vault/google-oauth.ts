@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
+import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { AppError } from "@/lib/errors";
 import { fetchBounded, fetchBoundedNoBody } from "@/lib/outbound";
@@ -9,7 +10,11 @@ import {
   newNonce,
   OAUTH_CALLBACK_SCRIPT,
 } from "./oauth-core";
-import { persistRefreshedOAuthSecret, vaultRefWhere } from "./service";
+import {
+  markOAuthGrantRefused,
+  persistRefreshedOAuthSecret,
+  vaultRefWhere,
+} from "./service";
 
 // Re-export the shared OAuth primitives under their existing names so callers of this module
 // (oauth-google.controller.ts, tests) keep importing them from here.
@@ -56,6 +61,9 @@ export interface GoogleOAuthCredential {
   // The account's stable Google id (the id_token's `sub`): unlike the email, a Workspace admin
   // renaming the account does not change it. Absent on a credential connected before it was kept.
   sub?: string;
+  // When Google last refused the refresh token (`invalid_grant`: revoked or expired), ms since epoch.
+  // The tokens stay, so each use still asks Google, and an accepted refresh or a reconnect drops this.
+  grantRefusedAt?: number;
 }
 
 export interface GoogleOAuthState {
@@ -319,6 +327,24 @@ export async function revokeGoogleToken(refreshToken: string): Promise<void> {
 
 // ── refresh on consumption ──
 
+function isGrantRefused(err: unknown): boolean {
+  return (
+    err instanceof AppError && err.translationParams?.reason === "invalid_grant"
+  );
+}
+
+// For the calls a person makes on the credential's screen: what to do about a refused refresh token
+// instead of Google's code for it. Any other error comes back as it is.
+export function askToReconnect(err: unknown): unknown {
+  return isGrantRefused(err)
+    ? new AppError(
+        "Google no longer accepts this credential's access: it was revoked or it expired. Reconnect the Google account.",
+        400,
+        "errors.googleOAuthReconnect",
+      )
+    : err;
+}
+
 // Returns a fresh access token for a stored google_oauth entry, refreshing via Google when the
 // current one is within REFRESH_BUFFER_MS of expiry. The DB reads/writes are short scoped
 // transactions; the Google refresh call happens BETWEEN them (never inside a tx). The new token is
@@ -387,11 +413,21 @@ export async function ensureFreshGoogleAccess(
   }
 
   // Refresh (network, OUTSIDE any tx).
+  const refreshToken = cred.refreshToken;
   const json = await postToken({
     grant_type: "refresh_token",
     client_id: cred.clientId,
     client_secret: cred.clientSecret,
-    refresh_token: cred.refreshToken,
+    refresh_token: refreshToken,
+  }).catch(async (err: unknown) => {
+    if (isGrantRefused(err)) {
+      // The caller gets Google's refusal whether or not the mark could be written.
+      await markOAuthGrantRefused(ctx, entryId, refreshToken, base).catch(
+        (e: unknown) =>
+          logger.warn({ err: e }, "google oauth: refusal not recorded"),
+      );
+    }
+    throw err;
   });
   if (!json.access_token) {
     throw new AppError(
@@ -408,6 +444,7 @@ export async function ensureFreshGoogleAccess(
     refreshToken: json.refresh_token ?? cred.refreshToken,
     expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
     scopes: json.scope ? json.scope.split(/\s+/).filter(Boolean) : cred.scopes,
+    grantRefusedAt: undefined,
   };
 
   // Through the seam, not straight at the column: see `persistRefreshedOAuthSecret`, which writes
@@ -448,6 +485,9 @@ export function buildCallbackHtml(
 // client secret.
 export interface GoogleOAuthStatus {
   connected: boolean;
+  // Google refused the stored refresh token, so only a new consent brings the connection back.
+  // `email` and `scopes` are then the ones of the connection that ended.
+  needsReconnect?: boolean;
   email?: string;
   scopes?: string[];
   expiresAt?: string;
@@ -456,6 +496,13 @@ export interface GoogleOAuthStatus {
 export function projectStatus(cred: GoogleOAuthCredential): GoogleOAuthStatus {
   const connected = !!(cred.accessToken && cred.refreshToken);
   if (!connected) return { connected: false };
+  if (cred.grantRefusedAt)
+    return {
+      connected: false,
+      needsReconnect: true,
+      email: cred.email,
+      scopes: cred.scopes,
+    };
   return {
     connected: true,
     email: cred.email,

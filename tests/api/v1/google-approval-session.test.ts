@@ -47,9 +47,11 @@ const realApproval = {
   ...(await import("@/modules/integrations/google-mcp/approval")),
 };
 const reached: string[] = [];
+let refuse: Error | null = null;
 const spy = (name: string) =>
   mock(async () => {
     reached.push(name);
+    if (refuse) throw refuse;
     return { status: "failed" as const, reason: "unknown" as const };
   });
 mock.module("@/modules/integrations/google-mcp/approval", () => ({
@@ -88,6 +90,19 @@ const ROUTES: [string, string, object][] = [
   ["answer", "answer", { envelope: "e", choice: "always" }],
   ["changes", "changes", { event: "e", language: "en" }],
 ];
+
+// As the console sends it: the blob of each click is its own.
+let clicks = 0;
+const click = (body: object): object => {
+  clicks += 1;
+  return Object.fromEntries(
+    Object.entries(body).map(([k, v]) =>
+      ["connection", "envelope", "event"].includes(k)
+        ? [k, `${v}${clicks}`]
+        : [k, v],
+    ),
+  );
+};
 
 async function call(path: string, body: object, by: "session" | "key") {
   const cookie = await new SignJWT({
@@ -187,4 +202,35 @@ describe.skipIf(!dbUp)("who may answer Google's approval question", () => {
       expect(reached).toEqual([name]);
     },
   );
+
+  test.each(ROUTES)(
+    "%s: a copy the browser sends of the same click gets the first one's answer",
+    async (name, path, body) => {
+      reached.length = 0;
+      role = "TENANT_ADMIN";
+      const sent = click(body);
+      const both = await Promise.all([
+        call(path, sent, "session"),
+        call(path, sent, "session"),
+      ]);
+      const late = await call(path, sent, "session");
+      expect(reached).toEqual([name]);
+      const [a, b, c] = await Promise.all([...both, late].map((r) => r.text()));
+      expect([b, c]).toEqual([a, a]);
+      await call(path, click(body), "session");
+      expect(reached).toEqual([name, name]);
+    },
+  );
+
+  test("a click that ended in an error can be sent again", async () => {
+    reached.length = 0;
+    role = "TENANT_ADMIN";
+    const [name, path, body] = ROUTES[0] as [string, string, object];
+    const sent = click(body);
+    refuse = new Error("no answer");
+    expect((await call(path, sent, "session")).status).toBe(500);
+    refuse = null;
+    expect((await call(path, sent, "session")).status).toBe(200);
+    expect(reached).toEqual([name, name]);
+  });
 });

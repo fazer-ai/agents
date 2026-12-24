@@ -99,10 +99,13 @@ function CheckIcon({ check }: { check: TestCheck }) {
 export function GoogleConnectionTest({
   entryId,
   personalAccount,
+  onRefused,
 }: {
   entryId: string;
   // The connected account is a personal Google account for sure (its address is on a Google domain).
   personalAccount: boolean;
+  // The test ended at the credential itself.
+  onRefused?: () => void;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -160,6 +163,7 @@ export function GoogleConnectionTest({
             }
           : null;
       setReport(data);
+      if (data.checks.some((c) => c.step === "reconnect")) onRefused?.();
       setTestedOn(picked);
       // A refreshed list can drop the selected calendar: the select would show the first option
       // while a write test went to the one that is gone.

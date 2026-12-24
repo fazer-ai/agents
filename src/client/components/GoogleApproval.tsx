@@ -287,10 +287,13 @@ function QuestionCard({
 export function GoogleApproval({
   entryId,
   personalAccount,
+  onRefused,
 }: {
   entryId: string;
   // The connected account is a personal Google account for sure, so no administrator's policy applies.
   personalAccount: boolean;
+  // A call failed, and Google refusing the credential itself is one of the reasons.
+  onRefused?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
@@ -331,6 +334,7 @@ export function GoogleApproval({
           t("vault.googleApproval.error", "It could not be done. Try again."),
         "error",
       );
+      onRefused?.();
     } finally {
       setBusy(null);
       if (reload) void load();

@@ -10,6 +10,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { isNotFound } from "@/modules/integrations/toolpacks/google-calendar-mcp";
 import {
+  askToReconnect,
   ensureFreshGoogleAccess,
   type GoogleOAuthCredential,
 } from "@/modules/vault/google-oauth";
@@ -321,7 +322,7 @@ async function openCall(
       ? await deps.resolveAccess()
       : await ensureFreshGoogleAccess(ctx, entryId, base);
   } catch (err) {
-    if (err instanceof AppError) throw err;
+    if (err instanceof AppError) throw askToReconnect(err);
     // Google's token endpoint not answering. Nothing was sent to the calendar, and a bare 500 would
     // read on the screen as a call that may have run.
     logger.warn({ err }, "google approval: no token from Google");

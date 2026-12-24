@@ -7,7 +7,10 @@ import {
   type GoogleMcpCallRecord,
 } from "@/modules/integrations/google-mcp/client";
 import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
-import { ensureFreshGoogleAccessToken } from "@/modules/vault/google-oauth";
+import {
+  askToReconnect,
+  ensureFreshGoogleAccessToken,
+} from "@/modules/vault/google-oauth";
 import { readVaultRefId, tryResolveVaultEntry } from "@/modules/vault/service";
 
 // Lists the calendars a connected google_oauth credential can see, so the integration modal lets the
@@ -108,7 +111,11 @@ export async function listCredentialCalendarsOverMcp(
   }
   const token = deps.resolveToken
     ? await deps.resolveToken(entryId)
-    : await ensureFreshGoogleAccessToken(ctx, entryId, base);
+    : await ensureFreshGoogleAccessToken(ctx, entryId, base).catch(
+        (err: unknown) => {
+          throw askToReconnect(err);
+        },
+      );
 
   const assertSafe = deps.assertSafe;
   const onCall =

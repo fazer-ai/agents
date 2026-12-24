@@ -156,6 +156,7 @@
     "googleOAuthInvalidScope": "Invalid Google OAuth scope: {{scope}}",
     "googleOAuthNoRefreshToken": "Google did not return a refresh token; re-consent is required",
     "googleOAuthNotConnected": "This Google credential is not connected",
+    "googleOAuthReconnect": "Google no longer accepts this credential's access: it was revoked or it expired. Reconnect the Google account.",
     "googleOAuthRefreshFailed": "Could not refresh the Google credential: the answer carried no access token. Reconnect it.",
     "googleOAuthTokenEndpointError": "Google refused the token request: {{reason}}",
     "googleOAuthTokenExchangeFailed": "Failed to exchange the Google authorization code",

@@ -1,7 +1,14 @@
 /// <reference lib="dom" />
 
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 // A credential connected before the OAuth client was marked for an AI agent is where the calendar
 // tools stop, so the mark's step shows there too, and only when the credential reaches the calendar.
@@ -99,5 +106,80 @@ test("an address outside Google's own domains keeps the administrator's policy i
   );
   await waitFor(() =>
     expect(text()).toContain("the administrator's policy also decides"),
+  );
+});
+
+test("a credential Google refuses in the middle of an approval turns into a reconnect with the same scopes", async () => {
+  const CALENDAR = "https://www.googleapis.com/auth/calendar";
+  const scopes = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    CALENDAR,
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/documents",
+  ];
+  let refused = false;
+  let asked: unknown = null;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const json = (body: object, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    if (url.includes("/google/calendars")) {
+      refused = true;
+      return json({ error: "Reconnect the Google account." }, 400);
+    }
+    if (url.endsWith("/authorize")) {
+      asked = JSON.parse(String(init?.body)).scopes;
+      return json({ error: "stop here" }, 400);
+    }
+    if (url.endsWith("/status"))
+      return json({
+        connected: !refused,
+        ...(refused ? { needsReconnect: true } : {}),
+        email: "a@example.com",
+        scopes,
+        usedByCalendarMcp: true,
+      });
+    if (url.includes("/approval?"))
+      return json({
+        tools: ["create_event", "update_event"].map((tool) => ({
+          tool,
+          state: "none",
+          approvedAt: null,
+          expiresAt: null,
+          refusedAt: null,
+        })),
+      });
+    return json({ days: [] });
+  }) as unknown as typeof fetch;
+  render(
+    <TooltipProvider>
+      <ToastProvider>
+        <GoogleOAuthSection
+          entryId="5"
+          canConnect
+          onEnsureSaved={async () => "5"}
+        />
+      </ToastProvider>
+    </TooltipProvider>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Approve bookings" }),
+  );
+  const again = await screen.findByRole("button", {
+    name: "Reconnect with Google",
+  });
+  expect(text()).toContain("no longer accepts the access of a@example.com");
+  expect(text()).not.toContain("Connected as");
+  fireEvent.click(again);
+  await waitFor(() =>
+    expect(asked).toEqual([
+      CALENDAR,
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/documents",
+    ]),
   );
 });

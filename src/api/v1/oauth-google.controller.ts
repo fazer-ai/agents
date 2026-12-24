@@ -26,6 +26,7 @@ import {
   requestGoogleChangeApproval,
 } from "@/modules/integrations/google-mcp/approval";
 import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
+import { oncePerClick } from "@/modules/integrations/google-mcp/one-click";
 import { readGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   buildAuthorizeUrl,
@@ -59,6 +60,7 @@ import { replaceVaultSecret, vaultRefWhere } from "@/modules/vault/service";
 // translate('errors.googleOAuthNotConnected', 'This Google credential is not connected')
 // translate('errors.googleOAuthCredentialNotFound', 'This Google credential no longer exists')
 // translate('errors.googleOAuthTokenEndpointError', 'Google refused the token request: {{reason}}')
+// translate('errors.googleOAuthReconnect', "Google no longer accepts this credential's access: it was revoked or it expired. Reconnect the Google account.")
 // translate('errors.googleOAuthRefreshFailed', 'Could not refresh the Google credential: the answer carried no access token. Reconnect it.')
 // translate('errors.googleOAuthWrongKind', 'This credential is not a Google OAuth credential')
 // translate('errors.googleApprovalInvalid', 'This approval request is not valid. Open a new one.')
@@ -291,7 +293,17 @@ export const oauthGoogleVaultController = new Elysia({
       await loadGoogleCredential(ctx, id);
       return {
         instance: instanceIdentity,
-        result: await requestGoogleApproval(ctx, id, body),
+        result: await oncePerClick(
+          [
+            "request",
+            ctx.tenantId,
+            ctx.userId,
+            id,
+            body.connection,
+            body.calendarId,
+          ],
+          () => requestGoogleApproval(ctx, id, body),
+        ),
       };
     },
     {
@@ -329,7 +341,10 @@ export const oauthGoogleVaultController = new Elysia({
       await loadGoogleCredential(ctx, id);
       return {
         instance: instanceIdentity,
-        result: await answerGoogleApproval(ctx, id, body),
+        result: await oncePerClick(
+          ["answer", ctx.tenantId, ctx.userId, id, body.envelope, body.choice],
+          () => answerGoogleApproval(ctx, id, body),
+        ),
       };
     },
     {
@@ -361,7 +376,10 @@ export const oauthGoogleVaultController = new Elysia({
       await loadGoogleCredential(ctx, id);
       return {
         instance: instanceIdentity,
-        result: await requestGoogleChangeApproval(ctx, id, body),
+        result: await oncePerClick(
+          ["changes", ctx.tenantId, ctx.userId, id, body.event],
+          () => requestGoogleChangeApproval(ctx, id, body),
+        ),
       };
     },
     {

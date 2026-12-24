@@ -329,8 +329,9 @@ const MAX_SLOT_MINUTES = CALENDAR_CONFIG_RANGES.slotDurationMinutes.max;
 const MAX_GRANULARITY_MINUTES =
   CALENDAR_CONFIG_RANGES.slotGranularityMinutes.max;
 // Availability is queried one day at a time: cap the range so the (now unsampled) slot list stays small
-// and the model pages through longer searches itself, a day per call.
-const MAX_AVAILABILITY_RANGE_MS = 24 * 60 * 60 * 1000;
+// and the model pages through longer searches itself, a day per call. The day the clocks go back has 25
+// hours.
+const MAX_AVAILABILITY_RANGE_MS = 25 * 60 * 60 * 1000;
 // list_events requests in flight at once for one availability read: one per calendar, so a clinic
 // of fifty professionals does not open fifty connections to Google at the same instant.
 const READ_CONCURRENCY = 8;
@@ -2277,8 +2278,9 @@ function buildCheckAvailabilityTool(
       slotDurationMinutes?: number;
       calendarId?: string;
     }) => {
-      const minMs = Date.parse(input.timeMin);
-      const maxMs = Date.parse(input.timeMax);
+      const schedule = await resolveSchedule(sel.config, ctx);
+      const minMs = rangeBoundMs(input.timeMin, schedule.timezone, "start");
+      const maxMs = rangeBoundMs(input.timeMax, schedule.timezone, "end");
       if (Number.isNaN(minMs) || Number.isNaN(maxMs) || maxMs <= minMs) {
         return didNothing(
           "Invalid range: provide ISO 8601 timeMin and timeMax, with timeMax after timeMin.",
@@ -2289,6 +2291,9 @@ function buildCheckAvailabilityTool(
           "Please search at most 24 hours at a time. Narrow the range to a single day and call again for other days.",
         );
       }
+      // As instants, so nothing below reads a bound without an offset in the server's timezone.
+      const timeMin = new Date(minMs).toISOString();
+      const timeMax = new Date(maxMs).toISOString();
       const { token } = await resolveAccess(sel, ctx);
       if (!token) return toolFailure(NOT_CONNECTED);
       const pick = pickAvailabilityCalendars(allowed, labels, input.calendarId);
@@ -2304,8 +2309,8 @@ function buildCheckAvailabilityTool(
         ctx,
         calendarIds,
         labels,
-        input.timeMin,
-        input.timeMax,
+        timeMin,
+        timeMax,
         timeZone,
         token,
       );
@@ -2316,17 +2321,16 @@ function buildCheckAvailabilityTool(
         ctx,
         blockingIds,
         sources,
-        input.timeMin,
-        input.timeMax,
+        timeMin,
+        timeMax,
         timeZone,
         token,
       );
       if (!blocked.ok) return refusedAs(blocked.refusal);
       const blockingWindows = blocked.windows;
-      const schedule = await resolveSchedule(sel.config, ctx);
       const slots = computeAggregatedSlots({
-        timeMin: input.timeMin,
-        timeMax: input.timeMax,
+        timeMin,
+        timeMax,
         now: new Date(),
         schedule,
         sources: sources.map((src) => ({

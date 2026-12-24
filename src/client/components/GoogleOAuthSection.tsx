@@ -1,4 +1,11 @@
-import { Check, Copy, ExternalLink, Loader2, LogOut } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  Copy,
+  ExternalLink,
+  Loader2,
+  LogOut,
+} from "lucide-react";
 import {
   createContext,
   useCallback,
@@ -92,6 +99,8 @@ const PREDEFINED_SCOPES: {
     api: "tasks.googleapis.com",
   },
 ];
+
+const SCOPE_PREFIX = "https://www.googleapis.com/auth/";
 
 // The scopes the calendar tools can book with. Google's guide for its Calendar MCP server asks for the
 // second.
@@ -309,6 +318,7 @@ export function GoogleOAuthSection({
 
   // Cancels the in-flight popup watcher on unmount (avoids setState after the modal closes).
   const watcherCancelRef = useRef<(() => void) | null>(null);
+  const prefilledRef = useRef(false);
 
   // Re-reads the server (the source of truth: the callback persists tokens server-side) and reflects
   // it, returning whether the credential is now connected. No skeleton flash — used post-popup. Takes
@@ -322,6 +332,21 @@ export function GoogleOAuthSection({
           .vault({ id })
           .oauth.google.status.get();
         if (data) setStatus(data as OAuthStatus);
+        // Once: this also runs while the consent window is open.
+        if (data?.needsReconnect && !prefilledRef.current) {
+          // Google grants what the new consent asks for, so it asks for what the last one had.
+          const had = (data.scopes ?? []).filter(
+            (s) =>
+              s.startsWith(SCOPE_PREFIX) &&
+              !s.startsWith(`${SCOPE_PREFIX}userinfo.`),
+          );
+          const known = PREDEFINED_SCOPES.filter((p) => had.includes(p.scope));
+          setSelectedScopes(new Set(known.map((p) => p.key)));
+          setExtraScopes(
+            had.filter((s) => !known.some((p) => p.scope === s)).join("\n"),
+          );
+        }
+        if (data) prefilledRef.current = !!data.needsReconnect;
         return !!(data as OAuthStatus | null)?.connected;
       } catch {
         return false;
@@ -367,7 +392,7 @@ export function GoogleOAuthSection({
     }
     for (const raw of extraScopes.split(/[\n\s]+/)) {
       const s = raw.trim();
-      if (s?.startsWith("https://www.googleapis.com/auth/")) scopes.push(s);
+      if (s?.startsWith(SCOPE_PREFIX)) scopes.push(s);
     }
     return scopes;
   }
@@ -591,12 +616,14 @@ export function GoogleOAuthSection({
             <GoogleConnectionTest
               entryId={entryId}
               personalAccount={personalAccount}
+              onRefused={() => void refreshStatus()}
             />
           )}
           {calendarMcp && entryId && writesCalendar && (
             <GoogleApproval
               entryId={entryId}
               personalAccount={personalAccount}
+              onRefused={() => void refreshStatus()}
             />
           )}
 
@@ -609,6 +636,21 @@ export function GoogleOAuthSection({
         </div>
       ) : (
         <div className="flex flex-col gap-4">
+          {status?.needsReconnect && (
+            <div className="flex items-start gap-2 text-sm" role="alert">
+              <CircleAlert
+                className="text-warning mt-0.5 h-4 w-4 shrink-0"
+                aria-hidden="true"
+              />
+              <p className="text-text-secondary min-w-0">
+                {t(
+                  "vault.googleOAuth.needsReconnect",
+                  "Disconnected: Google no longer accepts the access of {{email}}, which was revoked or expired. What uses this credential stays stopped until you reconnect the account.",
+                  { email: status.email ?? "?" },
+                )}
+              </p>
+            </div>
+          )}
           {/* Scope selection checkboxes */}
           <FormField
             label={t("vault.googleOAuth.scopesLabel", "Scopes")}
@@ -755,7 +797,9 @@ export function GoogleOAuthSection({
               ) : (
                 <GoogleGLogo className="h-5 w-5" />
               )}
-              {t("vault.googleOAuth.connect", "Sign in with Google")}
+              {status?.needsReconnect
+                ? t("vault.googleOAuth.reconnect", "Reconnect with Google")
+                : t("vault.googleOAuth.connect", "Sign in with Google")}
             </button>
           </div>
         </div>

@@ -5,6 +5,11 @@ import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { buildHttpTool, type HttpToolDef } from "@/graph/tools/http";
 import type { AppError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
+import { listCredentialCalendarsOverMcp } from "@/modules/integrations/google-calendar-mcp.service";
+import {
+  readGoogleApprovalStatus,
+  requestGoogleApproval,
+} from "@/modules/integrations/google-mcp/approval";
 import {
   buildAuthorizeUrl,
   buildCallbackHtml,
@@ -26,7 +31,10 @@ import { dbProbeFailed } from "@/tests/db-gate";
 // Stubs the global fetch for the Google token endpoint and records the form body of each call. The
 // google-oauth module calls fetch directly (no fetchImpl injection), so we swap globalThis.fetch.
 function withStubbedFetch<T>(
-  responder: (url: string, body: URLSearchParams) => Response,
+  responder: (
+    url: string,
+    body: URLSearchParams,
+  ) => Response | Promise<Response>,
   fn: (calls: URLSearchParams[]) => Promise<T>,
 ): Promise<T> {
   const calls: URLSearchParams[] = [];
@@ -419,6 +427,105 @@ describe.skipIf(!dbUp)("google-oauth: DB-backed", () => {
     expect(persisted.accessToken).toBe("new-token");
     expect(persisted.refreshToken).toBe("rt-keep");
     expect(persisted.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  const stored = async (id: bigint) =>
+    decryptJson<GoogleOAuthCredential>(
+      (await suDb.vaultEntry.findUniqueOrThrow({ where: { id } })).secret,
+    );
+  const EXPIRED = {
+    clientId: "c",
+    clientSecret: "s",
+    accessToken: "old",
+    refreshToken: "rt",
+    expiresAt: 1000,
+    scopes: ["https://www.googleapis.com/auth/calendar"],
+    email: "clinic@example.com",
+  };
+  const answer = (status: number, body: object) => () =>
+    new Response(JSON.stringify(body), { status });
+  const failure = (run: Promise<unknown>) =>
+    run.then(
+      () => null,
+      (e: unknown) => e as AppError,
+    );
+
+  test("a refresh token Google refuses shows the credential as disconnected until Google accepts it", async () => {
+    const id = await seedConnected(EXPIRED);
+    const refused = await withStubbedFetch(
+      answer(400, { error: "invalid_grant" }),
+      () => failure(ensureFreshGoogleAccessToken(ctx(), id, appDb)),
+    );
+    expect(refused?.translationKey).toBe(
+      "errors.googleOAuthTokenEndpointError",
+    );
+    expect(projectStatus(await stored(id))).toEqual({
+      connected: false,
+      needsReconnect: true,
+      email: EXPIRED.email,
+      scopes: EXPIRED.scopes,
+    });
+    await withStubbedFetch(
+      answer(200, { access_token: "new", expires_in: 3600 }),
+      () => ensureFreshGoogleAccessToken(ctx(), id, appDb),
+    );
+    expect(projectStatus(await stored(id)).connected).toBe(true);
+  });
+
+  test("Google's token endpoint failing says nothing about the credential", async () => {
+    const id = await seedConnected(EXPIRED);
+    await withStubbedFetch(answer(503, {}), () =>
+      failure(ensureFreshGoogleAccessToken(ctx(), id, appDb)),
+    );
+    expect(await stored(id)).toEqual(EXPIRED);
+  });
+
+  test("a reconnect that lands during the refused call stays connected", async () => {
+    const id = await seedConnected(EXPIRED);
+    const fresh = { ...EXPIRED, accessToken: "at2", refreshToken: "rt2" };
+    await withStubbedFetch(
+      async () => {
+        await suDb.vaultEntry.update({
+          where: { id },
+          data: { secret: encryptJson(fresh) },
+        });
+        return answer(400, { error: "invalid_grant" })();
+      },
+      () => failure(ensureFreshGoogleAccessToken(ctx(), id, appDb)),
+    );
+    expect(await stored(id)).toEqual(fresh);
+  });
+
+  test("the credential's own screen asks to reconnect, in the approval and in the calendar list", async () => {
+    const id = await seedConnected(EXPIRED);
+    const { connection } = await readGoogleApprovalStatus(
+      ctx(),
+      id,
+      EXPIRED,
+      "en",
+      appDb,
+      { brandName: async () => null },
+    );
+    const [approval, list] = await withStubbedFetch(
+      answer(400, { error: "invalid_grant" }),
+      async () => [
+        await failure(
+          requestGoogleApproval(
+            ctx(),
+            id,
+            { connection, calendarId: "agenda", language: "en" },
+            appDb,
+          ),
+        ),
+        await failure(
+          listCredentialCalendarsOverMcp(ctx(), `vault:${id}`, appDb),
+        ),
+      ],
+    );
+    expect([approval?.translationKey, list?.translationKey]).toEqual([
+      "errors.googleOAuthReconnect",
+      "errors.googleOAuthReconnect",
+    ]);
   });
 
   test("ensureFreshGoogleAccessToken: throws when never connected", async () => {

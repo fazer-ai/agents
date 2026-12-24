@@ -188,6 +188,45 @@ describe.skipIf(!dbUp)("calendar tools answer in the timezone in use", () => {
     expect(written()).toEqual(["2099-06-22T10:00:00-04:00", EIGHT.start]);
   });
 
+  test("a search without an offset covers the schedule's day, whatever the server's timezone", async () => {
+    const { call, own } = calendar({ businessHoursId: "1" }, "America/Manaus");
+    await own("late", {
+      start: "2099-06-22T22:00:00-04:00",
+      end: "2099-06-22T23:00:00-04:00",
+    });
+    const starts = async (timeMin: string, timeMax: string) => {
+      const { slots } = await call("calendar_check_availability", {
+        timeMin,
+        timeMax,
+      });
+      return slots.map((s: { start: string }) => s.start);
+    };
+    const day = await starts(
+      "2099-06-22T00:00:00-04:00",
+      "2099-06-23T00:00:00-04:00",
+    );
+    expect(day).toHaveLength(23);
+    expect(day[0]).toBe("2099-06-22T00:00:00-04:00");
+    expect(await starts("2099-06-22T00:00:00", "2099-06-23T00:00:00")).toEqual(
+      day,
+    );
+    expect(await starts("2099-06-22", "2099-06-22")).toEqual(day);
+    expect(await starts("2099-06-22T10:00", "2099-06-22T12:00")).toEqual([
+      "2099-06-22T10:00:00-04:00",
+      "2099-06-22T11:00:00-04:00",
+    ]);
+  });
+
+  test("the day the clocks go back, 25 hours long, is still one day", async () => {
+    const { call } = calendar({ timeZone: "America/New_York" });
+    const { slots } = await call("calendar_check_availability", {
+      timeMin: "2099-11-01",
+      timeMax: "2099-11-01",
+    });
+    expect(slots).toHaveLength(25);
+    expect(slots.at(-1).end).toBe("2099-11-02T00:00:00-05:00");
+  });
+
   test("a configured timezone Intl does not know leaves Google's own time in the reply", async () => {
     const { call, own } = calendar({ timeZone: "Brasilia" });
     await own("ev_1", NINE_UTC);

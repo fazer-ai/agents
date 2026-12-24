@@ -156,6 +156,7 @@
     "googleOAuthInvalidScope": "Escopo do Google OAuth inválido: {{scope}}",
     "googleOAuthNoRefreshToken": "O Google não retornou um refresh token; é necessário consentir novamente",
     "googleOAuthNotConnected": "Esta credencial do Google não está conectada",
+    "googleOAuthReconnect": "O Google não aceita mais o acesso desta credencial: ele foi revogado ou expirou. Reconecte a conta do Google.",
     "googleOAuthRefreshFailed": "Não foi possível renovar a credencial do Google: a resposta não trouxe um token de acesso. Reconecte-a.",
     "googleOAuthTokenEndpointError": "O Google recusou a requisição de token: {{reason}}",
     "googleOAuthTokenExchangeFailed": "Falha ao trocar o código de autorização do Google",

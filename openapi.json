@@ -42779,6 +42779,9 @@
                       ],
                       "type": "object"
                     },
+                    "needsReconnect": {
+                      "type": "boolean"
+                    },
                     "scopes": {
                       "items": {
                         "type": "string"
@@ -43786,6 +43789,9 @@
                         "version"
                       ],
                       "type": "object"
+                    },
+                    "needsReconnect": {
+                      "type": "boolean"
                     },
                     "scopes": {
                       "items": {

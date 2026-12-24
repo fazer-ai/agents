@@ -197,9 +197,9 @@ export async function owesOpening(
   return conv?.cutAfterAction === true;
 }
 
-// The private note of a turn stopped after a tool had already written outside.
+// The private note of a turn stopped after a tool had already written outside, or told the customer to wait.
 export const CUT_TURN_NOTE =
-  "🔁 O agente que atendia esta conversa foi trocado ou desligado no meio do atendimento. Ele já tinha executado uma ação, e a resposta não foi enviada ao cliente. Confira o que foi feito antes de responder.";
+  "🔁 O agente desta caixa foi trocado, ligado ou desligado há pouco, e o atendimento desta conversa parou no meio, depois de uma ação executada ou de um aviso ao cliente. A resposta não foi enviada. Confira o que foi feito antes de responder.";
 
 // The private note of a conversation the inbox's agent did not answer in time after a change.
 export const OVERDUE_NOTE =
@@ -220,6 +220,8 @@ export async function passCutTurnOn(
     acted: boolean;
     // The turn stopped because its own agent was off or watching, which it may no longer be.
     silenced: boolean;
+    // No change stopped it: having acted, it failed or ended with nothing said.
+    failed?: boolean;
   },
 ): Promise<"owed" | "opened" | null> {
   const conv = await db.conversation.findUnique({
@@ -242,14 +244,20 @@ export async function passCutTurnOn(
   if (conv.assigneeType !== null && conv.assigneeType !== "AgentBot")
     return null;
   const changed = conv.inbox.agentId !== params.agentId;
+  let sameSpan = false;
   if (!changed) {
     const agent = await db.agent.findUnique({
       where: { id: params.agentId },
       select: { enabled: true, mode: true },
     });
-    if (!agent || (agent.enabled && !params.silenced)) return null;
     // Watching now, the message is its ingestion's.
-    if (isMonitoring(agent.mode)) return null;
+    if (!agent || isMonitoring(agent.mode)) return null;
+    if (agent.enabled && !params.silenced) {
+      // A pass over the inbox would ask it again, and have the tool write outside a second time.
+      if (!params.failed || conv.status !== "pending") return null;
+      if (!(await passIsOpen(db, conv.inbox.id))) return null;
+      sameSpan = true;
+    }
   }
   if (conv.status === "open" && params.acted) return "opened";
   if (conv.status !== "pending") return null;
@@ -266,6 +274,7 @@ export async function passCutTurnOn(
   await armHeldConversations(db, {
     tenantId: params.tenantId,
     inboxId: conv.inbox.id,
+    sameSpan,
   });
   // Its own agent's turn keeps the outcome it had: the pass opens the conversation, or has the message
   // answered if the agent is on again by then.
@@ -295,12 +304,29 @@ export type PassPayload = {
   alerted?: true;
 };
 
+async function passIsOpen(db: ScopedDb, inboxId: bigint): Promise<boolean> {
+  const open = await db.schedulerJob.count({
+    where: {
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: heldConversationsKey(inboxId),
+      status: { in: ["PENDING", "CLAIMED"] },
+    },
+  });
+  return open > 0;
+}
+
 // Arms the pass over one inbox, inside the caller's transaction, so a change that commits always has
 // its pass and one that rolls back has none. One pass per inbox: a newer change moves the end of the
 // one that has not finished, and its last look with it, and never its start.
 export async function armHeldConversations(
   db: ScopedDb,
-  params: { tenantId: bigint; inboxId: bigint; recentOnly?: boolean },
+  params: {
+    tenantId: bigint;
+    inboxId: bigint;
+    recentOnly?: boolean;
+    // Only runs the open pass now: no change to cover, so its end stays where it was.
+    sameSpan?: boolean;
+  },
 ): Promise<void> {
   const dedupeKey = heldConversationsKey(params.inboxId);
   // Two arms at once, with no open row to lock below, would each write a payload without the other's.
@@ -324,8 +350,8 @@ export async function armHeldConversations(
     payload: {
       inboxId: String(params.inboxId),
       answerSince: was?.answerSince ?? now,
-      answerUntil: now,
-      ...(params.recentOnly && (!was || was.recentOnly)
+      answerUntil: (params.sameSpan && was?.answerUntil) || now,
+      ...((params.recentOnly || params.sameSpan) && (!was || was.recentOnly)
         ? { recentOnly: true }
         : {}),
       ...(was?.failingSince ? { failingSince: was.failingSince } : {}),

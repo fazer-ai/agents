@@ -4,12 +4,15 @@ import {
   beforeEach,
   describe,
   expect,
+  setDefaultTimeout,
   test,
 } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage } from "@langchain/core/messages";
+import { tool } from "@langchain/core/tools";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { z } from "zod";
 import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { resolveGraphThreadId } from "@/graph/checkpointer";
@@ -21,6 +24,7 @@ import { bindInbox } from "@/modules/chatwoot/management";
 import { ensureAgentBot } from "@/modules/chatwoot/provisioning";
 import {
   armHeldConversations,
+  CUT_TURN_NOTE,
   heldConversationsKey,
   OVERDUE_NOTE,
   passCutTurnOn,
@@ -33,6 +37,7 @@ import {
 } from "@/modules/conversations/held-preview";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { debounceDedupeKey } from "@/modules/debounce/service";
+import { registerToolpack } from "@/modules/integrations/toolpacks";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import type { WriteResult } from "@/modules/mcp/write";
 import { agentDelete, agentUpdate } from "@/modules/mcp/write-agents";
@@ -69,6 +74,9 @@ if (appUrl && suUrl) {
 }
 const appDb = app as PrismaClient;
 const suDb = su as PrismaClient;
+
+// A test here can run sixty rounds of the pass, more than the default allows on a loaded machine.
+setDefaultTimeout(120_000);
 
 const INBOX = 310;
 const OTHER_INBOX = 311;
@@ -257,16 +265,26 @@ describe.skipIf(!dbUp)(
 
     // Runs the armed pass to its end, writing the row after each run as the scheduler does: a reschedule
     // replaces the payload and clears the attempts, a failure keeps the payload and counts one, and ends
-    // this call. `stepMs` is how much each look at the clock takes.
+    // this call. A row armed again during the run keeps what that wrote, and what the run returns is lost. `stepMs` is how much each look at the clock takes.
     async function runPass(id: bigint, stepMs = 0, atMost = 30) {
       let at = new Date(Math.max(Date.now(), clock.getTime()));
       const runs: Record<string, unknown>[] = [];
       for (let i = 0; i < atMost; i++) {
         const job = await jobOf(id);
         if (!job) throw new Error("no pass was armed");
-        const write = (data: Prisma.SchedulerJobUncheckedUpdateInput) =>
-          suDb.schedulerJob.update({ where: { id: job.id }, data });
+        // Whether the row was still this run's to write.
+        const write = async (data: Prisma.SchedulerJobUncheckedUpdateInput) =>
+          (
+            await suDb.schedulerJob.updateMany({
+              where: { id: job.id, status: "CLAIMED" },
+              data,
+            })
+          ).count > 0;
         runs.push(job.payload as Record<string, unknown>);
+        await suDb.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "CLAIMED" },
+        });
         const res = await heldConversationsHandler(
           job as unknown as ClaimedJob,
           appDb,
@@ -278,19 +296,21 @@ describe.skipIf(!dbUp)(
             return at;
           },
         ).catch(async (err: unknown) => {
-          await write({ attempts: job.attempts + 1 });
+          await write({ status: "PENDING", attempts: job.attempts + 1 });
           throw err;
         });
         if (res.outcome !== "reschedule") {
-          await write({ status: "DONE" });
-          return runs;
+          if (await write({ status: "DONE" })) return runs;
+          continue;
         }
-        await write({
+        const kept = await write({
+          status: "PENDING",
           attempts: 0,
           ...(res.payload
             ? { payload: res.payload as Prisma.InputJsonValue }
             : {}),
         });
+        if (!kept) continue;
         at = res.runAt > at ? res.runAt : at;
         clock = at;
       }
@@ -346,7 +366,7 @@ describe.skipIf(!dbUp)(
         select: {
           cutAfterAction: true,
           openedForTeamMessageId: true,
-          silencedMessageId: true,
+          settledMessageId: true,
         },
       });
 
@@ -1650,7 +1670,7 @@ describe.skipIf(!dbUp)(
       await turnOfA(id, 717);
       expect(sends()).toEqual([]);
       expect(cw.at(id).status).toBe("open");
-      expect(cw.notes.at(-1)?.content).toContain("Ele já tinha executado");
+      expect(cw.notes.at(-1)?.content).toBe(CUT_TURN_NOTE);
     });
 
     test("off and on again in the middle of a turn: the same agent answers", async () => {
@@ -1691,7 +1711,7 @@ describe.skipIf(!dbUp)(
         // The tool's note, once, and the one that says the turn was cut.
         expect(cw.notes.map((n) => n.content)).toEqual([
           NOTE.content,
-          expect.stringContaining("Ele já tinha executado uma ação"),
+          CUT_TURN_NOTE,
         ]);
       });
     }
@@ -1725,7 +1745,7 @@ describe.skipIf(!dbUp)(
         expect(cw.at(id).status).toBe("open");
         expect(cw.notes.map((n) => n.content)).toEqual([
           NOTE.content,
-          expect.stringContaining("Ele já tinha executado uma ação"),
+          CUT_TURN_NOTE,
         ]);
       });
 
@@ -1833,7 +1853,7 @@ describe.skipIf(!dbUp)(
         cw.move(id, { assigneeId: BOT_B });
         await suDb.conversation.updateMany({
           where: { tenantId, chatwootConversationId: id },
-          data: { assigneeId: BOT_B, silencedMessageId: silenced },
+          data: { assigneeId: BOT_B, settledMessageId: silenced },
         });
         await runScopedOn(appDb, ctx, (db) =>
           armHeldConversations(db, { tenantId, inboxId }),
@@ -2004,7 +2024,7 @@ describe.skipIf(!dbUp)(
       script = [calling("skip_reply", SILENT), new AIMessage("")];
       await bind(agentB);
       await runPass(inboxId);
-      expect((await factsOf(id)).silencedMessageId).toBe(802);
+      expect((await factsOf(id)).settledMessageId).toBe(802);
       expect(cw.at(id).status).toBe("pending");
       cw.messages.get(id)?.push({
         id: 803,
@@ -2183,15 +2203,18 @@ describe.skipIf(!dbUp)(
       expect(await t.told()).toBe(1);
     });
 
-    // The inbox's agent calls an HTTP tool on every turn, and the model fails right after it. Returns how
-    // many requests the tool made.
-    const toolThenFailure = async (ackMessage: string | null) => {
+    // The inbox's agent calls an HTTP tool, and then the model fails, on every turn, or goes on with
+    // `next`. Returns how many requests the tool made.
+    const toolThenFailure = async (
+      ackMessage: string | null,
+      o: { method?: "GET" | "POST"; next?: AIMessage[] } = {},
+    ) => {
       const tool = await suDb.toolDefinition.create({
         data: {
           tenantId,
           name: "reserva_lenta",
           label: "Reserva",
-          method: "POST",
+          method: o.method ?? "POST",
           urlTemplate: outboundUrl("/v1/reserva"),
           allowedHosts: [new URL(outboundUrl()).hostname],
           ackEnabled: ackMessage !== null,
@@ -2218,13 +2241,14 @@ describe.skipIf(!dbUp)(
       let call = 0;
       duringModel = async () => {
         call += 1;
-        modelDown = call % 2 === 0;
-        if (!modelDown)
+        modelDown = o.next === undefined && call % 2 === 0;
+        if (!modelDown && (call === 1 || o.next === undefined))
           script = [
             calling(
               "reserva_lenta",
               ackMessage === null ? {} : { __wait_message: ackMessage },
             ),
+            ...(o.next ?? []),
           ];
       };
       return {
@@ -2236,30 +2260,288 @@ describe.skipIf(!dbUp)(
       };
     };
 
-    test.failing("the new agent says it will look, and fails: the team gets the conversation", async () => {
+    const WAIT = "Um momento, vou verificar.";
+    const nothing = () => [new AIMessage(""), new AIMessage("")];
+    // Our side spoke here before: a silence in a conversation where it never did is handed over already.
+    const spokenBefore = () =>
+      suDb.conversation.updateMany({
+        where: { tenantId },
+        data: { lastRepliedMessageId: 700 },
+      });
+    for (const [what, ack, how] of [
+      ["says it will look, and fails", WAIT, {}],
+      ["says it will look, only reads, and fails", WAIT, { method: "GET" }],
+      ["says it will look, and says nothing", WAIT, { next: nothing() }],
+      ["acts outside, and fails", null, {}],
+      ["acts outside, and says nothing", null, { next: nothing() }],
+    ] as const)
+      test(`the new agent ${what}: the team gets it at once, with a note, and nobody asks again`, async () => {
+        const t = await failingTurns([0], 0);
+        await spokenBefore();
+        const tool = await toolThenFailure(ack, how);
+        try {
+          await runPass(inboxId);
+        } finally {
+          await tool.end();
+        }
+        const id = t.ids[0] ?? 0;
+        expect(sends().map((w) => w.content)).toEqual(ack ? [ack] : []);
+        expect(tool.requests()).toBe(1);
+        expect(cw.at(id).status).toBe("open");
+        expect(t.asked(id)[0]).toBeLessThan(2);
+        expect(cw.notes).toEqual([{ id, content: CUT_TURN_NOTE }]);
+        expect(await t.told()).toBe(0);
+      });
+
+    for (const ending of ["fails", "says nothing"])
+      test(`the new agent sends the customer a file from a tool, and then ${ending}: they were answered, so it is not opened`, async () => {
+        registerToolpack({
+          catalogType: "TEST_HELD_FILE_PACK",
+          toolSpecs: [{ name: "pack_send_file", schema: z.object({}) }],
+          build: (_sel, packCtx) => [
+            tool(
+              async () => {
+                await packCtx.chatwoot?.client.sendMessage(
+                  packCtx.chatwoot.conversationId,
+                  "tabela.pdf",
+                );
+                packCtx.chatwoot?.onSent?.();
+                return "sent";
+              },
+              {
+                name: "pack_send_file",
+                description: "delivers one file",
+                schema: z.object({}),
+              },
+            ),
+          ],
+        });
+        const t = await failingTurns([0], 0);
+        await spokenBefore();
+        const pack = await suDb.integrationInstance.create({
+          data: {
+            tenantId,
+            catalogType: "TEST_HELD_FILE_PACK",
+            name: `Arquivos ${ending}`,
+            config: {},
+          },
+        });
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agentB,
+            source: "INTEGRATION",
+            integrationInstanceId: pack.id,
+            enabledTools: ["pack_send_file"],
+            knowledgeBaseIds: [],
+          },
+        });
+        const first = turns + 1;
+        duringModel = async (n) => {
+          modelDown = n > first && ending === "fails";
+          script = [
+            n === first ? calling("pack_send_file", {}) : new AIMessage(""),
+          ];
+        };
+        await runPass(inboxId);
+        expect(sends().map((w) => w.content)).toEqual(["tabela.pdf"]);
+        expect(cw.at(t.ids[0] ?? 0).status).toBe("pending");
+        expect(cw.notes).toEqual([]);
+      });
+
+    for (const [what, how] of [
+      ["fails", {}],
+      ["says nothing", { next: nothing() }],
+    ] as const)
+      test(`a message answered away from the pass, while it is open, and the turn acts and ${what}: nobody acts again`, async () => {
+        const id = await caughtTurn(841);
+        await spokenBefore();
+        await runScopedOn(appDb, ctx, (db) =>
+          armHeldConversations(db, { tenantId, inboxId }),
+        );
+        const tool = await toolThenFailure(null, how);
+        try {
+          await turnOfA(id, 841).catch(() => {});
+          await runPass(inboxId);
+        } finally {
+          await tool.end();
+        }
+        expect(tool.requests()).toBe(1);
+        expect(cw.at(id).status).toBe("open");
+        expect(cw.notes).toEqual([{ id, content: CUT_TURN_NOTE }]);
+      });
+
+    test("the new agent says it will look, and its reply is blocked in silence: the team gets it", async () => {
       const t = await failingTurns([0], 0);
-      const tool = await toolThenFailure("Um momento, vou verificar.");
+      await suDb.agent.update({
+        where: { id: agentB },
+        data: {
+          settings: {
+            guardrails: {
+              enabled: true,
+              provider: "openai-compatible",
+              model: "m",
+              baseURL: "https://llm.held.example/v1",
+              input: { enabled: false },
+              output: {
+                enabled: true,
+                action: "silent",
+                checks: { toxicity: true },
+              },
+            },
+          },
+        },
+      });
+      const tool = await toolThenFailure(WAIT, {
+        next: [
+          new AIMessage("Tem vaga."),
+          new AIMessage(
+            JSON.stringify({
+              violated: true,
+              categories: ["toxicity"],
+              rationale: "fora da política",
+            }),
+          ),
+        ],
+      });
       try {
         await runPass(inboxId);
       } finally {
         await tool.end();
       }
-      expect(sends().map((w) => w.content)).toEqual([
-        "Um momento, vou verificar.",
-      ]);
-      expect(cw.at(t.ids[0] ?? 0).status).toBe("open");
+      const id = t.ids[0] ?? 0;
+      expect(sends().map((w) => w.content)).toEqual([WAIT]);
+      expect(cw.at(id).status).toBe("open");
+      expect(cw.notes.at(-1)?.content).toBe(CUT_TURN_NOTE);
     });
 
-    test.failing("the new agent acts outside and fails: it does not act again", async () => {
+    test("the new agent says it will look, and then chooses not to answer: not opened", async () => {
       const t = await failingTurns([0], 0);
-      const tool = await toolThenFailure(null);
+      await spokenBefore();
+      const tool = await toolThenFailure(WAIT, {
+        next: [
+          calling("skip_reply", { reason: "acknowledged", detail: "ok" }),
+          new AIMessage(""),
+        ],
+      });
       try {
         await runPass(inboxId);
       } finally {
         await tool.end();
       }
-      expect(cw.at(t.ids[0] ?? 0).status).toBe("open");
-      expect(tool.requests()).toBe(1);
+      expect(cw.at(t.ids[0] ?? 0).status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+    });
+
+    test("the new agent only reads, and fails: it is asked again, until the ten minutes end", async () => {
+      const t = await failingTurns([0], 0);
+      const tool = await toolThenFailure(null, { method: "GET" });
+      try {
+        await runPass(inboxId);
+      } finally {
+        await tool.end();
+      }
+      expect(tool.requests()).toBeGreaterThan(1);
+      expect(t.asked(t.ids[0])[0]).toBeGreaterThanOrEqual(10);
+      expect(cw.notes.map((n) => n.content)).toEqual([OVERDUE_NOTE]);
+    });
+
+    test("the new agent fails twice before any tool, and then answers: one reply, nothing opened", async () => {
+      const t = await failingTurns([0], 0);
+      const before = turns;
+      duringModel = async (n) => {
+        modelDown = n - before < 3;
+      };
+      await runPass(inboxId);
+      expect(sends()).toHaveLength(1);
+      expect(cw.at(t.ids[0] ?? 0).status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+    });
+
+    test("a turn that acted and failed opens only while a pass is open, and does not move its last look", async () => {
+      const id = await held(bot(BOT_A));
+      const cut = (how: { silenced?: boolean; failed?: boolean }) =>
+        runScopedOn(appDb, ctx, (db) =>
+          passCutTurnOn(db, {
+            tenantId,
+            instanceId,
+            conversationId: id,
+            agentId: agentA,
+            acted: true,
+            silenced: false,
+            ...how,
+          }),
+        );
+      const owed = async () => (await factsOf(id)).cutAfterAction;
+      await cut({ failed: true });
+      expect(await owed()).toBe(false);
+      expect(await jobOf(inboxId)).toBeNull();
+      await runScopedOn(appDb, ctx, (db) =>
+        armHeldConversations(db, { tenantId, inboxId, recentOnly: true }),
+      );
+      const setPass = (status: "DONE" | "PENDING") =>
+        suDb.schedulerJob.updateMany({ where: { tenantId }, data: { status } });
+      await setPass("DONE");
+      await cut({ failed: true });
+      expect(await owed()).toBe(false);
+      await setPass("PENDING");
+      const armed = (await jobOf(inboxId))?.payload;
+      // Stood down for a person, who has it.
+      await cut({ failed: false });
+      expect(await owed()).toBe(false);
+      await cut({ failed: true });
+      expect(await owed()).toBe(true);
+      expect((await jobOf(inboxId))?.payload).toEqual(armed ?? null);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { status: "open", cutAfterAction: false },
+      });
+      expect(await cut({ failed: true })).toBeNull();
+      expect(await owed()).toBe(false);
+    });
+
+    for (const [what, extra, replies] of [
+      ["Chatwoot's own greeting", { message_type: 3, sender: null }, 1],
+      ["a reply the channel refused", { status: "failed" }, 0],
+    ] as const)
+      test(`after the customer's message, only ${what}: ${replies ? "the new agent answers it" : "the team gets it, with no turn run"}`, async () => {
+        const t = await failingTurns([0], 0);
+        modelDown = false;
+        duringModel = null;
+        const id = t.ids[0] ?? 0;
+        answered(id, extra);
+        const before = turns;
+        await runPass(inboxId);
+        expect(sends()).toHaveLength(replies);
+        expect(turns - before).toBe(replies);
+        expect(cw.at(id).status).toBe(replies ? "pending" : "open");
+        expect(cw.notes).toHaveLength(1 - replies);
+      });
+
+    test("the change stops a turn that had only told the customer to wait: the team gets it", async () => {
+      const id = await caughtTurn(840);
+      const tool = await toolThenFailure(WAIT, {
+        method: "GET",
+        next: [new AIMessage("Tem vaga.")],
+      });
+      const calls = duringModel;
+      let n = 0;
+      duringModel = async (k) => {
+        n += 1;
+        await calls?.(k);
+        if (n !== 2) return;
+        await bind(agentB);
+        await runPass(inboxId, 0, 2);
+      };
+      try {
+        await turnOfA(id, 840);
+        await runPass(inboxId);
+      } finally {
+        await tool.end();
+      }
+      expect(sends().map((w) => w.content)).toEqual([WAIT]);
+      expect(cw.at(id).status).toBe("open");
+      expect(cw.notes.map((x) => x.content)).toEqual([CUT_TURN_NOTE]);
     });
 
     test("changes in a row: the message of the first one is opened at its own ten minutes, not at the last look", async () => {
@@ -2415,7 +2697,7 @@ describe.skipIf(!dbUp)(
       expect(turns).toBe(spent);
       expect(sends()).toEqual([]);
       expect(cw.at(id).status).toBe("open");
-      expect(cw.notes.at(-1)?.content).toContain("Ele já tinha executado");
+      expect(cw.notes.at(-1)?.content).toBe(CUT_TURN_NOTE);
     });
 
     test("a message a pass still owes hours later: another change leaves it to the team", async () => {

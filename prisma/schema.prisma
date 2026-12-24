@@ -1227,14 +1227,15 @@ model Conversation {
   // claim lose. NULL = none mirrored since the column existed.
   lastInboundMessageId            Int?      @map("last_inbound_message_id")
   // The three facts the pass over a held conversation reads (src/modules/conversations/held-job.ts).
-  // The newest customer message the agent answered with `skip_reply`: a silence it chose, for that message
-  // and no other.
-  silencedMessageId               Int?      @map("silenced_message_id")
+  // The customer message a turn settled, that one and no other. Only a silence the agent chose
+  // (`skip_reply`) writes it: a reply that was sent is read in Chatwoot.
+  settledMessageId                Int?      @map("settled_message_id")
   // The customer message the conversation was last opened for the team on, so the same one never opens it,
   // or leaves a note, twice.
   openedForTeamMessageId          Int?      @map("opened_for_team_message_id")
-  // A turn was stopped by a change of agent after a tool had written outside: the team is owed it, and no
-  // agent may answer the message again. Cleared when it is opened, or is no longer a bot's.
+  // Around a change of agent, a turn stopped or failed after a tool had written outside, or after the
+  // customer was told to wait: the team is owed it, and no agent may answer the message again. Cleared
+  // when it is opened, or is no longer a bot's.
   cutAfterAction                  Boolean   @default(false) @map("cut_after_action")
   // A row the occurrences sweep inserted for an inbox no agent receives (src/modules/occurrences/sweep.ts):
   // written once, with the inbox, and never touched by the sweep again. The conversation list and the

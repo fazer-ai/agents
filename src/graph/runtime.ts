@@ -1093,7 +1093,7 @@ async function runTurnBody(
 // `passCutTurnOn` for this turn.
 function cutTurn(
   params: RunTurnBodyParams,
-  how: { acted: boolean; silenced: boolean },
+  how: { acted: boolean; silenced: boolean; failed?: boolean },
 ): ReturnType<typeof passCutTurnOn> {
   return runScopedOn(params.base ?? basePrisma, sysCtx(params.tenantId), (db) =>
     passCutTurnOn(db, {
@@ -1635,9 +1635,10 @@ async function runScopedTurnBody(
   const settleCutTurn = async (
     acted: boolean,
     silenced: boolean,
+    failed = false,
   ): Promise<boolean> => {
     cut.settled = true;
-    const left = await cutTurn(params, { acted, silenced });
+    const left = await cutTurn(params, { acted, silenced, failed });
     if (left === "opened")
       await client
         .sendPrivateNote(conversationId, CUT_TURN_NOTE)
@@ -1649,6 +1650,18 @@ async function runScopedTurnBody(
         );
     return left === "owed";
   };
+  // Whether a turn that wrote outside leaves its message to the team: nothing answered the customer, and
+  // nobody was given the conversation. A slow tool that told them to wait wrote outside, even a GET
+  // (./tools/http.ts): the channel shows that as a reply, so nobody would look at the message again.
+  const owedToTeam = (wrote: boolean): boolean =>
+    wrote &&
+    !handoffState.completed &&
+    answerDeliveryOf({
+      balloons: deliveredBalloons,
+      attachment: sentAttachment,
+      answeredOutsideTheReply: turnState.answeredOutsideTheReply,
+      sendUnconfirmed,
+    }) === null;
   // The message this turn chose not to answer, for whoever later asks whether its customer waits
   // (../modules/conversations/held-evidence.ts). Unwritten, the answer is yes, and the team gets it.
   const rememberSilence = async (): Promise<void> => {
@@ -1658,7 +1671,7 @@ async function runScopedTurnBody(
       db.conversation.update({
         where: { id: claim.conversationDbId },
         data: {
-          silencedMessageId: Math.max(claim.toMessageId, ...claim.messageIds),
+          settledMessageId: Math.max(claim.toMessageId, ...claim.messageIds),
         },
       }),
     ).catch((err: unknown) =>
@@ -3594,19 +3607,24 @@ async function runScopedTurnBody(
     const reached = await afterGeneration();
     // Asked before the claims are released: the new agent's answer waits on them, so the pass already
     // knows about this turn when it can start.
+    const acted = owedToTeam(
+      turnActed(
+        result.messages,
+        new Set([...inertTools, ...invokeSetup.readOnlyTools]),
+      ),
+    );
     const ended =
       (reached.outcome === "taken-over" ||
         reached.outcome === "agent-unavailable") &&
-      (await settleCutTurn(
-        !handoffState.completed &&
-          turnActed(
-            result.messages,
-            new Set([...inertTools, ...invokeSetup.readOnlyTools]),
-          ),
-        reached.outcome === "agent-unavailable",
-      ))
+      (await settleCutTurn(acted, reached.outcome === "agent-unavailable"))
         ? refused("agent-changed")
         : reached;
+    if (
+      (ended.outcome === "empty" || ended.outcome === "blocked") &&
+      acted &&
+      !silenceWasChosen(result.messages as BaseMessage[])
+    )
+      await settleCutTurn(true, false, true);
     if (!ended.undo && sentInDraftsPlace !== null)
       replacedProduced = result.messages as BaseMessage[];
     // NOTE: A record for whoever reads the conversation, at `info`: the next turn tells the customer
@@ -3641,10 +3659,13 @@ async function runScopedTurnBody(
       ...invokeSetup.readOnlyTools,
     ]);
     if (
-      !handoffState.completed &&
-      invokeSetup.toolLogger?.calledTools().some((c) => !readOnly.has(c.name))
+      owedToTeam(
+        invokeSetup.toolLogger
+          ?.calledTools()
+          .some((c) => !readOnly.has(c.name)) === true,
+      )
     )
-      await settleCutTurn(true, false).catch((e: unknown) =>
+      await settleCutTurn(true, false, true).catch((e: unknown) =>
         logger.error(
           { err: e, conv: conversationId },
           "turn: could not leave to the team a turn that failed after an action",

@@ -23,8 +23,14 @@ import { ourBotIds } from "./held";
 const fromCustomer = (m: ChatwootMessageRow): boolean =>
   m.messageType === "incoming" && !m.private && !m.isReaction && !m.imported;
 
-// Somebody's reply, a bot's or a person's. A message nobody signed is Chatwoot's own (a greeting, an
-// automation, a survey), unless it came from the phone paired to the number.
+// A message nobody signed is Chatwoot's own (a greeting, an automation, a survey), unless it came from
+// the phone paired to the number.
+export const isSigned = (
+  m: ChatwootMessageRow,
+  provider: string | null,
+): boolean => m.senderType !== null || phoneReplyMarked(m, provider);
+
+// Somebody's reply, a bot's or a person's.
 const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>
   (m.messageType === "outgoing" || m.messageType === "template") &&
   !m.private &&
@@ -32,7 +38,7 @@ const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>
   !m.imported &&
   !m.failed &&
   !m.externalError &&
-  (m.senderType !== null || phoneReplyMarked(m, provider));
+  isSigned(m, provider);
 
 // The id of the message the customer waits on, or null. Throws when Chatwoot cannot be asked.
 export async function customerWaitingOn(p: {
@@ -53,7 +59,7 @@ export async function customerWaitingOn(p: {
         chatwootInstanceId: true,
         chatwootConversationId: true,
         lastInboundMessageId: true,
-        silencedMessageId: true,
+        settledMessageId: true,
         inbox: { select: { provider: true } },
       },
     }),
@@ -82,7 +88,7 @@ export async function customerWaitingOn(p: {
   );
   // Off the page, it is the one the mirror has.
   const last = page.findLast(fromCustomer)?.id ?? conv.lastInboundMessageId;
-  if (last === null || last === conv.silencedMessageId) return null;
+  if (last === null || last === conv.settledMessageId) return null;
   const provider = conv.inbox?.provider ?? null;
   return page.some((m) => m.id > last && isReply(m, provider)) ? null : last;
 }

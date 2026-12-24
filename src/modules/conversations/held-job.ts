@@ -24,7 +24,7 @@ import {
   type PassPayload,
   unansweredSince,
 } from "./held";
-import { customerWaitingOn } from "./held-evidence";
+import { customerWaitingOn, isSigned } from "./held-evidence";
 import {
   agentCannotAnswer,
   forgetIfGone,
@@ -559,7 +559,13 @@ async function askAgent(
   }
 > {
   try {
-    return await reengageConversation(sysCtx(tenantId), conv.id, deps, base);
+    return await reengageConversation(
+      sysCtx(tenantId),
+      conv.id,
+      deps,
+      base,
+      isSigned,
+    );
   } catch (err) {
     logger.warn(
       "held conversations: the agent's turn failed (conv=%s): %s",

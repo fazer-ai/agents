@@ -73,6 +73,7 @@ function requireTenant(ctx: TenantContext): bigint {
 // `pendingIncoming` skips private messages on the incoming side.
 function incomingAfterLastOutgoing(
   messages: ChatwootMessageRow[],
+  endsTail?: (m: ChatwootMessageRow) => boolean,
 ): ChatwootMessageRow[] {
   let lastOut = 0;
   for (const m of messages) {
@@ -82,6 +83,7 @@ function incomingAfterLastOutgoing(
       // NOTE: An operator's reaction is not a reply either: an emoji on an older message would close
       // the request asked after it. Same exclusion as `foreignReplyBoundary`.
       !m.isReaction &&
+      (endsTail?.(m) ?? true) &&
       m.id > lastOut
     ) {
       lastOut = m.id;
@@ -270,6 +272,9 @@ export async function reengageConversation(
   conversationDbId: bigint,
   deps: RuntimeDeps = {},
   base: PrismaClient = basePrisma,
+  // For the pass over held conversations (./held-evidence.ts), narrower than the button: Chatwoot's own
+  // greeting after the customer's message does not answer it.
+  endsTail?: (m: ChatwootMessageRow, provider: string | null) => boolean,
 ): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
 
@@ -371,6 +376,11 @@ export async function reengageConversation(
     // beside a newer free one — is unaffected.
     return free.length === 0 ? tail : free;
   };
+  const tailOf = (messages: ChatwootMessageRow[]) =>
+    incomingAfterLastOutgoing(
+      messages,
+      endsTail && ((m) => endsTail(m, resolved.loaded.whatsappProvider)),
+    );
   const selectTail = authCfg.enabled
     ? async (messages: ChatwootMessageRow[]) => {
         // With the gate on, the tail drops what something else handled DURING this call: a
@@ -379,7 +389,7 @@ export async function reengageConversation(
         // mark, under the fresh one): at or below the entry mark predates the click and stays, since a
         // deliberate skip leaves the watermark ahead of the last outgoing message and answering that
         // tail is the button's purpose. The debounce flush carries the same guard.
-        const tail = incomingAfterLastOutgoing(messages);
+        const tail = tailOf(messages);
         const handled = await readHandledWatermark({
           tenantId,
           conversationDbId: resolved.convDbId,
@@ -391,8 +401,7 @@ export async function reengageConversation(
             m.id > handled || (floorAtEntry !== null && m.id <= floorAtEntry),
         );
       }
-    : async (messages: ChatwootMessageRow[]) =>
-        incomingAfterLastOutgoing(messages);
+    : async (messages: ChatwootMessageRow[]) => tailOf(messages);
   const selectPending = async (messages: ChatwootMessageRow[]) =>
     dropAlreadyClaimed(await selectTail(messages));
 

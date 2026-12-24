@@ -17,12 +17,10 @@ export const WS_CLOSE = {
 export type WsCloseCode = (typeof WS_CLOSE)[keyof typeof WS_CLOSE];
 
 // idleTimeoutSec is below Bun's 120s default so a half-open connection is detected sooner; Bun
-// pings on its own (`sendPings` defaults to true), so the schema's `ping`/`pong` are didactic.
-// `maxConnectionsPerUser` caps sockets per authenticated user, which the per-IP HTTP rate limiter
-// on upgrades does not (file descriptors, tick intervals, memory).
+// pings on its own (`sendPings` defaults to true). `maxConnectionsPerUser` caps sockets per
+// authenticated user, which the per-IP HTTP rate limiter on upgrades does not (file descriptors,
+// memory).
 export const realtimeConfig = {
   idleTimeoutSec: 60,
-  maxPayloadBytes: 16 * 1024,
-  tickIntervalMs: 5_000,
   maxConnectionsPerUser: 5,
 };

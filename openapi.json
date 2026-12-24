@@ -18770,65 +18770,6 @@
         "operationId": "deleteAdminInvitationsById"
       }
     },
-    "/realtime/notify-me": {
-      "post": {
-        "tags": [
-          "System"
-        ],
-        "summary": "Notify me",
-        "description": "Push a ping to the caller's open WebSocket connections.",
-        "responses": {
-          "200": {
-            "description": "OK.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "at": {
-                          "type": "number"
-                        },
-                        "ok": {
-                          "enum": [
-                            true
-                          ],
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "at",
-                        "ok"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "ok": {
-                          "enum": [
-                            false
-                          ],
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "ok"
-                      ],
-                      "type": "object"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          }
-        },
-        "operationId": "postRealtimeNotify-me"
-      }
-    },
-    "/realtime/echo": {},
     "/realtime/events": {},
     "/v1/branding": {
       "get": {

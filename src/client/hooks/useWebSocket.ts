@@ -84,8 +84,8 @@ function backoffDelay(attempt: number, baseMs: number, maxMs: number): number {
 // Page Visibility-aware backoff. `subscribe` returns a fresh socket per call and must be stable
 // across renders (module scope or `useCallback`): the hook does not re-subscribe when its identity
 // changes, and `reconnect()` applies new args. Typical usage:
-//   const subscribe = useCallback(() => api.api.realtime.echo.subscribe(), []);
-//   const { status, lastMessage, send } = useWebSocket<TIn, TOut>(subscribe);
+//   const subscribe = useCallback(() => api.api.realtime.events.subscribe({ query: {} }), []);
+//   const { status, lastMessage } = useWebSocket<never, TOut>(subscribe);
 export function useWebSocket<TIn, TOut>(
   subscribe: () => EdenLikeSocket<TIn, TOut>,
   options: UseWebSocketOptions<TOut> = {},
@@ -337,8 +337,8 @@ export function useWebSocket<TIn, TOut>(
 
   // NOTE: Page lifecycle: close the socket synchronously on `pagehide`
   // so the server's close handler fires immediately (frees the
-  // connection slot and broadcasts presence to peers) instead of
-  // waiting on TCP/idle timeouts. On `pageshow` from bfcache, reopen so
+  // connection slot) instead of waiting on TCP/idle timeouts. On
+  // `pageshow` from bfcache, reopen so
   // the user resumes seamlessly when they navigate back.
   useEffect(() => {
     if (!enabled) return;

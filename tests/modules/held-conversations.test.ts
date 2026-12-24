@@ -604,6 +604,40 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("a conversation Chatwoot refuses to move is said to be failing until it is moved", async () => {
+      const broken = await held(bot(BOT_A));
+      await held(bot(BOT_A));
+      cw.failing.add(broken);
+      await off();
+      expect((await previewAgentStop(ctx, agentA, appDb)).failing).toBe(
+        undefined,
+      );
+      await runPass(inboxId, 0, 1);
+      expect(await previewAgentStop(ctx, agentA, appDb)).toEqual({
+        count: 1,
+        goesTo: "team",
+        underway: true,
+        failing: true,
+        answers: true,
+      });
+      cw.failing.clear();
+      await runPass(inboxId);
+      expect(cw.at(broken).status).toBe("open");
+      expect((await previewAgentStop(ctx, agentA, appDb)).failing).toBe(
+        undefined,
+      );
+    });
+
+    test("a pass whose run did not end is failing too", async () => {
+      await held(bot(BOT_A));
+      await off();
+      await suDb.schedulerJob.updateMany({
+        where: { kind: "HELD_CONVERSATIONS", tenantId: ctx.tenantId ?? 0n },
+        data: { attempts: 1 },
+      });
+      expect((await previewAgentStop(ctx, agentA, appDb)).failing).toBe(true);
+    });
+
     test("a bind that commits after the deleted agent's bot was taken off gets its bot back", async () => {
       await deleteAgent(ctx, agentA, appDb);
       await runPass(inboxId);

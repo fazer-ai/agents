@@ -12,12 +12,14 @@ export interface HeldPreview {
   toAgent?: number;
   // Being moved already, so the number is on its way down.
   underway?: true;
+  // The last try could not move them all, and it goes on trying by itself.
+  failing?: true;
   // Of an agent: some inbox has it as its agent, so its switch is what opens the customers' messages there.
   answers?: true;
 }
 
 // What the agent's General tab says under the switch: what saving does, what is still held with the way
-// to open it, or that it is being opened (`done`).
+// to open it, that it is being opened (`done`), or that the opening is failing.
 export interface HeldNotice {
   text: string;
   done?: true;
@@ -111,18 +113,49 @@ export function heldConfirm(
   };
 }
 
-// What an agent that is already off is still holding, in the present: nothing moves it by itself. Silent
-// while a pass is moving it, right after the switch included.
+// What an agent that is already off is still holding, in the present. Silent while a pass is moving it,
+// right after the switch included, unless that pass is failing.
 export function stillHeldText(
   t: TFunction,
   preview: HeldPreview | null,
 ): string | null {
-  if (preview === null || preview.count === 0 || preview.underway) return null;
+  if (preview === null || preview.count === 0) return null;
+  const count = preview.count + (preview.toAgent ?? 0);
+  if (preview.failing)
+    return t(
+      "held.failing",
+      "{{count}} conversations are still waiting on this agent because they could not be moved. It is tried again every few minutes.",
+      { count },
+    );
+  if (preview.underway) return null;
   return t(
     "held.stillHeld",
     "{{count}} conversations are still waiting on this agent, and the team is not told.",
-    { count: preview.count + (preview.toAgent ?? 0) },
+    { count },
   );
+}
+
+// After the button: what is happening to the conversations the notice counted, and where they show up.
+// The pass starts within one tick of the scheduler (15 s by default) and moves them one after the other.
+export function releasedText(t: TFunction, preview: HeldPreview): string {
+  if (preview.goesTo === "agent")
+    return t(
+      "held.movingToAgent",
+      "{{count}} conversations are moving to the agent that answers their inbox.",
+      { count: preview.count },
+    );
+  const toTeam = t(
+    "held.openingForTeam",
+    "{{count}} conversations are being opened for the team. They usually show as open in Chatwoot in less than a minute.",
+    { count: preview.count },
+  );
+  if (!preview.toAgent) return toTeam;
+  const toAgent = t(
+    "held.alsoMovingToAgent",
+    "{{count}} more are moving to the agent that answers their inbox.",
+    { count: preview.toAgent },
+  );
+  return `${toTeam} ${toAgent}`;
 }
 
 // The button's name says where they go, and where they go to two places it only says they leave.

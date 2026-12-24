@@ -81,6 +81,7 @@ import {
   type HeldPreview,
   heldOnSaveText,
   heldText,
+  releasedText,
   releaseLabel,
   stillHeldText,
 } from "@/client/lib/heldConversations";
@@ -870,6 +871,9 @@ const KEY_ISSUES: ReadonlySet<string> = new Set([
   "guardrails",
   "decisions",
 ]);
+
+// How often a move the operator asked for is looked at again.
+const HELD_RECHECK_MS = 10_000;
 
 export function AgentEditorPage() {
   const { id = "" } = useParams();
@@ -4931,10 +4935,11 @@ function AgentEditor() {
   const [stopPreview, setStopPreview] = useState<HeldPreview | null>(null);
   const [heldUnread, setHeldUnread] = useState(false);
   const [releasing, setReleasing] = useState(false);
-  const [released, setReleased] = useState(false);
+  // What the button was clicked on, while that is being moved.
+  const [released, setReleased] = useState<HeldPreview | null>(null);
   useEffect(() => {
     setStopPreview(null);
-    setReleased(false);
+    setReleased(null);
     setHeldUnread(false);
     if (!id || enabled || savedOn === undefined) return;
     let alive = true;
@@ -4947,15 +4952,36 @@ function AgentEditor() {
       alive = false;
     };
   }, [id, enabled, savedOn]);
-  async function releaseHeld() {
+  // Asked again while the page says they are being moved, so that does not stay over one that failed or
+  // was left behind.
+  useEffect(() => {
+    if (!id || !released) return;
+    let alive = true;
+    const timer = setInterval(async () => {
+      const preview = await agentStopPreview(id);
+      if (!alive || !preview) return;
+      if (preview.count === 0) clearInterval(timer);
+      else if (preview.failing || !preview.underway) {
+        setStopPreview(preview);
+        setReleased(null);
+      }
+    }, HELD_RECHECK_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [id, released]);
+  async function releaseHeld(held: HeldPreview) {
     if (!id) return;
     setReleasing(true);
     try {
-      const { error: err } = await api.api.v1
+      const { data, error: err } = await api.api.v1
         .agents({ id })
         ["held-conversations"].release.post();
       if (err) throw err;
-      setReleased(true);
+      // Somebody moved them since the number was read: nothing is left to say.
+      if (data?.held.count === 0) setStopPreview(data.held);
+      else setReleased(held);
     } catch (e) {
       showToast(
         apiErrorMessage(e) ||
@@ -4989,19 +5015,17 @@ function AgentEditor() {
         .join(" ");
       return text ? { text } : null;
     }
-    if (released)
-      return {
-        text: t("held.released", "The conversations are leaving this agent."),
-        done: true,
-      };
+    if (released) return { text: releasedText(t, released), done: true };
     const text = stillHeldText(t, stopPreview);
     if (text === null || stopPreview === null) return null;
+    // One that is failing is tried again by itself.
+    if (stopPreview.failing) return { text };
     return {
       text,
       action: {
         label: releaseLabel(t, stopPreview),
         busy: releasing,
-        run: releaseHeld,
+        run: () => releaseHeld(stopPreview),
       },
     };
   }

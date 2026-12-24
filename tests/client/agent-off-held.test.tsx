@@ -31,6 +31,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   cleanup();
   globalThis.fetch = realFetch;
+  globalThis.setInterval = realInterval;
 });
 
 const AGENT = {
@@ -50,6 +51,10 @@ const AGENT = {
 
 let releases = 0;
 let reads = 0;
+// What a read answers after the release, and the page's own re-read, run by hand.
+let left: Record<string, unknown> = {};
+let recheck: (() => void) | null = null;
+const realInterval = globalThis.setInterval;
 function stubApi(
   agent: typeof AGENT,
   count: number,
@@ -57,6 +62,12 @@ function stubApi(
 ): void {
   releases = 0;
   reads = 0;
+  left = { count, goesTo: "team", underway: true };
+  recheck = null;
+  globalThis.setInterval = ((run: () => void, ms: number) => {
+    if (ms === 10_000) recheck = run;
+    return realInterval(run, ms);
+  }) as typeof setInterval;
   let saved = false;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -82,7 +93,7 @@ function stubApi(
         held: { count, goesTo: "team", ...more },
       },
       "POST /api/v1/agents/1/held-conversations/release": {
-        held: { count, goesTo: "team" },
+        held: { count: more.gone ? 0 : count, goesTo: "team" },
       },
       "GET /api/v1/business-hours": { businessHours: [] },
       "GET /api/v1/tenant-settings": {
@@ -94,6 +105,8 @@ function stubApi(
     if (url.pathname.endsWith("/held-conversations")) {
       reads += 1;
       if (more.fails) delete routes["GET /api/v1/agents/1/held-conversations"];
+      else if (releases > 0)
+        routes["GET /api/v1/agents/1/held-conversations"] = { held: left };
       else if (saved)
         routes["GET /api/v1/agents/1/held-conversations"] = {
           held: { count, goesTo: "team", ...more, underway: true },
@@ -153,12 +166,18 @@ const notice = () => {
   const said = page()
     .split(text ?? "\0")
     .join("");
-  if (/While it is off|When you save|still waiting on this agent/.test(said))
+  if (
+    /While it is off|When you save|still waiting on this agent|being opened|are moving to/.test(
+      said,
+    )
+  )
     throw new Error("said outside the notice");
   return text ?? null;
 };
 const says = (text: string | null) =>
   waitFor(() => expect(notice()).toBe(text));
+const OPENING =
+  "3 conversations are being opened for the team. They usually show as open in Chatwoot in less than a minute.";
 const OFF =
   "While it is off, a customer's message opens the conversation for the team.";
 
@@ -224,10 +243,10 @@ for (const mode of ["production", "monitoring"]) {
       "3 conversations are still waiting on this agent, and the team is not told.Open for the team",
     );
     fireEvent.click(open);
-    await says("The conversations are leaving this agent.");
+    await says(OPENING);
     expect(releases).toBe(1);
     // Said once, in the notice.
-    expect(page().split("are leaving this agent").length).toBe(2);
+    expect(page().split("being opened").length).toBe(2);
   });
 
   test(`mode ${mode}: already off with nothing held, or saved off, it says nothing`, async () => {
@@ -254,4 +273,71 @@ test("a refused release keeps the notice and its button", async () => {
   await waitFor(() => expect(releases).toBe(1));
   await screen.findByRole("button", { name: "Open for the team" });
   expect(notice()).toContain("3 conversations are still waiting");
+});
+
+const release = async (name = "Open for the team") =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+
+test("released to two places, or to another agent only, it says where each group goes", async () => {
+  const off = { ...AGENT, enabled: false };
+  renderEditor(off, 3, { toAgent: 2 });
+  await release("Release them");
+  await says(
+    `${OPENING} 2 more are moving to the agent that answers their inbox.`,
+  );
+  cleanup();
+  renderEditor(off, 3, { goesTo: "agent" });
+  await release("Release them");
+  await says(
+    "3 conversations are moving to the agent that answers their inbox.",
+  );
+});
+
+test("the confirmation stays while they move and after the last one, and gives way to what could not be moved", async () => {
+  renderEditor({ ...AGENT, enabled: false }, 3);
+  await release();
+  await says(OPENING);
+  recheck?.();
+  await waitFor(() => expect(reads).toBe(2));
+  await says(OPENING);
+  left = { count: 2, goesTo: "team", underway: true, failing: true };
+  recheck?.();
+  await says(
+    "2 conversations are still waiting on this agent because they could not be moved. It is tried again every few minutes.",
+  );
+  cleanup();
+
+  // Left behind by a pass that ended: the button is back.
+  renderEditor({ ...AGENT, enabled: false }, 3);
+  await release();
+  await says(OPENING);
+  left = { count: 1, goesTo: "team" };
+  recheck?.();
+  await screen.findByRole("button", { name: "Open for the team" });
+  expect(notice()).toContain("still waiting on this agent, and the team");
+  cleanup();
+
+  renderEditor({ ...AGENT, enabled: false }, 3);
+  await release();
+  await says(OPENING);
+  left = { count: 0, goesTo: "team" };
+  recheck?.();
+  await waitFor(() => expect(reads).toBe(2));
+  await says(OPENING);
+});
+
+test("opened by somebody else before the click, the notice goes", async () => {
+  renderEditor({ ...AGENT, enabled: false }, 3, { gone: true });
+  await release();
+  await says(null);
+  expect(releases).toBe(1);
+});
+
+test("coming back to an agent whose conversations could not be moved says so", async () => {
+  renderEditor({ ...AGENT, enabled: false }, 3, {
+    underway: true,
+    failing: true,
+  });
+  await waitFor(() => expect(notice()).toContain("could not be moved"));
+  expect(page().includes("Open for the team")).toBe(false);
 });

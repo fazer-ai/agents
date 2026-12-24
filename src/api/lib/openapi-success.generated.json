@@ -6338,6 +6338,12 @@
         "count": {
           "type": "number"
         },
+        "failing": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "goesTo": {
           "enum": [
             "agent",

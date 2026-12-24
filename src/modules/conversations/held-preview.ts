@@ -30,6 +30,8 @@ export interface HeldPreview {
   toAgent?: number;
   // These conversations are being moved already.
   underway?: true;
+  // The last try could not move them all. It goes on trying by itself.
+  failing?: true;
   // Of an agent: it is the one on some inbox, so while it is off a customer's message there opens the
   // conversation, whatever its mode.
   answers?: true;
@@ -125,6 +127,7 @@ async function countHeldByAgent(
   team: number;
   agent: number;
   underway: boolean;
+  failing: boolean;
   answers: boolean;
 }> {
   const { bound, former } = await inboxesHeldByAgent(db, agentId);
@@ -149,10 +152,15 @@ async function countHeldByAgent(
       },
       status: { in: ["PENDING", "CLAIMED"] },
     },
-    select: { payload: true },
+    select: { payload: true, attempts: true },
   });
   return {
     ...total,
+    // Refused by Chatwoot one by one, or a run that did not end.
+    failing: armed.some(({ payload, attempts }) => {
+      const pass = payload as PassPayload;
+      return !!pass.failingSince || (pass.failed ?? 0) > 0 || attempts > 0;
+    }),
     // One that only has its last look left moves nothing by itself.
     underway: armed.some((job) => !(job.payload as PassPayload).settled),
     answers: bound.length > 0,
@@ -164,7 +172,7 @@ async function heldByAgent(
   tenantId: bigint,
   agentId: bigint,
 ): Promise<HeldPreview> {
-  const { underway, answers, ...split } = await countHeldByAgent(
+  const { underway, failing, answers, ...split } = await countHeldByAgent(
     db,
     tenantId,
     agentId,
@@ -172,6 +180,9 @@ async function heldByAgent(
   return {
     ...asPreview(split),
     ...(underway ? { underway: true as const } : {}),
+    ...(failing && split.team + split.agent > 0
+      ? { failing: true as const }
+      : {}),
     ...(answers ? { answers: true as const } : {}),
   };
 }

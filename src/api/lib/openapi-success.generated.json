@@ -10693,12 +10693,23 @@
         "id": {
           "type": "string"
         },
+        "modifiedTime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "type": "string"
         }
       },
       "required": [
         "id",
+        "modifiedTime",
         "name"
       ],
       "type": "object"
@@ -25816,44 +25827,6 @@
           "user"
         ],
         "type": "object"
-      }
-    },
-    "POST /realtime/notify-me": {
-      "200": {
-        "anyOf": [
-          {
-            "properties": {
-              "at": {
-                "type": "number"
-              },
-              "ok": {
-                "enum": [
-                  true
-                ],
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "at",
-              "ok"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "ok": {
-                "enum": [
-                  false
-                ],
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "ok"
-            ],
-            "type": "object"
-          }
-        ]
       }
     },
     "POST /v1/agents": {

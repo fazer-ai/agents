@@ -7,11 +7,11 @@ import { type Membership, resolveMembership } from "@/lib/tenancy/membership";
 // Process-local, like Bun's pub/sub: a horizontal deploy needs a shared store and a topic bridge
 // (docs/realtime.md, "State per process"). Per-socket state is keyed by `ws.id`, never the `ws`
 // wrapper, which Elysia 1.4.x re-creates for every lifecycle hook.
-const userConnections = new Map<string, number>();
 
-// The open sockets of both channels, by user and then by `ws.id`, with the session that opened each,
-// so a server event can close them: all of a user's on a password change, one session's on its
-// logout. Holds Bun's raw socket, which is stable across hooks, not Elysia's wrapper.
+// The open sockets of a signed-in person (the events channel and the playground's call), by user and
+// then by `ws.id`, with the session that opened each, so a server event can close them: all of a
+// user's on a password change, one session's on its logout. Holds Bun's raw socket, which is stable
+// across hooks, not Elysia's wrapper.
 interface ClosableSocket {
   close(code?: number, reason?: string): void;
 }
@@ -64,44 +64,11 @@ export function closeSessionSockets(
   return open.length;
 }
 
-// Every presence/chat connection subscribes to CHAT_GLOBAL and to its own `user(id)` channel, which
-// reaches all of that user's tabs without a global broadcast.
 export const TOPICS = {
-  CHAT_GLOBAL: "chat:global",
-  // Auth-gated: subscribed only on `join-admin`, and publishing re-checks the role, because having
-  // joined once is not having permission now (docs/realtime.md).
-  ADMIN_BROADCASTS: "admin:broadcasts",
-  user: (id: bigint | string) => `user:${id}`,
   // Per-tenant operational events, gated by `resolveEventsTenant`. Payloads carry metadata only,
   // never message body or contact PII, so a subscriber sees no more than the read API exposes.
   tenant: (id: bigint | string) => `tenant:${id}`,
 } as const;
-
-export interface PresenceTick {
-  type: "tick";
-  at: number;
-  // Distinct users online, not open sockets; broadcast only when this number moves.
-  userCount: number;
-}
-
-export interface ChatMessage {
-  type: "message";
-  at: number;
-  from: { userId: string; displayName: string };
-  payload: string;
-}
-
-export interface PrivatePing {
-  type: "private-ping";
-  at: number;
-}
-
-export interface AdminBroadcast {
-  type: "admin-broadcast";
-  at: number;
-  from: { userId: string; displayName: string };
-  payload: string;
-}
 
 // A conversation's mirror metadata changed. Metadata only (no message body, no contact name): the
 // client merges it or refetches through REST, which applies the PII gate. `conversationId` is our
@@ -167,10 +134,6 @@ export interface AgentConfigEvent {
 }
 
 export type ServerEvent =
-  | PresenceTick
-  | ChatMessage
-  | PrivatePing
-  | AdminBroadcast
   | ConversationEvent
   | AgentActivityEvent
   | KnowledgeDocumentEvent
@@ -193,21 +156,6 @@ function publish(topic: string, event: ServerEvent): void {
     // a dropped event is logged.
     logger.warn({ error, topic }, "realtime publish failed");
   }
-}
-
-export function broadcastChatMessage(message: ChatMessage): void {
-  publish(TOPICS.CHAT_GLOBAL, message);
-}
-
-// Routes only: callers MUST have re-validated the sender's role, since the service checks nothing.
-export function broadcastAdminMessage(message: AdminBroadcast): void {
-  publish(TOPICS.ADMIN_BROADCASTS, message);
-}
-
-// Every open connection of one user, through the per-user topic rather than a global broadcast, so
-// the cost is that user's connection count (usually 1), not the number of connected users.
-export function sendToUser(userId: bigint, event: ServerEvent): void {
-  publish(TOPICS.user(userId), event);
 }
 
 // Called outside any WS handler, from the Chatwoot webhook processor and the REST conversation ops.
@@ -263,8 +211,7 @@ export function broadcastAgentConfigEvent(
   });
 }
 
-// The /events socket's own connection cap, separate from `userConnections` so the two channels do
-// not inflate each other's counts.
+// Open /events sockets per user, for the per-user cap.
 const eventsConnections = new Map<string, number>();
 
 export function tryAttachEvents(id: bigint): boolean {
@@ -323,74 +270,4 @@ export function resolveEventsTenant(
     return { status: "denied", anomaly };
   }
   return { status: "subscribe", tenantId: context.tenantId, anomaly };
-}
-
-function buildTick(): PresenceTick {
-  return {
-    type: "tick",
-    at: Date.now(),
-    userCount: userConnections.size,
-  };
-}
-
-function broadcastPresence(): void {
-  publish(TOPICS.CHAT_GLOBAL, buildTick());
-}
-
-// One process-wide presence timer rather than one per socket: Bun fans the tick out to every
-// subscriber, so its cost does not grow with open connections and the snapshot is built once. Alive
-// only while a user is attached, so idle servers and test suites do not leak an interval.
-let presenceTickInterval: ReturnType<typeof setInterval> | null = null;
-
-function startPresenceTicker(): void {
-  if (presenceTickInterval !== null) return;
-  presenceTickInterval = setInterval(
-    broadcastPresence,
-    realtimeConfig.tickIntervalMs,
-  );
-}
-
-function stopPresenceTicker(): void {
-  if (presenceTickInterval === null) return;
-  clearInterval(presenceTickInterval);
-  presenceTickInterval = null;
-}
-
-// `false` when the user is at the per-user cap, and the caller refuses the connection. Broadcasts
-// presence only on the user's first connection, so a second tab is not a phantom new user.
-export function tryAttachUser(id: bigint): boolean {
-  const key = id.toString();
-  const count = userConnections.get(key) ?? 0;
-  if (count >= realtimeConfig.maxConnectionsPerUser) return false;
-  const wasOffline = count === 0;
-  userConnections.set(key, count + 1);
-  if (wasOffline) {
-    if (userConnections.size === 1) startPresenceTicker();
-    broadcastPresence();
-  }
-  return true;
-}
-
-// Broadcasts presence only when the user's last connection drops, and stops the ticker with the
-// last user.
-export function detachUser(id: bigint): void {
-  const key = id.toString();
-  const count = userConnections.get(key) ?? 0;
-  if (count === 0) return;
-  if (count === 1) {
-    userConnections.delete(key);
-    broadcastPresence();
-    if (userConnections.size === 0) stopPresenceTicker();
-    return;
-  }
-  userConnections.set(key, count - 1);
-}
-
-export function currentUserCount(): number {
-  return userConnections.size;
-}
-
-// The initial tick on open, so a new client does not wait a full interval for the count.
-export function presenceSnapshot(): PresenceTick {
-  return buildTick();
 }

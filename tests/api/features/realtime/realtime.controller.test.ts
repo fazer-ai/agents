@@ -1,13 +1,30 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { Elysia } from "elysia";
-import { POLL_DEADLINE_MS } from "@/tests/utils/poll";
-import { setupPrismaMock } from "@/tests/utils/prisma-mock";
+import { POLL_DEADLINE_MS, until } from "@/tests/utils/poll";
+import {
+  type MockUserEntity,
+  mockFindUnique,
+  mockUser,
+  setupPrismaMock,
+} from "@/tests/utils/prisma-mock";
 
 setupPrismaMock();
 
 const { realtimeController } = await import(
   "@/api/features/realtime/realtime.controller"
 );
+const { broadcastConversationEvent, setPublisher } = await import(
+  "@/api/features/realtime/realtime.service"
+);
+const { authPlugin } = await import("@/api/lib/auth");
 
 // tests/setup.ts captures Bun's native WebSocket and Response classes
 // before happy-dom replaces them globally. Bun.serve needs the native
@@ -19,9 +36,19 @@ const nativeGlobals = globalThis as unknown as {
   BunWebSocket: typeof WebSocket;
   BunResponse: typeof Response;
 };
-const BunWebSocket = nativeGlobals.BunWebSocket;
-const BunResponse = nativeGlobals.BunResponse;
 const happyResponse = globalThis.Response;
+
+const HASH = "$2b$10$thepasswordhash";
+const ACCOUNTS: MockUserEntity[] = [
+  { ...mockUser, passwordHash: HASH },
+  {
+    ...mockUser,
+    id: BigInt(2),
+    tenantId: BigInt(2),
+    email: "two@example.com",
+    passwordHash: HASH,
+  },
+];
 
 // `Elysia.listen()` returns the Elysia instance whose runtime shape
 // exposes the underlying `Bun.Server` via `.server`, but TS surfaces a wider
@@ -29,22 +56,39 @@ const happyResponse = globalThis.Response;
 interface ListeningApp {
   server: {
     port: number;
+    publish(topic: string, data: string): unknown;
     stop(force: boolean): void;
   };
 }
 let server: ListeningApp["server"] | null = null;
-let baseUrl = "";
+let host = "";
+const cookies: string[] = [];
 
-beforeAll(() => {
-  (globalThis as { Response: typeof Response }).Response = BunResponse;
-  const app = new Elysia().group("/api", (a) => a.use(realtimeController));
+beforeAll(async () => {
+  (globalThis as { Response: typeof Response }).Response =
+    nativeGlobals.BunResponse;
+  const app = new Elysia()
+    .use(authPlugin)
+    .post("/mint/:index", async ({ params, setAuthCookie }) => ({
+      token: await setAuthCookie(
+        ACCOUNTS[Number(params.index)] as MockUserEntity,
+        HASH,
+      ),
+    }))
+    .group("/api", (a) => a.use(realtimeController));
+  for (const index of ACCOUNTS.keys()) {
+    const minted = await app.handle(
+      new Request(`http://localhost/mint/${index}`, { method: "POST" }),
+    );
+    const { token } = (await minted.json()) as { token: string };
+    cookies.push(`fazerai_auth_token=${token}`);
+  }
   const listening = app.listen({
     port: 0,
     hostname: "127.0.0.1",
   }) as unknown as ListeningApp;
   server = listening.server;
-  if (!server?.port) throw new Error("Failed to start test server");
-  baseUrl = `ws://127.0.0.1:${server.port}/api/realtime/echo`;
+  host = `127.0.0.1:${server.port}`;
 });
 
 afterAll(() => {
@@ -52,69 +96,105 @@ afterAll(() => {
   (globalThis as { Response: typeof Response }).Response = happyResponse;
 });
 
-function tryConnect(
-  cookie?: string,
-  extraHeaders: Record<string, string> = {},
-): Promise<{ opened: boolean; closeCode: number }> {
-  return new Promise((resolve, reject) => {
-    // Bun extends WebSocket constructor with a `{ headers }` option.
-    // Not part of the WHATWG WebSocket type, so we cast through `any`.
-    const WS = BunWebSocket as unknown as new (
-      url: string,
-      options?: { headers?: Record<string, string> },
-    ) => WebSocket;
-    const headers: Record<string, string> = { ...extraHeaders };
-    if (cookie) headers.Cookie = cookie;
-    const ws = new WS(
-      baseUrl,
-      Object.keys(headers).length > 0 ? { headers } : undefined,
-    );
-    // Reject if neither handshake nor close ever fires — otherwise a
-    // misbehaving server (or an upgrade that hangs at the TCP level)
-    // would make the test hang until Bun's default test timeout, with no
-    // hint as to which assertion was waiting.
-    const timeout = setTimeout(() => {
-      try {
+beforeEach(() => {
+  mockFindUnique.mockReset();
+  mockFindUnique.mockImplementation(
+    (async (args: { where: { id: bigint } }) =>
+      ACCOUNTS.find((a) => a.id === args.where.id) ?? null) as never,
+  );
+  setPublisher((topic, data) => server?.publish(topic, data));
+});
+
+afterEach(() => {
+  setPublisher(() => undefined);
+});
+
+function connect(path: string, cookie?: string) {
+  const WS = nativeGlobals.BunWebSocket as unknown as new (
+    url: string,
+    options?: { headers?: Record<string, string> },
+  ) => WebSocket;
+  const ws = new WS(
+    `ws://${host}${path}`,
+    cookie ? { headers: { Cookie: cookie } } : undefined,
+  );
+  const messages: { type: string }[] = [];
+  const settled = new Promise<{ opened: boolean; code: number | null }>(
+    (resolve, reject) => {
+      const timeout = setTimeout(() => {
         ws.close();
-      } catch {
-        // ignore — connection might already be in a terminal state.
-      }
-      reject(
-        new Error(
-          `WebSocket handshake/close timed out after ${POLL_DEADLINE_MS}ms`,
-        ),
-      );
-    }, POLL_DEADLINE_MS);
-    let opened = false;
-    ws.addEventListener("open", () => {
-      opened = true;
-      ws.close(1000, "test");
-    });
-    ws.addEventListener("close", (event) => {
-      clearTimeout(timeout);
-      resolve({ opened, closeCode: event.code });
-    });
-    ws.addEventListener("error", () => {
-      // Resolution happens on close.
-    });
-  });
+        reject(new Error(`no handshake within ${POLL_DEADLINE_MS}ms`));
+      }, POLL_DEADLINE_MS);
+      ws.addEventListener("open", () => {
+        clearTimeout(timeout);
+        resolve({ opened: true, code: null });
+      });
+      ws.addEventListener("close", (event) => {
+        clearTimeout(timeout);
+        resolve({ opened: false, code: event.code });
+      });
+      ws.addEventListener("message", (event) => {
+        messages.push(JSON.parse(String(event.data)));
+      });
+    },
+  );
+  return { ws, messages, settled };
 }
 
-// NOTE: The handshake gate is what matters here: `requireAuth` must abort
-// the upgrade for any request that arrives without a valid `auth_token`
-// cookie. The full message round-trip (echo, ticks, validation close) is
-// verified end-to-end during the `bun dev` smoke test described in the
-// plan's verification section. The macro itself has full HTTP coverage in
-// `auth.controller.test.ts` and `admin.controller.test.ts`.
 describe("realtimeController WS auth gate", () => {
   test("rejects upgrade without an auth cookie", async () => {
-    const result = await tryConnect();
+    const result = await connect("/api/realtime/events").settled;
     expect(result.opened).toBe(false);
     // NOTE: Pre-upgrade rejection (HTTP 401 from `requireAuth`) surfaces as
     // CloseEvent.code 1002 (Protocol Error) in Bun's WebSocket client,
     // because the handshake didn't receive a 101 Switching Protocols. The
     // custom 4xxx codes (4401, 4402) only apply once the upgrade has
     // succeeded. Browsers may surface this as 1006 instead.
-    expect([1002, 1006]).toContain(result.closeCode);
+    expect([1002, 1006]).toContain(result.code as number);
+  });
+});
+
+describe("the realtime routes", () => {
+  // The controller's whole surface: a route added here arrives with tests of its own.
+  test("the per-tenant events channel is the only one", () => {
+    expect(
+      realtimeController.routes.map(({ method, path }) => `${method} ${path}`),
+    ).toEqual(["WS /realtime/events"]);
+  });
+
+  test("a signed-in client asking for a path that does not exist is refused at the handshake", async () => {
+    const result = await connect("/api/realtime/echo", cookies[0]).settled;
+    expect(result.opened).toBe(false);
+  });
+
+  test("an event of a tenant reaches the accounts of that tenant and no other", async () => {
+    const [one, two] = cookies.map((cookie) =>
+      connect("/api/realtime/events", cookie),
+    );
+    if (!one || !two) throw new Error("expected two accounts");
+    await until("both subscriptions", () =>
+      [one, two].every((c) => c.messages.some((m) => m.type === "subscribed")),
+    );
+    const event = (conversationId: string) => ({
+      conversationId,
+      status: "open",
+      assigneeId: null,
+      assigneeType: null,
+      lastEventAt: null,
+    });
+    broadcastConversationEvent(BigInt(1), event("10"));
+    broadcastConversationEvent(BigInt(2), event("20"));
+    await until("each account's own event", () =>
+      [one, two].every((c) => c.messages.length > 1),
+    );
+    const received = [one, two].map((c) =>
+      c.messages.slice(1).map((m) => m as unknown as { tenantId: string }),
+    );
+    expect(received).toEqual([
+      [expect.objectContaining({ tenantId: "1", conversationId: "10" })],
+      [expect.objectContaining({ tenantId: "2", conversationId: "20" })],
+    ]);
+    one.ws.close(1000, "done");
+    two.ws.close(1000, "done");
   });
 });

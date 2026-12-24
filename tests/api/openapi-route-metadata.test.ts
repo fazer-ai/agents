@@ -149,7 +149,6 @@ describe("the published OpenAPI document", () => {
     "POST /auth/passkeys/offer/dismiss",
     "PATCH /auth/passkeys/{passkeyId}",
     "DELETE /auth/passkeys/{passkeyId}",
-    "POST /realtime/notify-me",
     "GET /updates",
     "PATCH /v1/branding",
     "PUT /v1/branding/asset/{kind}/{variant}",

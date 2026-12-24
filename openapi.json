@@ -10729,12 +10729,23 @@
           "id": {
             "type": "string"
           },
+          "modifiedTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string"
           }
         },
         "required": [
           "id",
+          "modifiedTime",
           "name"
         ],
         "type": "object"
@@ -19119,65 +19130,6 @@
         "operationId": "deleteAdminInvitationsById"
       }
     },
-    "/realtime/notify-me": {
-      "post": {
-        "tags": [
-          "System"
-        ],
-        "summary": "Notify me",
-        "description": "Push a ping to the caller's open WebSocket connections.",
-        "responses": {
-          "200": {
-            "description": "OK.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "at": {
-                          "type": "number"
-                        },
-                        "ok": {
-                          "enum": [
-                            true
-                          ],
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "at",
-                        "ok"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "ok": {
-                          "enum": [
-                            false
-                          ],
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "ok"
-                      ],
-                      "type": "object"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          }
-        },
-        "operationId": "postRealtimeNotify-me"
-      }
-    },
-    "/realtime/echo": {},
     "/realtime/events": {},
     "/v1/branding": {
       "get": {
@@ -56465,7 +56417,7 @@
           "Integrations"
         ],
         "summary": "List Google spreadsheets for a credential",
-        "description": "Lists the spreadsheets a connected google_oauth credential can see through Drive (needs a Drive read scope), so the operator can pick the one the Sheets integration works on. Read-only against Google.",
+        "description": "Lists the spreadsheets a connected google_oauth credential can see through Drive (needs a Drive read scope), most recently modified first, up to 200, optionally only those whose name matches `search`, so the operator can pick the one the Sheets integration works on. Read-only against Google.",
         "parameters": [
           {
             "name": "credentialRef",
@@ -56473,6 +56425,16 @@
             "required": true,
             "schema": {
               "description": "Vault reference (vault:<id>) of a connected google_oauth credential.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "description": "Text to look for in the spreadsheet names. Google matches it from the start of each word.",
               "type": "string"
             }
           },

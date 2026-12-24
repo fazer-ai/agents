@@ -4,6 +4,10 @@ import { loadAgentConfig } from "@/graph/prepare";
 import { AppError } from "@/lib/errors";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
+import {
+  isRedirectEntryInbox,
+  readChannelRedirectConfig,
+} from "@/modules/channel-redirect/service";
 
 // Whether the agent has a config that actually builds, asked with the runtime's own loader
 // (`skipExperiment`, so the probe enrols the thread in no experiment): the reason it cannot run, or null.
@@ -48,6 +52,30 @@ export async function whyNotRunnable(
     return "the model could not be built";
   }
   return null;
+}
+
+// Whether this agent only sends the customers of this inbox to the web chat, where it answers them: the
+// gate that does it runs as a message arrives, and the re-engage does not ask it.
+export async function onlyRedirects(
+  db: ScopedDb,
+  agentId: bigint,
+  inboxId: bigint,
+): Promise<boolean> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    select: { settings: true },
+  });
+  const inbox = await db.inbox.findUnique({
+    where: { id: inboxId },
+    select: { chatwootInboxId: true },
+  });
+  return (
+    inbox !== null &&
+    isRedirectEntryInbox(
+      readChannelRedirectConfig(agent?.settings),
+      inbox.chatwootInboxId,
+    )
+  );
 }
 
 // Outside its Availability the agent does not answer, and the re-engage does not ask.

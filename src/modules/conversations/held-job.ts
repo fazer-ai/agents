@@ -35,7 +35,7 @@ import {
   reengageConversation,
   turnRunning,
 } from "./reengage";
-import { outOfHours } from "./runnable";
+import { onlyRedirects, outOfHours } from "./runnable";
 
 // The background pass over ONE inbox after its agent was switched on or off, replaced, removed or deleted
 // (./held.ts has the rule), in pages, each run saving where it stopped. RELEASE sends every conversation a
@@ -424,12 +424,16 @@ async function look(pass: Pass): Promise<{
       waiting: 0,
       nextLook: Infinity,
     };
-  // Watching, or outside its hours: nothing would come back for a message already here. One that comes
+  // Watching, outside its hours, or only sending customers to the web chat: nothing would come back for a message already here. One that comes
   // after the change is as any other of that inbox.
   const silent =
     isMonitoring(responder.mode) ||
-    (await runScopedOn(base, sysCtx(tenantId), (db) =>
-      outOfHours(db, responder.agentId, now()),
+    (await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      async (db) =>
+        (await outOfHours(db, responder.agentId, now())) ||
+        (await onlyRedirects(db, responder.agentId, inboxId)),
     ));
   const { since, until } = spanOf(p);
   const from = new Date(since.getTime() - ANSWER_LOOKBACK_MS);

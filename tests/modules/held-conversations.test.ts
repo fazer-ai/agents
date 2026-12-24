@@ -35,6 +35,7 @@ import {
   previewInboxChange,
   releaseStoppedAgent,
 } from "@/modules/conversations/held-preview";
+import { reengageConversation } from "@/modules/conversations/reengage";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import { registerToolpack } from "@/modules/integrations/toolpacks";
@@ -85,6 +86,8 @@ const BOT_B = 3102;
 const FOREIGN_BOT = 3199;
 
 let turns = 0;
+// What each call to the model was given to read.
+let prompts: string[] = [];
 let modelDown = false;
 // What the model says on each call, before it goes back to the plain reply, and what happens meanwhile.
 let script: AIMessage[] = [];
@@ -93,8 +96,9 @@ let duringModel: ((call: number) => Promise<void>) | null = null;
 let auth = { status: 200, authorized: true };
 let duringAuth: (() => Promise<void>) | null = null;
 const model = {
-  invoke: async () => {
+  invoke: async (input: unknown) => {
     turns += 1;
+    prompts.push(JSON.stringify(input));
     await duringModel?.(turns);
     if (modelDown) throw new Error("the provider is down");
     return script.shift() ?? new AIMessage("Oi, sou a Bia.");
@@ -183,6 +187,7 @@ describe.skipIf(!dbUp)(
       took = 0;
       memory = new MemorySaver();
       turns = 0;
+      prompts = [];
       auth = { status: 200, authorized: true };
       modelDown = false;
       script = [];
@@ -2848,6 +2853,179 @@ describe.skipIf(!dbUp)(
       await runPass(inboxId);
       expect(cw.at(kept).status).toBe("open");
     });
+
+    // A customer who tapped an option of a proactive message of ours, with what its action (or the
+    // agent) made of the tap so far.
+    const tapped = async (behavior: "action" | "agent", outcome: string) => {
+      const t = await failingTurns([0], 0);
+      modelDown = false;
+      duringModel = null;
+      const id = t.ids[0] ?? 0;
+      const sentId = 600_000 + id;
+      cw.messages.set(id, [
+        {
+          id: 820,
+          content: "Cancelar consulta",
+          message_type: 0,
+          private: false,
+          created_at: Math.floor(Date.now() / 1000),
+          content_attributes: {
+            in_reply_to: sentId,
+            button_reply: {
+              type: "button",
+              id: "x",
+              title: "Cancelar consulta",
+            },
+          },
+        },
+      ]);
+      await suDb.integrationInstance.deleteMany({ where: { tenantId } });
+      const pack = await suDb.integrationInstance.create({
+        data: {
+          tenantId,
+          catalogType: "GENERIC",
+          name: "Agenda",
+          config: {},
+        },
+      });
+      const dispatch = await suDb.proactiveDispatch.create({
+        data: {
+          tenantId,
+          integrationInstanceId: pack.id,
+          definitionKey: "k",
+          eventId: `e-${id}`,
+          status: "sent",
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: id,
+          chatwootMessageId: sentId,
+        },
+      });
+      await suDb.proactiveTap.deleteMany({ where: { tenantId } });
+      await suDb.proactiveTap.create({
+        data: {
+          tenantId,
+          dispatchId: dispatch.id,
+          chatwootInstanceId: instanceId,
+          chatwootMessageId: 820,
+          optionIndex: 0,
+          optionText: "Cancelar consulta",
+          behavior,
+          outcome,
+          ...(outcome === "running" ? {} : { finishedAt: new Date() }),
+        },
+      });
+      return id;
+    };
+
+    for (const outcome of ["running", "succeeded", "failed"])
+      test(`a tap whose fixed action is ${outcome}, with no text sent: the agent stays out of it, and the team gets it at ten minutes`, async () => {
+        const id = await tapped("action", outcome);
+        await runPass(inboxId, 0, 3);
+        expect(cw.at(id).status).toBe("pending");
+        await runPass(inboxId);
+        expect(turns).toBe(0);
+        expect(sends()).toEqual([]);
+        expect(cw.at(id).status).toBe("open");
+        expect(cw.notes).toEqual([{ id, content: OVERDUE_NOTE }]);
+      });
+
+    test("a tap whose fixed action answers while the pass waits: nothing else is said, and nobody is called", async () => {
+      const id = await tapped("action", "running");
+      await runPass(inboxId, 0, 3);
+      answered(id, { sender: { id: BOT_B, type: "agent_bot" } });
+      await runPass(inboxId);
+      expect(turns).toBe(0);
+      expect(cw.at(id).status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+    });
+
+    test("a tap left to the agent is answered by the pass", async () => {
+      const id = await tapped("agent", "agent");
+      await runPass(inboxId);
+      expect(turns).toBe(1);
+      expect(prompts[0]).toContain("Cancelar consulta");
+      expect(sends().map((w) => w.id)).toEqual([id]);
+      expect(cw.at(id).status).toBe("pending");
+    });
+
+    test("the operator's button still answers over an action that ran", async () => {
+      const id = await tapped("action", "failed");
+      const row = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: id },
+        select: { id: true },
+      });
+      const res = await reengageConversation(ctx, row.id, deps(), appDb);
+      expect(res.outcome).toBe("posted");
+      expect(turns).toBe(1);
+    });
+
+    // The importer writes old messages with new ids, and an answer typed on the phone carries no sender.
+    test("history imported above the last reply is not asked again", async () => {
+      const t = await failingTurns([0], 0);
+      modelDown = false;
+      duringModel = null;
+      const id = t.ids[0] ?? 0;
+      const imported = { imported: true };
+      cw.messages.set(id, [
+        {
+          id: 818,
+          content: "cancela a minha consulta",
+          message_type: 0,
+          private: false,
+          created_at: 1_700_000_000,
+          content_attributes: imported,
+        },
+        {
+          id: 819,
+          content: "Cancelada.",
+          message_type: 1,
+          private: false,
+          created_at: 1_700_000_100,
+          content_attributes: imported,
+        },
+        ...(cw.messages.get(id) ?? []),
+      ]);
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual([id]);
+      expect(prompts[0]).toContain("ainda tem vaga");
+      expect(prompts[0]).not.toContain("cancela a minha consulta");
+    });
+
+    for (const [where, entryInboxId, status] of [
+      [
+        "on the inbox that only sends customers to the web chat, the agent is not run: the team gets it",
+        INBOX,
+        "open",
+      ],
+      [
+        "on another inbox of an agent that sends customers to the web chat, it answers",
+        OTHER_INBOX,
+        "pending",
+      ],
+    ] as const)
+      test(where, async () => {
+        const t = await failingTurns([0], 0);
+        modelDown = false;
+        duringModel = null;
+        const id = t.ids[0] ?? 0;
+        await suDb.agent.update({
+          where: { id: agentB },
+          data: {
+            settings: {
+              channelRedirect: {
+                enabled: true,
+                entryInboxId,
+                widgetInboxId: 312,
+              },
+            },
+          },
+        });
+        await runPass(inboxId);
+        const answers = status === "pending" ? 1 : 0;
+        expect(turns).toBe(answers);
+        expect(sends()).toHaveLength(answers);
+        expect(cw.at(id).status).toBe(status);
+      });
 
     test("a disconnected account is left alone", async () => {
       const mine = await held(bot(BOT_A));

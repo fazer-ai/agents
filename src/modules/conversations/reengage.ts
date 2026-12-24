@@ -40,6 +40,7 @@ import {
   readHandledWatermark,
 } from "@/modules/debounce/watermark";
 import { emitFlowEvent } from "@/modules/flowlog/service";
+import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import {
   announceSpendCeiling,
   spendCeilingVerdict,
@@ -272,8 +273,9 @@ export async function reengageConversation(
   conversationDbId: bigint,
   deps: RuntimeDeps = {},
   base: PrismaClient = basePrisma,
-  // For the pass over held conversations (./held-evidence.ts), narrower than the button: Chatwoot's own
-  // greeting after the customer's message does not answer it.
+  // For the pass over held conversations (./held-evidence.ts), which nobody pressed: Chatwoot's own
+  // greeting after the customer's message does not answer it, and what an arriving message's turn leaves
+  // out stays out.
   endsTail?: (m: ChatwootMessageRow, provider: string | null) => boolean,
 ): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
@@ -402,8 +404,27 @@ export async function reengageConversation(
         );
       }
     : async (messages: ChatwootMessageRow[]) => tailOf(messages);
-  const selectPending = async (messages: ChatwootMessageRow[]) =>
-    dropAlreadyClaimed(await selectTail(messages));
+  // A tap on a proactive message's fixed action is the action's to answer, running or over, and only a
+  // person may have the agent answer over it. An imported row is old history, not a request.
+  const leftToAutomatic = async (
+    tail: ChatwootMessageRow[],
+  ): Promise<ChatwootMessageRow[]> => {
+    const taps = await fixedActionTaps({
+      tenantId,
+      conversation: {
+        chatwootInstanceId: resolved.instanceId,
+        chatwootConversationId: resolved.conversationId,
+      },
+      page: tail,
+      initiatedBy: "automatic",
+      base,
+    });
+    return tail.filter((m) => !m.imported && !taps.has(m.id));
+  };
+  const selectPending = async (messages: ChatwootMessageRow[]) => {
+    const tail = await selectTail(messages);
+    return dropAlreadyClaimed(endsTail ? await leftToAutomatic(tail) : tail);
+  };
 
   // NOTHING TO ANSWER ⇒ NOTHING TO REFUSE, and the gates below are all about a TURN. A conversation
   // whose last message is ours has no tail, so this click was always going to be a no-op: reporting

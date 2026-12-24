@@ -52,7 +52,6 @@ import {
   computeAggregatedSlots,
   judgeBooking,
   type Slot,
-  subtractWindow,
   zonedIso,
   zonedMidnightMs,
   zonedWallClock,
@@ -456,9 +455,7 @@ function timePoint(t: unknown, timeZone: string): number | null {
 // in the calendar's timezone (Google's all-day end.date is already exclusive). Null for a
 // zero-length event, which blocks nothing: an unreadable one never gets here, listRange refuses it.
 //
-// Two callers, and the all-day half is load-bearing for both: a holiday is the all-day shape, and
-// so is a legacy appointment being converted to a timed slot, whose own day-long busy window has to
-// come out of its way or every same-day conversion collides with itself.
+// The all-day half is load-bearing: a holiday is the all-day shape.
 function eventBusyWindow(
   ev: Record<string, unknown>,
   timeZone: string,
@@ -2068,6 +2065,33 @@ function takesTime(ev: Record<string, unknown>): boolean {
 // `timeZone` is the calendar's own, which its all-day events are days of.
 type ReadCalendar = CalendarSource & { timeZone: string };
 
+// The time of the appointment being moved, taken out of what its calendar holds, and nothing else: the
+// hours of somebody else's event inside it stay taken. By id, so never by cutting its window. A calendar
+// whose times come without one (an account that sees only free and busy) gives a single block with
+// exactly its hours, and any other block may hold somebody else's.
+function withoutOwn(
+  taken: Array<{ ev: Record<string, unknown>; window: BusyWindow }>,
+  moving: Record<string, unknown>,
+  timeZone: string,
+): BusyWindow[] {
+  const others = taken.filter(
+    ({ ev }) => ev.id !== moving.id && ev.recurringEventId !== moving.id,
+  );
+  // One that takes no time is not in the list, and a block with its hours is somebody else's.
+  const own = takesTime(moving) ? eventBusyWindow(moving, timeZone) : null;
+  const alike =
+    own && others.length === taken.length
+      ? others.filter(
+          ({ ev, window }) =>
+            typeof ev.id !== "string" &&
+            window.start === own.start &&
+            window.end === own.end,
+        )
+      : [];
+  const mine = alike.length === 1 ? alike[0] : null;
+  return others.filter((t) => t !== mine).map((t) => t.window);
+}
+
 type BusySources =
   | { ok: true; sources: ReadCalendar[]; unreadable: string[] }
   | { ok: false; refusal: string | ToolFailure };
@@ -2081,6 +2105,7 @@ async function readBusySources(
   timeMax: string,
   timeZone: string,
   token: string,
+  moving: Record<string, unknown> | null = null,
 ): Promise<BusySources> {
   // A calendar that could not be read is dropped, never carried with an empty busy list: empty busy
   // means "free all day", and offering a professional whose bookings we cannot see is a double
@@ -2112,12 +2137,14 @@ async function readBusySources(
       if ("failure" in r && !firstFailure) firstFailure = r.failure;
       continue;
     }
-    const busy: BusyWindow[] = [];
-    for (const ev of r.events) {
-      if (!takesTime(ev)) continue;
-      const w = eventBusyWindow(ev, r.timeZone);
-      if (w) busy.push(w);
-    }
+    const taken = r.events.flatMap((ev) => {
+      const window = takesTime(ev) ? eventBusyWindow(ev, r.timeZone) : null;
+      return window ? [{ ev, window }] : [];
+    });
+    // In the zone its busy window was built in: an all-day event is a day of the calendar's zone.
+    const busy = moving
+      ? withoutOwn(taken, moving, r.timeZone)
+      : taken.map((t) => t.window);
     sources.push({
       calendarId: id,
       calendarLabel: labels[id] ?? null,
@@ -2419,8 +2446,8 @@ function unverifiableMessage(
 }
 
 // Judges a requested appointment against the same availability the read tool answers with, for ONE
-// calendar over the local day that holds it. `excludeBusy` is the appointment being moved: its own
-// booking comes back as busy, and a reschedule that did not remove it would collide with itself.
+// calendar over the local day that holds it. `moving` is the appointment being moved: its own booking
+// comes back as busy, and a reschedule that did not leave it out would collide with itself.
 async function judgeWrite(opts: {
   sel: IntegrationSelection;
   ctx: ToolpackCtx;
@@ -2474,6 +2501,7 @@ async function judgeWrite(opts: {
     window.timeMax,
     opts.timeZone,
     opts.token,
+    opts.moving,
   );
   if (!read.ok)
     return { ok: false, refusal: unverifiableMessage(read.refusal) };
@@ -2491,22 +2519,7 @@ async function judgeWrite(opts: {
     return { ok: false, refusal: unverifiableMessage(blocked.refusal) };
   }
   const source = read.sources[0] as ReadCalendar;
-  const busy = busyForSource(
-    {
-      ...source,
-      // NOTE: In the zone its busy window was built in: an all-day event is a day of the calendar's
-      // zone, and read in another one it would leave part of itself behind.
-      busy: subtractWindow(
-        source.busy,
-        // NOTE: One that takes no time is not in the list, and cutting its hour would free the hour of
-        // whoever booked it since.
-        opts.moving && takesTime(opts.moving)
-          ? eventBusyWindow(opts.moving, source.timeZone)
-          : null,
-      ),
-    },
-    blocked.windows,
-  );
+  const busy = busyForSource(source, blocked.windows);
   const verdict = judgeBooking({
     startMs,
     endMs,

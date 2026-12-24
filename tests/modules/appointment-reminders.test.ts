@@ -1757,6 +1757,110 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     });
   }
 
+  // `primary` is whoever asks: under another account the id may name a copy, or an event of a calendar
+  // that is not the booking's. The reminder still goes out, with the time the platform recorded.
+  for (const [label, subject, said] of [
+    ["another account", "sub-ana", "recorded"],
+    ["the account that booked", "sub-bob", "live"],
+  ] as const) {
+    test(`a reminder on primary read by ${label} announces the ${said} time`, async () => {
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-primary-${subject}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+            email: "bob@example.com",
+            sub: "sub-bob",
+          }),
+        },
+        select: { id: true },
+      });
+      const recorded = new Date(Date.now() + 2 * 3_600_000).toISOString();
+      const live = new Date(Date.now() + 5 * 3_600_000).toISOString();
+      const job = await armed(`reminder:evt-primary-${subject}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        calendarId: "primary",
+        startISO: recorded,
+        summary: "Consulta",
+      });
+      const clear = () =>
+        suDb.appointment.deleteMany({
+          where: { tenantId, externalId: "evt-1" },
+        });
+      await clear();
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:primary`,
+        externalId: "evt-1",
+        startISO: recorded,
+        calendarId: "primary",
+        credentialRef: `vault:${google.id}`,
+        googleAccount: `${subject.slice(4)}@example.com`,
+        googleSubject: subject,
+        googlePath: "mcp",
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      fake.addEvent({
+        id: "evt-1",
+        summary: "Outra agenda",
+        calendarId: "primary",
+        start: live,
+        end: new Date(Date.parse(live) + 3_600_000).toISOString(),
+      });
+      const s = stubClient();
+      const checkpointer = new MemorySaver();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      let seen = "";
+      class Heard extends BaseChatModel {
+        _llmType(): string {
+          return "heard";
+        }
+        override bindTools() {
+          return this;
+        }
+        async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+          seen = messages.map((m) => String(m.content)).join("\n");
+          return {
+            generations: [{ text: "ok", message: new AIMessage("ok") }],
+          };
+        }
+      }
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new Heard({}),
+          makeClient: s.makeClient,
+          checkpointer,
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+        await clear();
+      }
+      expect(s.sent.map(([c]) => c)).toEqual([CONV_ID]);
+      const [, title, start] =
+        /Upcoming appointment "([^"]*)" starting at (\S+)\.(?=\s)/.exec(seen) ??
+        [];
+      expect({ title, start: Date.parse(start ?? "") }).toEqual({
+        title: said === "live" ? "Outra agenda" : "Consulta",
+        start:
+          Math.floor(Date.parse(said === "live" ? live : recorded) / 1000) *
+          1000,
+      });
+    });
+  }
+
   // get_event of a deleted event answers an error ("could not be found or has been deleted"), not
   // `status: "cancelled"`, and calendar_cancel_event keeps the event titled "[CANCELADO] …". Both
   // are gone for the reminder.

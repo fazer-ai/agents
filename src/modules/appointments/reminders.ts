@@ -27,6 +27,7 @@ import {
   eventHiddenFrom,
   googlePathOf,
   type RecordAppointmentResult,
+  readElsewhere,
   recordAppointment,
   renamedCalendarOf,
   storedAppointmentStart,
@@ -394,8 +395,9 @@ async function retireReminderJobs(
   });
 }
 
-// Retire every appointment reminder THIS conversation armed; /reset is the caller. Returns the rows
-// reached. Scoped by the payload's thread, never widened to the event: a reschedule re-arms the
+// Retire the appointment reminders THIS conversation armed, except those of a booking whose record still
+// stands: the customer keeps the hour, so they are still told of it. /reset is the caller. Returns the
+// rows reached. Scoped by the payload's thread, never widened to the event: a reschedule re-arms the
 // event's rows under the conversation that now owns it. The calendar event is NOT touched: deleting
 // a real booking is not what /reset asks for, and it is not undoable. What becomes of its Google
 // Calendar record depends on the integration in use (cancelThreadAppointmentRecords says how).
@@ -403,8 +405,8 @@ async function retireReminderJobs(
 // The caller runs this BEFORE its slow work, so an arm landing afterwards revives its own row.
 // Sparing rows by age cannot work: the upsert on `reminder:<eventId>:<offset>` keeps `created_at`
 // across a reschedule and a claim moves `updated_at`, so both date the ROW, not the arm. The stamp
-// goes on EVERY row (DEAD included, since the follow-up sweep reads it); the status moves only on
-// PENDING/CLAIMED rows, so a dead-letter an operator may need stays readable.
+// goes on every row it reaches, DEAD included; the status moves only on PENDING/CLAIMED rows, so a
+// dead-letter an operator may need stays readable.
 export async function cancelThreadAppointments(
   tenantId: bigint,
   threadId: string,
@@ -430,7 +432,14 @@ export async function cancelThreadAppointments(
              updated_at = now()
        WHERE tenant_id = ${tenantId}
          AND kind = 'APPOINTMENT_REMINDER'
-         AND payload->>'threadId' = ${threadId}`;
+         AND payload->>'threadId' = ${threadId}
+         AND NOT EXISTS (
+               SELECT 1 FROM appointments a
+                WHERE a.tenant_id = ${tenantId}
+                  AND a.provider = COALESCE(NULLIF(payload->>'provider', ''), ${GOOGLE_CALENDAR_PROVIDER})
+                  AND a.external_id = payload->>'eventId'
+                  AND a.thread_id = ${threadId}
+                  AND a.cancelled_at IS NULL)`;
   });
 }
 
@@ -724,6 +733,15 @@ async function fetchEventStatusOverMcp(
   } catch {
     return undefined;
   }
+  // What another account reads at this id may be of another calendar, so its time and title are not
+  // the booking's: the reminder announces the ones it was armed with. Unknown counts as another.
+  const elsewhere = await readElsewhere(
+    tenantId,
+    eventId,
+    calendarId,
+    caller,
+    base,
+  ).catch(() => true);
   const start = (data.start ?? {}) as { dateTime?: unknown; date?: unknown };
   const startStr =
     typeof start.dateTime === "string"
@@ -736,8 +754,10 @@ async function fetchEventStatusOverMcp(
     cancelled:
       data.status === "cancelled" || summary.startsWith(CANCELLED_TITLE_PREFIX),
     startISO:
-      startStr && !Number.isNaN(parseStartMs(startStr)) ? startStr : null,
-    summary,
+      !elsewhere && startStr && !Number.isNaN(parseStartMs(startStr))
+        ? startStr
+        : null,
+    summary: elsewhere ? "" : summary,
   };
 }
 

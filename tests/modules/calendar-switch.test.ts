@@ -14,6 +14,7 @@ import { recordAppointment } from "@/modules/appointments/record";
 import {
   appointmentReminderHandler,
   cancelThreadAppointments,
+  hasLiveAppointment,
 } from "@/modules/appointments/reminders";
 import {
   type CalendarSwitchDeps,
@@ -851,11 +852,51 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
         googlePath: booked,
         base: s.app,
       });
+      // The reminder of a booking that stands stays armed, or the customer keeps the hour and is never
+      // told of it. One with no record has nothing to stand for it.
+      const reminder = (
+        eventId: string,
+        offset: number,
+        status: "PENDING" | "DEAD",
+      ) =>
+        s.su.schedulerJob.create({
+          data: {
+            tenantId: s.tenantId(),
+            kind: "APPOINTMENT_REMINDER",
+            dedupeKey: `reminder:${eventId}:${offset}`,
+            status,
+            runAt: new Date("2099-06-22T12:00:00Z"),
+            payload: { threadId, eventId, calendarId: "primary" },
+          },
+        });
+      const jobs = [
+        await reminder(externalId, 1, "PENDING"),
+        await reminder(externalId, 24, "DEAD"),
+        await reminder(`${externalId}lost`, 1, "PENDING"),
+      ];
       await cancelThreadAppointments(s.tenantId(), threadId, s.app);
       expect({
         stands: (await s.row(externalId))?.standing,
         marked: (await s.row(externalId))?.marked,
       }).toEqual({ stands, marked: !stands });
+      const after = await s.su.schedulerJob.findMany({
+        where: { id: { in: jobs.map((j) => j.id) } },
+        orderBy: { id: "asc" },
+      });
+      expect(
+        after.map((j) => [
+          j.status,
+          (j.payload as { cancelledAt?: string }).cancelledAt !== undefined,
+        ]),
+      ).toEqual([
+        [stands ? "PENDING" : "DONE", !stands],
+        ["DEAD", !stands],
+        ["DONE", true],
+      ]);
+      // What the follow-up asks before it holds or resumes.
+      expect(await hasLiveAppointment(s.tenantId(), threadId, s.app)).toBe(
+        stands,
+      );
     });
 
     test(`the reminder asks through the integration in use: ${label}`, async () => {

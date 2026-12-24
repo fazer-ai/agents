@@ -2943,6 +2943,79 @@ describe.skipIf(!dbUp)(
         .invoke({ eventId: id, summary: "Retorno" });
       expect(h.fake.callsTo("list_events").length).toBe(listsBefore);
     });
+
+    // The appointment being moved is not in its own way, and nobody else's time goes with it.
+    const slots = { slotDurationMinutes: 60, slotGranularityMinutes: 30 };
+    const moveTo = async (
+      h: ReturnType<typeof harness>,
+      id: string,
+      from: string,
+      to: string,
+    ) =>
+      String(
+        await h
+          .tool("calendar_update_event", slots)
+          .invoke({ eventId: id, start: at(from), end: at(to) }),
+      );
+
+    test("a move inside its own hours does not land on an event that overlaps them", async () => {
+      const h = harness();
+      const id = String((await book(h, "10:00")).id);
+      h.fake.addEvent({
+        start: at("10:30"),
+        end: at("11:00"),
+        summary: "Outro",
+      });
+      const refused = await moveTo(h, id, "10:30", "11:30");
+      expect(refused).not.toStartWith("{");
+      expect(h.fake.callsTo("update_event")).toHaveLength(0);
+      // Its own hour alone is free to it.
+      expect(await moveTo(h, id, "09:30", "10:30")).toStartWith("{");
+    });
+
+    test("an appointment turned into a whole day does not free the day of the others", async () => {
+      const h = harness();
+      const id = String((await book(h, "10:00")).id);
+      const ev = h.fake.events.find((e) => e.id === id);
+      if (!ev) throw new Error("no event");
+      ev.start = { date: DAY };
+      ev.end = { date: "2099-06-23" };
+      h.fake.addEvent({
+        start: at("15:00"),
+        end: at("16:00"),
+        summary: "Outro",
+      });
+      expect(await moveTo(h, id, "15:00", "16:00")).not.toStartWith("{");
+      expect(h.fake.callsTo("update_event")).toHaveLength(0);
+      expect(await moveTo(h, id, "14:00", "15:00")).toStartWith("{");
+    });
+
+    // An account that sees only free and busy: the list may name no event.
+    test("times without an id: only one block with exactly its own hours is its own", async () => {
+      const h = harness();
+      const id = String((await book(h, "10:00")).id);
+      const blocks: Array<[string, string]> = [];
+      h.fake.refuse = (tool) =>
+        tool === "list_events"
+          ? {
+              answer: {
+                events: blocks.map(([from, to]) => ({
+                  status: "confirmed",
+                  start: { dateTime: at(from) },
+                  end: { dateTime: at(to) },
+                })),
+              },
+            }
+          : null;
+      // Longer than its own: somebody else may be inside.
+      blocks.push(["10:00", "11:30"]);
+      expect(await moveTo(h, id, "10:30", "11:30")).not.toStartWith("{");
+      blocks.splice(0, 1, ["10:00", "11:00"], ["10:00", "11:00"]);
+      expect(await moveTo(h, id, "10:30", "11:30")).not.toStartWith("{");
+      expect(h.fake.callsTo("update_event")).toHaveLength(0);
+      blocks.pop();
+      expect(await moveTo(h, id, "10:30", "11:30")).toStartWith("{");
+    });
   },
 );
 

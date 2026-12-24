@@ -209,6 +209,7 @@ function TableView({ id }: { id: string }) {
               t("dataTables.deleteRowsError", "Could not delete the rows."),
             "error",
           );
+          void load();
           throw e;
         }
         showToast(t("dataTables.rowsDeleted", "Rows deleted."), "success");
@@ -512,10 +513,19 @@ function TableView({ id }: { id: string }) {
         )}
       </DataBoundary>
 
-      <TableModal modal={tableModal} onSaved={() => void load()} />
+      {/* A write refused may be about a table that moved: read again, a form reopened starts from it. */}
+      <TableModal
+        modal={tableModal}
+        onSaved={() => void load()}
+        onRefused={() => void load()}
+      />
       <TestLookupModal modal={testModal} />
       <ImportCsvModal modal={importModal} />
-      <RowModal modal={rowModal} onSaved={() => void load()} />
+      <RowModal
+        modal={rowModal}
+        onSaved={() => void load()}
+        onRefused={() => void load()}
+      />
       <ConfirmDialog modal={confirm} />
     </div>
   );

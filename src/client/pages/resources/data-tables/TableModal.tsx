@@ -65,10 +65,12 @@ const FIELDS = ["name", "description", "columns"] as const;
 export function TableModal({
   modal,
   onSaved,
+  onRefused,
 }: {
   modal: ModalController<TableModalPayload>;
   // `headers` pairs each column of the draft that was kept with the one it became.
   onSaved: (table: DataTable, headers: CsvHeader[]) => void;
+  onRefused?: () => void;
 }) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
@@ -96,6 +98,7 @@ export function TableModal({
           modal.close();
           onSaved(saved, headers);
         }}
+        onRefused={onRefused}
       />
     </Modal>
   );
@@ -108,6 +111,7 @@ function TableForm({
   saving,
   setSaving,
   onSaved,
+  onRefused,
 }: {
   open: boolean;
   table: DataTable | undefined;
@@ -115,6 +119,7 @@ function TableForm({
   saving: boolean;
   setSaving: (saving: boolean) => void;
   onSaved: (table: DataTable, headers: CsvHeader[]) => void;
+  onRefused?: () => void;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -196,6 +201,7 @@ function TableForm({
     const sent = { ...now };
     let asking = false;
     const failed = (e: unknown) => {
+      onRefused?.();
       const loss = readRefusal(e);
       if (loss?.field === "confirmDataLoss" && loss.revision !== undefined) {
         const { message, revision } = loss;

@@ -451,3 +451,61 @@ test("a form opened while the last one closes starts from its own row", async ()
   )) as HTMLInputElement;
   expect(product.value).toBe("Tea");
 });
+
+test("a write refused reads the table again, and the form opens on what it has now", async () => {
+  const now = { ...ROW, version: 3, values: { ...ROW.values, Price: 8 } };
+  const renamed = { ...TABLE, name: "Prices 2027", schemaVersion: 5 };
+  await open(
+    () => json({ error: "It changed." }, 409),
+    (call) =>
+      writes().length === 0
+        ? null
+        : call.url.pathname.endsWith("/rows")
+          ? json({ rows: [now], total: 1, matched: 1, revision: 9 })
+          : json({ table: renamed }),
+  );
+  const price = async () =>
+    (await screen.findByLabelText("Price")) as HTMLInputElement;
+  const leave = async () => {
+    click("Cancel");
+    click("Discard");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+  click("Edit row 1");
+  fireEvent.change(await price(), { target: { value: "9" } });
+  click("Save");
+  await screen.findByText("Prices 2027");
+  expect((await price()).value).toBe("9");
+  await leave();
+  click("Edit row 1");
+  expect((await price()).value).toBe("8");
+  fireEvent.change(await price(), { target: { value: "9" } });
+  click("Save");
+  await waitFor(() => expect(writes()).toHaveLength(2));
+  expect(writes()[1]?.body).toMatchObject({ version: 3 });
+});
+
+test("a table or a deletion refused reads the table again too", async () => {
+  for (const [act_, sure] of [
+    ["Edit table", "Save"],
+    ["Delete selected (1)", "Delete"],
+  ] as const) {
+    await open(() => json({ error: "It changed." }, 409));
+    fireEvent.click(screen.getByLabelText("Select every row on this page"));
+    click(act_);
+    const dialog = await screen.findByRole("dialog");
+    if (act_ === "Edit table") {
+      fireEvent.change(within(dialog).getByLabelText(/^Name/), {
+        target: { value: "Fees" },
+      });
+    }
+    const reads = calls.filter((c) => c.method === "GET").length;
+    click(sure, dialog);
+    await screen.findByText("It changed.");
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "GET").length).toBe(reads + 2),
+    );
+    cleanup();
+    calls = [];
+  }
+});

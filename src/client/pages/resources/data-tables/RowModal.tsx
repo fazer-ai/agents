@@ -36,9 +36,11 @@ export const NUMBER_RANGE = numberRange(-MAX_NUMBER, MAX_NUMBER);
 export function RowModal({
   modal,
   onSaved,
+  onRefused,
 }: {
   modal: ModalController<RowModalPayload>;
   onSaved: () => void;
+  onRefused: () => void;
 }) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
@@ -66,6 +68,7 @@ export function RowModal({
             modal.close();
             onSaved();
           }}
+          onRefused={onRefused}
         />
       )}
     </Modal>
@@ -94,12 +97,14 @@ function RowForm({
   saving,
   setSaving,
   onSaved,
+  onRefused,
 }: {
   table: DataTable;
   row: TableRow | undefined;
   saving: boolean;
   setSaving: (saving: boolean) => void;
   onSaved: () => void;
+  onRefused: () => void;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -129,13 +134,13 @@ function RowForm({
           })
         : await rows.post({ rows: [values], keys: "id" });
       if (err) {
-        setError(apiErrorMessage(err) ?? fallback);
-        return;
+        throw err;
       }
       showToast(t("dataTables.rowSaved", "Row saved."), "success");
       onSaved();
     } catch (e) {
       setError(apiErrorMessage(e) ?? fallback);
+      onRefused();
     } finally {
       setSaving(false);
     }

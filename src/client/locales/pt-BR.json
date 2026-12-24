@@ -1617,6 +1617,7 @@
     "importMaybeIn": "A tabela mudou depois da importação cuja resposta não chegou, então este arquivo pode já estar nela. Confira as linhas antes de importar de novo.",
     "importTitle": "Importar um CSV em {{name}}",
     "lossConfirm": "Apagar e salvar",
+    "lossMovedTitle": "A tabela mudou. Apagar o que ela tem agora?",
     "lossTitle": "Apagar células preenchidas?",
     "mentionedBy": "Citada nas instruções ou configurações de agentes que não têm acesso",
     "name": "Nome",

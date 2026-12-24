@@ -237,6 +237,161 @@ describe.skipIf(!dbUp)("data tables", () => {
     expect(stale).toMatchObject({ statusCode: 409, field: "version" });
   });
 
+  test("every write that changes a cell moves the revision a loss is accepted at", async () => {
+    const own = await newTenant();
+    const id = idOf(await createDataTable(own, PRICES, appDb));
+    const seen = [(await getDataTable(own, id, appDb)).revision];
+    const moved = async () => {
+      const { revision } = await getDataTable(own, id, appDb);
+      expect(revision).toBeGreaterThan(seen.at(-1) as number);
+      seen.push(revision);
+      return revision;
+    };
+    const [row] = await createDataTableRows(own, id, [{ Produto: "a" }], appDb);
+    if (!row) throw new Error("no row");
+    await moved();
+    const rowId = BigInt(row.id);
+    const edit = { version: row.version, values: { Preço: 1 } };
+    await updateDataTableRow(own, id, rowId, edit, appDb);
+    await moved();
+    await deleteDataTableRows(own, id, [rowId], appDb);
+    let revision = await moved();
+    for (const [mode, csv] of [
+      ["append", "Produto,Preço\nb,1"],
+      ["update", "Produto,Preço\nb,2"],
+      ["update", "Produto,Preço\nc,3"],
+      ["replace", "Produto,Preço\nd,4"],
+    ] as const) {
+      await importDataTableCsv(
+        own,
+        id,
+        {
+          csv,
+          mode,
+          revision,
+          ...(mode === "update" ? { keyColumn: "Produto" } : {}),
+        },
+        appDb,
+      );
+      revision = await moved();
+    }
+  });
+
+  test("a row written by column id follows a rename, and never lands in another column", async () => {
+    const own = await newTenant();
+    const table = await createDataTable(
+      own,
+      {
+        name: "Fretes",
+        columns: [
+          { name: "A", type: "text" },
+          { name: "B", type: "text" },
+        ],
+      },
+      appDb,
+    );
+    const id = idOf(table);
+    const [a, b] = table.columns;
+    if (!a || !b) throw new Error("no columns");
+    const byId = { keys: "id" as const };
+    const [row] = await createDataTableRows(
+      own,
+      id,
+      [{ [a.id]: "1.234", [b.id]: "sim" }],
+      appDb,
+      byId,
+    );
+    if (!row) throw new Error("no row");
+    expect(row.values).toEqual({ A: "1.234", B: "sim" });
+
+    // The names trade places: by name, the edit would go to the other column.
+    await updateDataTable(
+      own,
+      id,
+      {
+        schemaVersion: 1,
+        columns: [
+          { ...a, name: "B" },
+          { ...b, name: "A" },
+        ],
+      },
+      appDb,
+    );
+    const edit = (values: Record<string, unknown>, version = row.version) =>
+      updateDataTableRow(
+        own,
+        id,
+        BigInt(row.id),
+        { ...byId, version, values },
+        appDb,
+      );
+    const edited = await edit({ [a.id]: "x" });
+    expect(edited.values).toEqual({ B: "x", A: "sim" });
+
+    // One id the table does not have keeps the whole write out, and is named.
+    for (const wrong of ["B", "cgone00"]) {
+      const refused = await refusal(
+        edit({ [b.id]: "y", [wrong]: "z" }, edited.version),
+      );
+      expect(refused).toMatchObject({
+        statusCode: 422,
+        field: "values",
+        translationKey: "errors.dataTableUnknownColumnId",
+      });
+      expect(refused.message).toContain(`"${wrong}"`);
+    }
+    const batch = await refusal(
+      createDataTableRows(
+        own,
+        id,
+        [{ [a.id]: "k" }, { cgone00: 1 }],
+        appDb,
+        byId,
+      ),
+    );
+    expect(batch.translationKey).toBe("errors.dataTableUnknownColumnId");
+    const page = await listDataTableRows(own, id, {}, appDb);
+    expect(page.rows.map((r) => r.values)).toEqual([edited.values]);
+  });
+
+  test("text typed for a column that became a number or a yes or no is not converted by id", async () => {
+    const own = await newTenant();
+    const table = await createDataTable(
+      own,
+      {
+        name: "Tipos",
+        columns: [
+          { name: "Valor", type: "number" },
+          { name: "Ativo", type: "boolean" },
+          { name: "Nota", type: "text" },
+        ],
+      },
+      appDb,
+    );
+    const id = idOf(table);
+    const [valor, ativo, nota] = table.columns.map((c) => c.id) as [
+      string,
+      string,
+      string,
+    ];
+    const add = (values: Record<string, unknown>) =>
+      createDataTableRows(own, id, [values], appDb, { keys: "id" });
+    for (const values of [
+      { [valor]: "1.234" },
+      { [ativo]: "sim" },
+      { [nota]: 1.234 },
+    ]) {
+      expect(await refusal(add(values))).toMatchObject({
+        statusCode: 422,
+        translationKey: "errors.dataTableInvalidCell",
+      });
+    }
+    const [row] = await add({ [valor]: 1.234, [ativo]: false, [nota]: null });
+    expect(row?.values).toEqual({ Valor: 1.234, Ativo: false, Nota: null });
+    const [named] = await createDataTableRows(own, id, [{ Valor: "2" }], appDb);
+    expect(named?.values.Valor).toBe(2);
+  });
+
   test("the columns move with their rows, and only against the version they were read at", async () => {
     const table = await createDataTable(
       ctx,
@@ -294,9 +449,42 @@ describe.skipIf(!dbUp)("data tables", () => {
     expect(loss).toMatchObject({
       statusCode: 409,
       field: "confirmDataLoss",
+      revision: moved.revision,
       translationParams: { columns: '"Valor" (1)' },
     });
-    await updateDataTable(ctx, id, { ...drop, confirmDataLoss: true }, appDb);
+    expect(refusalBody(loss, "en")).toMatchObject({
+      field: "confirmDataLoss",
+      revision: moved.revision,
+    });
+    const blind = await refusal(
+      updateDataTable(ctx, id, { ...drop, confirmDataLoss: true }, appDb),
+    );
+    expect(blind).toMatchObject({ statusCode: 422, field: "revision" });
+
+    // A cell filled after the warning was not in it.
+    const sul = page.rows[1] as { id: string; version: number };
+    const filled = await updateDataTableRow(
+      ctx,
+      id,
+      BigInt(sul.id),
+      { version: sul.version, values: { Valor: 7 } },
+      appDb,
+    );
+    const shown = { ...drop, confirmDataLoss: true, revision: loss.revision };
+    const again = await refusal(updateDataTable(ctx, id, shown, appDb));
+    expect(again).toMatchObject({
+      field: "confirmDataLoss",
+      translationParams: { columns: '"Valor" (2)' },
+    });
+    expect(
+      (await listDataTableRows(ctx, id, {}, appDb)).rows[1]?.values,
+    ).toEqual(filled.values);
+    await updateDataTable(
+      ctx,
+      id,
+      { ...shown, revision: again.revision },
+      appDb,
+    );
     const after = await listDataTableRows(ctx, id, {}, appDb);
     expect(after.rows.map((r) => r.values)).toEqual([
       { Região: "Centro" },
@@ -881,6 +1069,15 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
     expect(data(await dataTableRowUpdate(who, edit, deps)).row).toMatchObject({
       values: { Preço: 2 },
     });
+    const named = await dataTableRowUpdate(
+      who,
+      { ...edit, version: row.version + 1, keys: "id" },
+      deps,
+    );
+    expect(named).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('the id "Preço"'),
+    });
     const stale = await dataTableRowUpdate(who, edit, deps);
     expect(stale).toMatchObject({ ok: false });
 
@@ -890,11 +1087,19 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
       columns: [{ name: "Preço", type: "number" }],
       dry_run: false,
     };
+    const { revision } = (
+      data(await dataTableList(who, deps)).tables as unknown as DataTableDto[]
+    )[0] as DataTableDto;
     const loss = await dataTableUpdate(who, drop, deps);
-    expect(loss).toMatchObject({ ok: false });
+    expect(loss).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        `confirm_data_loss: true and revision: ${revision}`,
+      ),
+    });
     const lost = await dataTableUpdate(
       who,
-      { ...drop, confirm_data_loss: true },
+      { ...drop, confirm_data_loss: true, revision },
       deps,
     );
     expect(lost.ok).toBe(true);
@@ -943,6 +1148,7 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
             schemaVersion: table.schemaVersion,
             columns,
             confirmDataLoss: true,
+            revision: before.table.revision,
           },
           appDb,
         ),
@@ -961,6 +1167,7 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
         schema_version: table.schemaVersion,
         columns,
         confirm_data_loss: true,
+        revision: before.table.revision,
       };
       for (const dry_run of [true, false]) {
         const mcp = await dataTableUpdate(who, { ...args, dry_run }, deps);

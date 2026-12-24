@@ -419,7 +419,7 @@ test("a table in use names its agents before it is deleted, and only then confir
   await waitFor(() =>
     expect(
       calls.find((c) => c.method === "DELETE")?.query.get("confirmInUse"),
-    ).toBe("true"),
+    ).toBe("1"),
   );
 });
 
@@ -451,22 +451,48 @@ test("a late answer about one table does not change which one the dialog deletes
   );
 });
 
-test("a table found in use only by the refusal is confirmed by the next click", async () => {
+test("an agent the dialog did not name is shown before the table is deleted", async () => {
+  const front = { id: "1", name: "Front desk" };
+  const night = { id: "2", name: "Night shift" };
+  const inUse = (agents: { id: string; name: string }[]) =>
+    json(
+      {
+        error: `In use: ${agents.map((a) => a.name).join(", ")}.`,
+        field: "confirmInUse",
+        agents,
+      },
+      409,
+    );
   open("/resources/tables", (c) => {
     if (c.path.endsWith("/references")) return json({ error: "down" }, 500);
-    if (c.method === "DELETE" && !c.query.has("confirmInUse")) {
-      return json({ error: "In use: Front desk.", field: "confirmInUse" }, 409);
+    if (c.method === "DELETE") {
+      const ids = c.query.get("confirmInUse");
+      return ids === "1,2"
+        ? null
+        : inUse(ids === null ? [front] : [front, night]);
     }
     return c.method === "GET" && c.path === ""
       ? json({ tables: [TABLE] })
       : null;
   });
   fireEvent.click(await screen.findByRole("button", { name: "Delete Prices" }));
-  await screen.findByRole("dialog");
-  fireEvent.click(button("Delete"));
-  await screen.findByText("In use: Front desk.");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).not.toContain("will stop");
+  for (const names of ["Front desk", "Front desk, Night shift"]) {
+    await waitFor(() => expect(enabled("Delete")).toBe(true));
+    fireEvent.click(button("Delete"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog").textContent).toContain(
+        `will stop: ${names}.`,
+      ),
+    );
+  }
   await waitFor(() => expect(enabled("Delete")).toBe(true));
   fireEvent.click(button("Delete"));
   await screen.findByText("Table deleted.");
-  expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+  expect(
+    calls
+      .filter((c) => c.method === "DELETE")
+      .map((c) => c.query.get("confirmInUse")),
+  ).toEqual([null, "1", "1,2"]);
 });

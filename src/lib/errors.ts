@@ -103,6 +103,10 @@ export class AppError extends Error {
   // Optional. The problems of a refused file, by line: `told` is the part an answer carries and
   // `count` is all of them.
   fileProblems?: { told: FileProblem[]; count: number };
+  // Optional. The revision of the data this refusal describes, which accepting it has to send back.
+  revision?: number;
+  // Optional. The agents this refusal is about, whose ids accepting it has to send back.
+  agents?: { id: string; name: string }[];
   constructor(
     message: string,
     statusCode: number,

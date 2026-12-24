@@ -26,9 +26,9 @@ import { DATA_TABLE_LIMITS } from "./limits";
 
 export const columnInputSchema = z
   .object({
-    // Names an existing column. Without it, a column is matched by name, so a caller that read the
-    // table by name can send the list back.
-    id: z.string().optional(),
+    // An existing column. `null`: a new one, whatever its name. Absent: the column of this name, so a
+    // caller that read the table by name can send the list back, or a new one when there is none.
+    id: z.string().nullable().optional(),
     name: z.string(),
     type: z.enum(COLUMN_TYPES),
     required: z.boolean().optional(),
@@ -214,7 +214,7 @@ export function normalizeColumns(
             (x) => foldText(x.name) === folded && !explicit.has(x.id),
           )
         : current.find((x) => x.id === c.id);
-    if (c.id !== undefined && (!same || used.has(c.id))) {
+    if (typeof c.id === "string" && (!same || used.has(c.id))) {
       invalidColumn(
         name,
         phrase(

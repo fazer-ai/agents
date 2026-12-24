@@ -124,7 +124,11 @@ test("an edit sends only the cell that changed, typed, with the version it was r
   click("Save");
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(writes()[0]?.url.pathname).toEndWith("/data-tables/7/rows/31");
-  expect(writes()[0]?.body).toEqual({ version: 2, values: { Price: 1.234 } });
+  expect(writes()[0]?.body).toEqual({
+    version: 2,
+    keys: "id",
+    values: { c2: 1.234 },
+  });
 });
 
 test("a refused row stays open with the server's sentence", async () => {
@@ -137,7 +141,11 @@ test("a refused row stays open with the server's sentence", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe(
     "This row changed.",
   );
-  expect(writes()[0]?.body).toEqual({ version: 2, values: { Active: null } });
+  expect(writes()[0]?.body).toEqual({
+    version: 2,
+    keys: "id",
+    values: { c3: null },
+  });
   expect(screen.getByRole("dialog")).toBeTruthy();
 });
 
@@ -150,7 +158,7 @@ test("a new row waits for its required cell", async () => {
   fireEvent.change(product, { target: { value: "Tea" } });
   fireEvent.click(save);
   await waitFor(() => expect(writes()).toHaveLength(1));
-  expect(writes()[0]?.body).toEqual({ rows: [{ Product: "Tea" }] });
+  expect(writes()[0]?.body).toEqual({ keys: "id", rows: [{ c1: "Tea" }] });
 });
 
 test("sorting names the column to the server and goes up, down and off", async () => {
@@ -174,27 +182,64 @@ test("sorting names the column to the server and goes up, down and off", async (
   ]);
 });
 
-test("removing a filled column is saved only after the loss the server counted is accepted", async () => {
+test("removing a filled column is saved only after the loss the server counted is accepted, at the revision it was counted at", async () => {
+  const loss = (cells: number, revision: number) =>
+    json(
+      {
+        error: `This erases "Price" (${cells}).`,
+        field: "confirmDataLoss",
+        revision,
+      },
+      409,
+    );
   await open((call) =>
-    call.body.confirmDataLoss
-      ? null
-      : json(
-          { error: 'This erases "Price" (1).', field: "confirmDataLoss" },
-          409,
-        ),
+    call.body.revision === undefined
+      ? loss(1, 9)
+      : call.body.revision === 9
+        ? loss(2, 10)
+        : null,
   );
   click("Edit table");
   click("Remove Price", await screen.findByRole("dialog"));
   click("Save");
   await screen.findByText('This erases "Price" (1).');
   click("Erase and save");
-  await waitFor(() => expect(writes()).toHaveLength(2));
-  const [first, second] = writes();
-  expect(first?.body).toMatchObject({ schemaVersion: 4 });
-  expect(first?.body.confirmDataLoss).toBeUndefined();
-  expect(second?.body.confirmDataLoss).toBe(true);
-  expect(second?.body.columns).toMatchObject([{ id: "c1" }, { id: "c3" }]);
+  // A cell filled meanwhile was not in the warning, so it is shown again and waits for another yes.
+  await screen.findByText('This erases "Price" (2).');
+  expect(writes()).toHaveLength(2);
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Erase and save" })
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  click("Erase and save");
+  await waitFor(() => expect(writes()).toHaveLength(3));
+  const [first, second, third] = writes().map((c) => c.body);
+  expect(first).toMatchObject({ schemaVersion: 4 });
+  expect(first?.confirmDataLoss).toBeUndefined();
+  expect(second).toMatchObject({ confirmDataLoss: true, revision: 9 });
+  expect(third).toMatchObject({ confirmDataLoss: true, revision: 10 });
+  expect(third?.columns).toMatchObject([{ id: "c1" }, { id: "c3" }]);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("a column removed and added again under its name goes out as a new one", async () => {
+  await open();
+  click("Edit table");
+  const dialog = await screen.findByRole("dialog");
+  click("Remove Price", dialog);
+  click("Add column", dialog);
+  const names = within(dialog).getAllByLabelText(/^Column name/);
+  fireEvent.change(names.at(-1) as HTMLElement, { target: { value: "Price" } });
+  click("Save");
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.body.columns).toMatchObject([
+    { id: "c1" },
+    { id: "c3" },
+    { id: null, name: "Price" },
+  ]);
 });
 
 test("a type change the server refuses keeps the form open with its sentence, and offers no loss to accept", async () => {

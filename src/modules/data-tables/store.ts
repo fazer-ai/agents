@@ -50,13 +50,15 @@ export function tableNotFound(): NotFoundError {
   return new NotFoundError("data table not found", "errors.dataTableNotFound");
 }
 
+export type LockedTable = TableRow & { parsed: DataTableColumn[] };
+
 // The table as it is under its lock: whoever writes to the table or to its rows holds it, so the
 // columns a row is read against cannot move under the write. NO KEY: a grant that names the table only
 // needs it to exist, and does not wait for an edit.
 export async function lockTable(
   db: ScopedDb,
   id: bigint,
-): Promise<TableRow & { parsed: DataTableColumn[] }> {
+): Promise<LockedTable> {
   await db.$queryRaw`SELECT 1 FROM "data_tables" WHERE "id" = ${id} FOR NO KEY UPDATE`;
   const row = await db.dataTable.findUnique({
     where: { id },

@@ -152,7 +152,8 @@ function TableForm({
   const refusal = useFieldRefusal(open ? FIELDS : []);
 
   const sentColumns = columns.map((c) => ({
-    ...(c.id ? { id: c.id } : {}),
+    // Never left out: a column added under the name of one removed here is another column.
+    id: c.id ?? null,
     name: c.name,
     type: c.type,
     required: c.required,
@@ -189,17 +190,31 @@ function TableForm({
     });
   }
 
-  async function save(confirmDataLoss = false) {
+  // `acceptedAt`: the revision whose loss was accepted. The table may have moved since, and then the
+  // server counts again and the new count is what waits for a yes. Answers whether it does.
+  async function save(acceptedAt?: number): Promise<boolean> {
     const sent = { ...now };
+    let asking = false;
     const failed = (e: unknown) => {
       const loss = readRefusal(e);
-      if (loss?.field === "confirmDataLoss" && !confirmDataLoss) {
+      if (loss?.field === "confirmDataLoss" && loss.revision !== undefined) {
+        const { message, revision } = loss;
+        asking = true;
         confirm.open({
-          title: t("dataTables.lossTitle", "Erase filled cells?"),
-          message: loss.message,
+          title:
+            acceptedAt === undefined
+              ? t("dataTables.lossTitle", "Erase filled cells?")
+              : t(
+                  "dataTables.lossMovedTitle",
+                  "The table changed. Erase what it has now?",
+                ),
+          message,
           danger: true,
           confirmLabel: t("dataTables.lossConfirm", "Erase and save"),
-          onConfirm: () => save(true),
+          onConfirm: async () => {
+            // The dialog closes unless this throws, and it is already showing the new count.
+            if (await save(revision)) throw new Error("asked again");
+          },
         });
         return;
       }
@@ -234,7 +249,9 @@ function TableForm({
             ...(columnsMoved
               ? { columns: sentColumns, schemaVersion: table.schemaVersion }
               : {}),
-            ...(confirmDataLoss ? { confirmDataLoss: true } : {}),
+            ...(acceptedAt === undefined
+              ? {}
+              : { confirmDataLoss: true, revision: acceptedAt }),
           })
         : await api.api.v1["data-tables"].post({
             ...fields,
@@ -242,7 +259,7 @@ function TableForm({
           });
       if (error || !data) {
         failed(error);
-        return;
+        return asking;
       }
       showToast(
         table
@@ -262,6 +279,7 @@ function TableForm({
     } finally {
       setSaving(false);
     }
+    return asking;
   }
 
   const nameError = refusal.at("name", name);

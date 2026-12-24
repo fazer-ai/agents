@@ -6,8 +6,11 @@ import type { TSchema } from "elysia";
 import {
   createBody,
   queryBody,
+  rowsBody,
+  rowUpdateBody,
   updateBody,
 } from "@/api/v1/data-tables.controller";
+import { rowUpdateSchema } from "@/modules/data-tables/rows";
 import {
   dataTableCreateSchema,
   dataTableUpdateSchema,
@@ -30,6 +33,15 @@ describe("data-tables controller bodies vs service schemas (drift guard)", () =>
     expect(keys(createBody.properties.columns.items.properties)).toEqual(
       keys(columnInputSchema.shape),
     );
+    expect(keys(rowUpdateBody.properties)).toEqual(keys(rowUpdateSchema.shape));
+    expect(keys(rowsBody.properties)).toEqual(["keys", "rows"]);
+  });
+
+  test("a column's id goes as text, null or not at all", () => {
+    for (const id of [{ id: "c1" }, { id: null }, {}]) {
+      const columns = [{ ...id, name: "A", type: "text" }];
+      expect(Value.Check(updateBody as TSchema, { columns })).toBe(true);
+    }
   });
 });
 

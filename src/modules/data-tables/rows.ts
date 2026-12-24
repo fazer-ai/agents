@@ -18,6 +18,7 @@ import {
 import { auditMutation } from "@/modules/audit/service";
 import {
   type Cell,
+  type CellResult,
   type ColumnType,
   type DataTableColumn,
   dateSpellings,
@@ -28,6 +29,7 @@ import {
   readColumns,
   readRowData,
   rowValues,
+  wrongKind,
 } from "./columns";
 import { DATA_TABLE_LIMITS } from "./limits";
 import {
@@ -106,28 +108,64 @@ function invalidCell(
   );
 }
 
+// What the keys of `values` are. By name, whoever writes sees the names as they are now. By id, a
+// form opened before a column was renamed, or replaced by another of its name, still writes to the
+// column it showed.
+export const ROW_KEYS = ["name", "id"] as const;
+export type RowKeys = (typeof ROW_KEYS)[number];
+
+function unknownColumn(
+  columns: DataTableColumn[],
+  keys: RowKeys,
+  key: string,
+): AppError {
+  if (keys === "name") {
+    const names = columns.map((c) => c.name).join(", ");
+    return new AppError(
+      `The table has no column "${key}". Its columns: ${names}.`,
+      422,
+      "errors.dataTableUnknownColumn",
+      { column: key, columns: names },
+      "values",
+    );
+  }
+  const ids = columns.map((c) => `${c.name} (${c.id})`).join(", ");
+  return new AppError(
+    `The table has no column with the id "${key}"; it may have been removed. Its columns: ${ids}. Nothing was saved.`,
+    422,
+    "errors.dataTableUnknownColumnId",
+    { id: key, columns: ids },
+    "values",
+  );
+}
+
+// By id the value was typed for the column as it was read. Text typed for a text column that became a
+// number since would otherwise be read as one: "1.234" as 1.234.
+function parseTyped(column: DataTableColumn, raw: unknown): CellResult {
+  if (typeof raw !== "string" || raw.trim() === "") {
+    return parseCell(column, raw);
+  }
+  if (column.type === "number") return wrongKind("number");
+  if (column.type === "boolean") return wrongKind("boolean");
+  return parseCell(column, raw);
+}
+
 // `values` over `current`: a column not named keeps its cell, `null` or an empty text clears it.
 export function applyValues(
   columns: DataTableColumn[],
   current: RowData,
   values: Record<string, unknown>,
   row: number | null,
+  keys: RowKeys = "name",
 ): RowData {
-  const byName = new Map(columns.map((c) => [foldText(c.name), c]));
+  const keyOf = (s: string) => (keys === "id" ? s : foldText(s));
+  const byKey = new Map(columns.map((c) => [keyOf(c[keys]), c]));
   const next: RowData = { ...current };
-  for (const [name, raw] of Object.entries(values)) {
-    const column = byName.get(foldText(name));
-    if (!column) {
-      const names = columns.map((c) => c.name).join(", ");
-      throw new AppError(
-        `The table has no column "${name}". Its columns: ${names}.`,
-        422,
-        "errors.dataTableUnknownColumn",
-        { column: name, columns: names },
-        "values",
-      );
-    }
-    const read = parseCell(column, raw);
+  for (const [key, raw] of Object.entries(values)) {
+    const column = byKey.get(keyOf(key));
+    if (!column) throw unknownColumn(columns, keys, key);
+    const read =
+      keys === "id" ? parseTyped(column, raw) : parseCell(column, raw);
     if (!read.ok) invalidCell(row, column.name, read.problem);
     if (read.value === null) delete next[column.id];
     else next[column.id] = read.value;
@@ -343,6 +381,7 @@ export async function createDataTableRows(
   tableId: bigint,
   input: unknown,
   base: PrismaClient = basePrisma,
+  opts: { keys?: RowKeys } = {},
 ): Promise<DataTableRowDto[]> {
   if (ctx.tenantId === null) throw new TenantTargetRequiredError();
   const tenantId = ctx.tenantId;
@@ -353,7 +392,13 @@ export async function createDataTableRows(
       await lockTenantData(db);
       const table = await lockTable(db, tableId);
       const data = rows.map((values, i) =>
-        applyValues(table.parsed, {}, values, rows.length > 1 ? i + 1 : null),
+        applyValues(
+          table.parsed,
+          {},
+          values,
+          rows.length > 1 ? i + 1 : null,
+          opts.keys,
+        ),
       );
       const ids = await insertRows(db, tenantId, tableId, table.parsed, data);
       await assertTableFits(db, tableId);
@@ -382,8 +427,12 @@ async function readRows(
   return rows.map((r) => toDto(columns, r));
 }
 
-const rowUpdateSchema = z
-  .object({ version: z.number().int(), values: valuesSchema })
+export const rowUpdateSchema = z
+  .object({
+    version: z.number().int(),
+    values: valuesSchema,
+    keys: z.enum(ROW_KEYS).optional(),
+  })
   .strict();
 export type DataTableRowUpdate = z.infer<typeof rowUpdateSchema>;
 
@@ -394,7 +443,7 @@ export async function updateDataTableRow(
   input: DataTableRowUpdate,
   base: PrismaClient = basePrisma,
 ): Promise<DataTableRowDto> {
-  const { version, values } = parseInput(rowUpdateSchema, input);
+  const { version, values, keys } = parseInput(rowUpdateSchema, input);
   return orBusy(
     runScopedOn(base, ctx, async (db) => {
       const table = await lockTable(db, tableId);
@@ -411,7 +460,7 @@ export async function updateDataTableRow(
         );
       }
       const before = readRowData(current.data);
-      const next = applyValues(table.parsed, before, values, null);
+      const next = applyValues(table.parsed, before, values, null, keys);
       if (sameData(before, next)) return toDto(table.parsed, current);
       await replaceRowData(db, tableId, table.parsed, new Map([[rowId, next]]));
       await assertTableFits(db, tableId);

@@ -23,7 +23,7 @@ import type { DataTable, TableColumn, TableRow } from "./types";
 import { useOpeningKey } from "./useOpeningKey";
 
 // One row as a form, a control per column. An edit sends only the cells that changed, against the
-// version the row was read at.
+// version the row was read at, and by column id: the names may have moved since the form opened.
 
 export interface RowModalPayload {
   table: DataTable;
@@ -114,7 +114,7 @@ function RowForm({
 
   async function save() {
     const values = Object.fromEntries(
-      changed.map((c) => [c.name, cellOf(c, drafts[c.id] ?? "")]),
+      changed.map((c) => [c.id, cellOf(c, drafts[c.id] ?? "")]),
     );
     const rows = api.api.v1["data-tables"]({ id: table.id }).rows;
     const fallback = t("dataTables.rowSaveError", "Could not save the row.");
@@ -122,8 +122,12 @@ function RowForm({
     setError(null);
     try {
       const { error: err } = row
-        ? await rows({ rowId: row.id }).patch({ version: row.version, values })
-        : await rows.post({ rows: [values] });
+        ? await rows({ rowId: row.id }).patch({
+            version: row.version,
+            values,
+            keys: "id",
+          })
+        : await rows.post({ rows: [values], keys: "id" });
       if (err) {
         setError(apiErrorMessage(err) ?? fallback);
         return;

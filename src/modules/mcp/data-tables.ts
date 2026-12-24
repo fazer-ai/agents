@@ -16,6 +16,7 @@ import {
   createDataTableRows,
   deleteDataTableRows,
   listDataTableRows,
+  type RowKeys,
   updateDataTableRow,
 } from "@/modules/data-tables/rows";
 import {
@@ -57,9 +58,19 @@ function problemsError(problems: FileProblem[], count: number): WriteResult {
 
 function failOf(e: unknown): WriteResult {
   if (e instanceof AppError) {
-    return e.fileProblems
-      ? problemsError(e.fileProblems.told, e.fileProblems.count)
-      : err(e.message);
+    if (e.fileProblems) {
+      return problemsError(e.fileProblems.told, e.fileProblems.count);
+    }
+    const accept =
+      e.revision !== undefined
+        ? `confirm_data_loss: true and revision: ${e.revision}`
+        : e.agents &&
+          `confirm_in_use: [${e.agents.map((a) => `"${a.id}"`).join(", ")}]`;
+    return err(
+      accept
+        ? `${e.message} Only with the user's agreement: ${accept}.`
+        : e.message,
+    );
   }
   throw e;
 }
@@ -193,6 +204,7 @@ export async function dataTableUpdate(
     table_id: string;
     schema_version?: number;
     confirm_data_loss?: boolean;
+    revision?: number;
   },
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
@@ -213,7 +225,11 @@ export async function dataTableUpdate(
     table: await updateDataTable(
       ctx,
       id,
-      { ...patch, confirmDataLoss: args.confirm_data_loss },
+      {
+        ...patch,
+        confirmDataLoss: args.confirm_data_loss,
+        revision: args.revision,
+      },
       base,
     ),
   }));
@@ -221,15 +237,21 @@ export async function dataTableUpdate(
 
 export async function dataTableDelete(
   principal: VerifiedToken,
-  args: { table_id: string; confirm_in_use?: boolean } & Args,
+  args: { table_id: string; confirm_in_use?: string[] } & Args,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
   const id = parseMcpId(args.table_id, "table_id");
   if (typeof id !== "bigint") return id;
+  const agents: bigint[] = [];
+  for (const raw of args.confirm_in_use ?? []) {
+    const agent = parseMcpId(raw, "confirm_in_use");
+    if (typeof agent !== "bigint") return agent;
+    agents.push(agent);
+  }
   return write(principal, args, deps, async (ctx, base) => {
     const { name } = await getDataTable(ctx, id, base);
     const { rows, references } = await deleteDataTable(ctx, id, base, {
-      confirmInUse: args.confirm_in_use,
+      confirmInUse: agents,
     });
     return {
       target: `data_table:${id}`,
@@ -242,13 +264,15 @@ export async function dataTableDelete(
 
 export async function dataTableRowsAdd(
   principal: VerifiedToken,
-  args: { table_id: string; rows: unknown[] } & Args,
+  args: { table_id: string; rows: unknown[]; keys?: RowKeys } & Args,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
   const id = parseMcpId(args.table_id, "table_id");
   if (typeof id !== "bigint") return id;
   return write(principal, args, deps, async (ctx, base) => ({
-    rows: await createDataTableRows(ctx, id, args.rows, base),
+    rows: await createDataTableRows(ctx, id, args.rows, base, {
+      keys: args.keys,
+    }),
   }));
 }
 
@@ -259,6 +283,7 @@ export async function dataTableRowUpdate(
     row_id: string;
     version: number;
     values: Record<string, unknown>;
+    keys?: RowKeys;
   } & Args,
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
@@ -271,7 +296,7 @@ export async function dataTableRowUpdate(
       ctx,
       id,
       rowId,
-      { version: args.version, values: args.values },
+      { version: args.version, values: args.values, keys: args.keys },
       base,
     ),
   }));

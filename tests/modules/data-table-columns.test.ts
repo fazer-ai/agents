@@ -19,7 +19,11 @@ import {
   slugifyDataTableName,
   slugUsesBuiltInName,
 } from "@/modules/data-tables/slug";
-import { moveRows, normalizeColumns } from "@/modules/data-tables/structure";
+import {
+  moveRows,
+  normalizeColumns,
+  rowsMatter,
+} from "@/modules/data-tables/structure";
 
 const column = (
   type: ColumnType,
@@ -152,6 +156,37 @@ describe("the columns of a table", () => {
     );
     expect(next[1]?.id).toBe(id);
     expect(next[0]?.id).not.toBe(id);
+  });
+
+  test("a null id is a new column even under the name of a stored one, and the stored one is lost", () => {
+    const first = normalizeColumns(written, []);
+    const old = (first[1] as DataTableColumn).id;
+    const next = normalizeColumns(
+      [
+        { name: "Produto", type: "text" },
+        { id: null, name: "Preço", type: "number" },
+      ],
+      first,
+    );
+    expect(next[0]?.id).toBe(first[0]?.id as string);
+    expect(next[1]?.id).toBeString();
+    expect(next[1]?.id).not.toBe(old);
+    const rows = [
+      { id: 1n, data: { [first[0]?.id as string]: "x", [old]: 5 } },
+    ];
+    expect(rowsMatter(first, next)).toBe(true);
+    expect(moveRows(rows, first, next).lost).toEqual([
+      { column: "Preço", count: 1 },
+    ]);
+  });
+
+  test("a hidden column matched by name stays hidden when the list does not say", () => {
+    const first = normalizeColumns(
+      [{ name: "Custo", type: "number", agentVisible: false }],
+      [],
+    );
+    const next = normalizeColumns([{ name: "custo", type: "number" }], first);
+    expect(next[0]).toMatchObject({ id: first[0]?.id, agentVisible: false });
   });
 
   test.each([

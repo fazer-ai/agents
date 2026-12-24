@@ -3,6 +3,7 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { requestContext } from "@/api/lib/i18n";
+import { refusalBody } from "@/api/lib/refusal";
 import { loadAgentConfig } from "@/graph/prepare";
 import { loadToolSelections } from "@/graph/tools/assemble";
 import { buildDataTableTools } from "@/graph/tools/data-tables";
@@ -386,11 +387,60 @@ describe.skipIf(!dbUp)("a table granted to an agent", () => {
     expect(
       await dataTableDelete(
         who,
-        { table_id, confirm_in_use: true, dry_run: false },
+        { table_id, confirm_in_use: [String(agentId)], dry_run: false },
         deps,
       ),
     ).toMatchObject({ ok: true });
     expect(await toolsOf(own, agentId)).toEqual([]);
+  });
+
+  test("deleting a table in use is confirmed for the agents that were shown, not for one granted it since", async () => {
+    const own = await newTenant();
+    const { agentId, tableId } = await granted(own);
+    const shown = await refusal(deleteDataTable(own, tableId, appDb));
+    const first = { id: String(agentId), name: "Atendente" };
+    expect(shown.agents).toEqual([first]);
+    expect(refusalBody(shown, "en")).toMatchObject({
+      field: "confirmInUse",
+      agents: [first],
+    });
+
+    const late = await createAgent(own, { name: "Balcão" }, appDb);
+    await replaceAgentToolSelections(
+      own,
+      BigInt(late.id),
+      [{ source: "DATA_TABLE", dataTableId: String(tableId) }],
+      appDb,
+    );
+    const again = await refusal(
+      deleteDataTable(own, tableId, appDb, { confirmInUse: [agentId] }),
+    );
+    expect([again.statusCode, again.field]).toEqual([409, "confirmInUse"]);
+    expect(again.agents).toEqual([first, { id: late.id, name: "Balcão" }]);
+    expect(await toolsOf(own, BigInt(late.id))).toHaveLength(1);
+    const over = await dataTableDelete(
+      { ...own, scopes: ["mcp:read", "mcp:write"] } as unknown as VerifiedToken,
+      {
+        table_id: String(tableId),
+        confirm_in_use: [first.id],
+        dry_run: false,
+      },
+      { base: appDb },
+    );
+    expect(over).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        `confirm_in_use: ["${first.id}", "${late.id}"]`,
+      ),
+    });
+
+    // One that was shown and no longer has the table is nothing new to agree to.
+    await replaceAgentToolSelections(own, agentId, [], appDb);
+    const confirmInUse = [agentId, BigInt(late.id)];
+    await deleteDataTable(own, tableId, appDb, { confirmInUse });
+    expect((await refusal(getDataTable(own, tableId, appDb))).statusCode).toBe(
+      404,
+    );
   });
 });
 

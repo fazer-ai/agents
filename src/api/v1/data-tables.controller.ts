@@ -90,6 +90,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableLookupFilters', 'A lookup takes up to {{max}} conditions; this has {{count}}.')
 // translate('errors.dataTableLookupNoValue', 'the condition needs a value; to find empty cells use is_empty')
 // translate('errors.dataTableLookupOp', 'Column "{{column}}" does not take "{{op}}". It takes: {{allowed}}.')
+// translate('errors.dataTableLossRevisionMissing', 'To confirm the loss, send the revision it was shown at.')
 // translate('errors.dataTableNameTaken', 'You already have a table called "{{name}}".')
 // translate('errors.dataTableNoColumns', 'a table needs at least one column')
 // translate('errors.dataTableNotBoolean', '"{{value}}" is neither yes nor no; write true or false')
@@ -118,6 +119,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableTypeAmbiguous', 'Column "{{column}}" cannot become a number: some values can be read two ways (rows: {{count}}), such as {{examples}}. Correct the cells first. Write {{whole}} or {{decimal}} instead of "{{value}}".')
 // translate('errors.dataTableTypeUnfit', 'Column "{{column}}" cannot change type: some values do not fit the new type (rows: {{count}}), such as {{examples}}. Correct them first.')
 // translate('errors.dataTableUnknownColumn', 'The table has no column "{{column}}". Its columns: {{columns}}.')
+// translate('errors.dataTableUnknownColumnId', 'The table has no column with the id "{{id}}"; it may have been removed. Its columns: {{columns}}. Nothing was saved.')
 // translate('errors.dataTableUnnamed', 'the table needs a name')
 
 function ctxOrThrow(ctx: TenantContext | null): TenantContext {
@@ -139,10 +141,12 @@ const VERSION = {
 
 const columnBody = t.Object({
   id: t.Optional(
-    t.String({
-      description:
-        "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-    }),
+    t.Nullable(
+      t.String({
+        description:
+          "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+      }),
+    ),
   ),
   name: t.String({
     description: `Up to ${L.columnNameChars} characters, unique in the table (case and accents do not count).`,
@@ -233,7 +237,14 @@ export const updateBody = t.Composite([
     confirmDataLoss: t.Optional(
       t.Boolean({
         description:
-          "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+          "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count. Takes `revision`.",
+      }),
+    ),
+    revision: t.Optional(
+      t.Integer({
+        ...VERSION,
+        description:
+          "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
       }),
     ),
   }),
@@ -242,7 +253,29 @@ export const updateBody = t.Composite([
 // The values are `t.Unknown` for the reason code-tools.controller.ts gives: a record schema rebuilds
 // the map, and the service is what says which column a key names.
 const VALUES =
-  "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD.";
+  "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD.";
+
+const rowKeys = t.Optional(
+  t.Union([t.Literal("name"), t.Literal("id")], {
+    description:
+      "What the keys of the cells are. `name`, the default, ignores case and accents. `id` is the column's fixed id, which a rename does not change; then a number or boolean column takes no text, and an id the table does not have refuses the whole write.",
+  }),
+);
+
+export const rowsBody = t.Object({
+  rows: t.Array(t.Unknown({ description: VALUES })),
+  keys: rowKeys,
+});
+
+export const rowUpdateBody = t.Object({
+  version: t.Integer({
+    ...VERSION,
+    description:
+      "The `version` the row was read with. A 409 means the row changed since.",
+  }),
+  values: t.Unknown({ description: VALUES }),
+  keys: rowKeys,
+});
 
 const tableId = t.String({ description: "Table id (BigInt as a string)." });
 const rowId = t.String({ description: "Row id (BigInt as a string)." });
@@ -374,6 +407,26 @@ const importProblems = {
   ),
 };
 
+// What the 409 of a loss adds to it.
+const lossRevision = {
+  revision: t.Optional(
+    t.Number({
+      description:
+        "With `field` `confirmDataLoss`: the table's revision the loss was counted at. Send it back with `confirmDataLoss`.",
+    }),
+  ),
+};
+
+// What the 409 of a table in use adds to it.
+const inUseAgents = {
+  agents: t.Optional(
+    t.Array(t.Object({ id: t.String(), name: t.String() }), {
+      description:
+        "With `field` `confirmInUse`: every agent granted the table now. Send their ids back in `confirmInUse`.",
+    }),
+  ),
+};
+
 export const dataTablesController = new Elysia({
   prefix: "/v1/data-tables",
   tags: ["Resources"],
@@ -445,7 +498,18 @@ export const dataTablesController = new Elysia({
         "Update data table",
         "Update fields of a table. `columns` is the whole list: a column left out is removed with its cells.",
       ),
-      response: errors(400, 401, 403, 404, 409, 422),
+      response: errors(
+        400,
+        401,
+        403,
+        404,
+        [
+          409,
+          "the columns changed since they were read, or the change erases filled cells (`field` is `confirmDataLoss`).",
+          lossRevision,
+        ],
+        422,
+      ),
       params: t.Object({ id: tableId }),
       body: updateBody,
     },
@@ -457,7 +521,11 @@ export const dataTablesController = new Elysia({
         ctxOrThrow(tenantContext),
         requireDbId(params.id),
         undefined,
-        { confirmInUse: query.confirmInUse === "true" },
+        {
+          confirmInUse: query.confirmInUse
+            ?.split(",")
+            .map((agent) => requireDbId(agent.trim(), "confirmInUse")),
+        },
       );
       return { instance: instanceIdentity, success: true };
     },
@@ -465,14 +533,19 @@ export const dataTablesController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Delete data table",
-        "Delete a table, all its rows and every agent's grant of it. While some agent is granted it, this answers 409 with their names unless `confirmInUse` is `true`.",
+        "Delete a table, all its rows and every agent's grant of it. While agents are granted it, this answers 409 with them (`agents`) unless `confirmInUse` has the id of each one.",
       ),
-      response: errors(400, 401, 403, 404, 409),
+      response: errors(400, 401, 403, 404, [
+        409,
+        "agents not in `confirmInUse` are granted the table (`field` is `confirmInUse`).",
+        inUseAgents,
+      ]),
       params: t.Object({ id: tableId }),
       query: t.Object({
         confirmInUse: t.Optional(
           t.String({
-            description: "`true` deletes a table agents are granted.",
+            description:
+              "The ids of the agents known to lose the table, separated by commas. One granted it that is not here refuses the delete, and an id that no longer has it is ignored.",
           }),
         ),
       }),
@@ -577,6 +650,8 @@ export const dataTablesController = new Elysia({
         ctxOrThrow(tenantContext),
         requireDbId(params.id),
         body.rows,
+        undefined,
+        { keys: body.keys },
       ),
     }),
     {
@@ -587,7 +662,7 @@ export const dataTablesController = new Elysia({
       ),
       response: errors(400, 401, 403, 404, 409, 422),
       params: t.Object({ id: tableId }),
-      body: t.Object({ rows: t.Array(t.Unknown({ description: VALUES })) }),
+      body: rowsBody,
     },
   )
   .patch(
@@ -601,6 +676,7 @@ export const dataTablesController = new Elysia({
         {
           version: body.version,
           values: body.values as Record<string, unknown>,
+          keys: body.keys,
         },
       ),
     }),
@@ -609,14 +685,7 @@ export const dataTablesController = new Elysia({
       detail: doc("Update row", "Change cells of one row."),
       response: errors(400, 401, 403, 404, 409, 422),
       params: t.Object({ id: tableId, rowId }),
-      body: t.Object({
-        version: t.Integer({
-          ...VERSION,
-          description:
-            "The `version` the row was read with. A 409 means the row changed since.",
-        }),
-        values: t.Unknown({ description: VALUES }),
-      }),
+      body: rowUpdateBody,
     },
   )
   .delete(

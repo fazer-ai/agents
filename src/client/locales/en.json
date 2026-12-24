@@ -1541,6 +1541,7 @@
     "importMaybeIn": "The table changed since the import whose answer did not arrive, so this file may already be in it. Check the rows before importing again.",
     "importTitle": "Import a CSV into {{name}}",
     "lossConfirm": "Erase and save",
+    "lossMovedTitle": "The table changed. Erase what it has now?",
     "lossTitle": "Erase filled cells?",
     "mentionedBy": "Named in the instructions or settings of agents that do not have it",
     "name": "Name",

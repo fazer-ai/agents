@@ -32898,8 +32898,11 @@
                       ],
                       "properties": {
                         "id": {
-                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-                          "type": "string"
+                          "description": "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "name": {
                           "description": "Up to 40 characters, unique in the table (case and accents do not count).",
@@ -32985,8 +32988,11 @@
                       ],
                       "properties": {
                         "id": {
-                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-                          "type": "string"
+                          "description": "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "name": {
                           "description": "Up to 40 characters, unique in the table (case and accents do not count).",
@@ -33072,8 +33078,11 @@
                       ],
                       "properties": {
                         "id": {
-                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-                          "type": "string"
+                          "description": "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "name": {
                           "description": "Up to 40 characters, unique in the table (case and accents do not count).",
@@ -33317,8 +33326,11 @@
                       ],
                       "properties": {
                         "id": {
-                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-                          "type": "string"
+                          "description": "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "name": {
                           "description": "Up to 40 characters, unique in the table (case and accents do not count).",
@@ -33386,8 +33398,26 @@
                     ]
                   },
                   "confirmDataLoss": {
-                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count. Takes `revision`.",
                     "type": "boolean"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -33418,8 +33448,11 @@
                       ],
                       "properties": {
                         "id": {
-                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-                          "type": "string"
+                          "description": "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "name": {
                           "description": "Up to 40 characters, unique in the table (case and accents do not count).",
@@ -33487,8 +33520,26 @@
                     ]
                   },
                   "confirmDataLoss": {
-                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count. Takes `revision`.",
                     "type": "boolean"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -33519,8 +33570,11 @@
                       ],
                       "properties": {
                         "id": {
-                          "description": "An existing column's fixed id, as GET returns it. Send it to rename the column and keep its cells. Without it, a column is matched by name, and an unknown name creates one.",
-                          "type": "string"
+                          "description": "An id, as GET returns it, is that column: its cells stay, whatever its name is now. `null` is a new column, even under the name of a stored one, whose cells are then lost. Left out, it is the column of that name, or a new one when there is none.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "name": {
                           "description": "Up to 40 characters, unique in the table (case and accents do not count).",
@@ -33588,8 +33642,26 @@
                     ]
                   },
                   "confirmDataLoss": {
-                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count.",
+                    "description": "Accepts erasing the filled cells of a removed column or option. Without it, that change is refused with the count. Takes `revision`.",
                     "type": "boolean"
+                  },
+                  "revision": {
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
+                    "anyOf": [
+                      {
+                        "format": "integer",
+                        "default": 0,
+                        "type": "string"
+                      },
+                      {
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "description": "Required with `confirmDataLoss`: the `revision` that refusal answered with. When the table changed since, the loss is counted and refused again.",
+                        "type": "integer"
+                      }
+                    ]
                   }
                 }
               }
@@ -33648,7 +33720,34 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: the columns changed since they were read, or the change erases filled cells (`field` is `confirmDataLoss`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: the columns changed since they were read, or the change erases filled cells (`field` is `confirmDataLoss`).",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    },
+                    "revision": {
+                      "description": "With `field` `confirmDataLoss`: the table's revision the loss was counted at. Send it back with `confirmDataLoss`.",
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
@@ -33661,7 +33760,7 @@
           "Resources"
         ],
         "summary": "Delete data table",
-        "description": "Delete a table, all its rows and every agent's grant of it. While some agent is granted it, this answers 409 with their names unless `confirmInUse` is `true`.",
+        "description": "Delete a table, all its rows and every agent's grant of it. While agents are granted it, this answers 409 with them (`agents`) unless `confirmInUse` has the id of each one.",
         "parameters": [
           {
             "name": "id",
@@ -33677,7 +33776,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "`true` deletes a table agents are granted.",
+              "description": "The ids of the agents known to lose the table, separated by commas. One granted it that is not here refuses the delete, and an id that no longer has it is ignored.",
               "type": "string"
             }
           },
@@ -33737,7 +33836,49 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: agents not in `confirmInUse` are granted the table (`field` is `confirmInUse`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: agents not in `confirmInUse` are granted the table (`field` is `confirmInUse`).",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    },
+                    "agents": {
+                      "description": "With `field` `confirmInUse`: every agent granted the table now. Send their ids back in `confirmInUse`.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "operationId": "deleteV1Data-tablesById"
@@ -34422,8 +34563,15 @@
                   "rows": {
                     "type": "array",
                     "items": {
-                      "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                      "description": "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
                     }
+                  },
+                  "keys": {
+                    "type": "string",
+                    "enum": [
+                      "name",
+                      "id"
+                    ]
                   }
                 }
               }
@@ -34438,8 +34586,15 @@
                   "rows": {
                     "type": "array",
                     "items": {
-                      "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                      "description": "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
                     }
+                  },
+                  "keys": {
+                    "type": "string",
+                    "enum": [
+                      "name",
+                      "id"
+                    ]
                   }
                 }
               }
@@ -34454,8 +34609,15 @@
                   "rows": {
                     "type": "array",
                     "items": {
-                      "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                      "description": "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
                     }
+                  },
+                  "keys": {
+                    "type": "string",
+                    "enum": [
+                      "name",
+                      "id"
+                    ]
                   }
                 }
               }
@@ -34586,7 +34748,14 @@
                     ]
                   },
                   "values": {
-                    "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                    "description": "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                  },
+                  "keys": {
+                    "type": "string",
+                    "enum": [
+                      "name",
+                      "id"
+                    ]
                   }
                 }
               }
@@ -34618,7 +34787,14 @@
                     ]
                   },
                   "values": {
-                    "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                    "description": "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                  },
+                  "keys": {
+                    "type": "string",
+                    "enum": [
+                      "name",
+                      "id"
+                    ]
                   }
                 }
               }
@@ -34650,7 +34826,14 @@
                     ]
                   },
                   "values": {
-                    "description": "Cells by column name. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                    "description": "Cells by column, which `keys` names. A column left out is empty on a new row and unchanged on an edit; null clears a cell. Numbers and booleans go as JSON values, dates as YYYY-MM-DD."
+                  },
+                  "keys": {
+                    "type": "string",
+                    "enum": [
+                      "name",
+                      "id"
+                    ]
                   }
                 }
               }

@@ -31,6 +31,7 @@ import {
 } from "./slug";
 import {
   assertTableFits,
+  type LockedTable,
   lockTable,
   lockTenantData,
   orBusy,
@@ -124,8 +125,10 @@ export const dataTableUpdateSchema = z
     schemaVersion: z.number().int().optional(),
     enabled: z.boolean().optional(),
     sensitive: z.boolean().optional(),
-    // Accepts losing the cells of a removed column or option.
+    // Accepts losing the cells of a removed column or option, as the refusal counted them at
+    // `revision`. Required with it.
     confirmDataLoss: z.boolean().optional(),
+    revision: z.number().int().optional(),
   })
   .strict();
 export type DataTableUpdate = z.infer<typeof dataTableUpdateSchema>;
@@ -373,13 +376,14 @@ function sameColumns(a: DataTableColumn[], b: DataTableColumn[]): boolean {
   return spell(a) === spell(b);
 }
 
-// Moves the rows of a locked table to its new columns, before the columns themselves are written.
+// Moves the rows of a locked table to its new columns, before the columns themselves are written. A
+// loss accepted at another revision is refused like one never accepted, with what it is now: a cell
+// filled since was not in what the caller agreed to erase.
 async function applyColumns(
   db: ScopedDb,
-  tableId: bigint,
-  from: DataTableColumn[],
+  { id: tableId, parsed: from, revision }: LockedTable,
   to: DataTableColumn[],
-  confirmDataLoss: boolean,
+  acceptedAt: number | null,
 ): Promise<void> {
   if (!rowsMatter(from, to)) return;
   const rows = await db.dataTableRow.findMany({
@@ -392,15 +396,17 @@ async function applyColumns(
     from,
     to,
   );
-  if (move.lost.length > 0 && !confirmDataLoss) {
+  if (move.lost.length > 0 && acceptedAt !== revision) {
     const what = move.lost.map((l) => `"${l.column}" (${l.count})`).join(", ");
-    throw new AppError(
+    const refusal = new AppError(
       `This erases filled cells of these columns: ${what}. Nothing was saved. Confirm the loss to go ahead.`,
       409,
       "errors.dataTableDataLoss",
       { columns: what },
       "confirmDataLoss",
     );
+    refusal.revision = revision;
+    throw refusal;
   }
   await replaceRowData(db, tableId, to, move.changed);
   await assertTableFits(db, tableId);
@@ -425,6 +431,15 @@ export async function updateDataTable(
       "errors.dataTableSchemaVersionMissing",
       undefined,
       "schemaVersion",
+    );
+  }
+  if (data.confirmDataLoss && data.revision === undefined) {
+    throw new AppError(
+      "send the revision the loss was shown at to confirm it",
+      422,
+      "errors.dataTableLossRevisionMissing",
+      undefined,
+      "revision",
     );
   }
   return orBusy(
@@ -452,10 +467,9 @@ export async function updateDataTable(
       if (columns !== undefined && moving) {
         await applyColumns(
           db,
-          id,
-          current.parsed,
+          current,
           columns,
-          data.confirmDataLoss === true,
+          data.confirmDataLoss ? (data.revision ?? null) : null,
         );
       }
       const row = await orNameTaken(
@@ -566,7 +580,8 @@ export async function deleteDataTable(
   ctx: TenantContext,
   id: bigint,
   base: PrismaClient = basePrisma,
-  options: { confirmInUse?: boolean } = {},
+  // The agents the caller was shown and agrees to leave without the table.
+  options: { confirmInUse?: bigint[] } = {},
 ): Promise<{ rows: number; references: DataTableReferences }> {
   return orBusy(
     runScopedOn(base, ctx, async (db) => {
@@ -575,15 +590,19 @@ export async function deleteDataTable(
       await lockToolNames(db);
       const current = await lockTable(db, id);
       const references = await referencesOf(db, id, current.slug);
-      if (references.agents.length > 0 && options.confirmInUse !== true) {
+      // Nobody is granted it from here to the delete: every write of grants takes the same namespace.
+      const shown = new Set((options.confirmInUse ?? []).map(String));
+      if (references.agents.some((a) => !shown.has(a.id))) {
         const agents = references.agents.map((a) => a.name).join(", ");
-        throw new AppError(
+        const refusal = new AppError(
           `These agents look this table up: ${agents}. Nothing was deleted. Confirm to delete it anyway.`,
           409,
           "errors.dataTableInUse",
           { agents },
           "confirmInUse",
         );
+        refusal.agents = references.agents;
+        throw refusal;
       }
       const rows = await db.dataTableRow.count({ where: { dataTableId: id } });
       await db.dataTable.delete({ where: { id } });

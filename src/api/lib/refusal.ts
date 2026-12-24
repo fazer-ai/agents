@@ -33,6 +33,10 @@ export interface RefusalBody {
   // The first problems of a refused file, and how many it has in all.
   problems?: RefusalProblem[];
   problemCount?: number;
+  // The revision of the data the refusal describes, sent back to accept it.
+  revision?: number;
+  // The agents the refusal names, whose ids go back to accept it.
+  agents?: { id: string; name: string }[];
 }
 
 export interface RefusalProblem {
@@ -101,6 +105,8 @@ export function refusalBody(
           problemCount: error.fileProblems.count,
         }
       : {}),
+    ...(error.revision === undefined ? {} : { revision: error.revision }),
+    ...(error.agents ? { agents: error.agents } : {}),
   };
 }
 

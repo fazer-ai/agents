@@ -10,6 +10,8 @@ export interface Refusal {
   // Absent, never empty: the wire omits the key entirely when the refusal is not about one input,
   // and a blank name would be a second spelling of "nothing here" for every reader to handle.
   field?: string;
+  revision?: number;
+  agents?: { id: string; name: string }[];
 }
 
 // The backend's own refusal for a failed call, when it sent one.
@@ -22,7 +24,14 @@ export function readRefusal(e: unknown): Refusal | null {
   const message = value?.error;
   if (typeof message !== "string" || !message.trim()) return null;
   const field = typeof value?.field === "string" ? value.field.trim() : "";
-  return field ? { message, field } : { message };
+  return {
+    message,
+    ...(field ? { field } : {}),
+    ...(typeof value?.revision === "number"
+      ? { revision: value.revision }
+      : {}),
+    ...(Array.isArray(value?.agents) ? { agents: value.agents } : {}),
+  };
 }
 
 // The channels a refusal can reach the operator through; the operator is told exactly once:

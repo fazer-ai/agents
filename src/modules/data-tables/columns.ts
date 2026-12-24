@@ -152,7 +152,7 @@ function parseText(raw: string): CellResult {
   return { ok: true, value: text };
 }
 
-function wrongKind(expected: "text" | "number" | "boolean"): CellResult {
+export function wrongKind(expected: "text" | "number" | "boolean"): CellResult {
   if (expected === "number") {
     return refused(
       phrase("errors.dataTableExpectsNumber", "it takes a number"),

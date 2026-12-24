@@ -39,6 +39,7 @@ import {
 import { CSV_MODES } from "@/modules/data-tables/csv-plan";
 import { DATA_TABLE_VERSION_RANGE } from "@/modules/data-tables/limits";
 import { LOOKUP_OPS } from "@/modules/data-tables/lookup";
+import { ROW_KEYS, type RowKeys } from "@/modules/data-tables/rows";
 import { NEXT_NUMBER_RANGE } from "@/modules/documents/numbering";
 import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
@@ -221,9 +222,21 @@ import {
 } from "./write-instance-health";
 
 // Loose about sizes, which the service refuses with the number it got and the limit.
+const dataTableRowKeysArg = z
+  .enum(ROW_KEYS)
+  .optional()
+  .describe(
+    "Cells keyed by column name (default) or id. By id, number and boolean columns take no text.",
+  );
 const dataTableColumnsArg = z.array(
   z.object({
-    id: z.string().optional(),
+    id: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        "null: a new column, even under a stored one's name. Omitted: matched by name.",
+      ),
     name: z.string(),
     type: z.enum(COLUMN_TYPES),
     required: z.boolean().optional(),
@@ -2542,6 +2555,15 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .max(DATA_TABLE_VERSION_RANGE.max)
             .optional(),
           confirm_data_loss: z.boolean().optional(),
+          revision: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max)
+            .optional()
+            .describe(
+              "Required with confirm_data_loss: the one its refusal gives.",
+            ),
           enabled: z.boolean().optional(),
           sensitive: z.boolean().optional(),
           dry_run: z.boolean().optional(),
@@ -2552,6 +2574,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           table_id: string;
           schema_version?: number;
           confirm_data_loss?: boolean;
+          revision?: number;
         },
         eff,
       ) => writeContent(await dataTableUpdate(eff, args)),
@@ -2563,15 +2586,19 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "data_table_delete",
       {
         description:
-          "Delete a data table and all its rows. Refused while agents are granted it, unless confirm_in_use is true. Previews and deletes NOTHING unless dry_run is false.",
+          "Delete a data table and all its rows. Refused while an agent is granted it whose id is not in confirm_in_use. Previews and deletes NOTHING unless dry_run is false.",
         inputSchema: {
           table_id: z.string(),
-          confirm_in_use: z.boolean().optional(),
+          confirm_in_use: z.array(z.string()).optional(),
           dry_run: z.boolean().optional(),
         },
       },
       async (
-        args: { table_id: string; confirm_in_use?: boolean; dry_run?: boolean },
+        args: {
+          table_id: string;
+          confirm_in_use?: string[];
+          dry_run?: boolean;
+        },
         eff,
       ) => writeContent(await dataTableDelete(eff, args)),
     );
@@ -2582,10 +2609,11 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "data_table_rows_add",
       {
         description:
-          "Add 1 to 200 rows to a data table, all or none. Previews and adds NOTHING unless dry_run is false. Each row maps column names to values.",
+          "Add 1 to 200 rows to a data table, all or none. Previews and adds NOTHING unless dry_run is false. Each row maps columns to values.",
         inputSchema: {
           table_id: z.string(),
           rows: z.array(z.record(z.string(), z.unknown())),
+          keys: dataTableRowKeysArg,
           dry_run: z.boolean().optional(),
         },
       },
@@ -2593,6 +2621,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         args: {
           table_id: string;
           rows: Record<string, unknown>[];
+          keys?: RowKeys;
           dry_run?: boolean;
         },
         eff,
@@ -2615,6 +2644,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .min(DATA_TABLE_VERSION_RANGE.min)
             .max(DATA_TABLE_VERSION_RANGE.max),
           values: z.record(z.string(), z.unknown()),
+          keys: dataTableRowKeysArg,
           dry_run: z.boolean().optional(),
         },
       },
@@ -2624,6 +2654,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           row_id: string;
           version: number;
           values: Record<string, unknown>;
+          keys?: RowKeys;
           dry_run?: boolean;
         },
         eff,

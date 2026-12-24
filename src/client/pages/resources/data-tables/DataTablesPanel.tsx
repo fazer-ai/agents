@@ -143,54 +143,61 @@ export function DataTablesPanel() {
     setAsking(null);
     const names = (list: { name: string }[] = []) =>
       list.map((a) => a.name).join(", ");
-    const agents = names(found?.agents);
     const mentions = names(found?.mentions);
-    // Also set by a refusal that names the agents: the next click is the answer to it.
-    let confirmInUse = agents !== "";
-    confirm.open({
-      title: t("dataTables.deleteTitle", "Delete table"),
-      message: [
-        t(
-          "dataTables.deleteMessage",
-          'Delete "{{name}}" and its rows ({{rows}})? This cannot be undone.',
-          { name: table.name, rows: nf.format(table.rowCount) },
-        ),
-        agents &&
+    // `shown`: the agents this dialog names, and the only ones its yes is about. One granted the table
+    // since is refused by the server and shown in its turn.
+    const ask = (shown: { id: string; name: string }[]) =>
+      confirm.open({
+        title: t("dataTables.deleteTitle", "Delete table"),
+        message: [
           t(
-            "dataTables.deleteInUse",
-            "These agents look it up and will stop: {{agents}}.",
-            { agents },
+            "dataTables.deleteMessage",
+            'Delete "{{name}}" and its rows ({{rows}})? This cannot be undone.',
+            { name: table.name, rows: nf.format(table.rowCount) },
           ),
-        mentions &&
-          t(
-            "dataTables.deleteMentioned",
-            "Its tool is named in the instructions or settings of: {{agents}}. Review them afterwards.",
-            { agents: mentions },
-          ),
-      ]
-        .filter(Boolean)
-        .join(" "),
-      danger: true,
-      confirmLabel: t("common.delete", "Delete"),
-      onConfirm: async () => {
-        const fallback = t(
-          "dataTables.deleteError",
-          "Could not delete the table.",
-        );
-        try {
-          const { error: err } = await resource.delete(undefined, {
-            query: confirmInUse ? { confirmInUse: "true" } : {},
-          });
-          if (err) throw err;
-        } catch (e) {
-          if (readRefusal(e)?.field === "confirmInUse") confirmInUse = true;
-          showToast(apiErrorMessage(e) ?? fallback, "error");
-          throw e;
-        }
-        showToast(t("dataTables.deleted", "Table deleted."), "success");
-        void load();
-      },
-    });
+          shown.length > 0 &&
+            t(
+              "dataTables.deleteInUse",
+              "These agents look it up and will stop: {{agents}}.",
+              { agents: names(shown) },
+            ),
+          mentions &&
+            t(
+              "dataTables.deleteMentioned",
+              "Its tool is named in the instructions or settings of: {{agents}}. Review them afterwards.",
+              { agents: mentions },
+            ),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        danger: true,
+        confirmLabel: t("common.delete", "Delete"),
+        onConfirm: async () => {
+          const fallback = t(
+            "dataTables.deleteError",
+            "Could not delete the table.",
+          );
+          try {
+            const { error: err } = await resource.delete(undefined, {
+              query:
+                shown.length > 0
+                  ? { confirmInUse: shown.map((a) => a.id).join(",") }
+                  : {},
+            });
+            if (err) throw err;
+          } catch (e) {
+            const refused = readRefusal(e);
+            if (refused?.field === "confirmInUse" && refused.agents) {
+              ask(refused.agents);
+            }
+            showToast(apiErrorMessage(e) ?? fallback, "error");
+            throw e;
+          }
+          showToast(t("dataTables.deleted", "Table deleted."), "success");
+          void load();
+        },
+      });
+    ask(found?.agents ?? []);
   }
 
   return (

@@ -214,6 +214,7 @@ const server = (await import("@/app")).default;
 // whole worker by the time `dbUp` was decided.
 afterAll(() => {
   mock.module("@/modules/tool-definitions/service", () => realTools);
+  mock.module("@/modules/data-tables/service", () => realDataTables);
   mock.module("@/modules/mcp-connections/service", () => realConns);
   mock.module("@/modules/integrations/service", () => realIntegrations);
   mock.module("@/modules/experiments/service", () => realExperiments);

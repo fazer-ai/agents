@@ -162,6 +162,17 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
     // reads 145. Such a number holds for as long as the value starts with it.
     const [misread, setMisread] = useState("");
     const awaited = useRef("");
+    const before = useRef("");
+    // The native event, not React's onBeforeInput: an Android keyboard names the mark nowhere else.
+    useEffect(() => {
+      const el = own.current;
+      const onBefore = ({ data }: InputEvent) => {
+        before.current = el?.value ?? "";
+        if (data && /^[.,]$/.test(data)) awaited.current = data;
+      };
+      el?.addEventListener("beforeinput", onBefore);
+      return () => el?.removeEventListener("beforeinput", onBefore);
+    }, []);
     const setRefs = useCallback(
       (el: HTMLInputElement | null) => {
         own.current = el;
@@ -221,13 +232,20 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
           const now = e.currentTarget.value;
           if (!now.startsWith(misread)) setMisread("");
           const text = awaited.current;
-          // Safari tells of a dropped mark with an edit of no text: the digits come next.
-          if (text && (inserted || edit.inputType !== "insertText")) {
+          // Safari tells of a dropped mark with an edit of no text, and a composition tells of the
+          // mark whether it was taken or not: the next digit shows which.
+          const waits =
+            edit.data === "" ||
+            (edit.inputType === "insertCompositionText" &&
+              /^[.,]$/.test(inserted));
+          if (text && !waits) {
             const plain = text.replace(/[.,](?=.*[.,])/g, "").replace(",", ".");
             const took =
               text.length > 1
                 ? Number(plain) === Number(now)
-                : !inserted || /[.,]/.test(inserted);
+                : !inserted ||
+                  /[.,]/.test(inserted) ||
+                  (now.includes(".") && !before.current.includes("."));
             setMisread(took ? "" : now);
             awaited.current = "";
           }

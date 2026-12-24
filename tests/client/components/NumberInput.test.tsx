@@ -1,7 +1,13 @@
 /// <reference lib="dom" />
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/client/components/Button";
 import { Modal, useModalController } from "@/client/components/Modal";
@@ -402,12 +408,13 @@ describe("NumberInput", () => {
   // The events are the ones each browser fires, measured in Chromium and WebKit in English.
   describe("a decimal mark the browser dropped", () => {
     const LOST = /dropped the point or comma/;
-    const insert = (value: string, data: string | null, inputType: string) =>
-      fireEvent.input(screen.getByLabelText("window"), {
-        target: { value },
-        data,
-        inputType,
-      });
+    const insert = (value: string, data: string | null, inputType: string) => {
+      const el = screen.getByLabelText("window");
+      const event = createEvent.input(el, { target: { value }, inputType });
+      // happy-dom reports "" for a null data, and browsers tell the two apart.
+      Object.defineProperty(event, "data", { value: data });
+      fireEvent(el, event);
+    };
     const digit = (value: string) =>
       insert(value, value.slice(-1), "insertText");
     const mark = (key: string) =>
@@ -448,6 +455,53 @@ describe("NumberInput", () => {
       digit("14.5");
       expect(save()).not.toBeDisabled();
     });
+
+    // An Android keyboard may give no key: only the native beforeinput names the mark, and a
+    // composition fires an input for it whether the browser took it or not.
+    const compose = (data: string, inputType: string) =>
+      fireEvent(
+        screen.getByLabelText("window"),
+        new InputEvent("beforeinput", { bubbles: true, data, inputType }),
+      );
+
+    test.each([
+      ["insertText", "14", "145", true],
+      ["insertCompositionText", "14", "145", true],
+      ["insertCompositionText", "14", "14.5", false],
+      ["insertCompositionText", "1.5", "1.55", true],
+    ])(
+      "on Android, %s of a mark after %p and a 5 reads %p: held %p",
+      (inputType, before, after, held) => {
+        render(<Form initial={before} optional range={wide} />);
+        compose(",", inputType);
+        // The events Chromium was seen to fire: a dropped mark ends with an input of no text.
+        if (inputType !== "insertText") {
+          insert(before, ",", inputType);
+          compose(",", inputType);
+          insert(before, after.includes(`${before}.`) ? "," : "", inputType);
+        }
+        compose("5", inputType);
+        expect(save()).not.toBeDisabled();
+        insert(after, "5", inputType);
+        expect(save().hasAttribute("disabled")).toBe(held);
+      },
+    );
+
+    test.each([
+      ["insertText", "deleteContentBackward"],
+      ["insertCompositionText", "insertCompositionText"],
+    ])(
+      "a mark written by %s and erased before the next digit holds nothing",
+      (writes, erases) => {
+        render(<Form initial="14" optional range={wide} />);
+        compose(".", writes);
+        insert("14", ".", writes);
+        insert("14", null, erases);
+        compose("5", "insertText");
+        digit("145");
+        expect(save()).not.toBeDisabled();
+      },
+    );
 
     test("typing over the whole value releases it", () => {
       render(<Form initial="" optional range={wide} />);

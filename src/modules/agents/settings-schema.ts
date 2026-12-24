@@ -743,6 +743,12 @@ const availability = z.looseObject({
     .describe(
       "what the CUSTOMER gets outside the schedule, once per local day; {proximo_atendimento}/{next_open} interpolate the next opening",
     ),
+  resumeAtOpening: z
+    .boolean()
+    .optional()
+    .describe(
+      "answer at the opening what arrived while closed; absent = off, a new agent is born with it on",
+    ),
 });
 
 // The local rule, asked before `url` (which is then called only under `askEndpointAfterRule`). One

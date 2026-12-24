@@ -49,7 +49,11 @@ describe("readAvailabilityConfig", () => {
       readAvailabilityConfig({
         availability: { enabled: false, awayMessage: "Voltamos amanha." },
       }),
-    ).toEqual({ enabled: false, awayMessage: "Voltamos amanha." });
+    ).toEqual({
+      enabled: false,
+      awayMessage: "Voltamos amanha.",
+      resumeAtOpening: false,
+    });
   });
 
   test("copy is trimmed, so whitespace never counts as configured", () => {

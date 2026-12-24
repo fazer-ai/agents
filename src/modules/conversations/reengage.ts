@@ -8,7 +8,7 @@ import {
   isTurnInFlight,
   markFlushHold,
 } from "@/graph/inflight";
-import { loadAgentConfig } from "@/graph/prepare";
+import { type AgentConfig, loadAgentConfig } from "@/graph/prepare";
 import type { RunAgentTurnOutcome, RuntimeDeps } from "@/graph/runtime";
 import { turnOwnsThread } from "@/graph/thread-claim";
 import {
@@ -42,6 +42,7 @@ import {
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import {
   announceSpendCeiling,
+  type SpendCeilingResult,
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { clearConversationError } from "./error";
@@ -222,7 +223,46 @@ export async function reengageConversation(
   deps: RuntimeDeps = {},
   base: PrismaClient = basePrisma,
 ): Promise<ReengageResult> {
+  return answerTail(ctx, conversationDbId, null, deps, base);
+}
+
+// The same answer, asked by the agent's schedule opening instead of a person
+// (../availability/resume-job.ts). It differs from the button in what counts as unanswered, in having
+// a job behind it that can be retired or retried, and in owing the conversation the refusal a click
+// reports to whoever pressed it.
+export interface OpeningAnswer {
+  // The customer's messages this opening still owes an answer to.
+  selectTail: (messages: ChatwootMessageRow[]) => Promise<ChatwootMessageRow[]>;
+  // The first message the closed schedule silenced, where the catch-up read starts.
+  sinceMessageId: number;
+  signal?: AbortSignal;
+  afterThrow: "retry" | "dead_letter";
+  stillWanted: (opts: { strict: boolean }) => Promise<boolean>;
+  onOverCeiling: (
+    verdict: SpendCeilingResult,
+    loaded: AgentConfig,
+  ) => Promise<void>;
+}
+
+export function answerAtOpening(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  opening: OpeningAnswer,
+  deps: RuntimeDeps = {},
+  base: PrismaClient = basePrisma,
+): Promise<ReengageResult> {
+  return answerTail(sysCtx(tenantId), conversationDbId, opening, deps, base);
+}
+
+async function answerTail(
+  ctx: TenantContext,
+  conversationDbId: bigint,
+  opening: OpeningAnswer | null,
+  deps: RuntimeDeps,
+  base: PrismaClient,
+): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
+  const label = opening ? "resume" : "reengage";
 
   const resolved = await resolveReengage(base, tenantId, conversationDbId);
 
@@ -274,7 +314,7 @@ export async function reengageConversation(
         status: "skipped",
         detail: {
           outcome: "busy",
-          label: "reengage",
+          label,
           // Qual das duas checagens recusou, porque a resposta muda o que se investiga: a barata
           // diz "turno neste processo"; a adjacente pode ser de outra réplica.
           check: onde,
@@ -322,6 +362,10 @@ export async function reengageConversation(
     // beside a newer free one — is unaffected.
     return free.length === 0 ? tail : free;
   };
+  const unanswered = async (messages: ChatwootMessageRow[]) =>
+    opening
+      ? opening.selectTail(messages)
+      : incomingAfterLastOutgoing(messages);
   const selectTail = authCfg.enabled
     ? async (messages: ChatwootMessageRow[]) => {
         // With the gate on, the tail drops what something else handled DURING this call: a
@@ -330,7 +374,7 @@ export async function reengageConversation(
         // mark, under the fresh one): at or below the entry mark predates the click and stays, since a
         // deliberate skip leaves the watermark ahead of the last outgoing message and answering that
         // tail is the button's purpose. The debounce flush carries the same guard.
-        const tail = incomingAfterLastOutgoing(messages);
+        const tail = await unanswered(messages);
         const handled = await readHandledWatermark({
           tenantId,
           conversationDbId: resolved.convDbId,
@@ -342,8 +386,7 @@ export async function reengageConversation(
             m.id > handled || (floorAtEntry !== null && m.id <= floorAtEntry),
         );
       }
-    : async (messages: ChatwootMessageRow[]) =>
-        incomingAfterLastOutgoing(messages);
+    : unanswered;
   const selectPending = async (messages: ChatwootMessageRow[]) =>
     dropAlreadyClaimed(await selectTail(messages));
 
@@ -364,7 +407,8 @@ export async function reengageConversation(
   // and the default page alone is read.
   const catchUp = {
     armedLast: null,
-    after: floorAtEntry,
+    // The opening looks past messages the mark already covers, so it reads from the first of them.
+    after: opening ? opening.sinceMessageId - 1 : floorAtEntry,
     reactionArmed: true,
   };
   const readTail = () =>
@@ -397,7 +441,7 @@ export async function reengageConversation(
       messageText: null,
       // Its own asking, for the reason the nudge has one: it carries no message text and must never
       // join (or be joined by) the flight of an incoming message that does.
-      requestKey: "reengage",
+      requestKey: label,
       stage,
       cfg: authCfg,
       base,
@@ -454,7 +498,10 @@ export async function reengageConversation(
       tenantId,
     );
   }
-  if (ceiling?.state === "over") return { outcome: "over-ceiling" };
+  if (ceiling?.state === "over") {
+    await opening?.onOverCeiling(ceiling, resolved.loaded);
+    return { outcome: "over-ceiling" };
+  }
 
   // The contact-authorization gate (docs/contact-auth.md) applies because this runs the model and
   // sends: the operator's click is not the authorization, and the tail may be unanswered precisely
@@ -541,8 +588,10 @@ export async function reengageConversation(
     const outcome = await coalesceAndRunTurn(
       {
         // An operator pressing "re-engage" in the console: the turn IS the action, there is no queued
-        // job behind it and nothing that could call it off while it runs.
-        stillWanted: null,
+        // job behind it and nothing that could call it off while it runs. An opening has both.
+        stillWanted: opening?.stillWanted ?? null,
+        signal: opening?.signal,
+        afterThrow: opening?.afterThrow,
         tenantId,
         instanceId: resolved.instanceId,
         conversationId: resolved.conversationId,
@@ -562,16 +611,16 @@ export async function reengageConversation(
         // The ceiling is the mark read on the way in, NULL included: a skip that lands while the model
         // runs settled the tail for somebody else, and this click may not answer over it.
         claimHandledCeiling: () => floorAtEntry,
-        // THE ONE OPERATOR-INITIATED PATH. A person looked at the conversation and asked for the
-        // tail to be answered, which is the only thing allowed to overturn a deliberate silence.
-        initiatedBy: "operator",
+        // Both callers exist to answer over a silence chosen deliberately: a person asked for the
+        // tail to be answered, or the schedule that silenced it opened.
+        initiatedBy: opening ? "opening" : "operator",
         // NOTE: Os anexos que a passagem eager nunca viu. A parada mais comum que este botão atende
         // chegou antes de o agente observar a caixa, então nenhum anexo dela tem extração, e sem isto
         // o turno diria que não conseguiu ler a imagem.
         fillMissingMedia: "all",
         managedBotId: resolved.loaded.agentBotId,
         whatsappProvider: resolved.loaded.whatsappProvider,
-        label: "reengage",
+        label,
       },
       base,
       deps,
@@ -597,7 +646,7 @@ export async function reengageConversation(
       // NOTE: Recorded only when the turn reached the customer, unlike the rest of this family: most
       // outcomes are the button declining to act, which changes nothing outside this process and the
       // flow log already narrates. `posted-partial` counts: part of the reply is with the customer.
-      if (outcome === "posted" || outcome === "posted-partial") {
+      if (!opening && (outcome === "posted" || outcome === "posted-partial")) {
         await recordConversationAction(ctx, base, conversationDbId, {
           action: "conversation.reengage",
           after: { outcome },

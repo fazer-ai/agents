@@ -7,7 +7,11 @@ import { type EditorStub, stubEditorApi } from "./agent-editor";
 
 // A value off the default in every block the Behavior save writes, in the shape the save writes it.
 export const STORED: Record<string, unknown> = {
-  availability: { enabled: true, awayMessage: "Voltamos às 9h." },
+  availability: {
+    enabled: true,
+    awayMessage: "Voltamos às 9h.",
+    resumeAtOpening: true,
+  },
   debounce: {
     enabled: true,
     windowSeconds: 25,

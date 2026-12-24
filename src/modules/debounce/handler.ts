@@ -136,6 +136,7 @@ import { readDebounceConfig } from "./settings";
 import {
   advanceHandledWatermark,
   foreignReplyBoundary,
+  type ReplyInitiator,
   readAnsweredFloor,
   readClaimedMessageIds,
   readSelectionState,
@@ -222,9 +223,9 @@ export interface CoalesceTurnContext {
   // the target rather than a value it would have to keep in step with the burst selection. Null is
   // a ceiling of its own ("this caller read no mark"), never the absence of one.
   claimHandledCeiling: (targetWatermark: number) => number | null;
-  // Whether this caller is the operator's own re-engage, the only one entitled to answer over a
-  // silence something chose deliberately.
-  initiatedBy: "automatic" | "operator";
+  // Who asked for this turn, which decides whether it may answer over a silence something chose
+  // deliberately (`ReplyInitiator`).
+  initiatedBy: ReplyInitiator;
   // Extract the attachments nobody has read yet before the turn's text is built. "all" opens every
   // one without a reading (the re-engage: messages from before the agent watched the inbox, or a
   // file that failed once and is worth one more attempt a person asked for). "untried" skips what the
@@ -255,7 +256,7 @@ export interface CoalesceTurnContext {
   onClaimLost?: (
     reason: "claimed" | "handled" | "dispensed" | "partial",
   ) => void;
-  // Label for the single summary log line ("debounce flush" / "reengage").
+  // Label for the single summary log line ("debounce flush" / "reengage" / "resume").
   label: string;
   // When set (the debounce flush passes "debounce"), emit a flow line for the coalescing under the
   // turn's group. Reengage leaves it unset (it is a manual re-fire, not message grouping).

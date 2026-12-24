@@ -26,6 +26,7 @@ import {
   maxIncomingId,
 } from "@/modules/chatwoot/messages";
 import { debounceDedupeKey } from "@/modules/debounce/service";
+import type { ReplyInitiator } from "@/modules/debounce/watermark";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import {
   type ActionRun,
@@ -200,7 +201,7 @@ export async function fixedActionTaps(p: {
   tenantId: bigint;
   conversation: TapConversation;
   page: readonly ChatwootMessageRow[];
-  initiatedBy: "automatic" | "operator";
+  initiatedBy: ReplyInitiator;
   base: PrismaClient;
 }): Promise<Set<number>> {
   const ids = new Set<number>();

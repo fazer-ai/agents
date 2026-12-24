@@ -21,12 +21,17 @@ export interface AvailabilityConfig {
   enabled: boolean;
   // What the customer receives while the agent is outside its schedule. Empty = send nothing.
   awayMessage: string;
+  // Whether a message received outside the schedule is answered when it opens (./resume.ts). Absent
+  // is off: an agent saved without it keeps answering only what arrives while it is open. An agent
+  // created from scratch is born with it on (../agents/creation-defaults.ts).
+  resumeAtOpening: boolean;
 }
 
 // Off by default, so the gate stays silent to the customer. Turning it on is a deliberate act.
 export const AVAILABILITY_DEFAULTS: AvailabilityConfig = {
   enabled: false,
   awayMessage: "",
+  resumeAtOpening: false,
 };
 
 // The placeholder is the opt-in for interpolating the next opening: an operator who wants it writes it,
@@ -54,6 +59,7 @@ export function readAvailabilityConfig(settings: unknown): AvailabilityConfig {
     enabled: (bag as Record<string, unknown>).enabled === true,
     awayMessage:
       typeof raw === "string" ? clipText(raw.trim(), TEMPLATE_MESSAGE_MAX) : "",
+    resumeAtOpening: (bag as Record<string, unknown>).resumeAtOpening === true,
   };
 }
 
@@ -92,6 +98,28 @@ export function renderAwayMessage(params: {
     );
   }
   return { send: true, text };
+}
+
+// What the operator's private note promises about a message the closed schedule silenced.
+export type OutOfHoursFate =
+  | "answered-at-opening"
+  | "not-answered"
+  | "never-opens"
+  | "agent-disabled";
+
+const NOTE_START = "🌙 Mensagem recebida fora do horário de atendimento.";
+
+export function outOfHoursNote(fate: OutOfHoursFate): string {
+  switch (fate) {
+    case "answered-at-opening":
+      return `${NOTE_START} O agente não respondeu agora e vai responder esta conversa quando o horário abrir, a menos que alguém da equipe responda antes.`;
+    case "not-answered":
+      return `${NOTE_START} O agente não respondeu e não vai responder esta mensagem quando o horário abrir, só as novas que chegarem a partir daí. Para ele responder também as recebidas com o horário fechado, ligue "Responder na abertura" em Disponibilidade, nas configurações do agente.`;
+    case "never-opens":
+      return `${NOTE_START} O agente não respondeu, e o horário configurado não tem próxima abertura.`;
+    case "agent-disabled":
+      return `${NOTE_START} O agente não respondeu e está desativado, então também não responde quando o horário abrir.`;
+  }
 }
 
 // Is the customer owed the message again? Once per LOCAL day per conversation, in the schedule's

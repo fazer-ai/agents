@@ -1,0 +1,842 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
+import type { BindToolsInput } from "@langchain/core/language_models/chat_models";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import type { ChatResult } from "@langchain/core/outputs";
+import { MemorySaver } from "@langchain/langgraph";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { OUTSIDE_WINDOW_NOTE_PREFIX } from "@/graph/nudge";
+import type { TenantContext } from "@/lib/tenancy";
+import { createAgent, getAgent, updateAgent } from "@/modules/agents/service";
+import {
+  armResumeAtOpening,
+  RESUME_SPREAD_MS,
+  resumeDedupeKey,
+  resumeRunAt,
+} from "@/modules/availability/resume";
+import {
+  RESUME_NOT_AUTHORIZED_NOTE,
+  resumeAtOpeningHandler,
+} from "@/modules/availability/resume-job";
+import { parseSchedule } from "@/modules/business-hours/hours";
+import {
+  deleteBusinessHours,
+  updateBusinessHours,
+} from "@/modules/business-hours/service";
+import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import type { ClaimedJob } from "@/modules/scheduler/service";
+import { clearSpendCeilingFlights } from "@/modules/spend-ceiling/notice";
+import { dbProbeFailed } from "@/tests/db-gate";
+import {
+  dropReengageWorld,
+  fakeModel,
+  REPLY,
+  type ReengageWorld,
+  reengageCtx,
+  seedReengageConversation,
+  seedReengageWorld,
+} from "../utils/reengage";
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const TZ = "America/Sao_Paulo";
+const ALL_DAY = [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+  day,
+  start: "00:00",
+  end: "23:59",
+}));
+// Weekdays 08:00 to 18:00.
+const OFFICE = [1, 2, 3, 4, 5].map((day) => ({
+  day,
+  start: "08:00",
+  end: "18:00",
+}));
+
+function localDate(days: number): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(Date.now() + days * 86_400_000));
+}
+// Closed today and tomorrow, whatever the minute the test runs at.
+const closedNow = () => [
+  { date: localDate(0), dateEnd: localDate(1), label: "Recesso", ranges: [] },
+];
+
+describe("resumeRunAt", () => {
+  const office = parseSchedule({ windows: OFFICE, timezone: TZ });
+  // Friday 22:00 in São Paulo.
+  const friday = new Date("2026-12-12T01:00:00Z");
+  const monday8 = new Date("2026-12-14T11:00:00Z").getTime();
+
+  test("lands inside the first minutes of the next opening, not on one instant", () => {
+    const at = Array.from({ length: 200 }, (_, i) => {
+      const d = resumeRunAt(office, friday, `1:1:${i}`);
+      if (!d) throw new Error("the schedule opens on Monday");
+      return d.getTime();
+    });
+    expect(Math.min(...at)).toBeGreaterThanOrEqual(monday8);
+    expect(Math.max(...at)).toBeLessThan(monday8 + RESUME_SPREAD_MS);
+    const perMinute = new Map<number, number>();
+    for (const t of at) {
+      const m = Math.floor((t - monday8) / 60_000);
+      perMinute.set(m, (perMinute.get(m) ?? 0) + 1);
+    }
+    expect(perMinute.size).toBe(5);
+    expect(Math.max(...perMinute.values())).toBeLessThan(80);
+  });
+
+  test("the same conversation keeps its place", () => {
+    expect(resumeRunAt(office, friday, "1:1:7")).toEqual(
+      resumeRunAt(office, friday, "1:1:7"),
+    );
+  });
+
+  test("an opening shorter than the spread is taken at its start", () => {
+    const blink = parseSchedule({
+      windows: [{ day: 1, start: "08:00", end: "08:01" }],
+      timezone: TZ,
+    });
+    const at = Array.from({ length: 50 }, (_, i) =>
+      resumeRunAt(blink, friday, `1:1:${i}`)?.getTime(),
+    );
+    for (const t of at) expect((t ?? 0) - monday8).toBeLessThan(60_000);
+    expect(at).toContain(monday8);
+  });
+
+  test("a schedule that never opens has no instant", () => {
+    const never = parseSchedule({
+      windows: ALL_DAY,
+      exceptions: [
+        { date: "2026-01-01", dateEnd: "2029-12-31", label: "x", ranges: [] },
+      ],
+      timezone: TZ,
+    });
+    expect(resumeRunAt(never, friday, "1:1:1")).toBeNull();
+  });
+});
+
+// Records every message the turn hands the model.
+class ReadingModel extends BaseChatModel {
+  read = "";
+  constructor() {
+    super({});
+  }
+  _llmType() {
+    return "fake-reading";
+  }
+  override bindTools(_tools: BindToolsInput[]) {
+    return this;
+  }
+  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    this.read += JSON.stringify(messages.map((m) => m.content));
+    return { generations: [{ text: REPLY, message: new AIMessage(REPLY) }] };
+  }
+}
+
+interface Msg {
+  id: number;
+  content: string;
+  message_type: number;
+  private: boolean;
+  sender?: { id: number; type: string };
+}
+const customer = (id: number, content: string): Msg => ({
+  id,
+  content,
+  message_type: 0,
+  private: false,
+});
+
+// A Chatwoot of one conversation: its thread, who holds it, and everything written to it.
+class FakeChatwoot {
+  messages: Msg[] = [];
+  live = {
+    status: "pending",
+    assigneeType: null as string | null,
+    assigneeId: null as number | null,
+  };
+  down = false;
+  sent: string[] = [];
+  notes: string[] = [];
+  toggled: string[] = [];
+  failSends = false;
+  constructor(readonly convId: number) {}
+  make = async (): Promise<ChatwootClient> =>
+    ({
+      getMessages: async (_c: number, o?: { after?: number }) => ({
+        payload: this.messages.filter((m) => m.id > (o?.after ?? 0)),
+      }),
+      getConversation: async () => {
+        if (this.down) throw new Error("chatwoot is down");
+        return {
+          id: this.convId,
+          status: this.live.status,
+          inbox_id: 7,
+          last_activity_at: Math.floor(Date.now() / 1000),
+          updated_at: Date.now() / 1000,
+          meta: {
+            assignee_type: this.live.assigneeType,
+            assignee: this.live.assigneeId
+              ? { id: this.live.assigneeId, name: "X" }
+              : null,
+          },
+        };
+      },
+      sendMessage: async (_c: number, content: string) => {
+        if (this.failSends) throw new Error("send refused");
+        this.sent.push(content);
+        return { id: 9000 + this.sent.length };
+      },
+      sendPrivateNote: async (_c: number, content: string) => {
+        this.notes.push(content);
+        return { id: 9500 + this.notes.length };
+      },
+      toggleStatus: async (_c: number, status: string) => {
+        this.toggled.push(status);
+        return {};
+      },
+      toggleTyping: async () => ({}),
+      getAccountLocale: async () => "pt_BR",
+    }) as unknown as ChatwootClient;
+}
+
+describe.skipIf(!dbUp)("answering at the opening", () => {
+  let world: ReengageWorld;
+  let tenantId = 0n;
+  let hoursId = 0n;
+  let seq = 0;
+  const ctx = (): TenantContext => reengageCtx(world);
+  const BASE_SETTINGS = {
+    debounce: { enabled: false },
+    split: { enabled: false },
+    availability: { resumeAtOpening: true },
+  };
+
+  beforeAll(async () => {
+    world = await seedReengageWorld(suDb, `resume-${process.pid}`);
+    tenantId = world.tenantId;
+    hoursId = (
+      await suDb.businessHours.create({
+        data: { tenantId, name: "Atendimento", timezone: TZ, windows: ALL_DAY },
+        select: { id: true },
+      })
+    ).id;
+  });
+  beforeEach(async () => {
+    seq += 1;
+    clearSpendCeilingFlights();
+    await setAgent({});
+    await setHours([]);
+  });
+  afterEach(async () => {
+    await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+  });
+  afterAll(async () => {
+    if (tenantId) {
+      await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+      await suDb.agent.updateMany({
+        where: { tenantId },
+        data: { businessHoursId: null },
+      });
+      await suDb.businessHours.deleteMany({ where: { tenantId } });
+      await dropReengageWorld(suDb, tenantId);
+    }
+    await suDb.$disconnect();
+    await appDb.$disconnect();
+  });
+
+  const setAgent = (over: {
+    enabled?: boolean;
+    mode?: string;
+    settings?: Record<string, unknown>;
+  }) =>
+    suDb.agent.update({
+      where: { id: world.agentId },
+      data: {
+        enabled: over.enabled ?? true,
+        mode: over.mode ?? "production",
+        businessHoursId: hoursId,
+        settings: { ...BASE_SETTINGS, ...over.settings } as object,
+      },
+    });
+  const setHours = (exceptions: object[], windows: object[] = ALL_DAY) =>
+    suDb.businessHours.update({
+      where: { id: hoursId },
+      data: { exceptions, windows },
+    });
+
+  // A conversation the closed schedule silenced: message 10 dispensed, the mark past it.
+  async function silenced(
+    messages: Msg[] = [customer(10, "vocês entregam no sábado?")],
+    over: Parameters<typeof seedReengageConversation>[3] = {},
+  ) {
+    const convId = 2000 + seq;
+    const last = Math.max(...messages.map((m) => m.id));
+    const id = await seedReengageConversation(suDb, world, convId, {
+      lastHandledMessageId: last,
+      ...over,
+    });
+    await suDb.conversation.update({
+      where: { id },
+      data: {
+        replyClaimFloorMessageId: 5,
+        lastInboundAt: new Date(Date.now() - 3 * 3_600_000),
+      },
+    });
+    await suDb.replyDispensal.create({
+      data: {
+        tenantId,
+        conversationId: id,
+        fromMessageId: messages[0] ? messages[0].id - 1 : 9,
+        toMessageId: last,
+      },
+    });
+    const cw = new FakeChatwoot(convId);
+    cw.messages = [...messages];
+    const threadId = `${tenantId}:${world.instanceId}:${convId}`;
+    return { id, convId, cw, threadId };
+  }
+  type Night = Awaited<ReturnType<typeof silenced>>;
+
+  async function claimed(
+    night: Night,
+    over: { since?: number; attempts?: number; payload?: object } = {},
+  ): Promise<ClaimedJob> {
+    const data = {
+      status: "CLAIMED" as const,
+      runAt: new Date(),
+      claimedAt: new Date(),
+      attempts: over.attempts ?? 0,
+      payload: {
+        threadId: night.threadId,
+        agentId: String(world.agentId),
+        sinceMessageId: over.since ?? 10,
+        ...over.payload,
+      },
+    };
+    const key = {
+      tenantId,
+      kind: "RESUME_AT_OPENING" as const,
+      dedupeKey: resumeDedupeKey(night.threadId),
+    };
+    const row = await suDb.schedulerJob.upsert({
+      where: { tenantId_kind_dedupeKey: key },
+      create: { ...key, ...data },
+      update: data,
+    });
+    return {
+      id: row.id,
+      tenantId,
+      kind: "RESUME_AT_OPENING",
+      dedupeKey: row.dedupeKey,
+      payload: row.payload as Record<string, unknown>,
+      attempts: row.attempts,
+      claimSeq: row.claimSeq,
+    };
+  }
+  const open = async (
+    night: Night,
+    job?: ClaimedJob,
+    deps: Parameters<typeof resumeAtOpeningHandler>[2] = {},
+  ) =>
+    resumeAtOpeningHandler(job ?? (await claimed(night)), appDb, {
+      makeModel: fakeModel,
+      makeClient: night.cw.make,
+      checkpointer: new MemorySaver(),
+      ...deps,
+    });
+
+  test("the silenced messages get one reply, which reads all of them", async () => {
+    const night = await silenced([
+      customer(10, "vocês entregam no sábado?"),
+      customer(11, "é para o bairro Centro"),
+    ]);
+    const model = new ReadingModel();
+    const res = await open(night, undefined, { makeModel: () => model });
+    expect(res).toEqual({ outcome: "done" });
+    expect(night.cw.sent).toEqual([REPLY]);
+    const seen = model.read;
+    expect(seen).toContain("entregam no sábado");
+    expect(seen).toContain("bairro Centro");
+    // A second run of the same night has nothing left to answer.
+    await open(night);
+    expect(night.cw.sent).toEqual([REPLY]);
+    // No operator pressed anything.
+    expect(
+      await suDb.auditLog.count({
+        where: { tenantId, action: "conversation.reengage" },
+      }),
+    ).toBe(0);
+  });
+
+  test("the agent's own away message does not count as an answer", async () => {
+    const night = await silenced();
+    night.cw.messages.push({
+      id: 12,
+      content: "Estamos fechados.",
+      message_type: 1,
+      private: false,
+      sender: { id: 9, type: "agent_bot" },
+    });
+    await open(night);
+    expect(night.cw.sent).toEqual([REPLY]);
+  });
+
+  test("a message older than the silence is not answered with it", async () => {
+    const night = await silenced([customer(10, "bom dia")]);
+    night.cw.messages.unshift(customer(8, "pergunta de outro dia"));
+    const model = new ReadingModel();
+    await open(night, undefined, { makeModel: () => model });
+    expect(night.cw.sent).toEqual([REPLY]);
+    expect(model.read).not.toContain("outro dia");
+  });
+
+  test("a person who answered closes it, and what the customer asked after is still owed", async () => {
+    const night = await silenced();
+    night.cw.messages.push({
+      id: 11,
+      content: "Oi, sou a Ana, entregamos sim.",
+      message_type: 1,
+      private: false,
+      sender: { id: 3, type: "user" },
+    });
+    await open(night);
+    expect(night.cw.sent).toEqual([]);
+    night.cw.messages.push(customer(12, "e no domingo?"));
+    const model = new ReadingModel();
+    await open(night, undefined, { makeModel: () => model });
+    expect(night.cw.sent).toEqual([REPLY]);
+  });
+
+  test("a turn that already answered after the opening closes it", async () => {
+    const night = await silenced();
+    night.cw.messages.push(customer(20, "oi?"));
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId,
+        conversationId: night.id,
+        messageId: 20,
+        reason: "CLAIMED",
+      },
+    });
+    await open(night);
+    expect(night.cw.sent).toEqual([]);
+  });
+
+  test("Chatwoot's own word on who holds it wins over a stale mirror", async () => {
+    for (const live of [
+      { status: "open", assigneeType: "User", assigneeId: 3 },
+      { status: "resolved", assigneeType: null, assigneeId: null },
+      { status: "pending", assigneeType: "AgentBot", assigneeId: 77 },
+    ]) {
+      seq += 1;
+      const night = await silenced();
+      night.cw.live = live;
+      const model = new ReadingModel();
+      expect(await open(night, undefined, { makeModel: () => model })).toEqual({
+        outcome: "done",
+      });
+      expect(night.cw.sent).toEqual([]);
+      expect(model.read).toBe("");
+    }
+  });
+
+  test("a Chatwoot that does not answer fails the run, for the job to retry", async () => {
+    const night = await silenced();
+    night.cw.down = true;
+    await expect(open(night)).rejects.toThrow("chatwoot is down");
+    expect(night.cw.sent).toEqual([]);
+  });
+
+  test("the agent and the setting are asked again when the hour comes", async () => {
+    const off: Parameters<typeof setAgent>[0][] = [
+      { enabled: false },
+      { mode: "monitoring" },
+      { mode: "test" },
+      { settings: { availability: { resumeAtOpening: false } } },
+      { settings: { availability: { enabled: true, awayMessage: "oi" } } },
+    ];
+    for (const over of off) {
+      seq += 1;
+      await setAgent(over);
+      const night = await silenced();
+      expect(await open(night)).toEqual({ outcome: "done" });
+      expect(night.cw.sent).toEqual([]);
+      expect(night.cw.notes).toEqual([]);
+    }
+  });
+
+  test("a test-mode agent answers the conversation it was activated in", async () => {
+    await setAgent({ mode: "test" });
+    const night = await silenced();
+    await suDb.conversation.update({
+      where: { id: night.id },
+      data: { testActivatedAt: new Date() },
+    });
+    await open(night);
+    expect(night.cw.sent).toEqual([REPLY]);
+  });
+
+  test("another agent on the inbox does not answer for the first one", async () => {
+    const night = await silenced();
+    const job = await claimed(night, {
+      payload: { agentId: String(world.agentId + 1_000_000n) },
+    });
+    expect(await open(night, job)).toEqual({ outcome: "done" });
+    expect(night.cw.sent).toEqual([]);
+  });
+
+  test("a schedule that is closed again waits for its next opening", async () => {
+    await setHours(closedNow());
+    const night = await silenced();
+    const res = await open(night);
+    expect(night.cw.sent).toEqual([]);
+    if (res.outcome !== "reschedule") throw new Error("expected a reschedule");
+    expect(res.runAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  test("a job retired by /reset while it runs sends nothing", async () => {
+    const night = await silenced();
+    const job = await claimed(night);
+    await suDb.schedulerJob.update({
+      where: { id: job.id },
+      data: { claimSeq: { increment: 1 } },
+    });
+    await open(night, job);
+    expect(night.cw.sent).toEqual([]);
+  });
+
+  test("a contact the gate refuses is not answered, and the team is told", async () => {
+    await setAgent({
+      settings: {
+        contactAuth: {
+          enabled: true,
+          mode: "always",
+          rules: [{ kind: "label", label: "vip", effect: "require" }],
+        },
+      },
+    });
+    const night = await silenced();
+    await open(night);
+    expect(night.cw.sent).toEqual([]);
+    expect(night.cw.notes).toEqual([RESUME_NOT_AUTHORIZED_NOTE]);
+  });
+
+  test("over the spend ceiling the conversation gets what a live turn gives it", async () => {
+    await suDb.tenant.update({
+      where: { id: tenantId },
+      data: {
+        settings: {
+          spendCeiling: {
+            enabled: true,
+            monthlyInboxUsd: 1,
+            handoffOnCeiling: true,
+            overCeilingMessage: "Já chamo alguém.",
+          },
+        },
+      },
+    });
+    const now = new Date();
+    await suDb.spendCostSnapshot.create({
+      data: {
+        tenantId,
+        source: "inbox",
+        monthStart: new Date(
+          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+        ),
+        costUsd: 5,
+        polledAt: now,
+      },
+    });
+    try {
+      const night = await silenced();
+      await open(night);
+      expect(night.cw.sent).toEqual(["Já chamo alguém."]);
+      expect(night.cw.toggled).toEqual(["open"]);
+      expect(night.cw.notes.length).toBe(1);
+      expect(night.cw.notes[0]).toContain("limite de gasto");
+    } finally {
+      await suDb.tenant.update({
+        where: { id: tenantId },
+        data: { settings: {} },
+      });
+      await suDb.spendCostSnapshot.deleteMany({ where: { tenantId } });
+    }
+  });
+
+  test("past WhatsApp's 24 hours without a template, the reply becomes an explained note", async () => {
+    await suDb.inbox.update({
+      where: { id: world.inboxDbId },
+      data: { channelType: "Channel::Whatsapp", provider: "whatsapp_cloud" },
+    });
+    try {
+      const night = await silenced();
+      await suDb.conversation.update({
+        where: { id: night.id },
+        data: { lastInboundAt: new Date(Date.now() - 40 * 3_600_000) },
+      });
+      expect(await open(night)).toEqual({ outcome: "done" });
+      expect(night.cw.sent).toEqual([]);
+      expect(night.cw.notes).toEqual([`${OUTSIDE_WINDOW_NOTE_PREFIX}${REPLY}`]);
+    } finally {
+      await suDb.inbox.update({
+        where: { id: world.inboxDbId },
+        data: { channelType: null, provider: null },
+      });
+    }
+  });
+
+  test("a send that failed after the claim goes to the team on the next run", async () => {
+    const night = await silenced();
+    night.cw.failSends = true;
+    await expect(open(night)).rejects.toThrow();
+    const row = await suDb.conversation.findUniqueOrThrow({
+      where: { id: night.id },
+      select: { lastError: true },
+    });
+    expect(row.lastError).not.toBeNull();
+    night.cw.failSends = false;
+    const job = await claimed(night, { attempts: 1 });
+    expect(await open(night, job)).toEqual({ outcome: "done" });
+    expect(night.cw.sent).toEqual([]);
+    expect(night.cw.toggled).toEqual(["open"]);
+    expect(night.cw.notes[0]).toContain("não conseguiu responder");
+  });
+
+  test("several messages arm one row, which keeps the first one owed", async () => {
+    await setHours(closedNow());
+    const hours = parseSchedule({
+      windows: ALL_DAY,
+      exceptions: closedNow(),
+      timezone: TZ,
+    });
+    const night = await silenced();
+    const arm = (messageId: number) =>
+      armResumeAtOpening({
+        tenantId,
+        threadId: night.threadId,
+        agentId: world.agentId,
+        messageId,
+        hours,
+        now: new Date(),
+        base: appDb,
+      });
+    // At once, as two deliveries of one conversation are processed.
+    await Promise.all([arm(12), arm(11)]);
+    // The one that came first may be processed last.
+    await arm(10);
+    await arm(13);
+    const rows = await suDb.schedulerJob.findMany({
+      where: { tenantId, kind: "RESUME_AT_OPENING" },
+    });
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.payload).toMatchObject({ sinceMessageId: 10 });
+    // Once that night is settled, the next one owes only its own messages.
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId },
+      data: { status: "DONE" },
+    });
+    await arm(30);
+    const next = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId, kind: "RESUME_AT_OPENING" },
+    });
+    expect(next.status).toBe("PENDING");
+    expect(next.payload).toMatchObject({ sinceMessageId: 30 });
+  });
+
+  test("a schedule that opens earlier, or goes away, brings the answer forward", async () => {
+    const pending = async (night: Night) => {
+      const job = await claimed(night);
+      await suDb.schedulerJob.update({
+        where: { id: job.id },
+        data: { status: "PENDING", runAt: new Date(Date.now() + 86_400_000) },
+      });
+      return job.id;
+    };
+    const dueSoon = async (id: bigint) => {
+      const row = await suDb.schedulerJob.findUniqueOrThrow({ where: { id } });
+      return row.runAt.getTime() < Date.now() + RESUME_SPREAD_MS + 1000;
+    };
+    await setHours(closedNow());
+    let id = await pending(await silenced());
+    expect(await dueSoon(id)).toBe(false);
+    await updateBusinessHours(ctx(), hoursId, { exceptions: [] }, appDb);
+    expect(await dueSoon(id)).toBe(true);
+
+    seq += 1;
+    id = await pending(await silenced());
+    await updateAgent(ctx(), world.agentId, { businessHoursId: null }, appDb);
+    expect(await dueSoon(id)).toBe(true);
+
+    seq += 1;
+    const other = await suDb.businessHours.create({
+      data: { tenantId, name: "Outro", timezone: TZ, windows: OFFICE },
+    });
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { businessHoursId: other.id },
+    });
+    id = await pending(await silenced());
+    await deleteBusinessHours(ctx(), other.id, appDb);
+    expect(await dueSoon(id)).toBe(true);
+  });
+
+  // Through the receiver: what arms, and what the operator is told.
+  async function deliver(
+    night: Night,
+    messageId: number,
+    event = "message_created",
+  ) {
+    const n = normalizeChatwootEvent({
+      event,
+      id: messageId,
+      content: "olá, tem alguém aí?",
+      message_type: "incoming",
+      private: false,
+      conversation: {
+        id: night.convId,
+        inbox_id: 7,
+        status: "pending",
+        contact_inbox: { id: 77_000 + night.convId },
+        meta: {
+          assignee_type: null,
+          assignee: null,
+          sender: { id: 701, name: "Cliente", phone_number: "+5511988880000" },
+        },
+        channel: "Channel::WebWidget",
+        last_activity_at: Math.floor(Date.now() / 1000),
+      },
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: world.instanceId,
+        deliveryId: `resume-${process.pid}-${night.convId}-${messageId}`,
+        event,
+        status: "PENDING",
+      },
+      select: { id: true },
+    });
+    await processChatwootDelivery({
+      tenantId,
+      instanceId: world.instanceId,
+      deliveryRowId: delivery.id,
+      agentBotId: 9,
+      normalized: n,
+      base: appDb,
+      deps: {
+        makeModel: fakeModel,
+        makeClient: night.cw.make,
+        checkpointer: new MemorySaver(),
+      },
+    });
+  }
+  const jobs = () =>
+    suDb.schedulerJob.findMany({
+      where: { tenantId, kind: "RESUME_AT_OPENING" },
+    });
+
+  test("a message out of hours arms the answer, tells the operator, and is answered at the opening", async () => {
+    await setHours(closedNow());
+    const night = await silenced([customer(8, "antes")]);
+    night.cw.messages.push(customer(40, "olá, tem alguém aí?"));
+    await deliver(night, 40);
+    expect(night.cw.sent).toEqual([]);
+    expect(night.cw.notes.length).toBe(1);
+    expect(night.cw.notes[0]).toContain(
+      "vai responder esta conversa quando o horário abrir",
+    );
+    const [job] = await jobs();
+    expect(job?.payload).toMatchObject({
+      sinceMessageId: 40,
+      agentId: String(world.agentId),
+    });
+    expect(job?.runAt.getTime()).toBeGreaterThan(Date.now());
+
+    await setHours([]);
+    await open(night, await claimed(night, { since: 40 }));
+    expect(night.cw.sent).toEqual([REPLY]);
+  });
+
+  test("with the setting off nothing is armed, and the note says so", async () => {
+    await setHours(closedNow());
+    await setAgent({ settings: { availability: {} } });
+    const night = await silenced([customer(8, "antes")]);
+    await deliver(night, 41);
+    expect(await jobs()).toEqual([]);
+    expect(night.cw.notes[0]).toContain("não vai responder esta mensagem");
+  });
+
+  test("a disabled agent promises nothing", async () => {
+    await setHours(closedNow());
+    await setAgent({ enabled: false });
+    const night = await silenced([customer(8, "antes")]);
+    await deliver(night, 42);
+    expect(await jobs()).toEqual([]);
+    expect(night.cw.notes[0]).toContain("está desativado");
+  });
+
+  test("a schedule with no next opening promises nothing", async () => {
+    await setHours([
+      { date: localDate(-1), dateEnd: localDate(900), label: "x", ranges: [] },
+    ]);
+    const night = await silenced([customer(8, "antes")]);
+    await deliver(night, 43);
+    expect(await jobs()).toEqual([]);
+    expect(night.cw.notes[0]).toContain("não tem próxima abertura");
+  });
+
+  test("an agent created from scratch is born with it on; one that says no keeps its no", async () => {
+    const born = async (settings?: Record<string, unknown>) => {
+      const made = await createAgent(
+        ctx(),
+        { name: `Novo ${seq}-${Math.random()}`, systemPrompt: "x", settings },
+        appDb,
+      );
+      const got = await getAgent(ctx(), BigInt(made.id), appDb);
+      return (got.settings as { availability?: { resumeAtOpening?: boolean } })
+        .availability?.resumeAtOpening;
+    };
+    expect(await born()).toBe(true);
+    expect(await born({ availability: { enabled: false } })).toBe(true);
+    expect(await born({ availability: { resumeAtOpening: false } })).toBe(
+      false,
+    );
+  });
+});

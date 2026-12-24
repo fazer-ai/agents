@@ -38,6 +38,7 @@ import type { TFunction } from "i18next";
 // t('instanceHealth.jobKind.DOCUMENT_APPROVAL_EXPIRY', 'Document approval expiry')
 // t('instanceHealth.jobKind.DOCUMENT_APPROVAL_OUTCOME', 'Document approval result')
 // t('instanceHealth.jobKind.SNOOZED_FOLLOWUP', 'Follow-ups of snoozed conversations')
+// t('instanceHealth.jobKind.RESUME_AT_OPENING', 'Replies to messages received out of hours')
 
 export function jobKindLabel(kind: string, t: TFunction): string {
   // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments above

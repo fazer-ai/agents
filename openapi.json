@@ -3288,6 +3288,7 @@
               "decision",
               "event",
               "followup",
+              "opening",
               "redirect",
               "reminder",
               "snoozed",

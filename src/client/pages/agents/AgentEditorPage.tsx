@@ -628,6 +628,7 @@ function readBehaviorState(a: Agent) {
     settings: s,
     awayEnabled: av.enabled === true,
     awayMessage: str(av.awayMessage),
+    resumeAtOpening: av.resumeAtOpening === true,
     debounce: {
       enabled: typeof d.enabled === "boolean" ? d.enabled : true,
       windowSeconds: num(d.windowSeconds) || "15",
@@ -974,6 +975,7 @@ function AgentEditor() {
   const [businessHoursId, setBusinessHoursId] = useState("");
   const [awayEnabled, setAwayEnabled] = useState(false);
   const [awayMessage, setAwayMessage] = useState("");
+  const [resumeAtOpening, setResumeAtOpening] = useState(false);
   const [followUpHoursId, setFollowUpHoursId] = useState("");
   const [debounce, setDebounce] = useState({
     enabled: true,
@@ -1828,6 +1830,7 @@ function AgentEditor() {
       setBusinessHoursId(b.businessHoursId);
       setAwayEnabled(b.awayEnabled);
       setAwayMessage(b.awayMessage);
+      setResumeAtOpening(b.resumeAtOpening);
       setFollowUpHoursId(b.followUpHoursId);
       setDebounce(b.debounce);
       setStt(b.stt);
@@ -1883,6 +1886,7 @@ function AgentEditor() {
     setBusinessHoursId(b.businessHoursId);
     setAwayEnabled(b.awayEnabled);
     setAwayMessage(b.awayMessage);
+    setResumeAtOpening(b.resumeAtOpening);
     setFollowUpHoursId(b.followUpHoursId);
     setDebounce(b.debounce);
     setStt(b.stt);
@@ -2143,7 +2147,11 @@ function AgentEditor() {
   // read at `now`, so a window that closed between two reads is not an edit.
   function behaviorStateOf(f: SnapForm, now: Date): BehaviorState {
     return {
-      availability: { awayEnabled: f.awayEnabled, awayMessage: f.awayMessage },
+      availability: {
+        awayEnabled: f.awayEnabled,
+        awayMessage: f.awayMessage,
+        resumeAtOpening: f.resumeAtOpening,
+      },
       debounce: f.debounce,
       stt: f.stt,
       contactAuth: f.contactAuth,
@@ -2189,6 +2197,7 @@ function AgentEditor() {
     const {
       awayEnabled,
       awayMessage,
+      resumeAtOpening,
       debounce,
       stt,
       contactAuth,
@@ -2213,7 +2222,11 @@ function AgentEditor() {
       otherInboxes,
     } = f;
     return {
-      availability: { enabled: awayEnabled, awayMessage: awayMessage.trim() },
+      availability: {
+        enabled: awayEnabled,
+        awayMessage: awayMessage.trim(),
+        resumeAtOpening,
+      },
       debounce: {
         enabled: debounce.enabled,
         windowSeconds: Number(debounce.windowSeconds) || 15,
@@ -2404,6 +2417,7 @@ function AgentEditor() {
     businessHoursId: typeof businessHoursId;
     awayEnabled: boolean;
     awayMessage: string;
+    resumeAtOpening: boolean;
     followUpHoursId: typeof followUpHoursId;
     debounce: typeof debounce;
     stt: typeof stt;
@@ -2450,6 +2464,7 @@ function AgentEditor() {
     businessHoursId,
     awayEnabled,
     awayMessage,
+    resumeAtOpening,
     followUpHoursId,
     debounce,
     stt,
@@ -2514,6 +2529,7 @@ function AgentEditor() {
       businessHoursId: b.businessHoursId,
       awayEnabled: b.awayEnabled,
       awayMessage: b.awayMessage,
+      resumeAtOpening: b.resumeAtOpening,
       followUpHoursId: b.followUpHoursId,
       debounce: b.debounce,
       stt: b.stt,
@@ -3659,6 +3675,7 @@ function AgentEditor() {
     setBusinessHoursId(b.businessHoursId);
     setAwayEnabled(b.awayEnabled);
     setAwayMessage(b.awayMessage);
+    setResumeAtOpening(b.resumeAtOpening);
     setFollowUpHoursId(b.followUpHoursId);
     setDebounce(b.debounce);
     setStt(b.stt);
@@ -5694,6 +5711,8 @@ function AgentEditor() {
                 setAwayEnabled={setAwayEnabled}
                 awayMessage={awayMessage}
                 setAwayMessage={setAwayMessage}
+                resumeAtOpening={resumeAtOpening}
+                setResumeAtOpening={setResumeAtOpening}
                 followUpHoursId={followUpHoursId}
                 setFollowUpHoursId={setFollowUpHoursId}
                 debounce={debounce}

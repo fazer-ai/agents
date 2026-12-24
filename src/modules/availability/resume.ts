@@ -1,0 +1,203 @@
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
+import basePrisma from "@/api/lib/prisma";
+import { parseDbId } from "@/lib/db-id";
+import { withEntityLock } from "@/lib/locks";
+import { retryWhileTransactionNeverStarted } from "@/lib/pool-retry";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  isOpenAt,
+  nextOpenAt,
+  parseSchedule,
+  type Schedule,
+} from "@/modules/business-hours/hours";
+import { upsertJobRow } from "@/modules/scheduler/service";
+
+// The answer a closed schedule still owes (`availability.resumeAtOpening`): the message silenced out
+// of hours arms one RESUME_AT_OPENING row per conversation for the next opening, and
+// ./resume-job.ts answers it then. This half arms and re-times the rows, so the webhook, the
+// schedule and the agent services can reach it without the turn's modules. docs/chatwoot.md,
+// "Resuming at the opening".
+
+function sysCtx(tenantId: bigint): TenantContext {
+  return { tenantId, userId: null, role: "TENANT_ADMIN" };
+}
+
+export function resumeDedupeKey(threadId: string): string {
+  return `resume:${threadId}`;
+}
+
+// A night's conversations are spread over the first minutes of the opening, so their replies do not
+// all leave together and the customers writing at that moment find the model free.
+export const RESUME_SPREAD_MS = 5 * 60_000;
+
+// FNV-1a: the same conversation gets the same place in the spread on every arm.
+function spreadOf(threadId: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < threadId.length; i++) {
+    h = Math.imul(h ^ threadId.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return h % RESUME_SPREAD_MS;
+}
+
+// When this conversation is answered: the next opening plus its place in the spread, or the opening
+// itself when the schedule closes again before that place. No schedule means open now. Null when the
+// schedule never opens within the scan (`NEXT_OPEN_SCAN_DAYS`).
+export function resumeRunAt(
+  hours: Schedule | null,
+  now: Date,
+  threadId: string,
+): Date | null {
+  const opening =
+    hours && hours.windows.length > 0 ? nextOpenAt(hours, now) : now;
+  if (opening === null) return null;
+  const spread = new Date(opening.getTime() + spreadOf(threadId));
+  if (hours && hours.windows.length > 0 && !isOpenAt(hours, spread))
+    return opening;
+  return spread;
+}
+
+export interface ResumePayload {
+  threadId: string;
+  agentId: bigint;
+  // The first message silenced since the conversation was last answered: nothing older is owed.
+  sinceMessageId: number;
+}
+
+export function readResumePayload(
+  payload: Record<string, unknown>,
+): ResumePayload | null {
+  const { threadId, agentId, sinceMessageId } = payload;
+  if (
+    typeof threadId !== "string" ||
+    typeof agentId !== "string" ||
+    typeof sinceMessageId !== "number"
+  )
+    return null;
+  const id = parseDbId(agentId);
+  return id === null ? null : { threadId, agentId: id, sinceMessageId };
+}
+
+function sinceOf(payload: unknown): number | null {
+  const v = (payload as { sinceMessageId?: unknown } | null)?.sinceMessageId;
+  return typeof v === "number" ? v : null;
+}
+
+// Arms the conversation's answer. Several messages in one night share the row: it keeps the first
+// message still owed and is re-timed by the last. Under a lock of its own, since two deliveries of one
+// conversation run at once and each would keep only its own message.
+export async function armResumeAtOpening(params: {
+  tenantId: bigint;
+  threadId: string;
+  agentId: bigint;
+  messageId: number;
+  hours: Schedule;
+  now: Date;
+  base?: PrismaClient;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<Date | null> {
+  const { tenantId, threadId, agentId, messageId, hours, now } = params;
+  const base = params.base ?? basePrisma;
+  const runAt = resumeRunAt(hours, now, threadId);
+  if (runAt === null) return null;
+  const dedupeKey = resumeDedupeKey(threadId);
+  await retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(base, sysCtx(tenantId), (db) =>
+        withEntityLock(db, `resume-arm:${threadId}`, async () => {
+          const row = await db.schedulerJob.findFirst({
+            where: { kind: "RESUME_AT_OPENING", dedupeKey },
+            select: { status: true, payload: true },
+          });
+          const owed =
+            row && row.status !== "DONE" && row.status !== "DEAD"
+              ? sinceOf(row.payload)
+              : null;
+          await upsertJobRow(db, {
+            tenantId,
+            kind: "RESUME_AT_OPENING",
+            dedupeKey,
+            runAt,
+            payload: {
+              threadId,
+              agentId: String(agentId),
+              sinceMessageId:
+                owed === null ? messageId : Math.min(owed, messageId),
+            },
+            rearm: "new-work",
+          });
+        }),
+      ),
+    { label: `resume arm (thread=${threadId})`, sleep: params.sleep },
+  );
+  return runAt;
+}
+
+// Re-times the waiting answers of these agents after their schedule changed. An opening moved later
+// needs nothing (the run finds the schedule closed and waits), but one moved earlier would leave the
+// customer waiting for the old hour. A row in its retry backoff keeps it. Best-effort: the save that
+// called this has already committed.
+export async function retimeResumesOfAgents(
+  tenantId: bigint,
+  agentIds: readonly bigint[],
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<void> {
+  if (agentIds.length === 0) return;
+  try {
+    await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const rows = await db.schedulerJob.findMany({
+        where: {
+          kind: "RESUME_AT_OPENING",
+          status: "PENDING",
+          lastError: null,
+          OR: agentIds.map((id) => ({
+            payload: { path: ["agentId"], equals: String(id) },
+          })),
+        },
+        select: { id: true, payload: true, runAt: true },
+      });
+      if (rows.length === 0) return;
+      const agents = await db.agent.findMany({
+        where: { id: { in: [...agentIds] } },
+        select: { id: true, businessHoursId: true },
+      });
+      const schedules = await db.businessHours.findMany({
+        where: {
+          id: {
+            in: agents.flatMap((a) =>
+              a.businessHoursId === null ? [] : [a.businessHoursId],
+            ),
+          },
+        },
+        select: { id: true, windows: true, exceptions: true, timezone: true },
+      });
+      const hoursOf = new Map(
+        agents.map((a) => {
+          const bh = schedules.find((s) => s.id === a.businessHoursId);
+          return [a.id, bh ? parseSchedule(bh) : null] as const;
+        }),
+      );
+      for (const row of rows) {
+        const p = readResumePayload(row.payload as Prisma.JsonObject);
+        if (!p || !hoursOf.has(p.agentId)) continue;
+        const runAt = resumeRunAt(
+          hoursOf.get(p.agentId) ?? null,
+          now,
+          p.threadId,
+        );
+        if (runAt === null || runAt.getTime() === row.runAt.getTime()) continue;
+        // NOTE: pinned to the row as read, so an arm or a claim that landed meanwhile keeps its own.
+        await db.schedulerJob.updateMany({
+          where: { id: row.id, status: "PENDING", runAt: row.runAt },
+          data: { runAt },
+        });
+      }
+    });
+  } catch (err) {
+    logger.warn(
+      { err, tenantId: String(tenantId) },
+      "resume: could not re-time the answers waiting for a schedule that changed; they keep the previous opening",
+    );
+  }
+}

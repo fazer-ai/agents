@@ -472,6 +472,8 @@ interface BehaviorTabProps {
   setAwayEnabled: (v: boolean) => void;
   awayMessage: string;
   setAwayMessage: (v: string) => void;
+  resumeAtOpening: boolean;
+  setResumeAtOpening: (v: boolean) => void;
   followUpHoursId: string;
   setFollowUpHoursId: (v: string) => void;
   debounce: DebounceState;
@@ -1788,6 +1790,8 @@ export function BehaviorTab({
   setAwayEnabled,
   awayMessage,
   setAwayMessage,
+  resumeAtOpening,
+  setResumeAtOpening,
   followUpHoursId,
   setFollowUpHoursId,
   debounce,
@@ -2440,7 +2444,7 @@ export function BehaviorTab({
             title={t("editor.availability", "Availability")}
             description={t(
               "editor.availabilityHint",
-              "When the agent is active and answering. Outside these hours it stays silent, notifies the operator with a private note, and, if you turn it on below, tells the customer too.",
+              "When the agent is active and answering. Outside these hours it stays silent and notifies the operator with a private note. Below, choose whether it also tells the customer and whether it answers what arrived while closed.",
             )}
           >
             <FormField
@@ -2487,6 +2491,15 @@ export function BehaviorTab({
                 />
               </FormField>
             )}
+            <SwitchField
+              checked={resumeAtOpening}
+              onCheckedChange={setResumeAtOpening}
+              label={t("editor.resumeAtOpening", "Answer at the opening")}
+              help={t(
+                "editor.resumeAtOpeningHelp",
+                "In the first minutes after the business hours open, the agent answers each conversation that got a customer message while they were closed, with one reply per conversation. It leaves alone the ones somebody on the team answered, took over or resolved. On the official WhatsApp API, a message older than 24 hours can only be answered with an approved template: without one, the agent leaves a private note. Applies to messages received from the moment you turn it on.",
+              )}
+            />
           </Section>
 
           <Section

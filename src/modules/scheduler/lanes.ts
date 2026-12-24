@@ -102,6 +102,9 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DOCUMENT_APPROVAL_OUTCOME: "shared",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "shared",
+  // One turn per conversation at the opening, under the shared lane's provider concurrency: a morning
+  // backlog waits its turn instead of taking the slots of the customers writing now.
+  RESUME_AT_OPENING: "shared",
 };
 
 // Which pool each kind's handler draws its connections from (src/lib/pool-class.ts). "main" is the
@@ -128,6 +131,9 @@ export const JOB_POOL: Record<SchedulerJobKind, PoolClass> = {
   // sweep can arm many at once, which is the burst that must not take the turns' connections.
   FOLLOWUP: "background",
   SNOOZED_FOLLOWUP: "background",
+  // Background, though a customer is waiting: a whole night opens at once, and that burst is what must
+  // not take the live turns' connections.
+  RESUME_AT_OPENING: "background",
   REDIRECT_FOLLOWUP: "background",
   APPOINTMENT_REMINDER: "background",
   // Background: it tells the customer what a person decided, minutes after the decision.
@@ -231,6 +237,7 @@ export const JOB_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: true,
+  RESUME_AT_OPENING: true,
 };
 
 // How many OBSERVE rows one SHARED tick claims, when it is the one draining the lane (a caller of
@@ -327,6 +334,8 @@ export const JOB_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
+  // One row per conversation, reused by the next night.
+  RESUME_AT_OPENING: false,
 };
 
 // How long a DONE row is kept before the retention pass deletes it (src/modules/flowlog/retention.ts),
@@ -376,6 +385,7 @@ export const JOB_DONE_RETENTION_MS: Record<SchedulerJobKind, number | null> = {
   // The snoozed sweep's watermark: the last run's start, which keeps an unchanged conversation out of
   // the next pass (`snoozedSweepSelectionSql`). One row per conversation.
   SNOOZED_FOLLOWUP: null,
+  RESUME_AT_OPENING: DONE_RETENTION_MS,
 };
 
 // Whether the NUMBER of rows of this kind follows inbound traffic rather than a population the
@@ -452,6 +462,8 @@ export const JOB_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
+  // One per conversation that wrote out of hours, all due within minutes of one opening.
+  RESUME_AT_OPENING: true,
 };
 
 // The order the traffic drain claims in, lowest first and oldest by created_at within a rank. It only
@@ -477,6 +489,7 @@ export const JOB_TRAFFIC_RANK: Record<SchedulerJobKind, number> = {
   FOLLOWUP: 1,
   FOLLOWUP_SWEEP: 1,
   SNOOZED_FOLLOWUP: 1,
+  RESUME_AT_OPENING: 1,
   WEBHOOK_RETRY: 1,
   DEBOUNCE: 1,
   RAG_INGEST: 1,
@@ -596,6 +609,7 @@ export const JOB_DEATH_LEVEL: Record<SchedulerJobKind, FlowLevel> = {
   DOCUMENT_APPROVAL_OUTCOME: "error",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "error",
+  RESUME_AT_OPENING: "error",
 };
 
 // What a kind's death costs, in the words the operator reads on the dead-letter line and in its
@@ -644,6 +658,8 @@ export const JOB_DEATH_CONSEQUENCE: Record<SchedulerJobKind, string> = {
   DOCUMENT_APPROVAL_OUTCOME:
     "the customer will not be told the approval decision",
   SNOOZED_FOLLOWUP: "this snoozed conversation's follow-up will not be sent",
+  RESUME_AT_OPENING:
+    "the message this customer sent out of hours will not be answered",
 };
 
 // Kinds that must never stay DEAD: one row per tenant that reschedules itself forever, whose death
@@ -688,6 +704,7 @@ export const JOB_NEVER_DEAD: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_EXPIRY: false,
   DOCUMENT_APPROVAL_OUTCOME: false,
   SNOOZED_FOLLOWUP: false,
+  RESUME_AT_OPENING: false,
 };
 
 // The longest a never-dead kind waits between attempts once past its budget: long enough not to
@@ -741,6 +758,9 @@ export const JOB_RETRY_BASE_MS: Record<SchedulerJobKind, number> = {
   DOCUMENT_APPROVAL_OUTCOME: 2_000,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: 2_000,
+  // The recovery family's base, for its reason: armed once and nothing re-arms it, so this ladder is
+  // what outlasts a Chatwoot that is down when the day opens.
+  RESUME_AT_OPENING: 60_000,
 };
 
 export function kindsInLane(

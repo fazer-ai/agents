@@ -28,6 +28,7 @@ import {
   registerLogFactsBackfillHandler,
 } from "@/modules/analytics/log-facts";
 import { registerAppointmentReminderHandler } from "@/modules/appointments/reminders";
+import { registerResumeAtOpeningHandler } from "@/modules/availability/resume-job";
 import { registerRedirectFollowUpHandlers } from "@/modules/channel-redirect/followup";
 import { drainStoredChatwootDeliveries } from "@/modules/chatwoot/delivery-queue";
 import {
@@ -219,6 +220,7 @@ if (config.webhookWorker.enabled) {
 // are registered before the worker starts so a claimed job always has a handler.
 if (config.schedulerWorker.enabled) {
   registerFollowUpHandlers();
+  registerResumeAtOpeningHandler();
   registerRagIngestHandler();
   registerHeartbeatHandler();
   registerFlowlogRetentionHandler();

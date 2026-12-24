@@ -1,0 +1,541 @@
+import type { PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
+import basePrisma from "@/api/lib/prisma";
+import { parseThreadId, runAgentNudge } from "@/graph/nudge";
+import { isRepairableNudgeRefusal, nextNudgeRetry } from "@/graph/nudge-retry";
+import type { AgentConfig } from "@/graph/prepare";
+import { resetLandedAfter } from "@/graph/reset-episode";
+import type { RuntimeDeps } from "@/graph/runtime";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { isMonitoring } from "@/modules/agents/mode";
+import { agentStillSpeaks } from "@/modules/agents/speaks";
+import { isTestSilenced } from "@/modules/agents/test-mode";
+import { readAvailabilityConfig } from "@/modules/availability/away";
+import { isOpenAt, parseSchedule } from "@/modules/business-hours/hours";
+import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
+import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
+import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
+import {
+  type ChatwootMessageRow,
+  pendingIncoming,
+} from "@/modules/chatwoot/messages";
+import {
+  parseLiveConversation,
+  shouldBotHandle,
+} from "@/modules/chatwoot/normalize";
+import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { recordConversationError } from "@/modules/conversations/error";
+import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import {
+  answerAtOpening,
+  type ReengageOutcome,
+} from "@/modules/conversations/reengage";
+import { readBurstPage } from "@/modules/debounce/handler";
+import {
+  foreignReplyBoundary,
+  readSelectionState,
+} from "@/modules/debounce/watermark";
+import {
+  type ClaimedJob,
+  jobRetired,
+  jobRetiredStrict,
+  jobRetriesAfterFailure,
+} from "@/modules/scheduler/service";
+import {
+  announceJobDeath,
+  type JobContext,
+  type JobResult,
+  registerDeadLetterHandler,
+  registerJobHandler,
+} from "@/modules/scheduler/worker";
+import {
+  proactiveSendMode,
+  readServiceWindowConfig,
+} from "@/modules/service-window/service";
+import { announceSpendCeilingOnConversation } from "@/modules/spend-ceiling/notice";
+import type { SpendCeilingResult } from "@/modules/spend-ceiling/service";
+import { readResumePayload, resumeRunAt } from "./resume";
+
+// The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
+// is answered if nobody did it first. Everything decided at the arm is asked again here, hours later,
+// and Chatwoot is read live, because a person may have worked the conversation in the meantime. The
+// turn is the re-engage's (`answerAtOpening`); past WhatsApp's 24h window it is a proactive send,
+// which falls to the template or to the explained note.
+
+function sysCtx(tenantId: bigint): TenantContext {
+  return { tenantId, userId: null, role: "TENANT_ADMIN" };
+}
+
+// How long to stand back when another turn holds the conversation, and how many times before the run
+// counts as a failure (twenty minutes, past any turn).
+const BUSY_BACKOFF_MS = 30_000;
+const BUSY_LIMIT = 40;
+
+export const RESUME_WINDOW_SILENT_NOTE =
+  "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
+export const RESUME_NOT_AUTHORIZED_NOTE =
+  "🌙 O horário de atendimento abriu, mas o contato não está autorizado a ser atendido por este agente. A mensagem recebida fora do horário continua sem resposta.";
+
+const DONE: JobResult = { outcome: "done" };
+
+// The turn did not run, or ran and was withdrawn, for something that passes: whoever holds the
+// conversation finishes, and the next run finds either an answer or the same tail.
+const COME_BACK: ReadonlySet<ReengageOutcome> = new Set<ReengageOutcome>([
+  "busy",
+  "thread-busy",
+  "superseded",
+  "agent-unavailable",
+]);
+
+function loadState(
+  base: PrismaClient,
+  tenantId: bigint,
+  instanceId: bigint,
+  conversationId: number,
+) {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conversationId,
+        },
+      },
+      select: {
+        id: true,
+        contactId: true,
+        testActivatedAt: true,
+        lastInboundAt: true,
+        lastError: true,
+        inbox: {
+          select: {
+            agentId: true,
+            chatwootInboxId: true,
+            channelType: true,
+            provider: true,
+          },
+        },
+      },
+    });
+    if (!conv?.inbox?.agentId) return null;
+    const agent = await db.agent.findUnique({
+      where: { id: conv.inbox.agentId },
+      select: {
+        id: true,
+        enabled: true,
+        mode: true,
+        settings: true,
+        businessHoursId: true,
+      },
+    });
+    if (!agent) return null;
+    const bh =
+      agent.businessHoursId === null
+        ? null
+        : await db.businessHours.findUnique({
+            where: { id: agent.businessHoursId },
+            select: { windows: true, exceptions: true, timezone: true },
+          });
+    const testActivatedAt = await episodeTestActivatedAt({
+      tenantId,
+      instanceId,
+      cfg: readChannelRedirectConfig(agent.settings),
+      agentMode: agent.mode,
+      conv: {
+        testActivatedAt: conv.testActivatedAt,
+        contactId: conv.contactId,
+        chatwootInboxId: conv.inbox.chatwootInboxId,
+      },
+      base,
+      scoped: db,
+    });
+    return {
+      conv,
+      inbox: conv.inbox,
+      agent,
+      hours: bh ? parseSchedule(bh) : null,
+      testActivatedAt,
+    };
+  });
+}
+
+export async function resumeAtOpeningHandler(
+  job: ClaimedJob,
+  base: PrismaClient = basePrisma,
+  deps: RuntimeDeps = {},
+  run?: JobContext,
+): Promise<JobResult> {
+  const payload = readResumePayload(job.payload);
+  const parsed = payload ? parseThreadId(payload.threadId) : null;
+  if (!payload || !parsed || parsed.tenantId !== job.tenantId) {
+    logger.warn(
+      { jobId: String(job.id) },
+      "resume: the job names no conversation of this account; dropping it",
+    );
+    return DONE;
+  }
+  const { threadId, sinceMessageId } = payload;
+  const { tenantId, instanceId, conversationId } = parsed;
+  const standDown = (why: string): JobResult => {
+    logger.info(
+      "resume: nothing sent at the opening (conv=%s): %s",
+      String(conversationId),
+      why,
+    );
+    return DONE;
+  };
+
+  const state = await loadState(base, tenantId, instanceId, conversationId);
+  if (!state) return standDown("no agent answers this conversation any more");
+  const { conv, inbox, agent, hours } = state;
+  if (agent.id !== payload.agentId)
+    return standDown("another agent answers this inbox now");
+  if (!agent.enabled || isMonitoring(agent.mode))
+    return standDown("the agent is switched off or only watching");
+  if (isTestSilenced(agent.mode, state.testActivatedAt))
+    return standDown("the agent is in test mode and not activated here");
+  if (!readAvailabilityConfig(agent.settings).resumeAtOpening)
+    return standDown("the setting was turned off");
+
+  const now = deps.now?.() ?? new Date();
+  if (hours && hours.windows.length > 0 && !isOpenAt(hours, now)) {
+    const runAt = resumeRunAt(hours, now, threadId);
+    return runAt
+      ? { outcome: "reschedule", runAt }
+      : standDown("the schedule does not open again");
+  }
+
+  const bot = await loadAgentBot(tenantId, instanceId, agent.id, base);
+  const client = await loadChatwootClient(tenantId, instanceId, {
+    base,
+    makeClient: deps.makeClient,
+    botToken: bot?.accessToken,
+  });
+  // A Chatwoot that does not answer throws, and the job's own retries wait for it: answering on the
+  // mirror's word could talk over the person who took the conversation during the night.
+  const ownedLive = await readLiveOwnership({
+    client,
+    tenantId,
+    instanceId,
+    conversationId,
+    ourAgentBotId: bot?.chatwootAgentBotId ?? null,
+    base,
+  });
+  if (ownedLive === "gone") return standDown("the conversation was deleted");
+  if (!ownedLive) return standDown("a person has it, or it was closed");
+
+  const selectTail = async (page: ChatwootMessageRow[]) =>
+    (await splitTail(page)).owed;
+  // What the customer wrote since the silence began, and which of it nobody answered.
+  const splitTail = async (page: ChatwootMessageRow[]) => {
+    const written = pendingIncoming(page, sinceMessageId - 1).filter(
+      (m) => !m.imported,
+    );
+    const answeredThrough = foreignReplyBoundary(page, {
+      managedBotId: bot?.chatwootAgentBotId ?? null,
+      whatsappProvider: inbox.provider,
+    });
+    const byNobodyElse = written.filter((m) => m.id > answeredThrough);
+    const marks = await readSelectionState({
+      tenantId,
+      conversationDbId: conv.id,
+      messageIds: byNobodyElse.map((m) => m.id),
+      base,
+    });
+    // A turn that took a later message read the earlier ones in the conversation's memory, so
+    // its claim answers for everything below it.
+    const repliedThrough = Math.max(0, ...marks.claimed);
+    return {
+      byNobodyElse,
+      owed: byNobodyElse.filter(
+        (m) => m.id > repliedThrough && !resetLandedAfter(m.id, marks.resetAt),
+      ),
+    };
+  };
+  const tail = await splitTail(
+    await readBurstPage(client, conversationId, {
+      armedLast: null,
+      after: sinceMessageId - 1,
+      reactionArmed: true,
+    }),
+  );
+  const newest = Math.max(
+    sinceMessageId,
+    ...tail.byNobodyElse.map((m) => m.id),
+  );
+  if (tail.owed.length === 0) {
+    // NOTE: a run whose send failed had already claimed the messages, and a claim is never given back:
+    // no later turn may answer them, so the conversation goes to the team.
+    if (
+      job.attempts > 0 &&
+      conv.lastError !== null &&
+      tail.byNobodyElse.length > 0
+    ) {
+      await announceFailedTurn({
+        tenantId,
+        instanceId,
+        chatwootConversationId: conversationId,
+        assess: async () => ({
+          path: "direct",
+          fence: (await jobRetired(job, base)) ? "superseded" : "clear",
+        }),
+        aboutMessageId: newest,
+        error: conv.lastError,
+        base,
+        deps: { makeClient: deps.makeClient },
+      });
+      return DONE;
+    }
+    return standDown("somebody already answered");
+  }
+
+  const stillWanted = async ({ strict }: { strict: boolean }) =>
+    !(await (strict ? jobRetiredStrict(job, base) : jobRetired(job, base)));
+  const note = async (text: string): Promise<void> => {
+    if (!(await stillWanted({ strict: false }))) return;
+    try {
+      await client.sendPrivateNote(conversationId, text);
+    } catch (err) {
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "resume: the private note could not be posted",
+      );
+    }
+  };
+
+  const mode = proactiveSendMode(
+    readServiceWindowConfig(agent.settings),
+    conv.lastInboundAt,
+    now,
+    { channelType: inbox.channelType, provider: inbox.provider },
+  );
+  if (mode !== "freeform") {
+    const outcome = await runAgentNudge({
+      signal: run?.signal,
+      runKey: `job:${job.id}`,
+      expectAgentId: agent.id,
+      tenantId,
+      threadId,
+      nudge: {
+        source: "availability",
+        kind: "schedule_opened",
+        summary:
+          "The customer wrote while the business hours were closed and was not answered. They are open now.",
+        conversation: tail.owed
+          .map((m) => m.content.trim())
+          .filter(Boolean)
+          .join("\n"),
+        instructions:
+          "Answer what the customer asked while you were closed. This is the reply they are waiting for, so do not stay silent.",
+        occasionId: `opening:${sinceMessageId}`,
+      },
+      requireLiveBotOwnership: true,
+      stillWanted,
+      base,
+      deps,
+    });
+    if (isRepairableNudgeRefusal(outcome)) {
+      const retry = nextNudgeRetry(job.payload, now);
+      if (retry.retry)
+        return {
+          outcome: "reschedule",
+          runAt: retry.runAt,
+          payloadPatch: { nudgeRetries: retry.attempt },
+        };
+      await note(RESUME_WINDOW_SILENT_NOTE);
+      return DONE;
+    }
+    if (outcome === "silent") await note(RESUME_WINDOW_SILENT_NOTE);
+    return DONE;
+  }
+
+  try {
+    const { outcome } = await answerAtOpening(
+      tenantId,
+      conv.id,
+      {
+        selectTail,
+        sinceMessageId,
+        signal: run?.signal,
+        afterThrow: jobRetriesAfterFailure(job) ? "retry" : "dead_letter",
+        stillWanted,
+        onOverCeiling: (verdict, loaded) =>
+          announceOverCeiling({
+            tenantId,
+            instanceId,
+            conversationId,
+            conversationRowId: conv.id,
+            lastMessageId: newest,
+            verdict,
+            loaded,
+            client,
+            stillWanted: () => stillWanted({ strict: false }),
+            note,
+            base,
+          }),
+      },
+      deps,
+      base,
+    );
+    if (COME_BACK.has(outcome)) {
+      const waits =
+        typeof job.payload.waits === "number" ? job.payload.waits + 1 : 1;
+      if (waits > BUSY_LIMIT)
+        throw new Error(`the conversation stayed unavailable (${outcome})`);
+      return {
+        outcome: "reschedule",
+        runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
+        payloadPatch: { waits },
+      };
+    }
+    if (outcome === "not-authorized") await note(RESUME_NOT_AUTHORIZED_NOTE);
+    logger.info(
+      "resume: the opening ran its turn (conv=%s outcome=%s)",
+      String(conversationId),
+      outcome,
+    );
+    return DONE;
+  } catch (err) {
+    if (await stillWanted({ strict: false })) {
+      await recordConversationError({
+        tenantId,
+        instanceId,
+        chatwootConversationId: conversationId,
+        error: err,
+        base,
+      });
+    }
+    throw err;
+  }
+}
+
+async function readLiveOwnership(p: {
+  client: ChatwootClient;
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  ourAgentBotId: number | null;
+  base: PrismaClient;
+}): Promise<boolean | "gone"> {
+  let raw: unknown;
+  try {
+    raw = await p.client.getConversation(p.conversationId);
+  } catch (err) {
+    if (await conversationIsGone(p.client, p.conversationId, err))
+      return "gone";
+    throw err;
+  }
+  const live = parseLiveConversation(raw);
+  if (!live) throw new Error("the live conversation could not be read");
+  const done = await reconcileMirrorFromLive({
+    tenantId: p.tenantId,
+    instanceId: p.instanceId,
+    conversationId: p.conversationId,
+    live,
+    base: p.base,
+  });
+  // The mirror's own word wins only where a status write of ours is still on its way to Chatwoot.
+  const holder = done.refusedByStatusClaim && done.state ? done.state : live;
+  return shouldBotHandle(holder, { ourAgentBotId: p.ourAgentBotId });
+}
+
+// The refusal a live turn over the ceiling owes, said for this one: the operator's sentence, the
+// handoff and the note, each behind the ownership and the switches as they are at that moment.
+async function announceOverCeiling(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  conversationRowId: bigint;
+  lastMessageId: number;
+  verdict: SpendCeilingResult;
+  loaded: AgentConfig;
+  client: ChatwootClient;
+  stillWanted: () => Promise<boolean>;
+  note: (text: string) => Promise<void>;
+  base: PrismaClient;
+}): Promise<void> {
+  const mayAct = async (): Promise<boolean> => {
+    const held = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+      db.conversation.findUnique({
+        where: { id: p.conversationRowId },
+        select: { status: true, assigneeType: true, assigneeId: true },
+      }),
+    );
+    return (
+      held !== null &&
+      shouldBotHandle(held, { ourAgentBotId: p.loaded.agentBotId }) &&
+      (await agentStillSpeaks(p.tenantId, p.loaded.agentId, p.base)) &&
+      (await p.stillWanted())
+    );
+  };
+  const act = async (what: string, fn: () => Promise<unknown>) => {
+    try {
+      if (!(await mayAct())) return false;
+      await fn();
+      return true;
+    } catch (err) {
+      logger.warn(
+        { err, conversationId: String(p.conversationId) },
+        `resume: the spend-ceiling ${what} did not go out`,
+      );
+      return false;
+    }
+  };
+  await announceSpendCeilingOnConversation({
+    tenantId: p.tenantId,
+    conversationRowId: p.conversationRowId,
+    occasion: `burst:${p.lastMessageId}`,
+    cfg: p.verdict.cfg,
+    verdict: p.verdict,
+    postPublicMessage: (text) =>
+      act("message", () => p.client.sendMessage(p.conversationId, text)),
+    postPrivateNote: async (text) => {
+      await p.note(text);
+      return true;
+    },
+    handoff: () =>
+      act("handoff", () => p.client.toggleStatus(p.conversationId, "open")),
+  });
+}
+
+// The answer is definitively not coming: the generic line, then the conversation goes to the team, as
+// any turn the agent could not complete does.
+export async function announceDeadResume(
+  job: ClaimedJob,
+  error: string,
+  base: PrismaClient,
+): Promise<void> {
+  if (!(await announceJobDeath(job, error, base))) return;
+  const payload = readResumePayload(job.payload);
+  const parsed = payload ? parseThreadId(payload.threadId) : null;
+  if (!payload || !parsed || parsed.tenantId !== job.tenantId) return;
+  await announceFailedTurn({
+    tenantId: job.tenantId,
+    instanceId: parsed.instanceId,
+    chatwootConversationId: parsed.conversationId,
+    assess: async () => {
+      const row = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+        db.schedulerJob.findUnique({
+          where: { id: job.id },
+          select: { status: true },
+        }),
+      );
+      return { path: "job", deadLettered: row?.status === "DEAD" };
+    },
+    error,
+    base,
+  });
+}
+
+let registered = false;
+export function registerResumeAtOpeningHandler(): void {
+  if (registered) return;
+  registerJobHandler("RESUME_AT_OPENING", (job, base, run) =>
+    resumeAtOpeningHandler(job, base, undefined, run),
+  );
+  registerDeadLetterHandler("RESUME_AT_OPENING", announceDeadResume);
+  registered = true;
+}

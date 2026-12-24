@@ -39,6 +39,11 @@ export type WatermarkDispensal =
   // decided one by one is not a range, and a caller that has the ids uses `messages`.
   | { kind: "range"; afterMessageId: number | null };
 
+// Who asked for a reply. `automatic` answers what is still open. `operator` is a person pressing the
+// re-engage button, and `opening` the agent's schedule opening over a message it silenced: both may
+// answer over a dispensal, and only the operator over a fixed action that already ran.
+export type ReplyInitiator = "automatic" | "operator" | "opening";
+
 export interface AdvanceHandledWatermarkParams {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -178,7 +183,7 @@ function scalarClaimRefusal(
   params: {
     toMessageId: number;
     maxHandledAllowed: number | null;
-    initiatedBy: "automatic" | "operator" | "transfer";
+    initiatedBy: ReplyInitiator | "transfer";
   },
   lowest: number,
 ): "claimed" | "handled" | null {
@@ -227,13 +232,13 @@ export async function claimReplyBurst(params: {
   // filtered by the caller's reading of the channel: a foreign outgoing message closes everything
   // before it, one of ours closes only the ids it claimed.
   messageIds: readonly number[];
-  // Only `"operator"` (the re-engage click) changes anything: it may overturn a dispensal, since the
-  // button exists to overturn a deliberate silence. Declared rather than derived from the ids,
+  // `"operator"` (the re-engage click) and `"opening"` (the answer owed to a message received out of
+  // hours) may overturn a dispensal, since both exist to overturn a deliberate silence. Declared rather than derived from the ids,
   // because a delayed redelivery of an old message looks the same by arithmetic and must not be
-  // answered twice. Required, so a new path cannot inherit `"operator"` by omission. `"transfer"`
+  // answered twice. Required, so a new path cannot inherit one of them by omission. `"transfer"`
   // is the closing line of a hand-over this turn completed: it overturns silences too, with no
   // handled ceiling, since the silence was the gate reading the conversation as the team's.
-  initiatedBy: "automatic" | "operator" | "transfer";
+  initiatedBy: ReplyInitiator | "transfer";
   // Messages this reply also answers without deciding the claim: an older message whose own turn
   // stood down as superseded, whose words the newer turn's model read. Written CLAIMED in the same
   // transaction once the claim is won, so a redelivery of one finds it answered. A message a row or a
@@ -409,7 +414,7 @@ export async function peekReplyClaim(params: {
   toMessageId: number;
   maxHandledAllowed: number | null;
   messageIds: readonly number[];
-  initiatedBy: "automatic" | "operator" | "transfer";
+  initiatedBy: ReplyInitiator | "transfer";
   base?: PrismaClient;
 }): Promise<ReplyClaimPeek> {
   const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);

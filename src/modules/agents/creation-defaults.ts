@@ -27,9 +27,10 @@ export function withCreationDefaults<T>(settings: T): T {
 
 /**
  * What an agent created from scratch is born with, in every environment: the input guardrail reads
- * the last two exchanges as context. Only the create door applies it. A clone copies its source and an
- * import its bundle, and an agent saved before the setting existed keeps judging the message alone,
- * so no verdict changes under anyone on upgrade. A bag that already says either way keeps what it says.
+ * the last two exchanges as context, and the messages received out of hours are answered when the
+ * schedule opens. Only the create door applies it. A clone copies its source and an import its bundle,
+ * and an agent saved before a setting existed keeps behaving as it did, so nothing changes under
+ * anyone on upgrade. A bag that already says either way keeps what it says.
  */
 export function withNewAgentDefaults<T>(settings: T): T {
   if (!settings || typeof settings !== "object" || Array.isArray(settings))
@@ -37,13 +38,20 @@ export function withNewAgentDefaults<T>(settings: T): T {
   const bag = settings as Record<string, unknown>;
   const guardrails = asBag(bag.guardrails);
   const input = asBag(guardrails.input);
-  if ("contextMessages" in input) return settings;
+  const availability = asBag(bag.availability);
   return {
     ...bag,
-    guardrails: {
-      ...guardrails,
-      input: { ...input, contextMessages: NEW_AGENT_CONTEXT_MESSAGES },
-    },
+    ...("contextMessages" in input
+      ? {}
+      : {
+          guardrails: {
+            ...guardrails,
+            input: { ...input, contextMessages: NEW_AGENT_CONTEXT_MESSAGES },
+          },
+        }),
+    ...("resumeAtOpening" in availability
+      ? {}
+      : { availability: { ...availability, resumeAtOpening: true } }),
   } as T;
 }
 
@@ -55,8 +63,16 @@ function asBag(v: unknown): Record<string, unknown> {
 
 // Whether a stored settings block holds nothing but what `withNewAgentDefaults` stamped: nobody
 // configured it, so a write that replaces the bag without naming it keeps it rather than being refused
-// for dropping a block, or quietly turning the window off.
-function isUntouchedCreationDefault(value: unknown): boolean {
+// for dropping a block, or quietly turning the default off.
+function isUntouchedAvailability(value: unknown): boolean {
+  const availability = asBag(value);
+  return (
+    Object.keys(availability).length === 1 &&
+    availability.resumeAtOpening === true
+  );
+}
+
+function isUntouchedGuardrails(value: unknown): boolean {
   const guardrails = asBag(value);
   const input = asBag(guardrails.input);
   return (
@@ -69,7 +85,12 @@ function isUntouchedCreationDefault(value: unknown): boolean {
 export function keepCreationDefaults(next: unknown, before: unknown): void {
   if (!next || typeof next !== "object" || Array.isArray(next)) return;
   const settings = next as Record<string, unknown>;
-  const stored = asBag(before).guardrails;
-  if (settings.guardrails === undefined && isUntouchedCreationDefault(stored))
-    settings.guardrails = structuredClone(stored);
+  const { guardrails, availability } = asBag(before);
+  if (settings.guardrails === undefined && isUntouchedGuardrails(guardrails))
+    settings.guardrails = structuredClone(guardrails);
+  if (
+    settings.availability === undefined &&
+    isUntouchedAvailability(availability)
+  )
+    settings.availability = structuredClone(availability);
 }

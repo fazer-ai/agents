@@ -14,7 +14,8 @@
   },
   "availability": {
     "enabled": false,
-    "awayMessage": ""
+    "awayMessage": "",
+    "resumeAtOpening": false
   },
   "debounce": {
     "enabled": true,

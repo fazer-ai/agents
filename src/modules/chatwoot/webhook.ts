@@ -54,12 +54,19 @@ import {
 import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import {
   awayMessageDue,
+  type OutOfHoursFate,
+  outOfHoursNote,
   readAvailabilityConfig,
   renderAwayMessage,
 } from "@/modules/availability/away";
 import {
+  armResumeAtOpening,
+  resumeDedupeKey,
+} from "@/modules/availability/resume";
+import {
   isOpenAt,
   NEXT_OPEN_SCAN_DAYS,
+  nextOpenAt,
   parseSchedule,
   type Schedule,
   scheduleCanClose,
@@ -3716,6 +3723,20 @@ async function maybeConsumeCommandOrGate(params: {
         base,
       ),
     );
+    // The answer the closed schedule still owed is to a message of the episode this command closes.
+    await step(
+      "cancel answer at the opening",
+      "resposta na abertura do horário",
+      () =>
+        retireJobsByDedupeKey(
+          tenantId,
+          "RESUME_AT_OPENING",
+          resumeDedupeKey(
+            chatwootThreadId(tenantId, instanceId, conversationId),
+          ),
+          base,
+        ),
+    );
     // What another inbox reads of this conversation: a claimed run would write the withdrawn episode
     // back into a stored summary. Its row goes with the boundary, in the watermarks step below.
     await step("cancel other-inbox summary", "resumo para outras caixas", () =>
@@ -4522,12 +4543,43 @@ async function maybeConsumeCommandOrGate(params: {
         });
       }
     }
-    // ── The operator note, unchanged: one shot per conversation, stamped after it is posted. ──
+    // ── The answer owed at the opening, armed before the note that promises it. ──
+    let fate: OutOfHoursFate = ctx.agentEnabled
+      ? "not-answered"
+      : "agent-disabled";
+    if (ctx.agentEnabled && ctx.hours && nextOpenAt(ctx.hours, now) === null) {
+      fate = "never-opens";
+    } else if (
+      ctx.agentEnabled &&
+      ctx.hours &&
+      ctx.agentId !== null &&
+      awayCfg.resumeAtOpening &&
+      isNewIncomingMessage(n) &&
+      n.message?.id != null
+    ) {
+      try {
+        const at = await armResumeAtOpening({
+          tenantId,
+          threadId: chatwootThreadId(tenantId, instanceId, conversationId),
+          agentId: ctx.agentId,
+          messageId: n.message.id,
+          hours: ctx.hours,
+          now,
+          base,
+          sleep: deps?.sleep,
+        });
+        if (at) fate = "answered-at-opening";
+      } catch (err) {
+        logger.error(
+          { err, conversationId: String(conversationId) },
+          "chatwoot: the answer at the opening could not be armed; this message will not be answered then",
+        );
+      }
+    }
+    // ── The operator note: one shot per conversation, stamped after it is posted. ──
     if (
       availability.postNote &&
-      (await postPrivateNote(
-        "🌙 Mensagem recebida fora do horário de atendimento. O agente não respondeu automaticamente; ele volta a responder no próximo horário disponível.",
-      ))
+      (await postPrivateNote(outOfHoursNote(fate)))
     ) {
       try {
         await runScopedOn(base, sysCtx(tenantId), (db) =>

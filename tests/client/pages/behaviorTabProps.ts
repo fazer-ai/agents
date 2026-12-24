@@ -50,6 +50,8 @@ export function behaviorTabProps(
     awayEnabled: false,
     setAwayEnabled: noop,
     awayMessage: "",
+    resumeAtOpening: false,
+    setResumeAtOpening: noop,
     setAwayMessage: noop,
     followUpHoursId: "",
     setFollowUpHoursId: noop,

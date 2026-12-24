@@ -61,6 +61,7 @@ import {
   parseToolPreconditionList,
 } from "@/modules/agents/tool-preconditions";
 import { auditMutation } from "@/modules/audit/service";
+import { retimeResumesOfAgents } from "@/modules/availability/resume";
 import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
 import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import { renameAgentBots } from "@/modules/chatwoot/provisioning";
@@ -2711,6 +2712,10 @@ export async function updateAgentAndGrants(
   if (rest.settings !== undefined && ctx.tenantId !== null) {
     if (wantsFollowUpSweep(dto.settings))
       await ensureTenantSweep(ctx.tenantId, base);
+  }
+  // The answers owed from the closed hours follow the schedule the agent has now.
+  if (hasBh && ctx.tenantId !== null) {
+    await retimeResumesOfAgents(ctx.tenantId, [id], base);
   }
   // Keep the persona's Chatwoot bot name(s) in sync on rename (best-effort; no-op if not bound).
   if (rest.name !== undefined && ctx.tenantId !== null) {

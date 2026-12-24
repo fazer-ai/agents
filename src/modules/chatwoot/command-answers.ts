@@ -25,6 +25,10 @@ const RESET_PARTS = {
     en: "summary for other inboxes",
     es: "resumen para otras bandejas",
   },
+  "resposta na abertura do horário": {
+    en: "answer at the opening",
+    es: "respuesta en la apertura del horario",
+  },
   "follow-up de redirecionamento": {
     en: "redirect follow-up",
     es: "seguimiento de redirección",

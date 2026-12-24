@@ -94,6 +94,18 @@ function errorSchema(
 type ErrorStatus = number | readonly [number, string];
 type StatusOf<E> = E extends readonly [infer N extends number, string] ? N : E;
 
+// The keys of an open record (`t.Record(t.String(), t.Unknown())`), each with its description, for the
+// published document only. Never a `properties` on the schema itself: Elysia's `normalize` strips
+// what a schema with `properties` does not declare, and these records are open so the service can
+// refuse an unsupported shape with a message of its own. normalizeOpenApiDocument publishes them.
+export const DESCRIBED_KEYS = "x-described-keys";
+
+export function describedKeys(
+  keys: Record<string, string>,
+): Record<typeof DESCRIBED_KEYS, Record<string, string>> {
+  return { [DESCRIBED_KEYS]: keys };
+}
+
 export function errors<const S extends readonly ErrorStatus[]>(
   ...statuses: S
 ): { [K in StatusOf<S[number]> & number]: typeof ErrorResponse } {

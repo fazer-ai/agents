@@ -247,6 +247,13 @@ the agent's rule and the external allowed/denied check, each at its own position
 delivery still advances the handled watermark, and the message is folded into the memory thread
 like any other unanswered one.
 
+**The language of the command answers.** What `/teste` and `/reset` answer, and the notice of a
+test-mode or switched-off agent that stays silent before `/teste`, are written in the Chatwoot
+account's language (`locale` of `GET /api/v1/accounts/:id`): Portuguese, English or Spanish, from the
+catalogue in `src/modules/chatwoot/command-answers.ts`. Any other language, or an account that cannot
+be read, gets Portuguese. The language is read when something is about to be posted, so a change in
+Chatwoot counts from the next command on. The commands themselves are the same in every language.
+
 **A conversation the test-mode silence keeps quiet is opened for the team.** On an inbox with an
 active bot Chatwoot starts every conversation `pending` (`set_active_bot_conversation`, not
 configurable), and `pending` is a tab the team does not watch; a test-mode agent answers nothing

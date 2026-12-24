@@ -1749,6 +1749,14 @@ export class ChatwootClient {
       : null;
   }
 
+  // The account's language as Chatwoot spells it (`pt_BR`, `en`), from the same read.
+  async getAccountLocale(): Promise<string | null> {
+    const res = (await this.request(this.config.adminToken, "GET", "")) as {
+      locale?: unknown;
+    } | null;
+    return typeof res?.locale === "string" ? res.locale : null;
+  }
+
   // Inbox list for the mirror sync. Response is `{ payload: [{ id, name, channel_type, … }] }`
   // (confirmed against the chatwoot-pro fork's InboxPolicy/inbox index serializer).
   listInboxes(): Promise<unknown> {

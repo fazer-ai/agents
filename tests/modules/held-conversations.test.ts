@@ -107,6 +107,8 @@ describe.skipIf(!dbUp)(
     let cw = heldChatwoot();
     // Where the passes of this test got to, ahead of the real time.
     let clock = new Date(0);
+    // What the next look at the clock adds: the time a turn took.
+    let took = 0;
 
     async function mkAgent(name: string, botId: number) {
       const agent = await suDb.agent.create({
@@ -167,6 +169,7 @@ describe.skipIf(!dbUp)(
     beforeEach(async () => {
       cw = heldChatwoot();
       clock = new Date(0);
+      took = 0;
       turns = 0;
       auth = { status: 200, authorized: true };
       modelDown = false;
@@ -265,7 +268,9 @@ describe.skipIf(!dbUp)(
           appDb,
           deps(),
           () => {
-            at = new Date(at.getTime() + stepMs);
+            at = new Date(at.getTime() + stepMs + took);
+            took = 0;
+            clock = at;
             return at;
           },
         ).catch(async (err: unknown) => {
@@ -2063,6 +2068,144 @@ describe.skipIf(!dbUp)(
       expect(cw.at(id).status).toBe("open");
       expect(at).toBeGreaterThanOrEqual(wrote + 10 * 60_000);
       expect(at).toBeLessThan(wrote + 12 * 60_000);
+    });
+
+    // Conversations of the new agent with a message so many minutes after the change, a model that takes
+    // `turnMin` to fail on each turn, and the minute each opening was asked for. `until` is a second
+    // change, so many minutes later, written on the row.
+    const failingTurns = async (
+      messagesAt: number[],
+      turnMin: number,
+      until?: number,
+    ) => {
+      await bind(agentB);
+      const job = await jobOf(inboxId);
+      const payload = job?.payload as Record<string, string>;
+      const start = Date.parse(payload.answerSince ?? "");
+      const minutes = (at: number) => (at - start) / 60_000;
+      if (until !== undefined)
+        await suDb.schedulerJob.update({
+          where: { id: job?.id },
+          data: {
+            payload: {
+              ...payload,
+              answerUntil: new Date(start + until * 60_000).toISOString(),
+            },
+          },
+        });
+      const ids: number[] = [];
+      for (const [i, min] of messagesAt.entries()) {
+        const id = await held(bot(BOT_B), {
+          extra: {
+            lastInboundMessageId: 820 + i,
+            lastInboundAt: new Date(start + min * 60_000),
+          },
+        });
+        customerWrote(id, 820 + i);
+        ids.push(id);
+      }
+      modelDown = true;
+      duringModel = async () => {
+        took += turnMin * 60_000;
+      };
+      const asked = new Map<number, number[]>();
+      cw.onBeforeWrite((id) => {
+        asked.set(id, [
+          ...(asked.get(id) ?? []),
+          minutes(clock.getTime() + took),
+        ]);
+      });
+      const before = await alerts();
+      return {
+        ids,
+        asked: (id: number | undefined) => asked.get(id ?? 0) ?? [],
+        told: async () => (await alerts()) - before,
+        minute: () => minutes(clock.getTime()),
+      };
+    };
+
+    for (const turnMin of [0, 0.3, 2, 2.5])
+      for (const refused of [false, true])
+        test(`a model that takes ${turnMin} min to fail every time${refused ? ", beside a conversation Chatwoot refuses" : ""}: opened as the ten minutes end`, async () => {
+          // Written seconds after the change, so its ten minutes end after the pass's last look.
+          const t = await failingTurns([0.05], turnMin);
+          if (refused) {
+            const other = await held(bot(BOT_B), {
+              extra: { lastInboundMessageId: 830, lastInboundAt: new Date() },
+            });
+            cw.failing.add(other);
+          }
+          await runPass(inboxId, 0, 20);
+          const [at] = t.asked(t.ids[0]);
+          expect(at).toBeGreaterThanOrEqual(10);
+          // The turn that was running when they ended, and one more round.
+          expect(at).toBeLessThan(11.1 + turnMin);
+          expect(cw.notes).toHaveLength(1);
+        });
+
+    for (const [how, messagesAt, turnMin, until] of [
+      ["one change", [0, 2, 4.9], 0.3, undefined],
+      ["two changes", [0, 14], 0.7, 9],
+      ["two changes, slow turns", [0, 14], 2, 9],
+    ] as const)
+      test(`only the model fails, for longer than ten minutes (${how}): no alert says it was Chatwoot`, async () => {
+        const t = await failingTurns([...messagesAt], turnMin, until);
+        await runPass(inboxId, 0, 29);
+        for (const id of t.ids) expect(cw.at(id).status).toBe("open");
+        expect(await t.told()).toBe(0);
+      });
+
+    test("Chatwoot refuses one conversation while the model fails for another: still one alert", async () => {
+      const t = await failingTurns([0, 0], 0.3);
+      cw.failing.add(t.ids[0] ?? 0);
+      await runPass(inboxId, 0, 20);
+      expect(cw.at(t.ids[1] ?? 0).status).toBe("open");
+      expect(await t.told()).toBe(1);
+    });
+
+    test("changes in a row: the message of the first one is opened at its own ten minutes, not at the last look", async () => {
+      const t = await failingTurns([0], 0, 3);
+      await runPass(inboxId);
+      const [at] = t.asked(t.ids[0]);
+      expect(at).toBeGreaterThanOrEqual(10);
+      expect(at).toBeLessThan(10.5);
+    });
+
+    test("changes in a row, and Chatwoot back right before the first message's ten minutes end: opened then", async () => {
+      const t = await failingTurns([0], 0, 3);
+      cw.onRead(async () => {
+        if (t.minute() < 9.9) throw new ChatwootApiError(502, "conversation");
+      });
+      await runPass(inboxId);
+      expect(t.asked(t.ids[0])[0]).toBeLessThan(10.5);
+    });
+
+    test("Chatwoot refuses the opening: it is asked less and less often, up to five minutes, with one alert", async () => {
+      const t = await failingTurns([0], 0);
+      const tries: number[] = [];
+      cw.onBeforeWrite(() => {
+        tries.push(t.minute());
+        throw new ChatwootApiError(500, "toggle_status");
+      });
+      await runPass(inboxId, 0, 24);
+      const gaps = tries.slice(1).map((m, i) => m - (tries[i] ?? 0));
+      expect(gaps.length).toBeGreaterThan(4);
+      expect(gaps.slice(1).every((g) => Math.abs(g - 5) < 0.01)).toBe(true);
+      expect(await t.told()).toBe(1);
+    });
+
+    test("a turn that answers after the ten minutes ended: the customer has the reply, and nothing is opened or noted", async () => {
+      const t = await failingTurns([0], 0);
+      duringModel = async () => {
+        if (t.minute() < 6) return;
+        modelDown = false;
+        took += 6 * 60_000;
+      };
+      await runPass(inboxId);
+      expect(t.minute()).toBeGreaterThan(10);
+      expect(sends()).toHaveLength(1);
+      expect(cw.at(t.ids[0] ?? 0).status).toBe("pending");
+      expect(cw.notes).toEqual([]);
     });
 
     test("changes in a row: one job, whose last look is ten minutes after the newest and reaches back to the first", async () => {

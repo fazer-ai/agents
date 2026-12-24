@@ -34,8 +34,8 @@ The delete repeats its predicate outside the batch's `id = ANY(...)`, so a row r
 What keeps the exception from being an endless loop:
 
 - **It has an end that does not depend on Chatwoot.** An inbox deleted, or an account disconnected or removed, ends it on the next run. So does nobody left waiting. A newer change replaces it: one row per inbox.
-- **It reschedules itself instead of failing** when Chatwoot refuses, a minute later and then up to five. After ten minutes the agent's turn is no longer asked, so a long outage costs a few Chatwoot reads per run and no model call.
-- **One alert per outage**, ten minutes into it. `alerted` is written on the row before the line, and an arm during the outage copies it, so neither a retry nor another change repeats the alert. A round with no failure clears it. A failure of the job itself (the database, the deadline) goes through the ordinary ladder and is announced once, when the budget runs out.
+- **It reschedules itself instead of failing** when Chatwoot refuses, a minute later and then up to five. After about ten minutes the agent's turn is no longer asked, so a long outage costs a few Chatwoot reads per run and no model call.
+- **One alert per outage**, about ten minutes into it, and only when it is Chatwoot that refuses: an agent's turn that fails is not one. `alerted` is written on the row before the line, and an arm during the outage copies it, so neither a retry nor another change repeats the alert. A round with no failure clears it. A failure of the job itself (the database, the deadline) goes through the ordinary ladder and is announced once, when the budget runs out.
 
 ## The hot reads and their indexes
 

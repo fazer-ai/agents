@@ -30,7 +30,11 @@ import {
   forgetIfGone,
   releaseHeldConversation,
 } from "./held-release";
-import { reengageConversation, turnRunning } from "./reengage";
+import {
+  type ReengageResult,
+  reengageConversation,
+  turnRunning,
+} from "./reengage";
 import { outOfHours } from "./runnable";
 
 // The background pass over ONE inbox after its agent was switched on or off, replaced, removed or deleted
@@ -125,8 +129,9 @@ export async function heldConversationsHandler(
     const seen = await look(pass);
     const failed = (p.failed ?? 0) + seen.failed;
     const waiting = (p.waiting ?? 0) + seen.waiting;
+    const nextLook = Math.min(p.nextLook ?? Infinity, seen.nextLook);
     return seen.ended
-      ? endOfRound(pass, failed, waiting)
+      ? endOfRound(pass, failed, waiting, nextLook)
       : again(now(), {
           ...fresh(p),
           phase: "look",
@@ -134,6 +139,7 @@ export async function heldConversationsHandler(
           rounds: p.rounds,
           failed,
           waiting,
+          nextLook: Number.isFinite(nextLook) ? nextLook : undefined,
         });
   }
 
@@ -250,6 +256,7 @@ async function endOfRound(
   pass: Pass,
   failed: number,
   waiting: number,
+  nextLook: number,
 ): Promise<JobResult> {
   const { p, now } = pass;
   const at = now().getTime();
@@ -268,9 +275,8 @@ async function endOfRound(
   const last = spanOf(p).until.getTime() + ANSWER_LOOKBACK_MS;
   if (failed + waiting > 0) {
     const rounds = (p.rounds ?? 0) + 1;
-    // Past the last look only a message with its own minutes to go still waits, or Chatwoot is down.
-    const slower = at < last || failed > 0 ? rounds : 1;
-    const next = at + Math.min(ROUND_RETRY_MS * slower, MAX_ROUND_RETRY_MS);
+    const slower = at + Math.min(ROUND_RETRY_MS * rounds, MAX_ROUND_RETRY_MS);
+    const next = Math.min(slower, nextLook);
     return again(new Date(at < last ? Math.min(next, last) : next), {
       ...rest,
       ...outage,
@@ -405,11 +411,19 @@ async function look(pass: Pass): Promise<{
   cursor: string | undefined;
   failed: number;
   waiting: number;
+  // When the first of them is due, or Infinity.
+  nextLook: number;
 }> {
   const { p, tenantId, inboxId, responder, base, deps, now } = pass;
   // Without an agent that answers, the release opened everything.
   if (!responder?.enabled)
-    return { ended: true, cursor: undefined, failed: 0, waiting: 0 };
+    return {
+      ended: true,
+      cursor: undefined,
+      failed: 0,
+      waiting: 0,
+      nextLook: Infinity,
+    };
   // Watching, or outside its hours: nothing would come back for a message already here. One that comes
   // after the change is as any other of that inbox.
   const silent =
@@ -457,6 +471,7 @@ async function look(pass: Pass): Promise<{
   );
   let failed = 0;
   let waiting = 0;
+  let nextLook = Infinity;
   let cursor = p.cursor;
   let handled = 0;
   for (const conv of page) {
@@ -479,12 +494,12 @@ async function look(pass: Pass): Promise<{
           (conv.lastInboundAt ?? since) < from ? null : responder.botId,
         unanswered: { messageId, late },
       })) === "team" || (await customerWaitingOn(at)) === null;
+    const due = answerDeadline(conv.lastInboundAt, since);
     try {
       const messageId = await customerWaitingOn(at);
       // Given back by the team, it is theirs to follow.
       if (messageId === null || messageId === conv.openedForTeamMessageId)
         continue;
-      const due = answerDeadline(conv.lastInboundAt, since);
       const late = now().getTime() >= due;
       let settled = false;
       if (silent || (await agentCannotAnswer(tenantId, conv.id, base)))
@@ -495,12 +510,7 @@ async function look(pass: Pass): Promise<{
           (await turnRunning(tenantId, conv.id, base));
         settled = !wait && (await open(messageId, true));
       } else {
-        const { outcome, refusal, ran } = await reengageConversation(
-          sysCtx(tenantId),
-          conv.id,
-          deps,
-          base,
-        );
+        const { outcome, refusal, ran } = await askAgent(pass, conv);
         settled =
           outcome === "posted" ||
           outcome === "posted-partial" ||
@@ -509,10 +519,19 @@ async function look(pass: Pass): Promise<{
             ((await customerWaitingOn(at)) === null ||
               (await open(messageId, false))));
       }
-      if (!settled) waiting += 1;
+      if (!settled) {
+        waiting += 1;
+        // The wait between rounds stretches neither its ten minutes nor what follows them.
+        nextLook = Math.min(
+          nextLook,
+          Math.max(due, now().getTime() + ROUND_RETRY_MS * Number(late)),
+        );
+      }
     } catch (err) {
       if (await forgetIfGone({ ...at, err })) continue;
       failed += 1;
+      // Past them it is Chatwoot that is waited for, and it is asked less and less often.
+      if (now().getTime() < due) nextLook = Math.min(nextLook, due);
       logger.warn(
         "held conversations: could not settle one whose customer waits (conv=%s): %s",
         String(conv.chatwootConversationId),
@@ -525,7 +544,30 @@ async function look(pass: Pass): Promise<{
     cursor,
     failed,
     waiting,
+    nextLook,
   };
+}
+
+// The turn of the inbox's agent. One that throws (the provider down, a revoked key) leaves its customer
+// waiting, and is not an outage of Chatwoot: that one shows as Chatwoot is asked, before each turn.
+async function askAgent(
+  { tenantId, base, deps }: Pass,
+  conv: { id: bigint; chatwootConversationId: number },
+): Promise<
+  Omit<ReengageResult, "outcome"> & {
+    outcome: ReengageResult["outcome"] | "failed";
+  }
+> {
+  try {
+    return await reengageConversation(sysCtx(tenantId), conv.id, deps, base);
+  } catch (err) {
+    logger.warn(
+      "held conversations: the agent's turn failed (conv=%s): %s",
+      String(conv.chatwootConversationId),
+      errMsg(err),
+    );
+    return { outcome: "failed" };
+  }
 }
 
 // Until when the inbox's agent may still answer a message: ten minutes from the change, or from the

@@ -285,6 +285,8 @@ export type PassPayload = {
   // In this round, what could not be asked or written, and what still has a customer waiting.
   failed?: number;
   waiting?: number;
+  // The earliest moment one of those is due, so the next round does not come after it.
+  nextLook?: number;
   rounds?: number;
   // Nothing left but the last look, ten minutes after the last change.
   settled?: true;

@@ -6,7 +6,6 @@ import {
   beforeEach,
   describe,
   expect,
-  mock,
   test,
 } from "bun:test";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
@@ -22,26 +21,18 @@ import * as AuthModule from "@/client/contexts/AuthContext";
 import * as BrandingModule from "@/client/contexts/BrandingContext";
 import * as ThemeModule from "@/client/contexts/ThemeContext";
 import * as UpdatesModule from "@/client/contexts/UpdatesContext";
+import { stubClientEnv } from "@/tests/utils/client-env";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 import { stubExports } from "@/tests/utils/module-stub";
 
 // When a newer release is out, the version line also offers the update page on
 // docs.fazer.ai (how to update and back up), next to the release link it already had.
 
-const ENV_DEFAULTS = {
+stubClientEnv({
   IS_FREE: false,
   EDITION: "full",
-  CDN_URL: "",
-  APP_VERSION: "",
-  APP_BUILD_ID: "",
-};
-mock.module("@/client/lib/env", () => ({
-  ...ENV_DEFAULTS,
   APP_VERSION: "9.9.1",
   APP_BUILD_ID: "9.9.1+a",
-}));
-afterAll(() => {
-  mock.module("@/client/lib/env", () => ENV_DEFAULTS);
 });
 
 let update = {

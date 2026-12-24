@@ -147,6 +147,21 @@ describe("getUpdates fail-open per half", () => {
   });
 });
 
+describe("getUpdates edition", () => {
+  test("asks the hub for the channel of the edition this process runs as", async () => {
+    const asked: (string | null)[] = [];
+    stubFetch((url) => {
+      asked.push(new URL(url).searchParams.get("edition"));
+      return jsonResponse({ announcements: [] });
+    });
+
+    await getUpdates();
+
+    const channel = process.env.BUN_PUBLIC_EDITION === "free" ? "free" : "pro";
+    expect(asked).toEqual([channel, channel]);
+  });
+});
+
 describe("getUpdates single-flight", () => {
   test("concurrent callers after expiry share one hub round-trip", async () => {
     const { calls } = stubFetch((url) => {

@@ -859,6 +859,7 @@ export async function estimateCallFloor(params: {
         ignoreDisabled: true,
         chatModelUnused: true,
         skipExperiment: true,
+        mode,
         ...(params.settings
           ? { overrides: { settings: params.settings } }
           : {}),

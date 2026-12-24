@@ -378,6 +378,10 @@ export function shortened(raw: string, max: number): string {
   return name.join("");
 }
 
+// Digits that are a code: as a number, the leading zero or the plus would be gone.
+export const isCode = (text: string) =>
+  /^[+-]?0\d/.test(text) || text.startsWith("+");
+
 function suggestType(values: string[]): ColumnType {
   if (values.length === 0) return "text";
   if (values.every((v) => YES_NO.has(foldText(v)))) return "boolean";
@@ -386,8 +390,6 @@ function suggestType(values: string[]): ColumnType {
   }
   const decimal = inferDecimal(values);
   const isNumber = (v: string) =>
-    !/^[+-]?0\d/.test(v) &&
-    !v.startsWith("+") &&
-    (readsTwoWays(v) || parseNumber(v, decimal).ok);
+    !isCode(v) && (readsTwoWays(v) || parseNumber(v, decimal).ok);
   return values.every(isNumber) ? "number" : "text";
 }

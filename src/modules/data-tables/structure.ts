@@ -18,7 +18,7 @@ import {
   type RowData,
   searchOf,
 } from "./columns";
-import { readsTwoWays } from "./csv";
+import { isCode, readsTwoWays } from "./csv";
 import { DATA_TABLE_LIMITS } from "./limits";
 
 // The columns of a table as a caller writes them, and what moving from one set of columns to another
@@ -317,8 +317,12 @@ export function moveRows(
       ) {
         twoWays.push(value);
       }
+      const code =
+        c.type === "number" &&
+        typeof value === "string" &&
+        isCode(value.trim());
       let cell: Cell | null = null;
-      if (read.ok) cell = read.value;
+      if (read.ok && !code) cell = read.value;
       else if (old?.type === "option" && c.type === "option") dropped++;
       else if (value !== undefined) unfit.push(value);
       if (cell === null) empty++;

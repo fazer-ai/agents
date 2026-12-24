@@ -307,6 +307,54 @@ describe("moving rows to new columns", () => {
     expect(refusal.translationParams).toMatchObject({ examples: '"10,5"' });
   });
 
+  test.each([
+    "007",
+    "-012",
+    "+5511",
+    "7891000315507123",
+    "35200114200166000187",
+    "0.1234567890123456",
+    "1e5",
+    "12E3",
+    "1 234",
+  ])(
+    "a code as text, %p, refuses the change to number, which would store another value",
+    (text) => {
+      for (const type of ["text", "option"] as const) {
+        const from = column(type, { options: type === "option" ? [text] : [] });
+        const refusal = refusalOf(() =>
+          moveRows(
+            [{ id: 1n, data: { c1: text } }],
+            [from],
+            [column("number")],
+          ),
+        );
+        expect(refusal.translationKey).toBe("errors.dataTableTypeUnfit");
+        expect(refusal.translationParams).toMatchObject({
+          count: 1,
+          examples: `"${text}"`,
+        });
+      }
+    },
+  );
+
+  test("text that is the number it says still converts", () => {
+    for (const [text, n] of [
+      ["10.50", 10.5],
+      ["0", 0],
+      ["-0", 0],
+      ["0.5", 0.5],
+      ["999999999999999", 999999999999999],
+    ] as const) {
+      const move = moveRows(
+        [{ id: 1n, data: { c1: text } }],
+        [column("text")],
+        [column("number")],
+      );
+      expect([text, move.changed.get(1n)]).toEqual([text, { c1: n }]);
+    }
+  });
+
   test("a number already stored is not text to be read again", () => {
     const stored = [{ id: 1n, data: { c1: 1.234 } }];
     const kept = moveRows(

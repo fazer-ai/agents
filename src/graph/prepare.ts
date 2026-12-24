@@ -614,6 +614,8 @@ export async function loadAgentConfig(
     // The grants to load instead of the saved ones: the editor's unsaved set, for the call-floor
     // estimate of what saving it would send.
     toolSelections?: AgentToolSelections;
+    // The mode those grants are for, in place of the saved one: the editor's unsaved mode.
+    mode?: string;
   } = {},
 ): Promise<AgentConfig | null> {
   const agent = await db.agent.findUnique({
@@ -1014,7 +1016,7 @@ export async function loadAgentConfig(
   }
   const langfuseCfg = await resolveLangfuseConfig(db, args.tenantId);
   const sel = selectionsFor(
-    { mode: agent.mode, settings: effSettings },
+    { mode: opts.mode ?? agent.mode, settings: effSettings },
     opts.toolSelections ?? (await loadToolSelections(db, agent.id)),
   );
   // A/B: an active experiment for this agent may override the system prompt for this thread.

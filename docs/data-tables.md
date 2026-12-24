@@ -38,7 +38,7 @@ An empty cell is an absent key, never an empty string or a null. Beside `data`, 
 
 A column has a fixed `id`, and a row's cells are keyed by it, so renaming or reordering columns touches no row. An update takes the whole list: a column sent with its `id` keeps its cells, one with `id: null` is new even under the name of a stored column, and one with no `id` is matched by name, or is new when no column has the name. A stored column the list does not match is removed.
 
-- Changing the type converts every cell, and refuses with a count and examples when one does not convert. A stored text such as `1.234` refuses the change to number too, although typed it is a decimal: whoever wrote it may have meant a thousand, and the change would replace the only copy. The refusal says to write `1234` or `1.2340`.
+- Changing the type converts every cell, and refuses with a count and examples when one does not convert. A stored text such as `1.234` refuses the change to number too, although typed it is a decimal: whoever wrote it may have meant a thousand, and the change would replace the only copy. The refusal says to write `1234` or `1.2340`. A code (`007`, `+55`) refuses it too: as a number it would be another value.
 - Making a column required refuses while some row has it empty.
 - Removing a filled column, or an option in use, refuses with the count and the `revision` it was counted at. `confirmDataLoss` goes with that `revision`: when the table moved since, the loss is counted and refused again, so nobody erases a cell the warning did not count.
 

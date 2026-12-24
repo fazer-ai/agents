@@ -53,10 +53,31 @@ test("the silence notice says who holds the conversation, whether the agent is o
     silence("disabled", false),
     silence("disabled", true),
   ]).toEqual([
-    "🧪 This agent is in test mode. It does not reply automatically in this conversation. Send /teste to turn on replies here.",
-    "🧪 This agent is in test mode and does not reply automatically in this conversation, so it was opened for the team. Send /teste to have the agent reply here.",
-    "🧪 This agent is in test mode and this conversation is not with it, so it will not reply. Send /teste to turn on replies here and then /reset to return the conversation to the agent.",
+    "🧪 This agent is in test mode. It does not reply automatically in this conversation. Send /test to turn on replies here.",
+    "🧪 This agent is in test mode and does not reply automatically in this conversation, so it was opened for the team. Send /test to have the agent reply here.",
+    "🧪 This agent is in test mode and this conversation is not with it, so it will not reply. Send /test to turn on replies here and then /reset to return the conversation to the agent.",
     "🧪 This agent is turned off, so it will not reply in this conversation.",
     "🧪 This agent is turned off, so it will not reply in this conversation. It was opened for the team.",
+  ]);
+});
+
+test("the silence notice names the command in the word its language uses", () => {
+  const command = (language: "pt-BR" | "en" | "es") =>
+    (
+      [
+        ["none", false],
+        ["none", true],
+        ["ownership", false],
+      ] as const
+    ).map(([blocker, opened]) =>
+      commandAnswers(language)
+        .silence(blocker, opened)
+        .match(/\/test\w*/g)
+        ?.join(),
+    );
+  expect([command("pt-BR"), command("en"), command("es")]).toEqual([
+    ["/teste", "/teste", "/teste"],
+    ["/test", "/test", "/test"],
+    ["/test", "/test", "/test"],
   ]);
 });

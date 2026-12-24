@@ -3023,7 +3023,7 @@
     "modeProductionHint": "Answers every customer who writes to its inboxes.",
     "modeProductionHintVoice": "Once saved, answers every call to the inboxes it is bound to on Channels.",
     "modeTest": "Test",
-    "modeTestHint": "Stays silent until the customer sends /teste, so it is safe to try on a real inbox.",
+    "modeTestHint": "Stays silent until the customer sends /test, so it is safe to try on a real inbox.",
     "modeTestHintVoice": "Calls keep ringing your team. Try the agent with a call from the Playground.",
     "monitoringTabsHint": "This agent only observes, so the tabs for answering are hidden. What it does comes from its instructions and the tools allowed in Tools; when it looks is under Behavior.",
     "monitoringTabsHintDecisions": "This agent only observes, so the tabs for answering are hidden. What it asks and what each answer does is under Questions and rules; when it looks is under Behavior.",
@@ -5586,7 +5586,7 @@
     "badge": {
       "active": "Test mode · active",
       "agent": "Test mode",
-      "waiting": "Test mode · awaiting /teste"
+      "waiting": "Test mode · awaiting /test"
     }
   },
   "theme": {

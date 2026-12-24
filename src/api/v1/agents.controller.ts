@@ -802,7 +802,7 @@ export const agentsController = new Elysia({
             AGENT_MODES.map((m) => t.Literal(m)),
             {
               description:
-                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
+                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
             },
           ),
         ),
@@ -914,7 +914,7 @@ export const agentsController = new Elysia({
             AGENT_MODES.map((m) => t.Literal(m)),
             {
               description:
-                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
+                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
             },
           ),
         ),

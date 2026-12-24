@@ -266,6 +266,14 @@ describe.skipIf(!dbUp)("a control command that did not run says so", () => {
     });
   });
 
+  test("/test at a production agent leaves the line /teste leaves", async () => {
+    await deliver(9204, PROD_INBOX, "/test", OUR_BOT);
+    const rows = await commandRows(9204);
+    expect(rows.map((r) => r.detail)).toMatchObject([
+      { command: "teste", reason: "inactive", mode: "production" },
+    ]);
+  });
+
   test("a command at an inbox nobody bound names the mode as unresolved", async () => {
     await deliver(9301, UNBOUND_INBOX, "/reset", OUR_BOT);
     const rows = await commandRows(9301);

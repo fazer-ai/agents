@@ -97,6 +97,18 @@ describe("the table", () => {
     expect(modelRates(provider, model)).toMatchObject(rates);
   });
 
+  test("a model its source dropped is priced at its last rates, and a row still listed wins over it", () => {
+    const gone = { input: 1, output: 2, lastListed: "2026-10-22" };
+    const listed = { input: 3, output: 4 };
+    expect(modelRates("deepseek", "m", { m: gone })).toEqual(gone);
+    expect(
+      modelRates("deepseek", "m", { m: gone, "deepseek/m": listed }),
+    ).toEqual(listed);
+    expect(
+      modelRates("deepseek", "m", { m: listed, "deepseek/m": gone }),
+    ).toEqual(listed);
+  });
+
   test("every provider default with a published price is in the table", () => {
     for (const [provider, model] of Object.entries(PROVIDER_DEFAULT_MODEL)) {
       if (provider === "openai-compatible" || provider === "deepseek") continue;

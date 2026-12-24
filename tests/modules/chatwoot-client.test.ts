@@ -98,6 +98,28 @@ describe("ChatwootClient", () => {
     ]);
   });
 
+  test("listContactSourceIds answers the contact's pairings on the inbox asked for, and refuses an answer without them", async () => {
+    const ask = async (payload: unknown) => {
+      const { fetchImpl } = stub(200, { payload });
+      const client = await createChatwootClient(baseConfig, {
+        fetchImpl,
+        assertSafe: passthroughSafe,
+      });
+      return client.listContactSourceIds(77, 2);
+    };
+    expect(
+      await ask({
+        id: 77,
+        contact_inboxes: [
+          { source_id: "5521999990000", inbox: { id: 2 } },
+          { source_id: "5521988887777", inbox: { id: 2 } },
+          { source_id: "5521977776666", inbox: { id: 3 } },
+        ],
+      }),
+    ).toEqual(["5521999990000", "5521988887777"]);
+    await expect(ask({ id: 77 })).rejects.toThrow("contact_inboxes");
+  });
+
   // The filter compares `last_activity_at` with a whole date, so the bound is the day BEFORE the
   // instant asked for: a conversation active on that same day past the instant is still returned.
   test("listContactConversationsByActivity asks the filter for the contact's picked inboxes since the day before", async () => {

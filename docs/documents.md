@@ -29,7 +29,8 @@ optional `spaceAfter`.
 The set is closed because every block is something the renderer knows how to lay out. What it does
 not cover goes into a `text` block as prose — that is the escape hatch, and it is why there is no
 `html` or `raw` block. `text` understands a small markdown: `**bold**`, `*italic*` / `_italic_`,
-`- ` bullets, and nothing else. Anything richer renders as its own source, which is deliberate:
+`- ` bullets, and nothing else. A marker beside a space, or an underscore inside a word, is text, so an
+e-mail, a link or `2 * 3 * 4` prints as written. Anything richer renders as its own source, which is deliberate:
 a construct the parser half-understands produces layout nobody authored, in a document a customer
 keeps.
 

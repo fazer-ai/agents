@@ -29,6 +29,31 @@ describe("parseInline", () => {
   // An italic is closed by the token that OPENED it, and by nothing else. A shared boolean let
   // either token close the other's span: `_3 * 4_` rendered as an italic "3 " followed by a literal
   // " 4_", so a stray asterisk inside an emphasised sentence rewrote what the customer reads.
+  test.each([
+    "E-mail: joao_da_silva@example.com",
+    "nota_fiscal_2026.pdf",
+    "https://example.com/a_b_c",
+    "endereço_é_único",
+    "2 * 3 * 4 = 24",
+    "a ** b ** c",
+    "campo _ e campo _",
+  ])("a marker inside a word or beside a space is text: %s", (text) => {
+    expect(
+      parseInline(text)
+        .map((s) => s.text)
+        .join(""),
+    ).toBe(text);
+    expect(parseInline(text).some((s) => s.bold || s.italic)).toBe(false);
+  });
+
+  test("an italic keeps the underscores inside its words", () => {
+    expect(parseInline("(_nota_final_), fim")).toEqual([
+      { text: "(" },
+      { text: "nota_final", italic: true },
+      { text: "), fim" },
+    ]);
+  });
+
   test("an italic is closed only by its own delimiter", () => {
     expect(parseInline("_3 * 4_")).toEqual([{ text: "3 * 4", italic: true }]);
     expect(parseInline("*a_b*")).toEqual([{ text: "a_b", italic: true }]);

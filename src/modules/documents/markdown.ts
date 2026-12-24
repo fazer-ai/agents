@@ -20,11 +20,31 @@ const MARKERS: { token: string; key: "bold" | "italic" }[] = [
   { token: "_", key: "italic" },
 ];
 
-// A marker only opens when its closer exists later on the same line. Without that lookahead, the
-// asterisk in "3 * 4 = 12" turns the rest of the line italic, and an underscore in a file name eats
-// everything after it.
-function closerAt(text: string, from: number, token: string): number {
-  return text.indexOf(token, from);
+const WORD_RE = /[\p{L}\p{N}]/u;
+
+// A marker beside a space on its inner side is text ("2 * 3 * 4"), and so is an underscore between two
+// letters or digits: an e-mail, a link or a file name must print as it was written.
+function canOpen(text: string, at: number, token: string): boolean {
+  if (!/\S/.test(text[at + token.length] ?? "")) return false;
+  return token !== "_" || !WORD_RE.test(text[at - 1] ?? "");
+}
+
+function canClose(text: string, at: number, token: string): boolean {
+  if (!/\S/.test(text[at - 1] ?? "")) return false;
+  return token !== "_" || !WORD_RE.test(text[at + token.length] ?? "");
+}
+
+// A marker only opens when its closer exists later on the same line. Without that lookahead, a lone
+// asterisk turns the rest of the line italic.
+function hasCloser(text: string, from: number, token: string): boolean {
+  for (
+    let at = text.indexOf(token, from);
+    at !== -1;
+    at = text.indexOf(token, at + 1)
+  ) {
+    if (canClose(text, at, token)) return true;
+  }
+  return false;
 }
 
 export function parseInline(text: string): InlineSpan[] {
@@ -62,9 +82,11 @@ export function parseInline(text: string): InlineSpan[] {
       const open: boolean =
         marker.key === "bold" ? bold : italicToken === marker.token;
       const blocked = marker.key === "italic" && italicToken !== null && !open;
-      const hasCloser =
-        closerAt(text, i + marker.token.length, marker.token) !== -1;
-      if (!blocked && (open || hasCloser)) {
+      const applies = open
+        ? canClose(text, i, marker.token)
+        : canOpen(text, i, marker.token) &&
+          hasCloser(text, i + marker.token.length, marker.token);
+      if (!blocked && applies) {
         flush();
         if (marker.key === "bold") bold = !bold;
         else italicToken = open ? null : marker.token;

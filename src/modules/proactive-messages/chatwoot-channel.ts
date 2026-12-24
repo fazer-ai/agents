@@ -58,8 +58,8 @@ function numberKeyOf(sourceId: string | null | undefined): string | null {
 }
 
 // The contact's conversations on an inbox, and those of them a message to `phone` may go to. A conversation
-// that does not say its number (one with no message) may be of any number the contact has there, so it
-// is left out when there is another.
+// that names no number (one with no message, or of a WhatsApp user id) may be of any identity the contact
+// has there, so it is used only when the contact has no other: a merge can bring another person's.
 async function conversationsForNumber(
   client: ChatwootClient,
   contactId: number,
@@ -76,10 +76,10 @@ async function conversationsForNumber(
   const proven = possible.filter((c) => numberKeyOf(c.sourceId) !== null);
   if (proven.length === possible.length) return { inInbox, ofNumber: proven };
   const ids = await client.listContactSourceIds(contactId, chatwootInboxId);
-  return {
-    inInbox,
-    ofNumber: ids.some((id) => ofAnotherNumber(id, phone)) ? proven : possible,
-  };
+  const single =
+    ids.length <= 1 ||
+    ids.every((id) => numberKeyOf(id) === numberKey(phone.slice(1)));
+  return { inInbox, ofNumber: single ? possible : proven };
 }
 
 // The rule the fork applies to an incoming message on the inbox (`conversation_by_inbox_config` in

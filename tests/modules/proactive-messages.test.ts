@@ -149,6 +149,8 @@ function fakeChatwoot() {
       payload: Record<string, unknown>;
     }>,
     lockToSingle: false,
+    // The pairings the contact answers, when not derived from the numbers and conversations.
+    sourceIds: null as string[] | null,
     templates: [TEMPLATE],
     sendFails: null as string | Error | null,
     // Chatwoot writes the message and the answer is lost on the way back.
@@ -245,14 +247,17 @@ function fakeChatwoot() {
         }));
     },
     // Every pairing of the contact on the inbox, a merged contact's of both numbers included.
-    listContactSourceIds: async (contactId: number) => [
-      ...[...state.contacts]
-        .filter(([, id]) => id === contactId)
-        .map(([phone]) => phone.slice(1)),
-      ...state.conversations.flatMap((c) =>
-        c.contactId === contactId && c.sourceId ? [c.sourceId] : [],
-      ),
-    ],
+    listContactSourceIds: async (contactId: number) =>
+      state.sourceIds ?? [
+        ...new Set([
+          ...[...state.contacts]
+            .filter(([, id]) => id === contactId)
+            .map(([phone]) => phone.slice(1)),
+          ...state.conversations.flatMap((c) =>
+            c.contactId === contactId && c.sourceId ? [c.sourceId] : [],
+          ),
+        ]),
+      ],
     inboxLocksToSingleConversation: async () => state.lockToSingle,
     createConversation: async (p: {
       inboxId: number;
@@ -2456,6 +2461,49 @@ describe.skipIf(!dbUp)("proactive messages", () => {
         status,
         reason: status === "sent" ? null : "conversation_unavailable",
       });
+    },
+  );
+
+  // On the official API a contact can have a WhatsApp user id beside the number, its own or, after a
+  // merge, another person's. The conversation of the id is newer in every case.
+  test.each([
+    ["ev-user-id-open", "+5521999990110", "open", false, false, "own"],
+    ["ev-user-id-resolved", "+5521999990111", "resolved", false, false, "new"],
+    ["ev-user-id-none", "+5521999990112", null, false, false, "new"],
+    ["ev-user-id-lock-own", "+5521999990113", "resolved", true, false, "own"],
+    ["ev-user-id-lock", "+5521999990114", null, true, false, "none"],
+    ["ev-user-id-only", "+5521999990115", null, false, true, "id"],
+  ] as const)(
+    "%s: the conversation of a WhatsApp user id is used only when the contact has no other identity",
+    async (id, phone, own, lock, onlyId, target) => {
+      cw = fakeChatwoot();
+      cw.state.lockToSingle = lock;
+      const contactId = Number(phone.slice(-6));
+      cw.state.contacts.set(phone, contactId);
+      if (onlyId) cw.state.sourceIds = ["BR.1234567890"];
+      const base = { inboxId: CW_INBOX, contactId, assigneeId: null };
+      const ownId = contactId * 10 + 1;
+      const userId = contactId * 10 + 2;
+      if (own)
+        cw.state.conversations.push({
+          ...base,
+          id: ownId,
+          status: own,
+          sourceId: phone.slice(1),
+        });
+      cw.state.conversations.push({
+        ...base,
+        id: userId,
+        status: "open",
+        sourceId: "BR.1234567890",
+      });
+      await fire(event(id, { to: { phone } }));
+      const sent = cw.state.sent.map((s) => s.conversationId);
+      if (target === "none") expect(sent).toEqual([]);
+      else if (target === "new") {
+        expect(sent).toHaveLength(1);
+        expect([ownId, userId]).not.toContain(sent[0] as number);
+      } else expect(sent).toEqual([target === "own" ? ownId : userId]);
     },
   );
 

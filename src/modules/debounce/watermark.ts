@@ -622,6 +622,9 @@ export function foreignReplyBoundary(
       // new ids, so an old phone answer sorts above today's customer message. Same exclusion as
       // `hasDeviceAttendantShape`, applied here because this page comes from the database.
       !m.imported &&
+      // NOTE: a message sent under a user token with the platform mark is not a person answering. Same
+      // exclusion as `personWrote`.
+      !m.platformSent &&
       somebodyElse &&
       m.id > boundary
     ) {

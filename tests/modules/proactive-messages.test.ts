@@ -49,6 +49,7 @@ import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
 import {
   createProactiveDefinition,
   deleteProactiveDefinition,
+  getProactiveDefinition,
   listProactiveDispatches,
   proactiveMessagesInUse,
   updateProactiveDefinition,
@@ -1355,6 +1356,39 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       (e) =>
         (e.payload as { data: { event_id: string } }).data.event_id === eventId,
     );
+
+  test("a save over a revision that is no longer the stored one writes nothing and says so, and one that names none still writes", async () => {
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({ key: "revisao" }),
+      serviceDeps(),
+    );
+    const id = BigInt(def.id);
+    const save = (
+      name: string,
+      expectedUpdatedAt?: Date,
+      over: Partial<ProactiveDefinitionWrite> = {},
+    ) =>
+      updateProactiveDefinition(ctx(), id, { name, ...over }, serviceDeps(), {
+        expectedUpdatedAt,
+      });
+    const first = await save("Da primeira", def.updatedAt);
+    expect(first.updatedAt.getTime()).not.toBe(def.updatedAt.getTime());
+    // The second form was opened before the first save. What else is wrong with it is not the news.
+    await expect(
+      save("Da segunda", def.updatedAt, { key: "lembrete" }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      translationKey: "errors.proactiveDefinitionChanged",
+      field: "expectedUpdatedAt",
+    });
+    const stored = await getProactiveDefinition(ctx(), id, appDb);
+    expect(stored).toEqual(first);
+    // The first form goes on from what its save answered, and a caller that names no revision writes.
+    await save("De novo a primeira", first.updatedAt);
+    expect((await save("Sem revisão")).name).toBe("Sem revisão");
+  });
 
   test("an update that names one field keeps every other one as stored", async () => {
     cw = fakeChatwoot();

@@ -1,19 +1,13 @@
 /// <reference lib="dom" />
 
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, render } from "@testing-library/react";
+import { stubClientEnv } from "@/tests/utils/client-env";
 
-// Force the Full edition (IS_FREE false) BEFORE importing ProGate so this suite is order-independent:
-// a sibling suite that mock.module's env to the Free edition must NOT leak in (Bun's mock.module is
-// process-global and not auto-reset across files). Guards the invariant that Pro/master builds never
+// Force the Full edition (IS_FREE false) BEFORE importing ProGate so this suite holds
+// whatever edition the run is for. Guards the invariant that Pro/master builds never
 // surface the upsell.
-mock.module("@/client/lib/env", () => ({
-  IS_FREE: false,
-  EDITION: "full",
-  CDN_URL: "",
-  APP_VERSION: "",
-  APP_BUILD_ID: "",
-}));
+stubClientEnv({ IS_FREE: false, EDITION: "full" });
 
 const { ProGate } = await import("@/client/components/ProGate");
 

@@ -90,6 +90,8 @@ function fakeChatwoot(
     // command's holder check and the hand-back's first read.
     fromRead?: number;
   } | null = null,
+  // The account's language, or null for an account read that answers 500.
+  accountLocale: string | null = "pt_BR",
 ): FakeChatwoot {
   let toggled = false;
   let liveReads = 0;
@@ -117,6 +119,11 @@ function fakeChatwoot(
         : failing?.test(url.pathname)
     )
       return jsonResponse({ error: "boom" }, 500);
+    if (method === "GET" && /\/accounts\/\d+$/.test(url.pathname)) {
+      return accountLocale === null
+        ? jsonResponse({ error: "boom" }, 500)
+        : jsonResponse({ id: 1, name: "Conta", locale: accountLocale });
+    }
     if (
       method === "GET" &&
       url.pathname.endsWith(`/conversations/${CONV_ID}`)
@@ -2770,6 +2777,45 @@ describe.skipIf(!dbUp)(
         .join(" ");
       // Bot-owned: unchanged, and it must NOT name a command with nothing to undo.
       expect(ack2).toBe("🧪 Modo teste ativado para esta conversa.");
+    });
+
+    test("the commands answer in the account's language, and in Portuguese when it cannot be read", async () => {
+      const answersIn = async (
+        locale: string | null,
+        ...args: Parameters<typeof sendReset>
+      ) => {
+        const cw = fakeChatwoot(null, null, locale);
+        globalThis.fetch = cw.impl;
+        await sendReset(...args);
+        return ackCalls(cw.calls)
+          .map((c) => (c.body as { content?: string })?.content ?? "")
+          .join(" ");
+      };
+      // Silent before /teste: the notice, in the same language, once per conversation.
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: CONV_ID },
+        data: { testActivatedAt: null, testNoticeSentAt: null },
+      });
+      expect(await answersIn("en", "oi")).toContain(
+        "This agent is in test mode",
+      );
+      const held = { status: "open", assigneeType: "User" };
+      expect([
+        await answersIn("en", "/teste"),
+        await answersIn("en", "/teste", CONV_ID, held),
+        await answersIn("es", "/teste"),
+        await answersIn("fr", "/teste"),
+        await answersIn(null, "/teste"),
+      ]).toEqual([
+        "🧪 Test mode is on for this conversation.",
+        "🧪 Test mode is on for this conversation. But it is not with this agent, so it will not reply yet. Send /reset to return it to the agent.",
+        "🧪 Modo de prueba activado para esta conversación.",
+        "🧪 Modo teste ativado para esta conversa.",
+        "🧪 Modo teste ativado para esta conversa.",
+      ]);
+      expect(await answersIn("en", "/reset")).toStartWith(
+        "🔄 This conversation's memory, audio preference and labels/attributes were cleared.",
+      );
     });
 
     // A SECOND persona bound to the same instance, holding this conversation. Both ownership tests

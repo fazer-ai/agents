@@ -255,6 +255,7 @@ import {
   monitoringPatch,
   type ObservationState,
   observationToForm,
+  timingMissing,
   timingOf,
   withDecisionsOf,
   withDraftEngine,
@@ -957,7 +958,7 @@ function AgentEditor() {
   // Which tab's first problem to go to after a Save that could not write; `n` makes a second press
   // go there again. Read after the render that lit the problems, so the marks are on the page.
   const [revealOn, setRevealOn] = useState<{
-    tab: "general" | "decisions";
+    tab: "general" | "decisions" | "behavior";
     n: number;
   } | null>(null);
 
@@ -1128,6 +1129,7 @@ function AgentEditor() {
         : new Map(),
     [decides, observation, customTools],
   );
+  const timingUnchosen = decides && timingMissing(observation);
   // A Save on either tab of the setup is never a silent click and never off for it: pressed with
   // something missing, it writes nothing, turns the "to save" lines into errors and goes to the first
   // problem on the tab (saveAttempt.ts). `other` is whether it would write anything besides the setup.
@@ -4418,6 +4420,22 @@ function AgentEditor() {
     return true;
   }
 
+  // Notes only left under questions and rules holds every save: written, it would read as every burst.
+  function timingHold(): boolean {
+    if (!timingUnchosen) return false;
+    setDecisionsAttempted(true);
+    setRevealOn((prev) => ({ tab: "behavior", n: (prev?.n ?? 0) + 1 }));
+    openTab("behavior");
+    showToast(
+      t(
+        "editor.observationTimingMissing",
+        "Choose when this agent looks at the conversation to save it with questions and rules.",
+      ),
+      "error",
+    );
+    return true;
+  }
+
   // "Save and export": every dirty section, in order, so the optimistic-concurrency token chains
   // through each write and the export reads the version just saved. It refuses up front what the file
   // would leave out, and stops at the first section held or refused (agents#1520).
@@ -4567,8 +4585,16 @@ function AgentEditor() {
     if (setup) {
       // After Behavior's blocks: both write the `monitoring` block, Behavior its timing and the
       // setup its questions and rules, so the setup goes over the timing this same write carries.
+      // When to look comes from the form: Behavior's block was read under the stored engine, which
+      // may not take the choice the new one does (notes only).
+      const timed = observationToForm(settings ?? stored);
       const merged = monitoringPatch(
-        withDecisionsOf(observationToForm(settings ?? stored), observation),
+        withDecisionsOf(
+          has("behavior")
+            ? { ...timed, analysis: observation.analysis }
+            : timed,
+          observation,
+        ),
         true,
         customTools?.all ?? null,
       );
@@ -4801,6 +4827,7 @@ function AgentEditor() {
         return end();
       }
     }
+    if (timingHold()) return end();
     if (
       !voiceAgent &&
       planned("behavior") &&
@@ -5320,6 +5347,8 @@ function AgentEditor() {
                                   <DecisionsSetupMissing
                                     issues={decisionsSetupIssues}
                                     onOpenDecisions={() => openTab("decisions")}
+                                    timing={timingUnchosen}
+                                    onOpenBehavior={() => openTab("behavior")}
                                     showErrors={decisionsAttempted}
                                   />
                                 ) : null
@@ -5719,6 +5748,7 @@ function AgentEditor() {
                 mode={agentMode}
                 observation={observation}
                 setObservation={setObservation}
+                observationAttempted={decisionsAttempted}
                 modelFallback={modelFallback}
                 setModelFallback={setModelFallback}
                 observability={observability}

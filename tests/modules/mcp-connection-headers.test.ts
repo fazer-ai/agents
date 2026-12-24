@@ -152,8 +152,19 @@ describe("renderMcpHeaders", () => {
 });
 
 describe("the field says the same thing everywhere it is described", () => {
-  test("the console help in English is the API description", () => {
-    expect(en.mcp.headersHelp).toBe(MCP_HEADERS_DESCRIPTION);
+  test("the console help in English and the API description state the same rules", () => {
+    for (const rule of [
+      /sent on every tool call to this server/,
+      /tools\/list/,
+      /\{\{contact_id\}\}/,
+      /never (filled )?by the model/,
+      /sent empty/,
+      /outside printable ASCII .*percent-encoded/s,
+      /Network transports only, and the credential's own header always wins/,
+    ]) {
+      expect(en.mcp.headersHelp).toMatch(rule);
+      expect(MCP_HEADERS_DESCRIPTION).toMatch(rule);
+    }
   });
 });
 

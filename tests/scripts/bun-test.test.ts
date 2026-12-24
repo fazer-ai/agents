@@ -161,8 +161,12 @@ describe.skipIf(process.platform === "win32")("scripts/bun-test.ts", () => {
     try {
       await until("the run to start", () => existsSync(join(root, "up")));
       proc.kill("SIGTERM");
-      await until("the run to get the signal", () =>
-        existsSync(join(root, "got")),
+      // The shell creates the file before it writes to it, so the file alone is not the answer.
+      await until(
+        "the run to get the signal",
+        () =>
+          existsSync(join(root, "got")) &&
+          readFileSync(join(root, "got"), "utf8") !== "",
       );
       expect(readFileSync(join(root, "got"), "utf8")).toBe("TERM\n");
     } finally {

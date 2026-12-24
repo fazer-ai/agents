@@ -28,7 +28,7 @@ import {
   type WidgetHealth,
   type WidgetHealthStatus,
 } from "@/modules/channel-redirect/link";
-import { armHeldConversations } from "@/modules/conversations/held";
+import { armHeldConversations, ourBotIds } from "@/modules/conversations/held";
 import type { TemplateDefinition } from "@/modules/service-window/service";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
@@ -3077,13 +3077,11 @@ export async function readInboxBot(
   }
   if (attached === undefined) return { kind: "unreadable" };
   if (attached === null) return { kind: "none" };
+  // A deleted agent's bot too, which stays on the inbox until the background pass takes it off.
   const ours = await runScopedOn(base, ctx, (db) =>
-    db.chatwootAgentBot.findFirst({
-      where: { chatwootInstanceId, chatwootAgentBotId: attached },
-      select: { id: true },
-    }),
+    ourBotIds(db, chatwootInstanceId),
   );
-  if (ours) return { kind: "ours" };
+  if (ours.has(attached)) return { kind: "ours" };
   const botName = await client
     .listAgentBots()
     .then((bots) => bots.find((b) => b.id === attached)?.name ?? null)

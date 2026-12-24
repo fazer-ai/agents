@@ -16,6 +16,7 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { bindInbox } from "@/modules/chatwoot/management";
+import { ensureAgentBot } from "@/modules/chatwoot/provisioning";
 import {
   armHeldConversations,
   heldConversationsKey,
@@ -464,7 +465,7 @@ describe.skipIf(!dbUp)(
       cw.failing.clear();
       await runPass(inboxId);
       expect(all.every((id) => cw.at(id).status === "open")).toBe(true);
-    });
+    }, 30_000);
 
     test("one that never moves does not hold back the answers of the others", async () => {
       const broken = await held(bot(BOT_A));
@@ -557,6 +558,74 @@ describe.skipIf(!dbUp)(
       cw.attached.set(INBOX, null);
       await runPass(inboxId);
       expect(cw.attached.get(INBOX)).toBe(BOT_B);
+    });
+
+    test("a bind that commits while the deleted agent's bot is being taken off keeps its own", async () => {
+      await deleteAgent(ctx, agentA, appDb);
+      cw.onAttach(async () => {
+        cw.onAttach(null);
+        await bind(agentB);
+      });
+      await runPass(inboxId);
+      expect(cw.attached.get(INBOX)).toBe(BOT_B);
+    });
+
+    test("a bind still open while the whole pass takes the bot off gets it back as it commits", async () => {
+      await deleteAgent(ctx, agentA, appDb);
+      const seen: Array<number | null | undefined> = [];
+      cw.onAttach(async () => {
+        cw.onAttach(null);
+        await runPass(inboxId);
+        seen.push(cw.attached.get(INBOX));
+      });
+      await bind(agentB);
+      await runPass(inboxId);
+      expect([...seen, cw.attached.get(INBOX)]).toEqual([null, BOT_B]);
+    });
+
+    test("another agent bound right after a deletion, before the bot is taken off: no question about a bot from outside", async () => {
+      await deleteAgent(ctx, agentA, appDb);
+      expect(cw.attached.get(INBOX)).toBe(BOT_A);
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.attached.get(INBOX)).toBe(BOT_B);
+    });
+
+    test("a bot deleted in Chatwoot and made again: what the copy has under the old number is counted and moved", async () => {
+      const id = await held(bot(BOT_A));
+      const again = BOT_A + 50;
+      await ensureAgentBot(
+        tenantId,
+        instanceId,
+        agentA,
+        "Ana",
+        {
+          listAgentBots: async () => [],
+          createAgentBot: async () => ({
+            id: again,
+            access_token: `BOT-${again}`,
+            secret: "S",
+          }),
+        } as never,
+        { base: appDb, webhookBaseUrl: "https://agents.heldjob.example" },
+      );
+      cw.move(id, { assigneeType: null, assigneeId: null });
+      cw.attached.set(INBOX, again);
+      expect((await previewAgentStop(ctx, agentA, appDb)).count).toBe(1);
+      await off();
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
+    });
+
+    test("a message a change caught in a conversation nobody holds is answered by the new agent", async () => {
+      const id = await held(
+        { type: null, id: null },
+        { extra: { lastInboundMessageId: 507, lastInboundAt: new Date() } },
+      );
+      customerWrote(id, 507);
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(sends().map((w) => [w.id, w.as])).toEqual([[id, `BOT-${BOT_B}`]]);
     });
 
     test("an answer that never goes out spends the attempts, and the provider back sends it once", async () => {

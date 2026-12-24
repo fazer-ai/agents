@@ -16,6 +16,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { runScopedOn } from "@/lib/tenancy";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { ensureAgentBot } from "@/modules/chatwoot/provisioning";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { armHeldConversations } from "@/modules/conversations/held";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
@@ -55,6 +56,7 @@ const INBOX = 210;
 const BOT_A = 2101;
 const BOT_B = 2102;
 const FOREIGN_BOT = 2199;
+const BOT_A_AGAIN = 2103;
 
 describe.skipIf(!dbUp)(
   "a message on a conversation nobody answers (#2110)",
@@ -578,6 +580,56 @@ describe.skipIf(!dbUp)(
       expect(cw.at(conv).status).toBe("open");
       expect(await flushes()).toHaveLength(0);
     });
+
+    // Chatwoot takes a deleted bot off its conversations and sends no event about it, so the mirror goes
+    // on naming a bot that no longer exists.
+    for (const enabled of [true, false])
+      test(`the agent's bot was deleted in Chatwoot and made again: the next message is ${enabled ? "answered" : "the team's, the agent being off"}`, async () => {
+        hold(bot(BOT_A));
+        await write([BOT_A]);
+        await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+        const stored = await suDb.chatwootAgentBot.findFirstOrThrow({
+          where: { tenantId, agentId: agentA },
+        });
+        cw.move(conv, { assigneeType: null, assigneeId: null });
+        await ensureAgentBot(
+          tenantId,
+          instanceId,
+          agentA,
+          "Ana",
+          {
+            listAgentBots: async () => [],
+            createAgentBot: async () => ({
+              id: BOT_A_AGAIN,
+              access_token: `BOT-${BOT_A_AGAIN}`,
+              secret: "S",
+            }),
+          } as never,
+          { base: appDb, webhookBaseUrl: "https://agents.held.example" },
+        );
+        try {
+          await bound(agentA, BOT_A_AGAIN);
+          if (!enabled) await off(agentA);
+          expect((await row()).assigneeId).toBe(BOT_A);
+          await write([BOT_A_AGAIN]);
+          expect(await flushes()).toHaveLength(enabled ? 1 : 0);
+          expect(cw.at(conv).status).toBe(enabled ? "pending" : "open");
+        } finally {
+          await suDb.chatwootAgentBot.update({
+            where: { id: stored.id },
+            data: {
+              chatwootAgentBotId: BOT_A,
+              accessToken: stored.accessToken,
+              webhookSecret: stored.webhookSecret,
+              webhookRouteTokenHash: stored.webhookRouteTokenHash,
+            },
+          });
+          await suDb.chatwootInstance.update({
+            where: { id: instanceId },
+            data: { retiredBotIds: [] },
+          });
+        }
+      });
 
     test("after a change to an agent in test mode, the previous agent's conversation goes to the team", async () => {
       await bound(agentB, BOT_B);

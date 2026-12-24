@@ -417,25 +417,25 @@ async function answerCaught(a: {
         inboxId,
         status: "pending",
         lastInboundMessageId: { not: null },
-        OR: [
+        AND: [
+          // What `heldDestination` says stays with this agent: its own, and the ones nobody holds.
           {
-            assigneeType: "AgentBot",
-            assigneeId: responder.botId,
-            lastInboundAt: {
-              gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
-              lte: new Date(until.getTime() + BINDING_CLOCK_SKEW_MS),
-            },
+            OR: [
+              { assigneeType: null },
+              { assigneeType: "AgentBot", assigneeId: null },
+              { assigneeType: "AgentBot", assigneeId: responder.botId },
+            ],
           },
           {
-            id: { in: cutIds },
-            assigneeType: "AgentBot",
-            assigneeId: responder.botId,
-          },
-          // Held by nobody: a turn runs there too, and the release leaves it where it is.
-          {
-            id: { in: cutIds },
-            assigneeId: null,
-            OR: [{ assigneeType: null }, { assigneeType: "AgentBot" }],
+            OR: [
+              {
+                lastInboundAt: {
+                  gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
+                  lte: new Date(until.getTime() + BINDING_CLOCK_SKEW_MS),
+                },
+              },
+              { id: { in: cutIds } },
+            ],
           },
         ],
         ...after(a.cursor),

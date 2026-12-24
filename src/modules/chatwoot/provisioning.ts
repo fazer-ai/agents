@@ -287,8 +287,14 @@ export async function ensureAgentBot(
   // Re-provision path: the row exists but its Chatwoot bot was deleted — refresh it in place (the
   // (tenant, instance, agent) unique key is unchanged, so no insert/race).
   if (existing) {
-    await runScopedOn(base, sysCtx(tenantId), (db) =>
-      db.chatwootAgentBot.update({
+    await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      // Chatwoot sends no event for the conversations a deleted bot had, so the mirror goes on naming
+      // it: remembered as ours, they are still the agent's. The account row first, as a bind does.
+      await db.chatwootInstance.update({
+        where: { id: instanceId },
+        data: { retiredBotIds: { push: existing.chatwootAgentBotId } },
+      });
+      await db.chatwootAgentBot.update({
         where: key,
         data: {
           chatwootAgentBotId: created.id,
@@ -297,8 +303,8 @@ export async function ensureAgentBot(
           webhookRouteTokenHash: routeTokenHash,
           name: agentName,
         },
-      }),
-    );
+      });
+    });
     // The row's route-token hash just changed, so the PREVIOUS hash is now orphaned. The receiver
     // caches resolutions by hash, and a stale entry would keep accepting the retired token for the
     // length of its TTL. The old hash is not in hand here, so drop the whole cache: re-provisioning

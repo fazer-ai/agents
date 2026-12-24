@@ -489,8 +489,8 @@ model ChatwootInstance {
   // finished. The next pass reads from here (minus a margin), so an outage of any length is read on
   // the way back. Null until the first pass, which then reads one recovery ceiling back.
   reconciledUntil  DateTime? @map("reconciled_until")
-  // The Agent Bots of agents deleted since, still named in Chatwoot as the holder of conversations. Their
-  // `ChatwootAgentBot` row went with the agent, and without this a conversation one of them holds reads
+  // The Agent Bots of agents deleted since, and the ones deleted in Chatwoot and made again, still named in Chatwoot as the holder of conversations. Their
+  // `ChatwootAgentBot` row is gone or names the new bot, and without this a conversation one of them holds reads
   // as another vendor's bot, which nobody of ours may touch (src/modules/conversations/held.ts).
   retiredBotIds    Int[]     @default([]) @map("retired_bot_ids")
   createdAt        DateTime  @default(now()) @map("created_at")

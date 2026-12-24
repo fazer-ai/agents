@@ -11,8 +11,8 @@ import { upsertJobRow } from "@/modules/scheduler/service";
 // Where it goes is decided by the inbox as it stands when each one is moved, never by what the change
 // asked for, so two changes in a row, or a restart halfway, converge (docs/chatwoot.md).
 
-// Which bots are ours on this Chatwoot account, the ones of agents deleted since included: Chatwoot goes
-// on naming those, and only this instance ever answered for them. Anything else is another vendor's.
+// Which bots are ours on this Chatwoot account, the ones of agents deleted since and the ones made
+// again after being deleted there included: Chatwoot, or our copy, goes on naming those, and only this instance ever answered for them. Anything else is another vendor's.
 export async function ourBotIds(
   db: ScopedDb,
   chatwootInstanceId: bigint,

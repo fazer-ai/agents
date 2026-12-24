@@ -252,7 +252,9 @@ test-mode or switched-off agent that stays silent before `/teste`, are written i
 account's language (`locale` of `GET /api/v1/accounts/:id`): Portuguese, English or Spanish, from the
 catalogue in `src/modules/chatwoot/command-answers.ts`. Any other language, or an account that cannot
 be read, gets Portuguese. The language is read when something is about to be posted, so a change in
-Chatwoot counts from the next command on. The commands themselves are the same in every language.
+Chatwoot counts from the next command on. The commands are the same in every language: `/test` is
+`/teste` under another name, accepted wherever `/teste` is, and the English and Spanish answers name
+`/test`.
 
 **A conversation the test-mode silence keeps quiet is opened for the team.** On an inbox with an
 active bot Chatwoot starts every conversation `pending` (`set_active_bot_conversation`, not

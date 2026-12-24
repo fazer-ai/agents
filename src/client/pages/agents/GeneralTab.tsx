@@ -211,7 +211,7 @@ export function GeneralTab({
       : m === "test"
         ? t(
             "editor.modeTestHint",
-            "Stays silent until the customer sends /teste, so it is safe to try on a real inbox.",
+            "Stays silent until the customer sends /test, so it is safe to try on a real inbox.",
           )
         : m === "monitoring"
           ? t(

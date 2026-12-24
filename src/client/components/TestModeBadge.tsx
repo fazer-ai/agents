@@ -17,7 +17,7 @@ export function TestModeBadge({
     state === "active"
       ? t("testMode.badge.active", "Test mode · active")
       : state === "waiting"
-        ? t("testMode.badge.waiting", "Test mode · awaiting /teste")
+        ? t("testMode.badge.waiting", "Test mode · awaiting /test")
         : t("testMode.badge.agent", "Test mode");
   return (
     <Badge variant="primary" className="flex items-center gap-1">

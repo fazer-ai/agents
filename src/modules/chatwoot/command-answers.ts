@@ -131,11 +131,11 @@ const TEXTS: Record<CommandLanguage, CommandTexts> = {
         "Someone took over the conversation during the reset, so it stays with them.",
     },
     silent:
-      "🧪 This agent is in test mode. It does not reply automatically in this conversation. Send /teste to turn on replies here.",
+      "🧪 This agent is in test mode. It does not reply automatically in this conversation. Send /test to turn on replies here.",
     silentOpened:
-      "🧪 This agent is in test mode and does not reply automatically in this conversation, so it was opened for the team. Send /teste to have the agent reply here.",
+      "🧪 This agent is in test mode and does not reply automatically in this conversation, so it was opened for the team. Send /test to have the agent reply here.",
     silentNotHeld:
-      "🧪 This agent is in test mode and this conversation is not with it, so it will not reply. Send /teste to turn on replies here and then /reset to return the conversation to the agent.",
+      "🧪 This agent is in test mode and this conversation is not with it, so it will not reply. Send /test to turn on replies here and then /reset to return the conversation to the agent.",
     disabled:
       "🧪 This agent is turned off, so it will not reply in this conversation.",
     disabledOpened:
@@ -161,11 +161,11 @@ const TEXTS: Record<CommandLanguage, CommandTexts> = {
         "Alguien tomó la conversación durante el reset, así que sigue con esa persona.",
     },
     silent:
-      "🧪 Este agente está en modo de prueba. No responde automáticamente en esta conversación. Envía /teste para activar las respuestas aquí.",
+      "🧪 Este agente está en modo de prueba. No responde automáticamente en esta conversación. Envía /test para activar las respuestas aquí.",
     silentOpened:
-      "🧪 Este agente está en modo de prueba y no responde automáticamente en esta conversación, así que se abrió para el equipo. Envía /teste para que el agente responda aquí.",
+      "🧪 Este agente está en modo de prueba y no responde automáticamente en esta conversación, así que se abrió para el equipo. Envía /test para que el agente responda aquí.",
     silentNotHeld:
-      "🧪 Este agente está en modo de prueba y esta conversación no está con él, así que no va a responder. Envía /teste para activar las respuestas aquí y luego /reset para devolver la conversación al agente.",
+      "🧪 Este agente está en modo de prueba y esta conversación no está con él, así que no va a responder. Envía /test para activar las respuestas aquí y luego /reset para devolver la conversación al agente.",
     disabled:
       "🧪 Este agente está desactivado, así que no va a responder en esta conversación.",
     disabledOpened:

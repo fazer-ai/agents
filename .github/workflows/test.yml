@@ -140,6 +140,9 @@ jobs:
     env:
       TEST_APP_DATABASE_URL: postgres://fazerai_app:fazerai_app@localhost:5432/agents_ci_test
       TEST_MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/agents_ci_test
+      # The edition the suite runs as. The public repo and its forks carry the Free tree, whose own
+      # runtime branches (the update channel, the upgrade prompts) only run under this flag.
+      BUN_PUBLIC_EDITION: ${{ contains(fromJSON('["fazer-ai/agents-master","fazer-ai/agents-pro"]'), github.repository) && 'full' || 'free' }}
 
     steps:
       - name: Checkout Repository

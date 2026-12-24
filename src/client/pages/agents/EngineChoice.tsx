@@ -81,14 +81,19 @@ export function EngineCards({
 export function DecisionsSetupMissing({
   issues,
   onOpenDecisions,
+  timing = false,
+  onOpenBehavior,
   showErrors = false,
 }: {
   issues: DecisionsIssueMap;
   onOpenDecisions: () => void;
+  // When to look is still to be chosen (observationFormState.ts `timingMissing`), on Behavior.
+  timing?: boolean;
+  onOpenBehavior?: () => void;
   showErrors?: boolean;
 }) {
   const { t } = useTranslation();
-  if (issues.size === 0) return null;
+  if (issues.size === 0 && !timing) return null;
   const paths = [...issues.keys()];
   const key = paths.includes("credentialRef");
   const classifier = paths.some(
@@ -124,6 +129,14 @@ export function DecisionsSetupMissing({
       ),
     );
   }
+  if (timing) {
+    items.push(
+      t(
+        "editor.engineMissingTiming",
+        "choose when it looks at the conversation, in Behavior",
+      ),
+    );
+  }
   return (
     <div
       role={showErrors ? "alert" : "status"}
@@ -152,6 +165,11 @@ export function DecisionsSetupMissing({
       {(noQuestion || body > 0) && (
         <Button size="sm" variant="secondary" onClick={onOpenDecisions}>
           {t("editor.engineOpenDecisions", "Open Questions and rules")}
+        </Button>
+      )}
+      {timing && onOpenBehavior && (
+        <Button size="sm" variant="secondary" onClick={onOpenBehavior}>
+          {t("editor.engineOpenBehavior", "Open Behavior")}
         </Button>
       )}
     </div>

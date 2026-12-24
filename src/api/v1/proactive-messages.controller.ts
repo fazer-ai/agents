@@ -255,6 +255,19 @@ const writeBody = t.Object({
   ),
 });
 
+const updateBody = t.Composite([
+  writeBody,
+  t.Object({
+    expectedUpdatedAt: t.Optional(
+      t.String({
+        format: "date-time",
+        description:
+          "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+      }),
+    ),
+  }),
+]);
+
 const CREATE_REQUIRED = ["key", "name", "inboxId", "template"] as const;
 const createBody = t.Composite([
   t.Omit(writeBody, CREATE_REQUIRED),
@@ -375,14 +388,21 @@ export const proactiveMessagesController = new Elysia({
   )
   .patch(
     "/:id",
-    async ({ tenantContext, params, body }) => ({
-      instance: instanceIdentity,
-      proactiveMessage: await updateProactiveDefinition(
-        ctxOrThrow(tenantContext),
-        requireDbId(params.id),
-        body as ProactiveDefinitionPatch,
-      ),
-    }),
+    async ({ tenantContext, params, body }) => {
+      const { expectedUpdatedAt, ...patch } = body;
+      return {
+        instance: instanceIdentity,
+        proactiveMessage: await updateProactiveDefinition(
+          ctxOrThrow(tenantContext),
+          requireDbId(params.id),
+          patch as ProactiveDefinitionPatch,
+          {},
+          expectedUpdatedAt
+            ? { expectedUpdatedAt: new Date(expectedUpdatedAt) }
+            : {},
+        ),
+      };
+    },
     {
       requireRole: "TENANT_ADMIN",
       detail: doc(
@@ -390,7 +410,7 @@ export const proactiveMessagesController = new Elysia({
         "Change a proactive message definition. Fields left out keep their value.",
       ),
       params: idParams,
-      body: writeBody,
+      body: updateBody,
       response: errors(400, 401, 403, 404, 409, 422),
     },
   )

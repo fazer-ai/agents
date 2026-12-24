@@ -146,6 +146,7 @@ export function behaviorTabProps(
     mode: "production",
     observation: observationToForm({}),
     setObservation: noop,
+    observationAttempted: false,
     memoryCredBaseUrl: null,
     modelFallback: {
       provider: "",

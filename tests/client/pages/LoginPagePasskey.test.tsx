@@ -175,7 +175,7 @@ test("the button signs in and leaves /login", async () => {
   await waitFor(() => expect(loggedIn.join()).toBe("p@x.test"));
   expect(buttonSignIns).toBe(1);
   expect(autofillStops).toBe(1);
-  expect(screen.queryByText("home") !== null).toBe(true);
+  await waitFor(() => expect(screen.queryByText("home") !== null).toBe(true));
 });
 
 test("a password attempt stops the background request and starts it again when it fails", async () => {

@@ -37,9 +37,9 @@ export function cacheControlFor(path: string): string | undefined {
     : "public, max-age=86400";
 }
 
-// The app's onAfterHandle. The policy is written onto a returned Response, because staticPlugin
-// answers with its own Response carrying `public, max-age=86400` and Elysia fills in only the
-// `set.headers` keys that Response lacks. Only a 200 (and the 304 that revalidates it) describes
+// The app's onAfterHandle. staticPlugin returns a file with `public, max-age=86400` in
+// `set.headers`, which the policy replaces. A returned Response takes the policy itself, because
+// Elysia fills in only the `set.headers` keys it lacks. Only a 200 (and the 304 that revalidates it) describes
 // the file at that path, so no other status is stamped: a 404 for a removed bundle must never be
 // cached as immutable.
 export function applyStaticCacheControl({

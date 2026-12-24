@@ -786,15 +786,15 @@ export const agentsController = new Elysia({
           }),
         ),
         // NOTE: derived from the mode set, not spelled out: a hand-written copy here would drift
-        // from the others, and a change to the set would need one edit per copy. UnionEnum, because a
-        // union of literals loses its description in the published document.
+        // from the others, and a change to the set would need one edit per copy.
         mode: t.Optional(
-          t.UnionEnum([...AGENT_MODES], {
-            // UnionEnum fills an omitted value with its first member; an omitted mode is no change.
-            default: undefined,
-            description:
-              "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
-          }),
+          t.Union(
+            AGENT_MODES.map((m) => t.Literal(m)),
+            {
+              description:
+                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
+            },
+          ),
         ),
         kind: t.Optional(
           t.Union(
@@ -898,15 +898,15 @@ export const agentsController = new Elysia({
           }),
         ),
         // NOTE: derived from the mode set, not spelled out: a hand-written copy here would drift
-        // from the others, and a change to the set would need one edit per copy. UnionEnum, because a
-        // union of literals loses its description in the published document.
+        // from the others, and a change to the set would need one edit per copy.
         mode: t.Optional(
-          t.UnionEnum([...AGENT_MODES], {
-            // UnionEnum fills an omitted value with its first member; an omitted mode is no change.
-            default: undefined,
-            description:
-              "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
-          }),
+          t.Union(
+            AGENT_MODES.map((m) => t.Literal(m)),
+            {
+              description:
+                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
+            },
+          ),
         ),
         transferWithSummary: t.Optional(
           t.Boolean({

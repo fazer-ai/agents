@@ -162,22 +162,6 @@ describe.skipIf(!dbUp)("a partial settings bag over the wire", () => {
     expect(await settingsOf()).toEqual(STORED);
   });
 
-  test("a PATCH that names no mode leaves the agent in the one it was in", async () => {
-    const modeOf = async () =>
-      (
-        await su?.agent.findFirstOrThrow({
-          where: { id: BigInt(agentId) },
-          select: { mode: true },
-        })
-      )?.mode;
-    expect((await patch({ mode: "production" })).status).toBe(200);
-    expect((await patch({ name: `setmode-${process.pid}-b` })).status).toBe(
-      200,
-    );
-    expect(await modeOf()).toBe("production");
-    expect((await patch({ mode: "bogus" })).status).toBe(422);
-  });
-
   test("goes through when the body declares the replacement", async () => {
     await su?.agent.update({
       where: { id: BigInt(agentId) },

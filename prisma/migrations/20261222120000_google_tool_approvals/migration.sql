@@ -1,6 +1,6 @@
 -- A person's "always allow" for a Google MCP tool, answered in the credential's screen. A row with no
--- `approved_at` only says that Google refused that tool. New table only. The foreign keys come after
--- the transaction, one at a time, so none is waited for while another table is held.
+-- `approved_at` only says that Google refused that tool. New table only. Each foreign key has a
+-- transaction of its own, so none is waited for while another table is held.
 BEGIN;
 
 CREATE TABLE "google_tool_approvals" (
@@ -41,6 +41,10 @@ END $$;
 
 COMMIT;
 
+BEGIN;
 ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+COMMIT;
 
+BEGIN;
 ALTER TABLE "google_tool_approvals" ADD CONSTRAINT "google_tool_approvals_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+COMMIT;

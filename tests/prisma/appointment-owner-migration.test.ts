@@ -57,9 +57,11 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
       const made = new Set(
         [...text.matchAll(/CREATE TABLE "(\w+)"/g)].map((m) => m[1]),
       );
-      const blocks = [...text.matchAll(/^BEGIN;([\s\S]*?)^COMMIT;/gm)].map(
-        (m) => m[1] as string,
-      );
+      // What is outside a BEGIN counts as one more transaction: sent together, it holds its locks
+      // together.
+      const blocks = text
+        .split(/^(?:BEGIN|COMMIT);/m)
+        .filter((b) => b.trim() !== "");
       held[file.split("/")[2] as string] = blocks.map((b) => [
         ...new Set(
           [
@@ -73,14 +75,24 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
       ]);
     }
     expect(held).toEqual({
-      "20261220180000_appointment_owner_and_google_mcp_calls": [[]],
+      "20261220180000_appointment_owner_and_google_mcp_calls": [
+        ["appointments"],
+        ["appointments"],
+        [],
+        ["tenants"],
+        ["vault_entries"],
+      ],
       "20261221120000_appointment_google_account_and_legacy_reset": [
         ["appointments"],
       ],
-      "20261222120000_google_tool_approvals": [[]],
+      "20261222120000_google_tool_approvals": [
+        [],
+        ["tenants"],
+        ["vault_entries"],
+      ],
       "20261222180000_calendar_create_attempts": [["tenants"]],
-      "20261223120000_appointment_google_path": [],
-      "20261223200000_appointment_ended_at": [],
+      "20261223120000_appointment_google_path": [["appointments"]],
+      "20261223200000_appointment_ended_at": [["appointments"]],
     });
   });
 

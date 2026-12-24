@@ -10,14 +10,18 @@
 --
 -- Plus a per-credential, per-day count of the calls made to Google's MCP servers.
 --
--- No statement here waits for one table while holding another that the previous release uses: its
--- follow-up sweep reads `conversations` and `appointments` in one statement, and a deadlock would leave
--- this file marked as failed.
+-- Each transaction holds at most one table that the previous release uses: its follow-up sweep reads
+-- `conversations` and `appointments` in one statement, and a deadlock would leave this file marked as
+-- failed. Every one is written out, because statements left outside a BEGIN keep their locks together.
+BEGIN;
 ALTER TABLE "appointments" ADD COLUMN "contact_id" BIGINT,
 ADD COLUMN "confirmed_at" TIMESTAMP(3),
 ADD COLUMN "credential_ref" TEXT;
+COMMIT;
 
+BEGIN;
 CREATE INDEX "appointments_tenant_id_contact_id_idx" ON "appointments"("tenant_id", "contact_id");
+COMMIT;
 
 -- The table is never seen without its policies.
 BEGIN;
@@ -57,6 +61,10 @@ END $$;
 
 COMMIT;
 
+BEGIN;
 ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+COMMIT;
 
+BEGIN;
 ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+COMMIT;

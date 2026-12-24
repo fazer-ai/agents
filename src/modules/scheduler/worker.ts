@@ -12,6 +12,7 @@ import { Semaphore } from "@/lib/semaphore";
 import { beginWork } from "@/lib/shutdown";
 import { tickFailures } from "@/lib/tick-failure";
 import { runWithWorkLabel } from "@/lib/work-label";
+import { outsideDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import { emitDeadLetter } from "@/modules/flowlog/dead-letter";
 import {
   JOB_DEATH_CONSEQUENCE,
@@ -221,6 +222,15 @@ export async function announceJobDeath(
   // revoke see whether this line is owed (DEAD_LETTER_ANNOUNCED). The trail write is fire-and-forget,
   // so a re-arm between claim and insert is still announced over; closing that needs the job's tx.
   if (!(await claimDeadLetterAnnouncement(job, base))) return false;
+  emitJobDeath(job, error, base);
+  return true;
+}
+
+function emitJobDeath(
+  job: ClaimedJob,
+  error: string,
+  base: PrismaClient,
+): void {
   // NOTE: the attempt count is deliberately absent: the two roads to DEAD disagree about the number
   // while meaning the same thing (../memory/compact.ts). The error tells the roads apart.
   emitDeadLetter({
@@ -237,7 +247,6 @@ export async function announceJobDeath(
     },
     base,
   });
-  return true;
 }
 
 // The line an operator reads, here and in the alert: which kind, what its loss costs, then the raw
@@ -291,6 +300,9 @@ export async function announceReaped(
     recordJobOutcome(job.kind, "failed");
     if (job.status === "DEAD") {
       await dispatchDeadLetter(job, REAPED_DEATH_ERROR, base);
+      // The reap clears the budget only of a row it handed on (service.ts, QUEUED_BEHIND).
+    } else if (job.attempts === 0) {
+      emitJobDeath(job, REAPED_DEATH_ERROR, base);
       // `attempts` here already counts this reaped claim, so the budget is spent at MAX_ATTEMPTS.
     } else if (JOB_NEVER_DEAD[job.kind] && job.attempts >= MAX_ATTEMPTS) {
       announceJobStillFailing(job, REAPED_DEATH_ERROR, base, job.attempts);
@@ -306,7 +318,7 @@ async function fail(
   base: PrismaClient,
   final = false,
 ): Promise<void> {
-  const { deadLettered, applied, exhausted } = await failJob(
+  const { deadLettered, applied, exhausted, handedOn } = await failJob(
     job.tenantId,
     job.id,
     job.claimSeq,
@@ -333,6 +345,8 @@ async function fail(
     );
   }
   if (deadLettered) await dispatchDeadLetter(job, error, base);
+  // No claim on the row to announce it once: only the write that handed it on returns this.
+  if (handedOn) emitJobDeath(job, error, base);
   if (exhausted) announceJobStillFailing(job, error, base);
 }
 
@@ -348,8 +362,11 @@ export function runClaimed(
   base: PrismaClient = basePrisma,
   opts: RunClaimedOptions = {},
 ): Promise<void> {
-  return runWithWorkLabel(`job:${job.kind}`, () =>
-    runClaimedUnlabeled(job, base, opts),
+  // A job claimed by a drain that a delivery woke is no part of that delivery.
+  return outsideDeliverySlot(() =>
+    runWithWorkLabel(`job:${job.kind}`, () =>
+      runClaimedUnlabeled(job, base, opts),
+    ),
   );
 }
 

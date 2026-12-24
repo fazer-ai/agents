@@ -12,9 +12,10 @@ on:
   workflow_dispatch:
 
 # A newer push on the same ref supersedes the run in progress: with 10-20 pushes a day per PR, the
-# superseded runs were 4-9% of the bill for a verdict nobody reads.
+# superseded runs were 4-9% of the bill for a verdict nobody reads. A push to main is a group of its
+# own, so a merge never cancels the run of a Sync, which the master's mirror waits for.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -139,6 +140,9 @@ jobs:
     env:
       TEST_APP_DATABASE_URL: postgres://fazerai_app:fazerai_app@localhost:5432/agents_ci_test
       TEST_MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/agents_ci_test
+      # The edition the suite runs as. The public repo and its forks carry the Free tree, whose own
+      # runtime branches (the update channel, the upgrade prompts) only run under this flag.
+      BUN_PUBLIC_EDITION: ${{ contains(fromJSON('["fazer-ai/agents-master","fazer-ai/agents-pro"]'), github.repository) && 'full' || 'free' }}
 
     steps:
       - name: Checkout Repository

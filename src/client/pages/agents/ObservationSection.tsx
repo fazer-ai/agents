@@ -12,6 +12,7 @@ import { MONITORING_RANGES } from "@/modules/agents/number-ranges";
 import {
   OBSERVATION_LIMITS,
   type ObservationState,
+  timingMissing,
 } from "./observationFormState";
 import { Section } from "./SectionNav";
 
@@ -24,15 +25,23 @@ const TRANSCRIPT_EXAMPLE =
 export function ObservationSection({
   observation,
   setObservation,
+  showErrors = false,
 }: {
   observation: ObservationState;
   setObservation: React.Dispatch<React.SetStateAction<ObservationState>>;
+  // A Save was pressed with something missing: what is missing turns into an error.
+  showErrors?: boolean;
 }) {
   const decides = observation.engine === "decisions";
   const notesOnly = !decides && observation.analysis === "notes_only";
   // The setting fences customer bursts, and `on_resolve` arms none.
   const onResolveOnly = observation.analysis === "on_resolve";
   const { t } = useTranslation();
+  const unchosen = timingMissing(observation);
+  const chooseTiming = t(
+    "editor.observationAnalysisChoose",
+    "Questions and rules answer no notes. Choose when this agent looks at the conversation.",
+  );
   const lim = OBSERVATION_LIMITS;
   const patch = (p: Partial<ObservationState>) =>
     setObservation((prev) => ({ ...prev, ...p }));
@@ -61,13 +70,28 @@ export function ObservationSection({
       <div className="grid gap-4 sm:grid-cols-2">
         <FormField
           label={t("editor.observationAnalysis", "When to classify")}
-          description={t(
-            "editor.observationAnalysisHint",
-            "Per burst also runs a final pass when the conversation is resolved.",
-          )}
+          error={unchosen && showErrors ? chooseTiming : undefined}
+          description={
+            unchosen
+              ? chooseTiming
+              : notesOnly
+                ? t(
+                    "editor.observationAnalysisHintNotesOnly",
+                    "Runs only when your team writes it a private note. Customer messages and the resolve start nothing.",
+                  )
+                : onResolveOnly
+                  ? t(
+                      "editor.observationAnalysisHintOnResolve",
+                      "One pass, when the conversation is resolved. Customer messages start none.",
+                    )
+                  : t(
+                      "editor.observationAnalysisHint",
+                      "Per burst also runs a final pass when the conversation is resolved.",
+                    )
+          }
         >
           <Select
-            value={observation.analysis}
+            value={unchosen ? "" : observation.analysis}
             onChange={(e) => {
               const v = e.target.value;
               if (v === "notes_only")
@@ -85,6 +109,11 @@ export function ObservationSection({
                 });
             }}
           >
+            {unchosen && (
+              <option value="" disabled>
+                {t("editor.observationAnalysisUnchosen", "Choose")}
+              </option>
+            )}
             <option value="incremental">
               {t(
                 "editor.observationAnalysisIncremental",

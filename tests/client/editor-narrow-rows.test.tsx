@@ -35,6 +35,22 @@ describe("the changed-elsewhere card", () => {
     // A wrapped line stays against the right edge, under the text, as the unwrapped one sits.
     expect(row.className).toContain("justify-end");
   });
+
+  test("its dismiss sits in the card's top corner until the row has room for it", () => {
+    render(
+      <StaleNoticeCard
+        notice={{ reload: () => {}, overwrite: () => {}, dismiss: () => {} }}
+      />,
+    );
+    const dismiss = classesOf(screen.getByRole("button", { name: "Dismiss" }));
+    for (const c of ["absolute", "top-2", "right-2", "sm:static"])
+      expect(dismiss).toContain(c);
+    expect(classesOf(screen.getByRole("alert"))).toContain("relative");
+    // The text stops before it.
+    const text = classesOf(screen.getByText(/changed elsewhere/).parentElement);
+    expect(text).toContain("pr-7");
+    expect(text).toContain("sm:pr-0");
+  });
 });
 
 // The rows below are read off the rendered editor: the classes each row is given, since happy-dom

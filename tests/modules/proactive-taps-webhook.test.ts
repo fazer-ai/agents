@@ -6,8 +6,10 @@ import type { ChatResult } from "@langchain/core/outputs";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
+import { drainInFlight, resetShutdownForTest } from "@/lib/shutdown";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
+import { runInDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { reconcileFromChatwoot } from "@/modules/chatwoot/reconcile-sweep";
@@ -15,7 +17,10 @@ import {
   announceUnanswered,
   recoverStrandedDelivery,
 } from "@/modules/chatwoot/recover-delivery";
-import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import {
+  processChatwootDelivery,
+  processRecordedChatwootDelivery,
+} from "@/modules/chatwoot/webhook";
 import {
   announceFailedTurn,
   readDirectFence,
@@ -24,6 +29,10 @@ import {
   flushDebounceJob,
   selectAnswerableBurst,
 } from "@/modules/debounce/handler";
+import {
+  resetActionCallsForTest,
+  takeActionCall,
+} from "@/modules/proactive-messages/action-limit";
 import { chatwootConversationActions } from "@/modules/proactive-messages/chatwoot-channel";
 import type { TapDeps } from "@/modules/proactive-messages/tap";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -214,6 +223,8 @@ async function customerSends(p: {
   owesMemoryOnly?: boolean;
   tapDeps?: Partial<TapDeps>;
   runTool?: TapDeps["runTool"];
+  // Through the admission queue's own entry, which hands an owed delivery to its recovery.
+  recorded?: boolean;
 }) {
   const id = p.id ?? 450_000 + ++seq;
   const n = normalizeChatwootEvent({
@@ -284,7 +295,10 @@ async function customerSends(p: {
       sensitive: false,
     };
   };
-  await processChatwootDelivery({
+  const deliver = p.recorded
+    ? processRecordedChatwootDelivery
+    : processChatwootDelivery;
+  await deliver({
     tenantId,
     instanceId,
     deliveryRowId: delivery.id,
@@ -292,6 +306,7 @@ async function customerSends(p: {
     normalized: n,
     base: appDb,
     tapDeps: { ...p.tapDeps, runTool },
+    receiptBindingGeneration: null,
     ...(p.owesMemoryOnly !== undefined
       ? { owesMemoryOnly: p.owesMemoryOnly }
       : {}),
@@ -1728,6 +1743,46 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     const r = await recoverTap({ later: [], unpaired: true });
     expect(r.urls).toHaveLength(1);
     expect(r.sent).toEqual([SUCCESS]);
+  });
+
+  test("a tap still waiting for its first call's turn at a shutdown goes to the recovery at once", async () => {
+    const d = await seedDispatch(new Date(Date.now() + 86_400_000));
+    resetActionCallsForTest(1);
+    const release = await takeActionCall();
+    try {
+      await drainInFlight({ boundMs: 1 });
+      const r = await runInDeliverySlot({ leave() {}, async retake() {} }, () =>
+        customerSends({
+          convId: d.convId,
+          text: "Confirmar",
+          tapOn: d.templateMessageId,
+          recorded: true,
+        }),
+      );
+      expect(r.chatwoot.sent).toEqual([]);
+      const row = await suDb.chatwootWebhookDelivery.findUnique({
+        where: { id: r.deliveryRowId },
+        select: { status: true },
+      });
+      expect(row?.status).toBe("DEAD");
+      expect(
+        await suDb.schedulerJob.count({
+          where: {
+            tenantId,
+            kind: "DELIVERY_RECOVERY",
+            dedupeKey: deliveryRecoveryDedupeKey(r.deliveryRowId),
+            status: "PENDING",
+          },
+        }),
+      ).toBe(1);
+      expect(
+        await suDb.proactiveTap.count({ where: { dispatchId: d.dispatchId } }),
+      ).toBe(0);
+    } finally {
+      release?.();
+      resetActionCallsForTest();
+      resetShutdownForTest();
+    }
   });
 
   test("a newest page that came back empty is read again later, and the tap does not run on it", async () => {

@@ -2332,6 +2332,27 @@ export class ChatwootClient {
     return ids;
   }
 
+  // The source ids of the contact's pairings on an inbox: more than one after two contacts were merged.
+  async listContactSourceIds(
+    contactId: number,
+    inboxId: number,
+  ): Promise<string[]> {
+    const res = (await this.request(
+      this.config.adminToken,
+      "GET",
+      `/contacts/${contactId}`,
+    )) as { payload?: { contact_inboxes?: unknown } } | null;
+    const rows = res?.payload?.contact_inboxes;
+    if (!Array.isArray(rows))
+      throw new ChatwootApiError(502, "GET /contacts: missing contact_inboxes");
+    return rows.flatMap(
+      (row: { source_id?: unknown; inbox?: { id?: unknown } } | null) =>
+        typeof row?.source_id === "string" && Number(row.inbox?.id) === inboxId
+          ? [row.source_id]
+          : [],
+    );
+  }
+
   // The contact's conversations as `{ id: display_id, inboxId, status }`.
   async listContactConversations(
     contactId: number,

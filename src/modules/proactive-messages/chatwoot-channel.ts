@@ -47,10 +47,39 @@ export function ofAnotherNumber(
   sourceId: string | null | undefined,
   phone: string,
 ): boolean {
+  const key = numberKeyOf(sourceId);
+  return key !== null && key !== numberKey(phone.slice(1));
+}
+
+// The number a source id is, or null when it is none.
+function numberKeyOf(sourceId: string | null | undefined): string | null {
   const digits = /^(?:whatsapp:)?\+?(\d{8,15})$/.exec(sourceId ?? "")?.[1];
-  return (
-    digits !== undefined && numberKey(digits) !== numberKey(phone.slice(1))
+  return digits === undefined ? null : numberKey(digits);
+}
+
+// The contact's conversations on an inbox, and those of them a message to `phone` may go to. A conversation
+// that does not say its number (one with no message) may be of any number the contact has there, so it
+// is left out when there is another.
+async function conversationsForNumber(
+  client: ChatwootClient,
+  contactId: number,
+  chatwootInboxId: number,
+  phone: string,
+): Promise<{
+  inInbox: ChatwootConversationRef[];
+  ofNumber: ChatwootConversationRef[];
+}> {
+  const inInbox = (await client.listContactConversations(contactId)).filter(
+    (c) => c.inboxId === chatwootInboxId,
   );
+  const possible = inInbox.filter((c) => !ofAnotherNumber(c.sourceId, phone));
+  const proven = possible.filter((c) => numberKeyOf(c.sourceId) !== null);
+  if (proven.length === possible.length) return { inInbox, ofNumber: proven };
+  const ids = await client.listContactSourceIds(contactId, chatwootInboxId);
+  return {
+    inInbox,
+    ofNumber: ids.some((id) => ofAnotherNumber(id, phone)) ? proven : possible,
+  };
 }
 
 // The rule the fork applies to an incoming message on the inbox (`conversation_by_inbox_config` in
@@ -215,15 +244,16 @@ export function chatwootProactiveChannel(p: {
           phone,
         });
       }
-      const ofInbox = (await client.listContactConversations(contactId)).filter(
-        (c) =>
-          c.inboxId === inbox.chatwootInboxId &&
-          !ofAnotherNumber(c.sourceId, phone),
+      const { inInbox, ofNumber } = await conversationsForNumber(
+        client,
+        contactId,
+        inbox.chatwootInboxId,
+        phone,
       );
       const lock = await client.inboxLocksToSingleConversation(
         inbox.chatwootInboxId,
       );
-      const pick = chooseConversation(ofInbox, lock);
+      const pick = chooseConversation(ofNumber, lock);
       if (pick !== null) {
         if (!open) {
           // Opens nothing. The pairing is asked for only where the test was switched on, the one place
@@ -245,7 +275,7 @@ export function chatwootProactiveChannel(p: {
         }
         return located(client, inbox, {
           displayId: pick,
-          status: ofInbox.find((c) => c.id === pick)?.status ?? "open",
+          status: ofNumber.find((c) => c.id === pick)?.status ?? "open",
           opened: false,
         });
       }
@@ -256,8 +286,13 @@ export function chatwootProactiveChannel(p: {
         status: "pending",
         customAttributes: {},
       });
-      // An inbox that locks to a single conversation answers the contact's latest one instead.
-      if (ofAnotherNumber(created.sourceId, phone)) return null;
+      // An inbox that locks to a single conversation answers the contact's latest one instead, which is
+      // one left out above.
+      if (
+        ofAnotherNumber(created.sourceId, phone) ||
+        inInbox.some((c) => c.id === created.id)
+      )
+        return null;
       return located(client, inbox, {
         displayId: created.id,
         status: created.status ?? "pending",

@@ -127,6 +127,8 @@ interface FakeConversation {
   status: string;
   assigneeId: number | null;
   sourceId?: string;
+  // No message yet, so the listing does not say the source id.
+  empty?: boolean;
 }
 // Ids keep growing across resets, as Chatwoot's do: a message id names one message of the account.
 let nextChatwootId = 5000;
@@ -239,9 +241,18 @@ function fakeChatwoot() {
           inboxId: c.inboxId,
           status: c.status,
           canReply: null,
-          sourceId: c.sourceId ?? null,
+          sourceId: c.empty ? null : (c.sourceId ?? null),
         }));
     },
+    // Every pairing of the contact on the inbox, a merged contact's of both numbers included.
+    listContactSourceIds: async (contactId: number) => [
+      ...[...state.contacts]
+        .filter(([, id]) => id === contactId)
+        .map(([phone]) => phone.slice(1)),
+      ...state.conversations.flatMap((c) =>
+        c.contactId === contactId && c.sourceId ? [c.sourceId] : [],
+      ),
+    ],
     inboxLocksToSingleConversation: async () => state.lockToSingle,
     createConversation: async (p: {
       inboxId: number;
@@ -252,7 +263,11 @@ function fakeChatwoot() {
         .filter((x) => x.contactId === p.contactId && x.inboxId === p.inboxId)
         .at(-1);
       if (state.lockToSingle && last)
-        return { ...last, canReply: null, sourceId: last.sourceId ?? null };
+        return {
+          ...last,
+          canReply: null,
+          sourceId: last.empty ? null : (last.sourceId ?? null),
+        };
       const c: FakeConversation = {
         id: state.nextId++,
         inboxId: p.inboxId,
@@ -2378,6 +2393,65 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       );
       expect(cw.state.sent.map((s) => s.conversationId)).toEqual(reached);
       expect(reached).toHaveLength(status === "sent" ? 1 : 0);
+      expect(await dispatchOf(id)).toMatchObject({
+        status,
+        reason: status === "sent" ? null : "conversation_unavailable",
+      });
+    },
+  );
+
+  // The other number's conversation is the one an unreported send left with no message, so nothing in
+  // Chatwoot's listing says whose it is.
+  test.each([
+    ["not known", false, true, "ev-empty-own", "+5521999990100", "sent"],
+    ["known", false, true, "ev-empty-own-known", "+5521999990101", "sent"],
+    ["not known", false, false, "ev-empty-only", "+5521999990102", "sent"],
+    ["known", false, false, "ev-empty-only-known", "+5521999990103", "sent"],
+    ["not known", true, true, "ev-empty-single", "+5521999990104", "sent"],
+    ["known", true, false, "ev-empty-other", "+5521999990105", "failed"],
+  ] as const)(
+    "a merged contact's conversation with no message, its pairing %s, single conversation %p, own one %p: %s never reaches the other number",
+    async (pairingKnown, lock, hasOwn, id, phone, status) => {
+      cw = fakeChatwoot();
+      cw.state.lockToSingle = lock;
+      const contactId = Number(phone.slice(-6));
+      const [own, other] = [contactId * 10 + 1, contactId * 10 + 2];
+      cw.state.contacts.set(phone, contactId);
+      const base = { inboxId: CW_INBOX, contactId, assigneeId: null };
+      if (hasOwn)
+        cw.state.conversations.push({
+          ...base,
+          id: own,
+          status: "open",
+          sourceId: phone.slice(1),
+        });
+      cw.state.conversations.push({
+        ...base,
+        id: other,
+        status: "pending",
+        sourceId: "5521988887777",
+        empty: true,
+      });
+      if (pairingKnown === "known")
+        await suDb.conversation.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: other,
+            inboxId: inboxDbId,
+            contactInboxId: contactId,
+            status: "pending",
+            threadId: `${tenantId}:${instanceId}:${other}`,
+          },
+        });
+      await fire(event(id, { to: { phone } }));
+      const reached = cw.state.sent.map((s) => s.conversationId);
+      expect(reached).not.toContain(other);
+      expect(reached).toHaveLength(status === "sent" ? 1 : 0);
+      if (hasOwn) expect(reached).toEqual([own]);
+      expect(cw.state.attributeWrites.map((w) => w.conversationId)).toEqual(
+        reached,
+      );
       expect(await dispatchOf(id)).toMatchObject({
         status,
         reason: status === "sent" ? null : "conversation_unavailable",

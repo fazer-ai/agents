@@ -10402,12 +10402,23 @@
         "id": {
           "type": "string"
         },
+        "modifiedTime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "type": "string"
         }
       },
       "required": [
         "id",
+        "modifiedTime",
         "name"
       ],
       "type": "object"

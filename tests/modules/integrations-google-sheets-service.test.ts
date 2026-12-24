@@ -55,7 +55,12 @@ describe("the spreadsheet list", () => {
       200,
       {
         files: [
-          { id: "s1", name: "Leads" },
+          {
+            id: "s1",
+            name: "Leads",
+            modifiedTime: "2026-12-20T15:00:00.000Z",
+          },
+          { id: "s3", name: "Sem data" },
           { id: "s2", name: "  " },
           { name: "no id" },
         ],
@@ -64,19 +69,86 @@ describe("the spreadsheet list", () => {
     const out = await listCredentialSpreadsheets(
       ctx,
       "vault:3",
+      "",
       noBase,
       deps(fetchImpl),
     );
-    expect(out).toEqual([{ id: "s1", name: "Leads" }]);
-    expect(new URL(urls[0] as string).searchParams.get("q")).toContain(
-      "application/vnd.google-apps.spreadsheet",
+    expect(out).toEqual([
+      { id: "s1", name: "Leads", modifiedTime: "2026-12-20T15:00:00.000Z" },
+      { id: "s3", name: "Sem data", modifiedTime: null },
+    ]);
+    const params = new URL(urls[0] as string).searchParams;
+    expect(params.get("q")).toBe(
+      "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false",
     );
+    expect(params.get("orderBy")).toBe("modifiedTime desc");
+  });
+
+  test("a search is a condition on the name, and what is typed cannot end it", async () => {
+    const { urls, fetchImpl } = routed(() => [200, { files: [] }]);
+    for (const typed of ["  vendas ", "d'Avila", "C:\\Vendas", "x\\' or 1"])
+      await listCredentialSpreadsheets(
+        ctx,
+        "vault:3",
+        typed,
+        noBase,
+        deps(fetchImpl),
+      );
+    const asked = urls.map((u) =>
+      new URL(u).searchParams.get("q")?.split(" and trashed=false and ").at(-1),
+    );
+    expect(asked).toEqual([
+      "name contains 'vendas'",
+      "name contains 'd\\'Avila'",
+      "name contains 'C:\\\\Vendas'",
+      "name contains 'x\\\\\\' or 1'",
+    ]);
+  });
+
+  test("the app-files scope alone is refused as a missing scope, not answered as an empty account", async () => {
+    const auth = "https://www.googleapis.com/auth/";
+    const { urls, fetchImpl } = routed(() => [200, { files: [] }]);
+    const under = (scopes: string[]) =>
+      listCredentialSpreadsheets(
+        ctx,
+        "vault:3",
+        "",
+        noBase,
+        deps(fetchImpl, {
+          resolveEntry: async () => ({
+            kind: "google_oauth",
+            secret: { scopes },
+          }),
+        }),
+      );
+    const err = await refusal(
+      under(["openid", `${auth}drive.file`, `${auth}spreadsheets`]),
+    );
+    expect(err.translationKey).toBe("errors.googleSheetsListScopeDenied");
+    expect(urls).toEqual([]);
+    for (const reader of ["drive", "drive.readonly", "drive.metadata.readonly"])
+      expect(await under([`${auth}drive.file`, `${auth}${reader}`])).toEqual(
+        [],
+      );
+  });
+
+  test("a spent quota is not reported as a missing scope", async () => {
+    for (const reason of ["userRateLimitExceeded", "rateLimitExceeded"]) {
+      const { fetchImpl } = routed(() => [
+        403,
+        { error: { code: 403, errors: [{ reason }] } },
+      ]);
+      const err = await refusal(
+        listCredentialSpreadsheets(ctx, "vault:3", "", noBase, deps(fetchImpl)),
+      );
+      expect(err.translationKey).toBe("errors.integrationHttpError");
+    }
   });
 
   test("a 403 says which scope lists them and that pasting the URL works", async () => {
     const { fetchImpl } = routed(() => [403, {}]);
     const err = await refusal(
-      listCredentialSpreadsheets(ctx, "vault:3", noBase, deps(fetchImpl)),
+      listCredentialSpreadsheets(ctx, "vault:3", "", noBase, deps(fetchImpl)),
     );
     expect(err.translationKey).toBe("errors.googleSheetsListScopeDenied");
   });
@@ -87,6 +159,7 @@ describe("the spreadsheet list", () => {
       listCredentialSpreadsheets(
         ctx,
         "vault:3",
+        "",
         noBase,
         deps(fetchImpl, { resolveEntry: async () => ({ kind: "openai" }) }),
       ),
@@ -273,7 +346,7 @@ describe("an API turned off in the credential's Cloud project", () => {
   test("the spreadsheet list says to enable the Drive API, not to reconnect", async () => {
     const { fetchImpl } = routed(() => [403, disabled("drive.googleapis.com")]);
     const err = await refusal(
-      listCredentialSpreadsheets(ctx, "vault:3", noBase, deps(fetchImpl)),
+      listCredentialSpreadsheets(ctx, "vault:3", "", noBase, deps(fetchImpl)),
     );
     expect(err.translationKey).toBe("errors.googleApiDisabled");
     expect(err.translationParams).toEqual({

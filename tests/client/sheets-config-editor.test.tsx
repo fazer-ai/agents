@@ -15,21 +15,29 @@ import {
   SheetsConfigEditor,
   type SheetsLoaders,
   spreadsheetIdFrom,
+  spreadsheetUrl,
 } from "@/client/pages/resources/SheetsConfigEditor";
 
 afterEach(cleanup);
 
 const SID = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 
+const PRECOS = "2ZzZzZzZzZzZzZzZzZ";
+const PASTED = `https://docs.google.com/spreadsheets/d/${SID}/edit#gid=0`;
+
 function loaders(over: Partial<SheetsLoaders> = {}) {
   const calls: string[] = [];
   const l: SheetsLoaders = {
-    spreadsheets: async () => {
-      calls.push("list");
-      return [
-        { id: SID, name: "CRM" },
-        { id: "2ZzZzZzZzZzZzZzZzZ", name: "Preços" },
+    spreadsheets: async (_ref, search) => {
+      calls.push(`list:${search}`);
+      const all = [
+        { id: SID, name: "CRM", modifiedTime: "2026-12-20T15:00:00Z" },
+        { id: PRECOS, name: "Preços", modifiedTime: "2025-03-05T15:00:00Z" },
       ];
+      // An old one the first listing does not carry.
+      if (search === "orç")
+        return [{ id: "old", name: "Orçamento 2019", modifiedTime: null }];
+      return search ? [] : all;
     },
     tabs: async (_ref, id) => {
       calls.push(`tabs:${id}`);
@@ -76,6 +84,23 @@ function Harness({
   );
 }
 
+// The spreadsheet field's menu, opened as the keyboard does, and its search box.
+async function openList(name = /^Choose (a|another) spreadsheet$/) {
+  fireEvent.keyDown(screen.getByRole("button", { name }), { key: "Enter" });
+  return await screen.findByRole("textbox", {
+    name: "Search by name, or paste a URL or id",
+  });
+}
+
+async function paste(text: string) {
+  const box = await openList();
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: "Enter" });
+}
+
+const options = () =>
+  screen.queryAllByRole("menuitem").map((el) => el.textContent ?? "");
+
 describe("the id out of what the operator pastes", () => {
   test("a URL, a bare id, and things that are neither", () => {
     expect(
@@ -90,6 +115,10 @@ describe("the id out of what the operator pastes", () => {
     ).toBe(SID);
     expect(spreadsheetIdFrom(`  ${SID} `)).toBe(SID);
     expect(spreadsheetIdFrom("Leads")).toBeNull();
+    // Names an operator searches for, however long.
+    expect(spreadsheetIdFrom("orcamentos")).toBeNull();
+    expect(spreadsheetIdFrom("RelatorioVendas2024")).toBeNull();
+    expect(spreadsheetIdFrom("relatorio_de_vendas_por_regiao_2024")).toBeNull();
     expect(spreadsheetIdFrom("https://example.com/x")).toBeNull();
   });
 });
@@ -99,15 +128,7 @@ describe("the Sheets settings", () => {
     const { l } = loaders();
     let cfg: Record<string, unknown> = {};
     render(<Harness initial={{}} l={l} onCfg={(c) => (cfg = c)} />);
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Spreadsheet URL or id" }),
-      {
-        target: {
-          value: `https://docs.google.com/spreadsheets/d/${SID}/edit#gid=0`,
-        },
-      },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    await paste(PASTED);
     await waitFor(() =>
       expect(screen.getByText("Columns: Nome, Telefone")).toBeTruthy(),
     );
@@ -140,7 +161,7 @@ describe("the Sheets settings", () => {
         onCfg={() => {}}
       />,
     );
-    expect(screen.getByTestId("sheets-current").textContent).toBe("CRM");
+    expect(screen.getByTestId("sheets-current").textContent).toStartWith("CRM");
     await waitFor(() =>
       expect(
         screen
@@ -179,12 +200,10 @@ describe("the Sheets settings", () => {
         onCfg={(c) => (cfg = c)}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /Preços/ })).toBeTruthy(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Preços/ }));
-    expect(cfg.spreadsheetId).toBe("2ZzZzZzZzZzZzZzZzZ");
+    await openList();
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Preços/ }));
+    expect(cfg.spreadsheetId).toBe(PRECOS);
+    expect(cfg.spreadsheetName).toBe("Preços");
     expect(cfg.sheetId).toBeNull();
     expect(cfg.sheetTitle).toBe("");
   });
@@ -198,16 +217,19 @@ describe("the Sheets settings", () => {
         };
       },
     });
-    render(<Harness initial={{}} l={l} onCfg={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    let cfg: Record<string, unknown> = {};
+    render(<Harness initial={{}} l={l} onCfg={(c) => (cfg = c)} />);
+    const box = await openList();
     await waitFor(() =>
-      expect(
-        screen.getByText("Reconnect with the Drive (read-only) scope."),
-      ).toBeTruthy(),
+      expect(screen.getByRole("status").textContent).toBe(
+        "Reconnect with the Drive (read-only) scope.",
+      ),
     );
-    expect(
-      screen.getByRole("textbox", { name: "Spreadsheet URL or id" }),
-    ).toBeTruthy();
+    fireEvent.change(box, { target: { value: PASTED } });
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Use the pasted spreadsheet" }),
+    );
+    expect(cfg.spreadsheetId).toBe(SID);
   });
 
   test("an address in the server's sentence is a link, so the operator opens the console page without copying it", async () => {
@@ -234,7 +256,9 @@ describe("the Sheets settings", () => {
   });
 
   test("another credential drops the list, including an answer still on its way", async () => {
-    let release: (v: Array<{ id: string; name: string }>) => void = () => {};
+    let release: (
+      v: Array<{ id: string; name: string; modifiedTime: string | null }>,
+    ) => void = () => {};
     const { l } = loaders({
       spreadsheets: (ref) =>
         ref === "vault:3"
@@ -244,12 +268,15 @@ describe("the Sheets settings", () => {
           : Promise.resolve([]),
     });
     const view = render(<Harness initial={{}} l={l} onCfg={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    await openList();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
     view.rerender(
       <Harness initial={{}} l={l} onCfg={() => {}} credentialRef="vault:4" />,
     );
     await act(async () => {
-      release([{ id: SID, name: "Old account sheet" }]);
+      release([{ id: SID, name: "Old account sheet", modifiedTime: null }]);
       await new Promise((r) => setTimeout(r, 10));
     });
     expect(screen.queryByText("Old account sheet")).toBeNull();
@@ -283,11 +310,7 @@ describe("the Sheets settings", () => {
       ) : null;
     }
     const view = render(<Outer show />);
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Spreadsheet URL or id" }),
-      { target: { value: SID } },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    await paste(SID);
     const before = writes.length;
     view.rerender(<Outer show={false} />);
     await act(async () => {
@@ -299,15 +322,23 @@ describe("the Sheets settings", () => {
 
   test("a list already shown goes away when the credential changes", async () => {
     const { l } = loaders();
-    const view = render(<Harness initial={{}} l={l} onCfg={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /CRM/ })).toBeTruthy(),
-    );
+    const only: SheetsLoaders = {
+      ...l,
+      spreadsheets: (ref, search) =>
+        ref === "vault:3" ? l.spreadsheets(ref, search) : new Promise(() => {}),
+    };
+    const view = render(<Harness initial={{}} l={only} onCfg={() => {}} />);
+    await openList();
+    await screen.findByRole("menuitem", { name: /CRM/ });
     view.rerender(
-      <Harness initial={{}} l={l} onCfg={() => {}} credentialRef="vault:4" />,
+      <Harness
+        initial={{}}
+        l={only}
+        onCfg={() => {}}
+        credentialRef="vault:4"
+      />,
     );
-    expect(screen.queryByRole("button", { name: /CRM/ })).toBeNull();
+    expect(options()).toEqual([]);
   });
 
   test("the modal's Save waits until both the spreadsheet and the tab are picked", async () => {
@@ -319,11 +350,7 @@ describe("the Sheets settings", () => {
       </RangeHolds>,
     );
     expect(held.at(-1)).toBe(true);
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Spreadsheet URL or id" }),
-      { target: { value: SID } },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    await paste(SID);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Leads/ })).toBeTruthy(),
     );
@@ -331,6 +358,138 @@ describe("the Sheets settings", () => {
     fireEvent.click(screen.getByRole("button", { name: /Leads/ }));
     expect(held.at(-1)).toBe(false);
     expect(screen.queryByTestId("sheets-unpicked")).toBeNull();
+  });
+
+  test("opening the field lists the account's spreadsheets, each with when it was modified", async () => {
+    const { l, calls } = loaders();
+    render(<Harness initial={{}} l={l} onCfg={() => {}} />);
+    expect(calls).toEqual([]);
+    await openList();
+    await waitFor(() => expect(options().length).toBe(2));
+    expect(calls).toEqual(["list:"]);
+    expect(options()[0]).toMatch(/^CRMModified Dec 20, 2026/);
+    expect(options()[1]).toMatch(/^PreçosModified Mar 5, 2025/);
+  });
+
+  test("typing asks Google once it settles, and finds a spreadsheet the first listing does not carry", async () => {
+    const { l, calls } = loaders();
+    let cfg: Record<string, unknown> = {};
+    render(<Harness initial={{}} l={l} onCfg={(c) => (cfg = c)} />);
+    const box = await openList();
+    await waitFor(() => expect(options().length).toBe(2));
+    for (const value of ["o", "or", "orç"])
+      fireEvent.change(box, { target: { value } });
+    // What the first listing already answers does not wait for Google.
+    expect(options()).toEqual([]);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Orçamento 2019" }),
+    );
+    expect(calls.filter((c) => c.startsWith("list"))).toEqual([
+      "list:",
+      "list:orç",
+    ]);
+    expect(cfg.spreadsheetId).toBe("old");
+    expect(cfg.spreadsheetName).toBe("Orçamento 2019");
+  });
+
+  test("the first listing answers by any part of the name while Google is asked", async () => {
+    const { l } = loaders();
+    render(<Harness initial={{}} l={l} onCfg={() => {}} />);
+    const box = await openList();
+    await waitFor(() => expect(options().length).toBe(2));
+    fireEvent.change(box, { target: { value: "ços" } });
+    expect(options().length).toBe(1);
+    expect(options()[0]).toStartWith("Preços");
+  });
+
+  test("an empty account, no match, an address that is not a spreadsheet and a failure read differently", async () => {
+    const said = async (text: string) =>
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(text),
+      );
+    const empty = loaders({ spreadsheets: async () => [] });
+    const view = render(<Harness initial={{}} l={empty.l} onCfg={() => {}} />);
+    await openList();
+    await said(
+      "No spreadsheets found in this account. Paste the URL of one shared with it.",
+    );
+    view.unmount();
+
+    let failing = false;
+    const calls: string[] = [];
+    const { l } = loaders();
+    render(
+      <Harness
+        initial={{}}
+        l={{
+          ...l,
+          spreadsheets: async (ref, search) => {
+            calls.push(search);
+            if (failing) throw new Error("network");
+            return l.spreadsheets(ref, search);
+          },
+        }}
+        onCfg={() => {}}
+      />,
+    );
+    const box = await openList();
+    await waitFor(() => expect(options().length).toBe(2));
+    fireEvent.change(box, { target: { value: "xyz" } });
+    await said("Loading…");
+    await said(
+      "No spreadsheet with this name. If you have its URL, paste it here.",
+    );
+    fireEvent.change(box, {
+      target: { value: "https://docs.google.com/document/d/1AbCdEfGhIjK" },
+    });
+    await said("That is not a spreadsheet URL or id.");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(screen.getByTestId("sheets-current").textContent).toBe(
+      "No spreadsheet chosen",
+    );
+    failing = true;
+    fireEvent.change(box, { target: { value: "abc" } });
+    await said(
+      "Could not list the account's spreadsheets. Paste the spreadsheet's URL instead.",
+    );
+    expect(calls).toEqual(["", "xyz", "abc"]);
+  });
+
+  test("the chosen spreadsheet's name opens it, on the chosen tab, even when its tabs cannot be read", async () => {
+    const { l } = loaders({
+      tabs: async () => {
+        throw new Error("network");
+      },
+    });
+    render(
+      <Harness
+        initial={{ spreadsheetId: SID, spreadsheetName: "CRM", sheetId: 42 }}
+        l={l}
+        onCfg={() => {}}
+      />,
+    );
+    await screen.findByText(/Could not read the spreadsheet's tabs/);
+    const link = screen.getByRole("link", {
+      name: "CRM (opens in a new tab)",
+    });
+    expect(link.getAttribute("href")).toBe(
+      `https://docs.google.com/spreadsheets/d/${SID}/edit#gid=42`,
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  test("the link has no tab until one is chosen, the first tab counts, and nothing chosen has no link", () => {
+    expect(spreadsheetUrl(SID, null)).toBe(
+      `https://docs.google.com/spreadsheets/d/${SID}/edit`,
+    );
+    expect(spreadsheetUrl(SID, 0)).toEndWith("/edit#gid=0");
+    const { l } = loaders();
+    render(<Harness initial={{}} l={l} onCfg={() => {}} />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByTestId("sheets-current").textContent).toBe(
+      "No spreadsheet chosen",
+    );
   });
 
   test("the warning that the agent reads the whole tab is on screen", () => {

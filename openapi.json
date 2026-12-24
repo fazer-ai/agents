@@ -10438,12 +10438,23 @@
           "id": {
             "type": "string"
           },
+          "modifiedTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string"
           }
         },
         "required": [
           "id",
+          "modifiedTime",
           "name"
         ],
         "type": "object"
@@ -52389,7 +52400,7 @@
           "Integrations"
         ],
         "summary": "List Google spreadsheets for a credential",
-        "description": "Lists the spreadsheets a connected google_oauth credential can see through Drive (needs a Drive read scope), so the operator can pick the one the Sheets integration works on. Read-only against Google.",
+        "description": "Lists the spreadsheets a connected google_oauth credential can see through Drive (needs a Drive read scope), most recently modified first, up to 200, optionally only those whose name matches `search`, so the operator can pick the one the Sheets integration works on. Read-only against Google.",
         "parameters": [
           {
             "name": "credentialRef",
@@ -52397,6 +52408,16 @@
             "required": true,
             "schema": {
               "description": "Vault reference (vault:<id>) of a connected google_oauth credential.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "description": "Text to look for in the spreadsheet names. Google matches it from the start of each word.",
               "type": "string"
             }
           },

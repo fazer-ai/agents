@@ -49,12 +49,17 @@ const AGENT = {
 };
 
 let releases = 0;
+// What a read of the held conversations waits for after the agent was saved.
+let saved = false;
+let readAfterSave: Promise<void> = Promise.resolve();
 function stubApi(
   agent: typeof AGENT,
   count: number,
   more: Record<string, unknown>,
 ): void {
   releases = 0;
+  saved = false;
+  readAfterSave = Promise.resolve();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const routes: Record<string, unknown> = {
@@ -88,6 +93,14 @@ function stubApi(
       },
     };
     if (url.pathname.endsWith("/release")) releases += 1;
+    if (saved && url.pathname.endsWith("/held-conversations"))
+      await readAfterSave;
+    if (init?.method === "PATCH") {
+      saved = true;
+      routes["PATCH /api/v1/agents/1"] = {
+        agent: { ...agent, ...JSON.parse(String(init.body)) },
+      };
+    }
     const body = routes[`${init?.method ?? "GET"} ${url.pathname}`];
     return new Response(JSON.stringify(body ?? { error: "not found" }), {
       status: body === undefined ? 404 : 200,
@@ -197,3 +210,38 @@ for (const mode of ["reply", "monitoring"])
     await screen.findByRole("button", { name: "Open for the team" });
     expect(page().includes("While it is off")).toBe(false);
   });
+
+for (const mode of ["production", "monitoring"]) {
+  test(`mode ${mode}: opening what it holds leaves what its switch does on screen`, async () => {
+    renderEditor({ ...AGENT, mode, enabled: false }, 3, { answers: true });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open for the team" }),
+    );
+    await waitFor(() =>
+      expect(page().includes("still waiting on this agent")).toBe(false),
+    );
+    expect(releases).toBe(1);
+    expect(page().includes("While it is off")).toBe(true);
+  });
+
+  test(`mode ${mode}: saving it off leaves what its switch does on screen while the number is read again`, async () => {
+    renderEditor({ ...AGENT, mode }, 3, { answers: true });
+    let read = () => {};
+    readAfterSave = new Promise((resolve) => {
+      read = resolve;
+    });
+    fireEvent.click(await enabledSwitch());
+    await waitFor(() => expect(page().includes("When you save:")).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saved).toBe(true));
+    await waitFor(() => expect(page().includes("When you save:")).toBe(false));
+    expect(page().includes("While it is off")).toBe(true);
+    // The number from before the save is not shown as what is still held.
+    expect(page().includes("still waiting on this agent")).toBe(false);
+    read();
+    await waitFor(() =>
+      expect(page().includes("still waiting on this agent")).toBe(true),
+    );
+    expect(page().includes("While it is off")).toBe(true);
+  });
+}

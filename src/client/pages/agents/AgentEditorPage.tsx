@@ -4928,6 +4928,9 @@ function AgentEditor() {
   const savedOn = syncedAgentRef.current?.enabled;
   const [stopPreview, setStopPreview] = useState<HeldPreview | null>(null);
   const [heldUnread, setHeldUnread] = useState(false);
+  // The agent some inbox has as its own, as last read. Kept while the number is read again or dropped:
+  // what its switch does has not changed.
+  const [answersFor, setAnswersFor] = useState<string | null>(null);
   const [releasing, setReleasing] = useState(false);
   useEffect(() => {
     setStopPreview(null);
@@ -4938,6 +4941,7 @@ function AgentEditor() {
       if (!alive) return;
       setStopPreview(preview);
       setHeldUnread(preview === null);
+      if (preview) setAnswersFor(preview.answers ? id : null);
     });
     return () => {
       alive = false;
@@ -4976,7 +4980,7 @@ function AgentEditor() {
   // Only for the agent some inbox has as its own, whatever its mode: with no inbox, or only watching one
   // another agent answers, its switch opens nothing. Nor does a voice agent's.
   const offNote =
-    enabled || voiceAgent || !stopPreview?.answers
+    enabled || voiceAgent || !id || answersFor !== id
       ? null
       : t(
           "editor.offNote",

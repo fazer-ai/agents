@@ -136,6 +136,80 @@ describe("a ComboBox whose source is searched", () => {
     }
   });
 
+  test("a first listing that arrives after typing started still answers for the text", async () => {
+    const pending = new Map<string, (items: ComboItem[]) => void>();
+    render(
+      <ComboBox
+        value=""
+        onChange={() => {}}
+        searchItems={(term) => new Promise((res) => pending.set(term, res))}
+        allowCustom={false}
+        noMatchLabel="No match"
+        placeholder="Pick one"
+      />,
+    );
+    const box = await open();
+    await waitFor(() => expect(pending.has("")).toBe(true));
+    fireEvent.change(box, { target: { value: "ços" } });
+    await waitFor(() => expect(pending.has("ços")).toBe(true));
+    pending.get("ços")?.([]);
+    await waitFor(() => expect(screen.getByText("No match")).toBeTruthy());
+    pending.get("")?.([
+      { id: "1", label: "Preços", hint: "" },
+      { id: "2", label: "Leads", hint: "" },
+    ]);
+    await waitFor(() => expect(labels()).toEqual(["Preços"]));
+  });
+
+  test("Enter on a text that could be a name waits for its search", async () => {
+    const pending = new Map<string, (items: ComboItem[]) => void>();
+    const chosen: string[] = [];
+    render(
+      <ComboBox
+        value=""
+        onChange={(v) => chosen.push(v)}
+        searchItems={(term) => new Promise((res) => pending.set(term, res))}
+        readText={(text) => ({ id: text, label: "Use it", maybeName: true })}
+        allowCustom={false}
+        placeholder="Pick one"
+      />,
+    );
+    const box = await open();
+    const enter = async (value: string) => {
+      fireEvent.change(box, { target: { value } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(chosen).toEqual([]);
+      await waitFor(() => expect(pending.has(value)).toBe(true));
+      expect(chosen).toEqual([]);
+    };
+    await enter("name");
+    pending.get("name")?.([{ id: "1", label: "name", hint: "" }]);
+    await waitFor(() => expect(labels()).toEqual(["Use it", "name"]));
+    expect(chosen).toEqual([]);
+    await enter("id");
+    pending.get("id")?.([]);
+    await waitFor(() => expect(chosen).toEqual(["id"]));
+  });
+
+  test("Tab reaches a link in the error, and goes back to the search box", async () => {
+    render(
+      <ComboBox
+        value=""
+        onChange={() => {}}
+        searchItems={() => Promise.reject(new Error("off"))}
+        errorLabel={() => <a href="https://example.com/">Turn it on</a>}
+        allowCustom={false}
+        placeholder="Pick one"
+      />,
+    );
+    const box = await open();
+    const link = await screen.findByRole("link", { name: "Turn it on" });
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(document.activeElement === link).toBe(true);
+    fireEvent.keyDown(link, { key: "Tab" });
+    expect(document.activeElement === box).toBe(true);
+  });
+
   test("an answer to an earlier text never shows under a later one", async () => {
     const pending = new Map<string, (items: ComboItem[]) => void>();
     render(

@@ -255,6 +255,25 @@ export function ComboBox(props: ComboBoxProps) {
     }
   }
 
+  // Enter on a text that could also be a name waits for its search, so a name is never taken as the
+  // value because the answer was still on its way.
+  const [enteredText, setEnteredText] = useState<string | null>(null);
+  const searching = searched.loading;
+  const matches = filtered.length;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: decided once per Enter, when the search for that text settles.
+  useEffect(() => {
+    if (enteredText === null) return;
+    if (enteredText === searchTrimmed && searching && matches === 0) return;
+    setEnteredText(null);
+    if (
+      enteredText === searchTrimmed &&
+      matches === 0 &&
+      typedValue &&
+      "id" in typedValue
+    )
+      pick(typedValue.id);
+  }, [enteredText, searchTrimmed, searching, matches]);
+
   function itemOf(id: string): ComboItem | undefined {
     return merged.find((m) => m.id === id);
   }
@@ -339,6 +358,7 @@ export function ComboBox(props: ComboBoxProps) {
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
+          setEnteredText(null);
           if (next) {
             setSearch("");
             void doLoad();
@@ -402,6 +422,19 @@ export function ComboBox(props: ComboBoxProps) {
             // puts the character there, and the menu's own jump-by-letter does not run. The paste
             // shortcut moves it too, or the paste would land on the option and be lost.
             onKeyDownCapture={(e) => {
+              // The menu swallows Tab, and a link in a status message (the console page an error
+              // points to) is not an option the arrows reach: Tab goes to it and back.
+              const link =
+                e.key === "Tab" &&
+                contentRef.current?.querySelector<HTMLElement>(
+                  '[role="status"] a',
+                );
+              if (link) {
+                e.preventDefault();
+                e.stopPropagation();
+                (e.target === link ? searchRef.current : link)?.focus();
+                return;
+              }
               if (e.target === searchRef.current) return;
               const pastes =
                 ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") ||
@@ -453,12 +486,8 @@ export function ComboBox(props: ComboBoxProps) {
                   if (e.key === "Enter") {
                     // NOTE: the menu is a portal of the form's dialog, which must not take this Enter.
                     e.preventDefault();
-                    if (
-                      typedValue &&
-                      "id" in typedValue &&
-                      filtered.length === 0
-                    )
-                      pick(typedValue.id);
+                    if (typedValue && "id" in typedValue)
+                      setEnteredText(searchTrimmed);
                   }
                 }}
                 placeholder={searchPlaceholder ?? t("common.search", "Search")}

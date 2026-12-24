@@ -36,6 +36,8 @@ export function useItemSearch({
   const [answer, setAnswer] = useState<Answer | null>(null);
   const latestSearch = useRef(search);
   latestSearch.current = search;
+  const latestKey = useRef(sourceKey);
+  latestKey.current = sourceKey;
   const active = search !== undefined && open && term !== null;
 
   useEffect(() => {
@@ -47,9 +49,11 @@ export function useItemSearch({
         const at = { key: sourceKey, term };
         try {
           const items = (await latestSearch.current?.(term)) ?? [];
-          if (stale) return;
-          setAnswer({ ...at, status: "ok", items });
-          if (!term) setFirst({ key: sourceKey, items });
+          // The first listing is kept even when typing started before it arrived: it is what the
+          // typed text is matched against while the search runs.
+          if (!term && latestKey.current === sourceKey)
+            setFirst({ key: sourceKey, items });
+          if (!stale) setAnswer({ ...at, status: "ok", items });
         } catch (error) {
           if (!stale) setAnswer({ ...at, status: "error", error });
         }

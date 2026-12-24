@@ -86,12 +86,12 @@ An agent export names a granted table by its slug. With the components it carrie
 
 An import never changes a table that is already there:
 
-- **The same slug, with every column of the file and the same types:** the table is granted as it is, with the rows it has. A warning says so, and names the columns that differ.
+- **The same slug, with every column of the file and the same types:** the table is granted as it is, with the rows it has. A warning says so, and names the columns that differ. Another warns when the table is off here and on in the file, since the agent does not get its tool.
 - **The same slug, with a column missing or of another type:** nothing is granted, and the warning names the columns.
 - **No such slug:** the table is created. When its name is taken it gets a number. Rows go in all or none: when one does not read or they do not fit, the table is created empty and the warning says why, in the language of who imports.
 - **One of its three tool names belongs to another tool:** neither the table nor the grant is stored.
 
-None of these fails the import of the agent. Creating a table writes the same audit line as the console does, with the rows that came. An import that waits too long for another write to the workspace's tables answers 409, and nothing of it is stored.
+None of these fails the import of the agent. Creating a table writes the same audit line as the console does, with the rows that came. An import that runs out of time, by its own size or by waiting for another write to the workspace's tables, answers 409, and nothing of it is stored.
 
 ## CSV
 

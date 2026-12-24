@@ -413,6 +413,7 @@ const ToolGrantBody = t.Object({
   ),
 });
 
+// translate('errors.agentImportTimedOut', 'The import ran out of time and nothing was imported. The file may be too large, or another change to the tables of this account was still running. Try again in a moment. If it repeats, export the agent without the rows of its tables.')
 // translate('errors.agentExportTableRows', 'The tables of this agent hold {{rows}} rows and {{bytes}} bytes, and a file carries up to {{maxRows}} rows and {{maxBytes}} bytes. Export without the rows and take them in CSV.')
 export const agentsController = new Elysia({
   prefix: "/v1/agents",

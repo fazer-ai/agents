@@ -118,7 +118,8 @@ export async function bundleDataTables(
 
 export type BundledTableOutcome =
   // A table with this slug and every column the bundle's has is here: it is granted as it is.
-  | { kind: "reused"; differs: string[]; notSensitive: boolean }
+  // `off`: it is off here and on in the bundle, so the agent does not get its tool.
+  | { kind: "reused"; differs: string[]; notSensitive: boolean; off: boolean }
   // The slug is here with other columns: nothing is granted.
   | { kind: "incompatible"; columns: string[] }
   | { kind: "toolTaken"; tool: string }
@@ -161,30 +162,31 @@ async function fillTable(
 function reuse(
   stored: DataTableColumn[],
   table: BundledDataTable,
-  sensitive: boolean,
+  here: { sensitive: boolean; enabled: boolean },
 ): BundledTableOutcome {
   const byName = new Map(stored.map((c) => [foldText(c.name), c]));
   const unfit: string[] = [];
   const differs: string[] = [];
   for (const wanted of table.columns) {
     const key = foldText(wanted.name);
-    const here = byName.get(key);
+    const column = byName.get(key);
     byName.delete(key);
-    if (!here || here.type !== wanted.type) {
+    if (!column || column.type !== wanted.type) {
       unfit.push(wanted.name);
     } else if (
-      here.required !== (wanted.required ?? false) ||
-      here.agentVisible !== (wanted.agentVisible ?? true) ||
-      here.options.join("\n") !== (wanted.options ?? []).join("\n")
+      column.required !== (wanted.required ?? false) ||
+      column.agentVisible !== (wanted.agentVisible ?? true) ||
+      column.options.join("\n") !== (wanted.options ?? []).join("\n")
     ) {
-      differs.push(here.name);
+      differs.push(column.name);
     }
   }
   if (unfit.length > 0) return { kind: "incompatible", columns: unfit };
   return {
     kind: "reused",
     differs: [...differs, ...[...byName.values()].map((c) => c.name)],
-    notSensitive: table.sensitive === true && !sensitive,
+    notSensitive: table.sensitive === true && !here.sensitive,
+    off: table.enabled !== false && !here.enabled,
   };
 }
 
@@ -219,9 +221,9 @@ export async function importBundledTable(
 ): Promise<BundledTableOutcome> {
   const here = await db.dataTable.findFirst({
     where: { slug: table.slug },
-    select: { columns: true, sensitive: true },
+    select: { columns: true, sensitive: true, enabled: true },
   });
-  if (here) return reuse(readColumns(here.columns), table, here.sensitive);
+  if (here) return reuse(readColumns(here.columns), table, here);
   if (!isDataTableSlug(table.slug)) {
     return { kind: "invalid", reason: reasonOf(slugShape()) };
   }

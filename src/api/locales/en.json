@@ -5,6 +5,7 @@
     "agentClientTurnRunning": "A conversation of this agent in an embedded app is running right now. Try again in a moment.",
     "agentConfirmMismatch": "The agent name does not match",
     "agentExportTableRows": "The tables of this agent hold {{rows}} rows and {{bytes}} bytes, and a file carries up to {{maxRows}} rows and {{maxBytes}} bytes. Export without the rows and take them in CSV.",
+    "agentImportTimedOut": "The import ran out of time and nothing was imported. The file may be too large, or another change to the tables of this account was still running. Try again in a moment. If it repeats, export the agent without the rows of its tables.",
     "agentIsResponder": "This agent already answers this inbox; it cannot observe it too.",
     "agentModifiedElsewhere": "This agent was changed somewhere else. Reload it and try again.",
     "agentNotDecisionsObserver": "Only an agent that observes with questions and rules can be tested on a conversation.",

@@ -6587,6 +6587,7 @@
             "dataTableReused",
             "dataTableReusedDiffers",
             "dataTableReusedNotSensitive",
+            "dataTableReusedOff",
             "dataTableRowsRefused",
             "dataTableToolNameTaken",
             "documentGrantNotFound",

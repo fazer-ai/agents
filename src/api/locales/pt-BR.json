@@ -5,6 +5,7 @@
     "agentClientTurnRunning": "Uma conversa deste agente numa aplicação embutida está rodando agora. Tente de novo em instantes.",
     "agentConfirmMismatch": "O nome do agente não confere",
     "agentExportTableRows": "As tabelas deste agente têm {{rows}} linhas e {{bytes}} bytes, e um arquivo leva até {{maxRows}} linhas e {{maxBytes}} bytes. Exporte sem as linhas e leve-as em CSV.",
+    "agentImportTimedOut": "A importação passou do tempo e nada foi importado. O arquivo pode ser grande demais, ou outra alteração nas tabelas desta conta ainda estava em andamento. Tente de novo em instantes. Se acontecer de novo, exporte o agente sem as linhas das tabelas.",
     "agentIsResponder": "Este agente já atende esta caixa de entrada; ele não pode observá-la também.",
     "agentModifiedElsewhere": "Este agente foi alterado em outro lugar. Recarregue-o e tente novamente.",
     "agentNotDecisionsObserver": "Só um agente que observa com perguntas e regras pode ser testado numa conversa.",

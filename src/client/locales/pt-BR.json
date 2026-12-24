@@ -2984,6 +2984,7 @@
       "dataTableReused": "A tabela \"{{name}}\" já existia e foi reaproveitada com as linhas que tem aqui. Confira se está certa.",
       "dataTableReusedDiffers": "A tabela \"{{name}}\" já existia e foi reaproveitada com as linhas que tem aqui. Estas colunas não são iguais às do arquivo: {{columns}}.",
       "dataTableReusedNotSensitive": "A tabela \"{{name}}\" estava marcada como sensível no arquivo, mas a que foi reaproveitada aqui não está, então o que o agente consulta pode ser registrado nos logs e no Langfuse. Ligue Conteúdo sensível nessa tabela se isso deve ficar de fora.",
+      "dataTableReusedOff": "A tabela \"{{name}}\" está desligada nesta conta, então o agente não a consulta. Ligue a tabela para usá-la.",
       "dataTableRowsRefused": "A tabela \"{{name}}\" foi importada vazia, porque as linhas não puderam entrar: {{reason}}",
       "dataTableToolNameTaken": "A tabela \"{{name}}\" não foi importada: o nome de ferramenta {{tool}}, de que ela precisa, já é usado por outra ferramenta.",
       "documentGrantNotFound": "O modelo de documento \"{{name}}\" não foi encontrado, então a concessão foi ignorada.",

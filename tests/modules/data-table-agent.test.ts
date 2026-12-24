@@ -442,6 +442,25 @@ describe.skipIf(!dbUp)("a table travelling with its agent", () => {
     expect((await listDataTableRows(to, tableId, {}, appDb)).total).toBe(3);
   });
 
+  test("a table reused while it is off is named, since the agent will not read it", async () => {
+    const exp = await packed(false);
+    const to = await newTenant();
+    const first = await importAgent(to, exp, appDb);
+    const here = await suDb.dataTable.findFirstOrThrow({
+      where: { tenantId: to.tenantId },
+    });
+    await updateDataTable(to, here.id, { enabled: false }, appDb);
+    const again = await importAgent(to, exp, appDb);
+    expect(codes(again)).toEqual(["dataTableReused", "dataTableReusedOff"]);
+    expect(await toolsOf(to, BigInt(again.agent.id))).toEqual([]);
+    expect(codes(first)).toEqual([]);
+
+    bundled(exp).enabled = false;
+    expect(codes(await importAgent(to, exp, appDb))).toEqual([
+      "dataTableReused",
+    ]);
+  });
+
   test("a name taken by another table is numbered, a tool name taken by a tool stops it", async () => {
     const exp = await packed(true);
     const to = await newTenant();
@@ -554,7 +573,7 @@ describe.skipIf(!dbUp)("a table travelling with its agent", () => {
     );
     expect([e.statusCode, e.translationKey]).toEqual([
       409,
-      "errors.dataTableBusy",
+      "errors.agentImportTimedOut",
     ]);
     expect(await suDb.agent.count({ where: { tenantId: to.tenantId } })).toBe(
       0,

@@ -23,6 +23,7 @@ export const IMPORT_WARNING_CODES = [
   "dataTableReused",
   "dataTableReusedDiffers",
   "dataTableReusedNotSensitive",
+  "dataTableReusedOff",
   "dataTableRowsRefused",
   "dataTableToolNameTaken",
   "documentGrantNotFound",

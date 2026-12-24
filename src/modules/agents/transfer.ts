@@ -24,7 +24,7 @@ import { normalizeExpectedStatuses } from "@/graph/tools/http-status";
 import { normalizeToolName } from "@/graph/tools/toolName";
 import { checkCodeToolSyntax } from "@/lib/code-tool-syntax";
 import { parseDbId } from "@/lib/db-id";
-import { AppError, NotFoundError } from "@/lib/errors";
+import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
 import {
   hasSafeStdioCommandChars,
   isMcpStdioLauncher,
@@ -1985,8 +1985,19 @@ export async function importAgent(
     if (e instanceof DryRunRollback) return e.result;
     throw e;
   });
-  // Creating a table waits for the workspace's other writes to its tables, such as a CSV import.
-  const imported = await (components?.dataTables?.length ? orBusy(work) : work);
+  // Creating a table waits for the workspace's other writes to its tables, such as a CSV import. The
+  // code of a wait that used up the transaction is the one of an import too slow for it, so the
+  // sentence covers both.
+  const imported = await (components?.dataTables?.length
+    ? orBusy(
+        work,
+        () =>
+          new ConflictError(
+            "the import ran out of time and nothing was imported: the file may be too large, or another change to this account's tables was still running; try again in a moment, and if it repeats, export the agent without the rows of its tables",
+            "errors.agentImportTimedOut",
+          ),
+      )
+    : work);
   // NOTE: An import can be the moment a tenant first has an inbound surface (every imported
   // integration gets a route token), and the boot arm only reaches tenants that had one then. After
   // the commit and never on a dry run; best-effort, like the arm on `createIntegrationInstance`.
@@ -2502,6 +2513,13 @@ async function importTables(
         if (out.notSensitive) {
           warnings.push({
             code: "dataTableReusedNotSensitive",
+            params: { name },
+            target,
+          });
+        }
+        if (out.off) {
+          warnings.push({
+            code: "dataTableReusedOff",
             params: { name },
             target,
           });

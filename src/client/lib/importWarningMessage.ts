@@ -355,6 +355,12 @@ export function importWarningMessage(
         'Table "{{name}}" was marked sensitive in the file, but the one reused here is not, so what the agent looks up can be recorded in the logs and in Langfuse. Turn on Sensitive content in that table if it should stay out.',
         p,
       );
+    case "dataTableReusedOff":
+      return t(
+        "editor.importWarning.dataTableReusedOff",
+        'Table "{{name}}" is off in this account, so the agent does not look it up. Turn it on in the table to use it.',
+        p,
+      );
     case "dataTableRowsRefused":
       return t(
         "editor.importWarning.dataTableRowsRefused",

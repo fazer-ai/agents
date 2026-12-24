@@ -3,8 +3,10 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { requestContext } from "@/api/lib/i18n";
+import { loadAgentConfig } from "@/graph/prepare";
 import { loadToolSelections } from "@/graph/tools/assemble";
 import { buildDataTableTools } from "@/graph/tools/data-tables";
+import { loadToolIdentities } from "@/graph/tools/name-owners";
 import { AppError } from "@/lib/errors";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
@@ -273,6 +275,39 @@ describe.skipIf(!dbUp)("a table granted to an agent", () => {
     expect(
       (await refusal(testLookup(other, tableId, {}, appDb))).statusCode,
     ).toBe(404);
+  });
+
+  test("an agent on questions and rules has no table, and gets it back with a model", async () => {
+    const own = await newTenant();
+    const { agentId } = await granted(own);
+    const set = (engine: string) =>
+      suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "monitoring", settings: { monitoring: { engine } } },
+      });
+    const seen = () =>
+      runScopedOn(appDb, own, async (db) => {
+        const cfg = await loadAgentConfig(
+          db,
+          {
+            tenantId: own.tenantId,
+            instanceId: 0n,
+            conversationId: 0,
+            agentId,
+            threadId: "t",
+          },
+          { ignoreMode: true, chatModelUnused: true, skipExperiment: true },
+        );
+        const { owners } = await loadToolIdentities(db, agentId);
+        return [
+          cfg?.dataTableSelections.length,
+          owners.get("query_precos")?.source,
+        ];
+      });
+    await set("decisions");
+    expect(await seen()).toEqual([0, undefined]);
+    await set("llm");
+    expect(await seen()).toEqual([1, "table"]);
   });
 
   test("one grant per table, and a clone keeps it", async () => {

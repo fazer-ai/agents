@@ -67,7 +67,8 @@ export async function lockTable(
 }
 
 // A write that waited too long for another write to the same table is refused as busy, not answered
-// as a failure of ours: the wait itself ran out, or what it left was too little for the work.
+// as a failure of ours: the wait itself ran out, what it left was too little for the work, or the
+// work alone took longer than a statement may.
 export async function orBusy<T>(
   work: Promise<T>,
   busy = () =>
@@ -79,7 +80,8 @@ export async function orBusy<T>(
   try {
     return await work;
   } catch (e) {
-    if (postgresCodeOf(e) === "55P03" || isPrismaTransactionError(e)) {
+    const code = postgresCodeOf(e);
+    if (code === "55P03" || code === "57014" || isPrismaTransactionError(e)) {
       throw busy();
     }
     throw e;

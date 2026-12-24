@@ -32,7 +32,7 @@ Every door goes through `parseCell`, so the same text means the same value where
 - **Date**: `YYYY-MM-DD`, and a day that exists.
 - **Option**: matched without case or accents, stored as the option is spelled.
 
-An empty cell is an absent key, never an empty string or a null. Beside `data`, each row stores `search`: the text and option cells without case or accents, which is what searching and sorting compare.
+An empty cell is an absent key, never an empty string or a null. Beside `data`, each row stores `search`: the text and option cells without case or accents, which is what searching and sorting compare. A search also finds a number or a date as either language shows it, and a yes or no cell by the whole word (`yes`, `sim`, `true`).
 
 ## Columns
 
@@ -50,7 +50,7 @@ An update of the columns also sends the `schemaVersion` it read, and gets a 409 
 
 50 tables and 50,000 rows per workspace; per table, 30 columns, 5,000 rows and 4 MB; per row, 4 KB. A write takes up to 200 rows, all or none, and so does a delete.
 
-Counting and inserting under READ COMMITTED would let two writers each see the last free place. So a write that adds rows or a table takes the workspace's lock, and every write takes the table's row lock, before reading what it checks. The order is fixed, and a new path has to follow it: tool names (`lockToolNames`), then the workspace (`lockTenantData`), then the table (`lockTable`). A writer that waits past the lock timeout answers 409, "another change is still running", never a 500.
+Counting and inserting under READ COMMITTED would let two writers each see the last free place. So a write that adds rows or a table takes the workspace's lock, and every write takes the table's row lock, before reading what it checks. The order is fixed, and a new path has to follow it: tool names (`lockToolNames`), then the workspace (`lockTenantData`), then the table (`lockTable`). A writer that waits past the lock timeout, or whose statement the database cancels for its time, answers 409, "another change is still running", never a 500.
 
 ## Tool names
 
@@ -60,7 +60,7 @@ The names are held by the tables that exist, not by the prefix. An HTTP tool cal
 
 ## The agent's lookup
 
-An agent is granted a table on its Tools tab (`source = DATA_TABLE` in `agent_tool_selections`, one row per table) and gets one read tool, `query_<slug>` (`src/graph/tools/data-tables.ts`). Fail-closed: a table that is off, or whose every column is hidden, builds no tool. Both editions and voice agents have it. An agent on questions and rules does not: a rule runs with fixed arguments, and a lookup exists to be asked with what the customer said.
+An agent is granted a table on its Tools tab (`source = DATA_TABLE` in `agent_tool_selections`, one row per table) and gets one read tool, `query_<slug>` (`src/graph/tools/data-tables.ts`). Fail-closed: a table that is off, or whose every column is hidden, builds no tool. Both editions and voice agents have it. An agent on questions and rules does not: a rule runs with fixed arguments, and a lookup exists to be asked with what the customer said. Its grants stay stored and count again when a model decides (`selectionsFor` in `src/graph/tools/name-owners.ts`).
 
 **The schema is the same for every table, and the columns are in the description.** Conditions name a column as text and are checked at the call against the table as it is then, so a column renamed during a turn is answered with the current names instead of failing the schema. A condition the table does not take comes back as an ordinary result saying what it takes. The description always lists every visible column. Their descriptions and options go in while the whole fits 3,000 characters, and the ones left out are counted.
 
@@ -97,11 +97,11 @@ None of these fails the import of the agent. Creating a table writes the same au
 
 The file travels as text in JSON, up to 5 MB, through REST, MCP and the console alike. The console decodes it (UTF-8, UTF-16 by its mark, otherwise Windows-1252, which is what Excel saves) and the server never sees bytes.
 
-An import has three modes. `append` adds every line. `replace` swaps all the rows, and requires the `revision` the preview answered with. `update` finds the row by `keyColumn`, adds the lines that match none, and leaves alone the cells of columns the file does not have. A cell the file has and leaves empty is emptied, and one missing because the line ends early is left alone. A line whose only content is in columns left out of the import is refused, since its row would be blank. A text key matches without case or accents, and one repeated in the file or in the table is refused.
+An import has three modes. `append` adds every line. `replace` swaps all the rows, and requires the `revision` the preview answered with. `update` finds the row by `keyColumn`, adds the lines that match none, and leaves alone the cells of columns the file does not have. A cell the file has and leaves empty is emptied, and one missing because the line ends early is left alone. A line whose only content is in columns left out of the import is refused, since its row would be blank. A text key matches without case or accents. One repeated in the file is refused at its line, and one repeated in the table refuses the file, whether or not the file names it.
 
 It is whole or nothing: one line with a problem refuses the file. The preview is the import run to the end and rolled back, so the two cannot disagree. It answers how every header and value was read, the counts, and up to 50 problems by line, column and reason. A refused import answers 422 with the first 20 in the same shape (`problems` and `problemCount`), and the MCP tool names the same 20. A header that matches no column is a problem until `mapping` gives it a column or leaves it out, so no data is dropped in silence.
 
-**What the file leaves open is refused, not guessed.** The delimiter is the one that splits every line like the header, and an export quotes any text holding one of the three. The decimal mark and the order of day and month are taken from values only one reading allows (`1.234,56`, `31/12/2026`), across all the number or date columns. Every number is then read with that one mark, and one written with the other is a problem of its line. With no such value, or with values proving both marks, the file gets a single problem asking for `decimal`. `5/4/2026` is a problem of each line until `dates` settles it.
+**What the file leaves open is refused, not guessed.** The delimiter is the one that splits every line like the header, among those that leave no quote out of place, since quoted text may hold any of the three. An export quotes any text that does. The decimal mark and the order of day and month are taken from values only one reading allows (`1.234,56`, `31/12/2026`), across all the number or date columns. Every number is then read with that one mark, and one written with the other is a problem of its line. With no such value, or with values proving both marks, the file gets a single problem asking for `decimal`. `5/4/2026` is a problem of each line until `dates` settles it.
 
 **An export reads back to the same values.** A number that could also be read as a thousand is written with one more zero (`1.1250`), and a row with every cell empty is written as `""` so it is not taken for a blank line. A text a spreadsheet would run as a formula (one that starts with `=`, `+`, `-`, `@`, a tab or a carriage return) goes out behind an apostrophe, and so does one that already has apostrophes there. The import takes exactly one off the same texts, and `'90s` is touched by neither. The preview counts the cells that lose one.
 

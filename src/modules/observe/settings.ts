@@ -1,4 +1,5 @@
 import { clipText } from "@/lib/text";
+import { isMonitoring } from "@/modules/agents/mode";
 import { MONITORING_RANGES } from "@/modules/agents/number-ranges";
 import { projectDecisionsBlock } from "@/modules/decisions/config";
 
@@ -97,6 +98,17 @@ export const OBSERVE_WINDOW_MAX_SECONDS = MONITORING_RANGES.windowSeconds.max;
 function clampInt(v: unknown, min: number, max: number, fallback: number) {
   if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
   return Math.min(Math.max(Math.round(v), min), max);
+}
+
+// Whether the agent decides by questions and rules, which no model reads and no table is looked up by.
+export function decidesByRules(agent: {
+  mode: string;
+  settings: unknown;
+}): boolean {
+  return (
+    isMonitoring(agent.mode) &&
+    readMonitoringConfig(agent.settings).engine === "decisions"
+  );
 }
 
 export function readMonitoringConfig(settings: unknown): MonitoringConfig {

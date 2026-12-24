@@ -3,6 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -75,7 +76,11 @@ const json = (body: unknown, status = 200) =>
   });
 
 // `refuse` answers a write with a refusal, or null to accept it.
-async function open(refuse: (call: Call) => Response | null = () => null) {
+type Refuse = (call: Call) => Response | Promise<Response> | null;
+async function open(
+  refuse: Refuse = () => null,
+  read: (call: Call) => Response | null = () => null,
+) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const call = {
       method: (init?.method ?? "GET").toUpperCase(),
@@ -86,6 +91,8 @@ async function open(refuse: (call: Call) => Response | null = () => null) {
     if (call.method !== "GET") {
       return refuse(call) ?? json({ table: TABLE, row: ROW, rows: [ROW] });
     }
+    const own = read(call);
+    if (own) return own;
     return call.url.pathname.endsWith("/rows")
       ? json({ rows: [ROW], total: 1, matched: 1, revision: 9 })
       : json({ table: TABLE });
@@ -295,4 +302,107 @@ test("a number condition is the browser's number field, and goes out as a JSON n
       filters: [{ column: "Price", op: "eq", value: sent }],
     });
   }
+});
+
+// An answer the test gives when it wants to.
+function held() {
+  let give = (_: Response) => {};
+  const answer = new Promise<Response>((resolve) => {
+    give = resolve;
+  });
+  return { answer, give: (r: Response) => act(async () => give(r)) };
+}
+
+test("a form on its way takes no more edits, and a refusal gives it back", async () => {
+  for (const [open_, field] of [
+    ["Edit row 1", "Price"],
+    ["Edit table", /^Name/],
+  ] as const) {
+    const late = held();
+    await open(() => late.answer);
+    click(open_);
+    const control = (await screen.findByLabelText(field)) as HTMLInputElement;
+    fireEvent.change(control, { target: { value: "12" } });
+    click("Save");
+    const locked = () => control.closest("fieldset")?.disabled;
+    await waitFor(() => expect(locked()).toBe(true));
+    await late.give(json({ error: "Not now." }, 409));
+    await screen.findByText("Not now.");
+    expect(locked()).toBe(false);
+    expect(control.value).toBe("12");
+    cleanup();
+    calls = [];
+  }
+});
+
+test("a lookup's answer leaves with the condition it was asked with", async () => {
+  const answer = (text: string) =>
+    json({ matched: 1, rows: [{}], nextOffset: null, revision: 9, text });
+  const late = held();
+  let asked = 0;
+  await open(() => (asked++ === 0 ? answer("first") : late.answer));
+  click("Test a lookup");
+  const dialog = await screen.findByRole("dialog");
+  const type = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Value of condition 1"), {
+      target: { value },
+    });
+  type("coffee");
+  click("Look up", dialog);
+  await screen.findByText("first");
+  type("tea");
+  expect(screen.queryByText("first")).toBeNull();
+
+  click("Look up", dialog);
+  await waitFor(() => expect(asked).toBe(2));
+  type("milk");
+  await late.give(answer("second"));
+  expect(screen.queryByText("second")).toBeNull();
+  expect(
+    within(dialog).getByRole("button", { name: "Look up" }).ariaBusy,
+  ).not.toBe("true");
+});
+
+test("rows read after the table moved are read again with it", async () => {
+  let reads = 0;
+  await open(undefined, (c) =>
+    c.url.pathname.endsWith("/rows") && reads++ === 0
+      ? json({
+          rows: [{ ...ROW, values: { Product: "Stale" } }],
+          total: 1,
+          matched: 1,
+          revision: 10,
+        })
+      : null,
+  );
+  expect(reads).toBe(2);
+  expect(screen.queryByText("Stale")).toBeNull();
+});
+
+test("a form opened while the last one closes starts from its own row", async () => {
+  await open(undefined, (c) =>
+    c.url.pathname.endsWith("/rows")
+      ? json({
+          rows: [
+            ROW,
+            { ...ROW, id: "32", values: { ...ROW.values, Product: "Tea" } },
+          ],
+          total: 2,
+          matched: 2,
+          revision: 9,
+        })
+      : null,
+  );
+  const second = screen.getByRole("button", { name: "Edit row 2" });
+  click("Edit row 1");
+  await screen.findByRole("dialog");
+  // Both in one commit, as when the click lands before the closing one is gone from the page.
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(second);
+  });
+  const product = (await screen.findByLabelText(
+    /^Product/,
+  )) as HTMLInputElement;
+  expect(product.value).toBe("Tea");
 });

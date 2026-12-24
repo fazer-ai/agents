@@ -20,6 +20,7 @@ import { numberRange } from "@/lib/number-range";
 import { MAX_NUMBER } from "@/modules/data-tables/columns";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import type { DataTable, TableColumn, TableRow } from "./types";
+import { useOpeningKey } from "./useOpeningKey";
 
 // One row as a form, a control per column. An edit sends only the cells that changed, against the
 // version the row was read at.
@@ -42,6 +43,7 @@ export function RowModal({
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const payload = modal.payload;
+  const opening = useOpeningKey(modal.payload);
   return (
     <Modal
       modal={modal}
@@ -55,6 +57,7 @@ export function RowModal({
     >
       {payload && (
         <RowForm
+          key={opening}
           table={payload.table}
           row={payload.row}
           saving={saving}
@@ -140,7 +143,8 @@ function RowForm({
 
   return (
     <RangeHolds>
-      <div className="flex flex-col gap-4">
+      {/* Locked while it saves: the answer closes the form, and an edit made meanwhile would go with it. */}
+      <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
         {table.columns.map((column) => (
           <FormField
             key={column.id}
@@ -173,7 +177,7 @@ function RowForm({
             {t("common.save", "Save")}
           </Button>
         </div>
-      </div>
+      </fieldset>
     </RangeHolds>
   );
 }

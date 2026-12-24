@@ -335,6 +335,56 @@ test("a new table from a file starts with its columns and goes on to its rows", 
   await screen.findByText("No rows yet");
 });
 
+test("a file still being read does not take over the table opened meanwhile", async () => {
+  open("/resources/tables");
+  await screen.findByText("No tables yet");
+  const slow = new File(["Product;Cost\nTea;1\n"], "slow.csv");
+  let read = () => {};
+  const bytes = slow.arrayBuffer();
+  slow.arrayBuffer = async () => {
+    await new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    return bytes;
+  };
+  fireEvent.change(await screen.findByLabelText("CSV file"), {
+    target: { files: [slow] },
+  });
+  fireEvent.click(button("New table"));
+  await screen.findByLabelText(/^Name/);
+  await act(async () => read());
+  const name = screen.getByLabelText(/^Name/) as HTMLInputElement;
+  expect(name.value).toBe("");
+  fireEvent.change(name, { target: { value: "Fees" } });
+  fireEvent.change(screen.getByLabelText("Column name"), {
+    target: { value: "Area" },
+  });
+  fireEvent.click(button("Save"));
+  await screen.findByText("No rows yet");
+  expect(sent("/import/preview")).toHaveLength(0);
+});
+
+test("the last file picked is the one kept, however long the first takes", async () => {
+  await openImport();
+  const slow = new File(["Old;Cost\nTea;1\n"], "slow.csv");
+  let read = () => {};
+  const bytes = slow.arrayBuffer();
+  slow.arrayBuffer = async () => {
+    await new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    return bytes;
+  };
+  fireEvent.change(await screen.findByLabelText("CSV file"), {
+    target: { files: [slow] },
+  });
+  await pick("New;Cost\nTea;1\n");
+  await act(async () => read());
+  await waitFor(() => expect(enabled("Import")).toBe(true));
+  const last = sent("/import/preview").at(-1);
+  expect(last?.body.csv).toBe("New;Cost\nTea;1\n");
+});
+
 test("the export asks for the marks of the reader's language and says when it fails", async () => {
   open("/resources/tables/7", (c) =>
     c.path.endsWith("/export") ? json({ error: "Not now." }, 409) : null,

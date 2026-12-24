@@ -219,3 +219,31 @@ test("a table created here is granted to the agent", async () => {
   await waitFor(() => expect(emitted).toEqual([[grant("9")]]));
   expect(refetched).toBe(1);
 });
+
+test("a table still opening does not take over the new one being written", async () => {
+  let give = (_: Response) => {};
+  const answer = new Promise<Response>((resolve) => {
+    give = resolve;
+  });
+  globalThis.fetch = (async (input: unknown) =>
+    String(input).endsWith("/data-tables/1")
+      ? answer
+      : Response.json({})) as unknown as typeof fetch;
+  renderEditor();
+  const el = await section();
+  fireEvent.click(
+    within(el).getAllByRole("button", { name: /^edit/i })[0] as HTMLElement,
+  );
+  fireEvent.click(within(el).getByRole("button", { name: /^new$/i }));
+  fireEvent.change(await screen.findByLabelText(/^Name/), {
+    target: { value: "Fees" },
+  });
+  await act(async () =>
+    give(Response.json({ table: { ...table("1", "Prices"), columns: [] } })),
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByText("Edit table")).toBeNull();
+  expect(within(dialog).queryByText("New table") !== null).toBe(true);
+  const name = screen.getByLabelText(/^Name/) as HTMLInputElement;
+  expect(name.value).toBe("Fees");
+});

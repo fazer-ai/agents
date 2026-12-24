@@ -26,6 +26,7 @@ import type { SuggestedColumn } from "@/modules/data-tables/csv";
 import type { CsvHeader } from "@/modules/data-tables/csv-plan";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import type { DataTable } from "./types";
+import { useOpeningKey } from "./useOpeningKey";
 
 // Creating a table, or editing its name, its switches and its columns. The rows are edited on the
 // table's page; here a change of columns carries them along, and one that would erase filled cells
@@ -72,6 +73,7 @@ export function TableModal({
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const table = modal.payload?.table;
+  const opening = useOpeningKey(modal.payload);
   return (
     <Modal
       modal={modal}
@@ -84,6 +86,7 @@ export function TableModal({
       }
     >
       <TableForm
+        key={opening}
         open={modal.isOpen}
         table={table}
         draft={modal.payload?.draft}
@@ -267,7 +270,8 @@ function TableForm({
   const unplaced = refusal.field === null ? refusal.message : null;
 
   return (
-    <div className="flex flex-col gap-4">
+    // Locked while it saves: the answer closes the form, and an edit made meanwhile would go with it.
+    <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
       {draft && (
         <p className="text-text-muted text-sm">
           {t(
@@ -393,7 +397,7 @@ function TableForm({
         </Button>
       </div>
       <ConfirmDialog modal={confirm} />
-    </div>
+    </fieldset>
   );
 }
 

@@ -43,6 +43,7 @@ import type { DataTable, RowPage, TableColumn } from "./types";
 
 const PAGE_SIZE = 50;
 const SEARCH_DELAY_MS = 300;
+const READ_TRIES = 3;
 
 interface View {
   table: DataTable;
@@ -87,39 +88,49 @@ function TableView({ id }: { id: string }) {
   const asked = useRef(0);
   const load = useCallback(async () => {
     const turn = ++asked.current;
+    let tries = READ_TRIES;
     setLoading(true);
     setError(false);
     try {
       const resource = api.api.v1["data-tables"]({ id });
-      // The table first: the sort names a column, and only the table says what it is called now.
-      const { data: found, error: tableError } = await resource.get();
-      if (turn !== asked.current) return;
-      if (tableError || !found) {
-        setError(true);
+      for (;;) {
+        // The table first: the sort names a column, and only the table says what it is called now.
+        const { data: found, error: tableError } = await resource.get();
+        if (turn !== asked.current) return;
+        if (tableError || !found) {
+          setError(true);
+          return;
+        }
+        const by = found.table.columns.find((c) => c.id === sort?.columnId);
+        const { data: page, error: rowsError } = await resource.rows.get({
+          query: {
+            limit: String(PAGE_SIZE),
+            offset: String(offset),
+            ...(search ? { search } : {}),
+            ...(by ? { orderBy: by.name } : {}),
+            ...(by && sort?.down ? { descending: "true" } : {}),
+          },
+        });
+        if (turn !== asked.current) return;
+        if (rowsError || !page) {
+          setError(true);
+          return;
+        }
+        // The rows name their cells by column, so they are read again with a table that moved in between.
+        if (page.revision !== found.table.revision) {
+          if (--tries > 0) continue;
+          setError(true);
+          return;
+        }
+        if (page.rows.length === 0 && page.matched > 0) {
+          // The page emptied under the reader (its last rows were deleted): the last one that has any.
+          setOffset(Math.floor((page.matched - 1) / PAGE_SIZE) * PAGE_SIZE);
+          return;
+        }
+        setView({ table: found.table, page });
+        setSelected(new Set());
         return;
       }
-      const by = found.table.columns.find((c) => c.id === sort?.columnId);
-      const { data: page, error: rowsError } = await resource.rows.get({
-        query: {
-          limit: String(PAGE_SIZE),
-          offset: String(offset),
-          ...(search ? { search } : {}),
-          ...(by ? { orderBy: by.name } : {}),
-          ...(by && sort?.down ? { descending: "true" } : {}),
-        },
-      });
-      if (turn !== asked.current) return;
-      if (rowsError || !page) {
-        setError(true);
-        return;
-      }
-      if (page.rows.length === 0 && page.matched > 0) {
-        // The page emptied under the reader (its last rows were deleted): the last one that has any.
-        setOffset(Math.floor((page.matched - 1) / PAGE_SIZE) * PAGE_SIZE);
-        return;
-      }
-      setView({ table: found.table, page });
-      setSelected(new Set());
     } catch {
       if (turn === asked.current) setError(true);
     } finally {

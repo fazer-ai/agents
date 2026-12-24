@@ -1746,7 +1746,12 @@ export function ToolGrantsEditor({
           action={
             <CreateButton
               label={t("editor.tools.createNew", "New")}
-              onClick={() => tableModal.open({})}
+              onClick={() => {
+                // An edit still being fetched must not open over the new table.
+                tableSession.current++;
+                setOpeningTable(null);
+                tableModal.open({});
+              }}
             />
           }
         >

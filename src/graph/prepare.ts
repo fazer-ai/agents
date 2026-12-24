@@ -265,7 +265,11 @@ import {
   type McpLoadDeps,
   type McpSelection,
 } from "./tools/mcp";
-import { claimNames, configNativeNames } from "./tools/name-owners";
+import {
+  claimNames,
+  configNativeNames,
+  selectionsFor,
+} from "./tools/name-owners";
 import { buildRagTools } from "./tools/rag";
 import { logSchemaRefusals } from "./tools/refusal-log";
 import { buildReplyAsTextTool, type ReplyChoice } from "./tools/reply-as-text";
@@ -1009,7 +1013,10 @@ export async function loadAgentConfig(
       crossInboxCaseConfig.subjectTemplate = null;
   }
   const langfuseCfg = await resolveLangfuseConfig(db, args.tenantId);
-  const sel = opts.toolSelections ?? (await loadToolSelections(db, agent.id));
+  const sel = selectionsFor(
+    { mode: agent.mode, settings: effSettings },
+    opts.toolSelections ?? (await loadToolSelections(db, agent.id)),
+  );
   // A/B: an active experiment for this agent may override the system prompt for this thread.
   const promptOverride = opts.skipExperiment
     ? null

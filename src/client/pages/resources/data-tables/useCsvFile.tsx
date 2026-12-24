@@ -28,11 +28,14 @@ export function useCsvFile(onFile: (file: CsvFile) => void) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const ref = useRef<HTMLInputElement>(null);
+  // The last file picked wins, and none does once the operator moved on to something else.
+  const turn = useRef(0);
 
   async function read(e: ChangeEvent<HTMLInputElement>) {
     const input = e.target;
     const file = input.files?.[0];
     if (!file) return;
+    const mine = ++turn.current;
     try {
       if (file.size > DATA_TABLE_LIMITS.csvBytes) {
         showToast(
@@ -49,25 +52,31 @@ export function useCsvFile(onFile: (file: CsvFile) => void) {
         );
         return;
       }
-      const text = decodeCsv(new Uint8Array(await file.arrayBuffer()));
+      const bytes = await file.arrayBuffer();
+      if (mine !== turn.current) return;
+      const text = decodeCsv(new Uint8Array(bytes));
       if (text.trim() === "") {
         showToast(t("dataTables.csvEmpty", "The file is empty."), "error");
         return;
       }
       onFile({ name: file.name, text });
     } catch {
+      if (mine !== turn.current) return;
       showToast(
         t("dataTables.csvUnreadable", "Could not open the file."),
         "error",
       );
     } finally {
       // The same file picked again, after a correction, has to count as a change.
-      input.value = "";
+      if (mine === turn.current) input.value = "";
     }
   }
 
   return {
     pick: () => ref.current?.click(),
+    forget: () => {
+      turn.current++;
+    },
     input: (
       <input
         ref={ref}

@@ -17,6 +17,7 @@ import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { type LookupOp, OPS_BY_TYPE } from "@/modules/data-tables/lookup";
 import { NUMBER_RANGE } from "./RowModal";
 import type { DataTable, TableColumn } from "./types";
+import { useOpeningKey } from "./useOpeningKey";
 
 // The lookup an agent would make, run by the operator: the same conditions, and the very text the
 // model reads.
@@ -47,6 +48,7 @@ export function TestLookupModal({
 }) {
   const { t } = useTranslation();
   const table = modal.payload?.table;
+  const opening = useOpeningKey(modal.payload);
   return (
     <Modal
       modal={modal}
@@ -55,7 +57,7 @@ export function TestLookupModal({
     >
       {table && (
         <RangeHolds>
-          <LookupForm key={table.id} table={table} />
+          <LookupForm key={opening} table={table} />
         </RangeHolds>
       )}
     </Modal>
@@ -75,6 +77,7 @@ function LookupForm({ table }: { table: DataTable }) {
   const [conditions, setConditions] = useState<Condition[]>(() => [
     start(columns[0]),
   ]);
+  const asked = useRef(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [answer, setAnswer] = useState<{
@@ -98,10 +101,16 @@ function LookupForm({ table }: { table: DataTable }) {
   const isNumber = (name: string) =>
     columns.find((c) => c.name === name)?.type === "number";
 
+  // An answer is about the conditions it was asked with: changing them drops it, and the one on its way.
+  const change = (next: (all: Condition[]) => Condition[]) => {
+    asked.current++;
+    setBusy(false);
+    setAnswer(null);
+    setFailure(null);
+    setConditions(next);
+  };
   const patch = (key: number, next: Partial<Condition>) =>
-    setConditions((all) =>
-      all.map((c) => (c.key === key ? { ...c, ...next } : c)),
-    );
+    change((all) => all.map((c) => (c.key === key ? { ...c, ...next } : c)));
 
   const sent = ({ column, op, value }: Condition) =>
     op === "is_empty"
@@ -126,6 +135,7 @@ function LookupForm({ table }: { table: DataTable }) {
       );
       return;
     }
+    const turn = ++asked.current;
     setBusy(true);
     setFailure(null);
     try {
@@ -134,6 +144,7 @@ function LookupForm({ table }: { table: DataTable }) {
       }).query.post({
         filters: conditions.map(sent),
       });
+      if (turn !== asked.current) return;
       if (error || !data) throw error;
       setAnswer({
         matched: data.matched,
@@ -141,13 +152,14 @@ function LookupForm({ table }: { table: DataTable }) {
         text: data.text,
       });
     } catch (e) {
+      if (turn !== asked.current) return;
       setAnswer(null);
       setFailure(
         apiErrorMessage(e) ??
           t("dataTables.testError", "Could not run the lookup."),
       );
     } finally {
-      setBusy(false);
+      if (turn === asked.current) setBusy(false);
     }
   }
 
@@ -236,9 +248,7 @@ function LookupForm({ table }: { table: DataTable }) {
                   variant="ghost"
                   size="sm"
                   onClick={() =>
-                    setConditions((all) =>
-                      all.filter((c) => c.key !== condition.key),
-                    )
+                    change((all) => all.filter((c) => c.key !== condition.key))
                   }
                   aria-label={t(
                     "dataTables.testRemove",
@@ -257,9 +267,7 @@ function LookupForm({ table }: { table: DataTable }) {
               variant="secondary"
               size="sm"
               disabled={conditions.length >= DATA_TABLE_LIMITS.lookupFilters}
-              onClick={() =>
-                setConditions((all) => [...all, start(columns[0])])
-              }
+              onClick={() => change((all) => [...all, start(columns[0])])}
             >
               <Plus aria-hidden="true" />
               {t("dataTables.testAdd", "Add condition")}

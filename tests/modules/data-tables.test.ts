@@ -28,7 +28,7 @@ import {
   listDataTables,
   updateDataTable,
 } from "@/modules/data-tables/service";
-import { lockTenantData } from "@/modules/data-tables/store";
+import { lockTenantData, orBusy } from "@/modules/data-tables/store";
 import {
   dataTableCreate,
   dataTableDelete,
@@ -354,6 +354,21 @@ describe.skipIf(!dbUp)("data tables", () => {
     expect(taken).toMatchObject({ statusCode: 409, field: "name" });
   });
 
+  test("a write the database cancels for its time is busy, not broken", async () => {
+    const e = await refusal(
+      orBusy(
+        runScopedOn(appDb, ctx, (db) => db.$executeRaw`SELECT pg_sleep(10)`, {
+          timeout: 400,
+          maxWait: 5_000,
+        }),
+      ),
+    );
+    expect([e.statusCode, e.translationKey]).toEqual([
+      409,
+      "errors.dataTableBusy",
+    ]);
+  });
+
   test("a full table refuses the row that does not fit, with both numbers", async () => {
     const own = await newTenant();
     const table = await createDataTable(own, PRICES, appDb);
@@ -568,6 +583,31 @@ describe.skipIf(!dbUp)("searching a table", () => {
     expect(await found("1.234,5")).toEqual(["b"]);
     expect(await found("18.9")).toEqual(["a", "lote 18.9 de 2027-01-31"]);
     expect(await found("99,9")).toEqual([]);
+  });
+
+  test("finds a yes or no cell by any spelling it is shown or stored as", async () => {
+    const ctx = await newTenant();
+    const id = idOf(await createDataTable(ctx, PRICES, appDb));
+    await createDataTableRows(
+      ctx,
+      id,
+      [
+        { Produto: "a", Ativo: true },
+        { Produto: "b", Ativo: false },
+        { Produto: "simples" },
+      ],
+      appDb,
+    );
+    const found = async (search: string) =>
+      (await listDataTableRows(ctx, id, { search }, appDb)).rows.map(
+        (r) => r.values.Produto,
+      );
+    for (const yes of ["true", "Yes"]) expect(await found(yes)).toEqual(["a"]);
+    for (const no of ["false", "Não", "nao", "No"])
+      expect(await found(no)).toEqual(["b"]);
+    expect(await found("sim")).toEqual(["a", "simples"]);
+    // A part of the word is a part of a text, not an answer.
+    expect(await found("si")).toEqual(["simples"]);
   });
 
   test("a date column that becomes text sorts by its values", async () => {

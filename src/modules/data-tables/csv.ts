@@ -30,12 +30,14 @@ export interface CsvRecord {
 }
 
 // The records of the file, or the line of a quote that never closes. A record with nothing written
-// in it (a blank line, or the `;;;` a spreadsheet leaves under the data) is not one; `""` is.
+// in it (a blank line, or the `;;;` a spreadsheet leaves under the data) is not one; `""` is. `stray`
+// counts the quotes that did not quote a field whole, which the wrong delimiter leaves behind.
 export function parseCsv(
   text: string,
   delimiter: CsvDelimiter,
-): { records: CsvRecord[] } | { unclosedAt: number } {
+): { records: CsvRecord[]; stray: number } | { unclosedAt: number } {
   const records: CsvRecord[] = [];
+  let stray = 0;
   let fields: string[] = [];
   let field = "";
   let written = false;
@@ -70,6 +72,7 @@ export function parseCsv(
         i++;
       }
       // What follows the closing quote belongs to the field too, up to the delimiter.
+      if (i < text.length && !isEnd(text[i] as string, delimiter)) stray++;
       while (i < text.length && !isEnd(text[i] as string, delimiter)) {
         field += text[i++];
       }
@@ -85,23 +88,29 @@ export function parseCsv(
       endRecord();
     } else {
       field += c;
+      if (c === '"') stray++;
       if (c.trim() !== "") written = true;
       i++;
     }
   }
   endRecord();
-  return { records };
+  return { records, stray };
 }
 
 const isEnd = (c: string, delimiter: string) =>
   c === delimiter || c === "\n" || c === "\r";
 
-// The delimiter that splits every line like the header, and among those the one that makes the most
-// columns. A tie goes to the semicolon: in its files the comma is all over the numbers. When none
+// The delimiter that splits the header and leaves the fewest quotes out of place, since quoted text
+// may hold any of the three. Then the one that splits every line like the header, and among those the
+// one that makes the most columns. A tie goes to the semicolon: in its files the comma is all over the numbers. When none
 // splits the header the file has one column, and the one that splits its lines the least is right.
 export function detectDelimiter(text: string): CsvDelimiter {
-  let best: { delimiter: CsvDelimiter; even: number; width: number } | null =
-    null;
+  let best: {
+    delimiter: CsvDelimiter;
+    stray: number;
+    even: number;
+    width: number;
+  } | null = null;
   for (const delimiter of [";", "\t", ","] as const) {
     const read = parseCsv(text, delimiter);
     if (!("records" in read)) continue;
@@ -115,9 +124,11 @@ export function detectDelimiter(text: string): CsvDelimiter {
       !best ||
       (splits && !bestSplits) ||
       (splits === bestSplits &&
-        (even > best.even || (even === best.even && width > best.width)))
+        (read.stray < best.stray ||
+          (read.stray === best.stray &&
+            (even > best.even || (even === best.even && width > best.width)))))
     ) {
-      best = { delimiter, even, width };
+      best = { delimiter, stray: read.stray, even, width };
     }
   }
   // A quote that never closes makes a reading fail. The one whose delimiter splits the header is still

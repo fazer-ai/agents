@@ -90,6 +90,12 @@ describe("reading the text of a file", () => {
     expect(detectDelimiter("Preço\n10,5\n3,2")).toBe(";");
     expect(detectDelimiter("Rua\nA; 10\nB; 2")).toBe("\t");
     expect(detectDelimiter('Produto;Medida\nTubo;"3/4\nB;1')).toBe(";");
+    // Quoted text says nothing about the delimiter, whichever ones it holds.
+    const cities = 'Name,"City; State"\nMary,"Seattle; WA"';
+    expect(detectDelimiter(cities)).toBe(",");
+    expect(detectDelimiter(cities.replaceAll(",", "\t"))).toBe("\t");
+    expect(detectDelimiter('Nome;"Taxa, R$"\nCentro;"5, 10"')).toBe(";");
+    expect(detectDelimiter('Tipo, uso;Medida\nTubo;1/2"\nCano;3/4"')).toBe(";");
   });
 });
 
@@ -354,9 +360,14 @@ describe("what a file would do", () => {
     ];
     const p = plan("Texto,Número\n,1\na,1\nA,2\nx,3", { rows, key });
     expect(problems(p)).toEqual([
+      [1, "Texto", "errors.dataTableCsvKeyNotUnique"],
       [2, "Texto", "errors.dataTableCsvKeyEmpty"],
       [4, "Texto", "errors.dataTableCsvKeyRepeated"],
-      [5, "Texto", "errors.dataTableCsvKeyNotUnique"],
+    ]);
+    // Repeated in the table is refused whatever the file names, and once however often it repeats.
+    const thrice = [...rows, { id: 3n, data: { t: "x" } }];
+    expect(problems(plan("Texto,Número\nb,1", { rows: thrice, key }))).toEqual([
+      [1, "Texto", "errors.dataTableCsvKeyNotUnique"],
     ]);
     expect(problems(plan("Número\n1", { rows, key }))).toEqual([
       [1, "Texto", "errors.dataTableCsvKeyMissing"],

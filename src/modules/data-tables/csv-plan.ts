@@ -139,6 +139,20 @@ export function planCsv(input: CsvPlanInput): CsvPlan {
       existing.set(k, [...(existing.get(k) ?? []), row]);
     }
   }
+  // The whole table, whatever keys the file names: a column that repeats does not say which row is which.
+  for (const [first, second] of existing.values()) {
+    const value = key ? first?.data[key.id] : undefined;
+    if (!key || !second || value === undefined) continue;
+    refuse(
+      head.line,
+      key.name,
+      phrase(
+        "errors.dataTableCsvKeyNotUnique",
+        `more than one row of the table has the key "${clip(cellText(value))}"`,
+        { value: clip(cellText(value)) },
+      ),
+    );
+  }
   const firstLineOf = new Map<string, number>();
   let decimalAsked = false;
 
@@ -217,20 +231,7 @@ export function planCsv(input: CsvPlanInput): CsvPlan {
         continue;
       }
       firstLineOf.set(k, line);
-      const found = existing.get(k) ?? [];
-      if (found.length > 1) {
-        refuse(
-          line,
-          key.name,
-          phrase(
-            "errors.dataTableCsvKeyNotUnique",
-            `more than one row of the table has the key "${clip(cellText(value))}"`,
-            { value: clip(cellText(value)) },
-          ),
-        );
-        continue;
-      }
-      row = found[0];
+      row = existing.get(k)?.[0];
     }
 
     const next: RowData = { ...row?.data, ...read };

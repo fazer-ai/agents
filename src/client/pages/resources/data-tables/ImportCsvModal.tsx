@@ -24,6 +24,7 @@ import type { CsvHeader, CsvMode } from "@/modules/data-tables/csv-plan";
 import { CellText } from "./CellText";
 import type { CsvPreview, DataTable, TableColumn } from "./types";
 import { useCsvFile } from "./useCsvFile";
+import { useOpeningKey } from "./useOpeningKey";
 
 // A CSV into a table. The server reads the file on every choice and answers what it would do; the
 // import button only ever sends the choices the preview on screen was made with, and its revision.
@@ -68,6 +69,7 @@ export function ImportCsvModal({
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const payload = modal.payload;
+  const opening = useOpeningKey(modal.payload);
   return (
     <Modal
       modal={modal}
@@ -79,6 +81,7 @@ export function ImportCsvModal({
     >
       {payload && (
         <ImportForm
+          key={opening}
           open={modal.isOpen}
           payload={payload}
           saving={saving}

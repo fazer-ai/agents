@@ -212,6 +212,7 @@ export function DataTablesPanel() {
             size="sm"
             onClick={() => {
               stopAsking();
+              csvFile.forget();
               source.current = null;
               editModal.open({});
             }}

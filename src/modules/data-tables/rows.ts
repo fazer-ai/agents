@@ -202,6 +202,16 @@ export function orderSql(
     : Prisma.sql`${cell} ASC NULLS LAST, "id" ASC`;
 }
 
+// A yes or no cell by what the console shows and what the APIs answer, folded.
+const SHOWN_BOOLEANS = new Map([
+  ["true", "true"],
+  ["yes", "true"],
+  ["sim", "true"],
+  ["false", "false"],
+  ["no", "false"],
+  ["nao", "false"],
+]);
+
 function searchSql(
   columns: DataTableColumn[],
   search: string | undefined,
@@ -216,11 +226,21 @@ function searchSql(
       SELECT 1 FROM jsonb_each_text("data") d, unnest(${spellings}::text[]) t(stored)
        WHERE d.key = ANY(${ids}::text[]) AND strpos(d.value, t.stored) > 0)`;
   };
+  // Whole words only: a part of one is in too many other texts to mean the answer.
+  const booleans = columns.filter((c) => c.type === "boolean").map((c) => c.id);
+  const answer = SHOWN_BOOLEANS.get(folded);
+  const answered =
+    answer === undefined || booleans.length === 0
+      ? Prisma.sql`false`
+      : Prisma.sql`EXISTS (
+      SELECT 1 FROM jsonb_each_text("data") d
+       WHERE d.key = ANY(${booleans}::text[]) AND d.value = ${answer})`;
   return Prisma.sql`(
     EXISTS (SELECT 1 FROM jsonb_each_text("search") s WHERE strpos(s.value, ${folded}) > 0)
     OR EXISTS (SELECT 1 FROM jsonb_each("data") d
                 WHERE jsonb_typeof(d.value) <> 'boolean'
                   AND strpos(d.value #>> '{}', ${folded}) > 0)
+    OR ${answered}
     OR ${shownAs("number", numberSpellings(folded))}
     OR ${shownAs("date", dateSpellings(folded))})`;
 }

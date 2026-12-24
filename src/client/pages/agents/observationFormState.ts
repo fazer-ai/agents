@@ -358,6 +358,13 @@ export function withEngine(
   };
 }
 
+// Whether the form still owes a choice of when to look: notes only, kept from the language model, under
+// questions and rules, which answer no note. The reader would run such an agent on every burst, so the
+// save waits for the operator to pick (AgentEditorPage), and going back to the model keeps the choice.
+export function timingMissing(form: ObservationState): boolean {
+  return form.engine === "decisions" && form.analysis === "notes_only";
+}
+
 // The saved settings with the engine the editor shows, for the configuration warnings: the warnings
 // that depend on the engine follow the card before the save. Only the engine moves; every other
 // stored value, the decisions block included, is read as saved. Unchanged for an answering agent.

@@ -237,6 +237,84 @@ describe("operationDescriptionProblems", () => {
     ]);
   });
 
+  test("a field at any depth of a parameter, a body or a response is held to the same rule, by its path", () => {
+    const long = Array.from({ length: 61 }, () => "word").join(" ");
+    const words = ["61 words (at most 60)"];
+    const issue = [
+      "cites an issue or PR number, which means nothing to a reader of the reference",
+    ];
+    const doc = {
+      paths: {
+        "/v1/a": {
+          post: {
+            description: "Fine.",
+            // The openapi plugin writes a parameter's text on its schema.
+            parameters: [
+              {
+                name: "cursor",
+                schema: { type: "string", description: "Changed in #530." },
+              },
+            ],
+            requestBody: {
+              description: long,
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: {
+                      description: { description: long },
+                      settings: {
+                        anyOf: [
+                          { properties: { mode: { description: long } } },
+                          { type: "null" },
+                        ],
+                      },
+                      rows: {
+                        items: {
+                          properties: { key: { description: "See #1." } },
+                        },
+                      },
+                      short: { description: "One. Two. Three. Four." },
+                    },
+                    example: { description: "See #1.", text: long },
+                  },
+                  examples: { one: { value: { description: "See #1." } } },
+                },
+                // The same field in a second media type is one problem.
+                "multipart/form-data": {
+                  schema: {
+                    properties: { description: { description: long } },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "Fine.",
+                content: {
+                  "application/json": {
+                    schema: { properties: { outcome: { description: long } } },
+                  },
+                },
+                headers: { "Retry-After": { description: "See #1." } },
+              },
+            },
+          },
+        },
+      },
+    };
+    expect(
+      operationDescriptionProblems(doc).map((p) => [p.where, p.problems]),
+    ).toEqual([
+      ["parameter cursor", issue],
+      ["request body", words],
+      ["request body field description", words],
+      ["request body field settings.mode", words],
+      ["request body field rows.key", issue],
+      ["response 200 field outcome", words],
+      ["response 200 field Retry-After", issue],
+    ]);
+  });
+
   test("the committed openapi.json follows the rule", async () => {
     const doc = await Bun.file("openapi.json").json();
     expect(

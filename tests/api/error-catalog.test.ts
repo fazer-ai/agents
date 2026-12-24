@@ -918,7 +918,7 @@ describe("both languages answer, and answer differently", () => {
     expectWaiverLedger("ALLOWED_UNTRANSLATED", ALLOWED_UNTRANSLATED, 0);
     expectWaiverLedger("KEYLESS_BY_DESIGN", KEYLESS_BY_DESIGN, 1);
     // PER EDITION, asked of the CATALOG: the waived Pro-only keys leave the Free tree with
-    // their waivers. Not `IS_FREE` (reads "full" in a derived Free tree, the Dockerfile sets it),
+    // their waivers. Not `IS_FREE` (the flag of the run, "full" by default even in the Free tree),
     // not this file's `@full-only` markers (stripped in Pro too), not a hand-kept list (a second
     // ledger). The key read is a waived one, so renaming it turns the pin red in the full tree.
     const hasProOnlyKeys =

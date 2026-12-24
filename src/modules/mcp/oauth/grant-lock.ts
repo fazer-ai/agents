@@ -29,10 +29,13 @@ export async function lockApprovalShared(
 }
 
 // The client row, read in share mode: deleting a client locks it for update, so a refresh holding it
-// finishes before the delete revokes, and one arriving after the delete finds nothing to lock.
+// finishes before the delete revokes. False when there is no such client: one arriving after the
+// delete must stop there, since the delete revoked only the tokens it could see.
 export async function lockClientShared(
   db: LockDb,
   clientId: string,
-): Promise<void> {
-  await db.$queryRaw`SELECT 1 FROM mcp_oauth_clients WHERE client_id = ${clientId} FOR SHARE`;
+): Promise<boolean> {
+  const rows = await db.$queryRaw<{ id: bigint }[]>`
+    SELECT id FROM mcp_oauth_clients WHERE client_id = ${clientId} FOR SHARE`;
+  return rows.length > 0;
 }

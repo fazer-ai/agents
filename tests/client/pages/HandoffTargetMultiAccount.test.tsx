@@ -254,6 +254,7 @@ function renderContactAuth(
       mode: "production",
       observation: observationToForm({}),
       setObservation: noop,
+      observationAttempted: false,
       memoryCredBaseUrl: null,
       modelFallback: {
         provider: "",

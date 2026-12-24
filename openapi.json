@@ -22837,7 +22837,7 @@
                     }
                   },
                   "settingsMode": {
-                    "description": "A `settings` bag REPLACES the column, so every block it omits is deleted. Omit this field and a bag that would drop blocks the agent has configured is refused with 400, naming them; send `\"replace\"` to say the bag is complete and the omitted blocks are meant to go. A caller that meant to change one block sends the stored bag with that block changed (GET /v1/agents/{id} answers it).",
+                    "description": "Says the `settings` bag is complete. The bag REPLACES the stored one, so every block it omits is deleted: without this field, a write that would drop blocks the agent has configured is refused with 400, naming them. To change one block, send the stored bag (GET /v1/agents/{id} answers it) with that block changed.",
                     "const": "replace",
                     "type": "string"
                   }
@@ -22988,7 +22988,7 @@
                     }
                   },
                   "settingsMode": {
-                    "description": "A `settings` bag REPLACES the column, so every block it omits is deleted. Omit this field and a bag that would drop blocks the agent has configured is refused with 400, naming them; send `\"replace\"` to say the bag is complete and the omitted blocks are meant to go. A caller that meant to change one block sends the stored bag with that block changed (GET /v1/agents/{id} answers it).",
+                    "description": "Says the `settings` bag is complete. The bag REPLACES the stored one, so every block it omits is deleted: without this field, a write that would drop blocks the agent has configured is refused with 400, naming them. To change one block, send the stored bag (GET /v1/agents/{id} answers it) with that block changed.",
                     "const": "replace",
                     "type": "string"
                   }
@@ -23139,7 +23139,7 @@
                     }
                   },
                   "settingsMode": {
-                    "description": "A `settings` bag REPLACES the column, so every block it omits is deleted. Omit this field and a bag that would drop blocks the agent has configured is refused with 400, naming them; send `\"replace\"` to say the bag is complete and the omitted blocks are meant to go. A caller that meant to change one block sends the stored bag with that block changed (GET /v1/agents/{id} answers it).",
+                    "description": "Says the `settings` bag is complete. The bag REPLACES the stored one, so every block it omits is deleted: without this field, a write that would drop blocks the agent has configured is refused with 400, naming them. To change one block, send the stored bag (GET /v1/agents/{id} answers it) with that block changed.",
                     "const": "replace",
                     "type": "string"
                   }
@@ -29504,7 +29504,7 @@
                     ]
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29514,21 +29514,40 @@
                     "description": "Input fields the agent supplies, as a compact map: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write."
                   },
                   "outputSchema": {
-                    "description": "How this tool's response should read by the time it reaches the model: {\"mode\": \"template\", \"template\": \"**{{razao_social}}** — {{municipio}}\nStatus: {{situacao}}\"}. A token is a dot-separated path into the response body, with a number for a list position (data.items.0.name); a path that does not resolve renders \"(not returned)\" and is reported on the tool stage. A list of unknown length renders through a block: {{#each items}}- {{name}}\n{{/each}} repeats its content per item, paths inside it are relative to the item, {{.}} is the item itself, blocks do not nest, and at most 50 items render, fewer when they would not fit the clip, with the rest counted. Rendered before the response is clipped, so a field past the clip is reachable. Omitted (or any other shape) hands the model the raw body, clipped, which is the old behaviour.",
+                    "description": "How this tool's response reads by the time it reaches the model. Rendered before the response is clipped, so a field past the clip is reachable. A list block renders at most 50 items, fewer when they would not fit the clip, with the rest counted. Omitted, or in any other shape, the model gets the raw body, clipped.",
+                    "properties": {
+                      "mode": {
+                        "description": "Always `template`."
+                      },
+                      "template": {
+                        "description": "The text the model reads. A token such as {{razao_social}} or {{data.items.0.name}} is a dot-separated path into the response body; one that does not resolve renders \"(not returned)\" and is reported on the tool stage. {{#each items}}- {{name}}\n{{/each}} repeats per item: paths inside are relative to the item, {{.}} is the item itself, and blocks do not nest."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "query": {
-                    "description": "Query-string params (any method); values may contain {{param}}/{{context}}/{{secret}} placeholders.",
+                    "description": "Query-string params (any method); values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "body": {
-                    "description": "Request body. `{\"mode\":\"kv\",\"rows\":[{\"key\":…,\"value\":…}]}` assembles a flat JSON payload from the rows; `{\"mode\":\"raw\",\"raw\":\"…\"}` sends the template as written, which is how a NESTED payload is built. In both, {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time, and single-brace {param} is normalized when it matches a declared input field or context variable. `{}` (or absent) is the legacy fallback and does NOT mean an empty request: it assembles the payload from the declared input fields. For an empty JSON payload use `{\"mode\":\"kv\",\"rows\":[]}`; for no body content at all, `{\"mode\":\"raw\",\"raw\":\"\"}`. Any other shape is refused: a plain JSON object reads like a template and is not one — it would be discarded and the request sent assembled from the declared input fields instead.",
+                    "description": "Request body, in one of the two modes. {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders are filled at call time, and single-brace {param} is normalized as in `urlTemplate`. `{}` (or absent) does NOT mean an empty request: it assembles the payload from the declared input fields. Any other shape is refused, a plain JSON object included.",
+                    "properties": {
+                      "mode": {
+                        "description": "`kv` assembles a flat JSON payload from `rows`; `raw` sends the template in `raw` as written, which is how a nested payload is built."
+                      },
+                      "rows": {
+                        "description": "With `kv`: `[{\"key\":…,\"value\":…}]`. An empty list sends an empty JSON payload."
+                      },
+                      "raw": {
+                        "description": "With `raw`: the template. An empty string sends no body content at all."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29566,7 +29585,30 @@
                     }
                   },
                   "appointment": {
-                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:\"book\"|\"cancel\", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: \"data.items.0.id\". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. \"feegow\"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: \"google_calendar\".",
+                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. A path is dot-separated keys, with a number for an array position: `data.items.0.id`.",
+                    "properties": {
+                      "action": {
+                        "description": "`book` or `cancel`."
+                      },
+                      "idPath": {
+                        "description": "Path to the appointment's id. The cancel tool has to answer the same id the book tool did."
+                      },
+                      "startPath": {
+                        "description": "Path to the start time. `book` only."
+                      },
+                      "provider": {
+                        "description": "The booking system the ids belong to, as a lowercase slug such as `feegow`. Needed only when the tenant has MORE THAN ONE, since an id is unique only within the system that issued it. The book and cancel tools of one system must carry the SAME value, or the cancel reaches no record. `google_calendar` is reserved."
+                      },
+                      "summaryPath": {
+                        "description": "Path to the text that describes the appointment."
+                      },
+                      "reminderOffsetsHours": {
+                        "description": "Hours before the start to remind at, such as [24, 1]: at most 5, clamped to 1-8760. Absent arms no reminder."
+                      },
+                      "askConfirmationOnLast": {
+                        "description": "Whether the last reminder asks the customer to confirm."
+                      }
+                    },
                     "type": [
                       "object",
                       "null"
@@ -29576,7 +29618,7 @@
                     }
                   },
                   "actedWhen": {
-                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). Only a 2xx counts, never a status declared in `expectedStatuses`. When the tool declares an `appointment`, `{}` is enough: its id in the response says it. null turns it off.",
                     "additionalProperties": false,
                     "type": [
                       "object",
@@ -29584,15 +29626,17 @@
                     ],
                     "properties": {
                       "path": {
+                        "description": "Path into the JSON body of the response, such as `data.status`. Required unless the tool declares an `appointment`. Without `equals`, the value only has to be present and not null or empty.",
                         "type": "string"
                       },
                       "equals": {
+                        "description": "The value expected at `path`, compared as JSON text, so true reads \"true\".",
                         "type": "string"
                       }
                     }
                   },
                   "conversationRefIntegrationId": {
-                    "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
+                    "description": "The GENERIC (generic webhook) integration this tool hands `{{conversation_ref}}` for: an opaque handle, stable per integration and conversation, that your system sends back to that webhook as `conversation_ref` to make the agent speak into the conversation. Required when a template uses the variable, refused otherwise; null clears it. The tool then refuses to run without a conversation (playground, test endpoint).",
                     "anyOf": [
                       {
                         "type": "string"
@@ -29647,11 +29691,11 @@
                     ]
                   },
                   "silenceTruncationAlert": {
-                    "description": "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+                    "description": "Whether a clip of this tool's response stops alerting, for a response expected to be cut (a search that returns the first N results). On, the `response_clipped` line of the flow log is `info` instead of `warn`, so no alert channel is paged. Every other warning of the tool still alerts. Default false.",
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "ackMessage": {
@@ -29670,7 +29714,7 @@
                     "type": "string"
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template. {{param}}, {{context}} and {{secret}} placeholders are filled at call time, and {{proactive.<field>}} reads the `data` of the conversation's latest proactive message that the customer can still answer and that has every field the tool uses. Without one the call is refused before the request. Single-brace {param} is normalized when it matches a declared input or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -29711,7 +29755,7 @@
                     ]
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29721,21 +29765,40 @@
                     "description": "Input fields the agent supplies, as a compact map: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write."
                   },
                   "outputSchema": {
-                    "description": "How this tool's response should read by the time it reaches the model: {\"mode\": \"template\", \"template\": \"**{{razao_social}}** — {{municipio}}\nStatus: {{situacao}}\"}. A token is a dot-separated path into the response body, with a number for a list position (data.items.0.name); a path that does not resolve renders \"(not returned)\" and is reported on the tool stage. A list of unknown length renders through a block: {{#each items}}- {{name}}\n{{/each}} repeats its content per item, paths inside it are relative to the item, {{.}} is the item itself, blocks do not nest, and at most 50 items render, fewer when they would not fit the clip, with the rest counted. Rendered before the response is clipped, so a field past the clip is reachable. Omitted (or any other shape) hands the model the raw body, clipped, which is the old behaviour.",
+                    "description": "How this tool's response reads by the time it reaches the model. Rendered before the response is clipped, so a field past the clip is reachable. A list block renders at most 50 items, fewer when they would not fit the clip, with the rest counted. Omitted, or in any other shape, the model gets the raw body, clipped.",
+                    "properties": {
+                      "mode": {
+                        "description": "Always `template`."
+                      },
+                      "template": {
+                        "description": "The text the model reads. A token such as {{razao_social}} or {{data.items.0.name}} is a dot-separated path into the response body; one that does not resolve renders \"(not returned)\" and is reported on the tool stage. {{#each items}}- {{name}}\n{{/each}} repeats per item: paths inside are relative to the item, {{.}} is the item itself, and blocks do not nest."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "query": {
-                    "description": "Query-string params (any method); values may contain {{param}}/{{context}}/{{secret}} placeholders.",
+                    "description": "Query-string params (any method); values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "body": {
-                    "description": "Request body. `{\"mode\":\"kv\",\"rows\":[{\"key\":…,\"value\":…}]}` assembles a flat JSON payload from the rows; `{\"mode\":\"raw\",\"raw\":\"…\"}` sends the template as written, which is how a NESTED payload is built. In both, {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time, and single-brace {param} is normalized when it matches a declared input field or context variable. `{}` (or absent) is the legacy fallback and does NOT mean an empty request: it assembles the payload from the declared input fields. For an empty JSON payload use `{\"mode\":\"kv\",\"rows\":[]}`; for no body content at all, `{\"mode\":\"raw\",\"raw\":\"\"}`. Any other shape is refused: a plain JSON object reads like a template and is not one — it would be discarded and the request sent assembled from the declared input fields instead.",
+                    "description": "Request body, in one of the two modes. {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders are filled at call time, and single-brace {param} is normalized as in `urlTemplate`. `{}` (or absent) does NOT mean an empty request: it assembles the payload from the declared input fields. Any other shape is refused, a plain JSON object included.",
+                    "properties": {
+                      "mode": {
+                        "description": "`kv` assembles a flat JSON payload from `rows`; `raw` sends the template in `raw` as written, which is how a nested payload is built."
+                      },
+                      "rows": {
+                        "description": "With `kv`: `[{\"key\":…,\"value\":…}]`. An empty list sends an empty JSON payload."
+                      },
+                      "raw": {
+                        "description": "With `raw`: the template. An empty string sends no body content at all."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29773,7 +29836,30 @@
                     }
                   },
                   "appointment": {
-                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:\"book\"|\"cancel\", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: \"data.items.0.id\". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. \"feegow\"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: \"google_calendar\".",
+                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. A path is dot-separated keys, with a number for an array position: `data.items.0.id`.",
+                    "properties": {
+                      "action": {
+                        "description": "`book` or `cancel`."
+                      },
+                      "idPath": {
+                        "description": "Path to the appointment's id. The cancel tool has to answer the same id the book tool did."
+                      },
+                      "startPath": {
+                        "description": "Path to the start time. `book` only."
+                      },
+                      "provider": {
+                        "description": "The booking system the ids belong to, as a lowercase slug such as `feegow`. Needed only when the tenant has MORE THAN ONE, since an id is unique only within the system that issued it. The book and cancel tools of one system must carry the SAME value, or the cancel reaches no record. `google_calendar` is reserved."
+                      },
+                      "summaryPath": {
+                        "description": "Path to the text that describes the appointment."
+                      },
+                      "reminderOffsetsHours": {
+                        "description": "Hours before the start to remind at, such as [24, 1]: at most 5, clamped to 1-8760. Absent arms no reminder."
+                      },
+                      "askConfirmationOnLast": {
+                        "description": "Whether the last reminder asks the customer to confirm."
+                      }
+                    },
                     "type": [
                       "object",
                       "null"
@@ -29783,7 +29869,7 @@
                     }
                   },
                   "actedWhen": {
-                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). Only a 2xx counts, never a status declared in `expectedStatuses`. When the tool declares an `appointment`, `{}` is enough: its id in the response says it. null turns it off.",
                     "additionalProperties": false,
                     "type": [
                       "object",
@@ -29791,15 +29877,17 @@
                     ],
                     "properties": {
                       "path": {
+                        "description": "Path into the JSON body of the response, such as `data.status`. Required unless the tool declares an `appointment`. Without `equals`, the value only has to be present and not null or empty.",
                         "type": "string"
                       },
                       "equals": {
+                        "description": "The value expected at `path`, compared as JSON text, so true reads \"true\".",
                         "type": "string"
                       }
                     }
                   },
                   "conversationRefIntegrationId": {
-                    "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
+                    "description": "The GENERIC (generic webhook) integration this tool hands `{{conversation_ref}}` for: an opaque handle, stable per integration and conversation, that your system sends back to that webhook as `conversation_ref` to make the agent speak into the conversation. Required when a template uses the variable, refused otherwise; null clears it. The tool then refuses to run without a conversation (playground, test endpoint).",
                     "anyOf": [
                       {
                         "type": "string"
@@ -29854,11 +29942,11 @@
                     ]
                   },
                   "silenceTruncationAlert": {
-                    "description": "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+                    "description": "Whether a clip of this tool's response stops alerting, for a response expected to be cut (a search that returns the first N results). On, the `response_clipped` line of the flow log is `info` instead of `warn`, so no alert channel is paged. Every other warning of the tool still alerts. Default false.",
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "ackMessage": {
@@ -29877,7 +29965,7 @@
                     "type": "string"
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template. {{param}}, {{context}} and {{secret}} placeholders are filled at call time, and {{proactive.<field>}} reads the `data` of the conversation's latest proactive message that the customer can still answer and that has every field the tool uses. Without one the call is refused before the request. Single-brace {param} is normalized when it matches a declared input or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -29918,7 +30006,7 @@
                     ]
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29928,21 +30016,40 @@
                     "description": "Input fields the agent supplies, as a compact map: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write."
                   },
                   "outputSchema": {
-                    "description": "How this tool's response should read by the time it reaches the model: {\"mode\": \"template\", \"template\": \"**{{razao_social}}** — {{municipio}}\nStatus: {{situacao}}\"}. A token is a dot-separated path into the response body, with a number for a list position (data.items.0.name); a path that does not resolve renders \"(not returned)\" and is reported on the tool stage. A list of unknown length renders through a block: {{#each items}}- {{name}}\n{{/each}} repeats its content per item, paths inside it are relative to the item, {{.}} is the item itself, blocks do not nest, and at most 50 items render, fewer when they would not fit the clip, with the rest counted. Rendered before the response is clipped, so a field past the clip is reachable. Omitted (or any other shape) hands the model the raw body, clipped, which is the old behaviour.",
+                    "description": "How this tool's response reads by the time it reaches the model. Rendered before the response is clipped, so a field past the clip is reachable. A list block renders at most 50 items, fewer when they would not fit the clip, with the rest counted. Omitted, or in any other shape, the model gets the raw body, clipped.",
+                    "properties": {
+                      "mode": {
+                        "description": "Always `template`."
+                      },
+                      "template": {
+                        "description": "The text the model reads. A token such as {{razao_social}} or {{data.items.0.name}} is a dot-separated path into the response body; one that does not resolve renders \"(not returned)\" and is reported on the tool stage. {{#each items}}- {{name}}\n{{/each}} repeats per item: paths inside are relative to the item, {{.}} is the item itself, and blocks do not nest."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "query": {
-                    "description": "Query-string params (any method); values may contain {{param}}/{{context}}/{{secret}} placeholders.",
+                    "description": "Query-string params (any method); values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "body": {
-                    "description": "Request body. `{\"mode\":\"kv\",\"rows\":[{\"key\":…,\"value\":…}]}` assembles a flat JSON payload from the rows; `{\"mode\":\"raw\",\"raw\":\"…\"}` sends the template as written, which is how a NESTED payload is built. In both, {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time, and single-brace {param} is normalized when it matches a declared input field or context variable. `{}` (or absent) is the legacy fallback and does NOT mean an empty request: it assembles the payload from the declared input fields. For an empty JSON payload use `{\"mode\":\"kv\",\"rows\":[]}`; for no body content at all, `{\"mode\":\"raw\",\"raw\":\"\"}`. Any other shape is refused: a plain JSON object reads like a template and is not one — it would be discarded and the request sent assembled from the declared input fields instead.",
+                    "description": "Request body, in one of the two modes. {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders are filled at call time, and single-brace {param} is normalized as in `urlTemplate`. `{}` (or absent) does NOT mean an empty request: it assembles the payload from the declared input fields. Any other shape is refused, a plain JSON object included.",
+                    "properties": {
+                      "mode": {
+                        "description": "`kv` assembles a flat JSON payload from `rows`; `raw` sends the template in `raw` as written, which is how a nested payload is built."
+                      },
+                      "rows": {
+                        "description": "With `kv`: `[{\"key\":…,\"value\":…}]`. An empty list sends an empty JSON payload."
+                      },
+                      "raw": {
+                        "description": "With `raw`: the template. An empty string sends no body content at all."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -29980,7 +30087,30 @@
                     }
                   },
                   "appointment": {
-                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:\"book\"|\"cancel\", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: \"data.items.0.id\". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. \"feegow\"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: \"google_calendar\".",
+                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. A path is dot-separated keys, with a number for an array position: `data.items.0.id`.",
+                    "properties": {
+                      "action": {
+                        "description": "`book` or `cancel`."
+                      },
+                      "idPath": {
+                        "description": "Path to the appointment's id. The cancel tool has to answer the same id the book tool did."
+                      },
+                      "startPath": {
+                        "description": "Path to the start time. `book` only."
+                      },
+                      "provider": {
+                        "description": "The booking system the ids belong to, as a lowercase slug such as `feegow`. Needed only when the tenant has MORE THAN ONE, since an id is unique only within the system that issued it. The book and cancel tools of one system must carry the SAME value, or the cancel reaches no record. `google_calendar` is reserved."
+                      },
+                      "summaryPath": {
+                        "description": "Path to the text that describes the appointment."
+                      },
+                      "reminderOffsetsHours": {
+                        "description": "Hours before the start to remind at, such as [24, 1]: at most 5, clamped to 1-8760. Absent arms no reminder."
+                      },
+                      "askConfirmationOnLast": {
+                        "description": "Whether the last reminder asks the customer to confirm."
+                      }
+                    },
                     "type": [
                       "object",
                       "null"
@@ -29990,7 +30120,7 @@
                     }
                   },
                   "actedWhen": {
-                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). Only a 2xx counts, never a status declared in `expectedStatuses`. When the tool declares an `appointment`, `{}` is enough: its id in the response says it. null turns it off.",
                     "additionalProperties": false,
                     "type": [
                       "object",
@@ -29998,15 +30128,17 @@
                     ],
                     "properties": {
                       "path": {
+                        "description": "Path into the JSON body of the response, such as `data.status`. Required unless the tool declares an `appointment`. Without `equals`, the value only has to be present and not null or empty.",
                         "type": "string"
                       },
                       "equals": {
+                        "description": "The value expected at `path`, compared as JSON text, so true reads \"true\".",
                         "type": "string"
                       }
                     }
                   },
                   "conversationRefIntegrationId": {
-                    "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
+                    "description": "The GENERIC (generic webhook) integration this tool hands `{{conversation_ref}}` for: an opaque handle, stable per integration and conversation, that your system sends back to that webhook as `conversation_ref` to make the agent speak into the conversation. Required when a template uses the variable, refused otherwise; null clears it. The tool then refuses to run without a conversation (playground, test endpoint).",
                     "anyOf": [
                       {
                         "type": "string"
@@ -30061,11 +30193,11 @@
                     ]
                   },
                   "silenceTruncationAlert": {
-                    "description": "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+                    "description": "Whether a clip of this tool's response stops alerting, for a response expected to be cut (a search that returns the first N results). On, the `response_clipped` line of the flow log is `info` instead of `warn`, so no alert channel is paged. Every other warning of the tool still alerts. Default false.",
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "ackMessage": {
@@ -30084,7 +30216,7 @@
                     "type": "string"
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template. {{param}}, {{context}} and {{secret}} placeholders are filled at call time, and {{proactive.<field>}} reads the `data` of the conversation's latest proactive message that the customer can still answer and that has every field the tool uses. Without one the call is refused before the request. Single-brace {param} is normalized when it matches a declared input or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -30293,7 +30425,7 @@
                     ]
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template. {{param}}, {{context}} and {{secret}} placeholders are filled at call time, and {{proactive.<field>}} reads the `data` of the conversation's latest proactive message that the customer can still answer and that has every field the tool uses. Without one the call is refused before the request. Single-brace {param} is normalized when it matches a declared input or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -30304,7 +30436,7 @@
                     }
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30314,21 +30446,40 @@
                     "description": "Input fields the agent supplies, as a compact map: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write."
                   },
                   "outputSchema": {
-                    "description": "How this tool's response should read by the time it reaches the model: {\"mode\": \"template\", \"template\": \"**{{razao_social}}** — {{municipio}}\nStatus: {{situacao}}\"}. A token is a dot-separated path into the response body, with a number for a list position (data.items.0.name); a path that does not resolve renders \"(not returned)\" and is reported on the tool stage. A list of unknown length renders through a block: {{#each items}}- {{name}}\n{{/each}} repeats its content per item, paths inside it are relative to the item, {{.}} is the item itself, blocks do not nest, and at most 50 items render, fewer when they would not fit the clip, with the rest counted. Rendered before the response is clipped, so a field past the clip is reachable. Omitted (or any other shape) hands the model the raw body, clipped, which is the old behaviour.",
+                    "description": "How this tool's response reads by the time it reaches the model. Rendered before the response is clipped, so a field past the clip is reachable. A list block renders at most 50 items, fewer when they would not fit the clip, with the rest counted. Omitted, or in any other shape, the model gets the raw body, clipped.",
+                    "properties": {
+                      "mode": {
+                        "description": "Always `template`."
+                      },
+                      "template": {
+                        "description": "The text the model reads. A token such as {{razao_social}} or {{data.items.0.name}} is a dot-separated path into the response body; one that does not resolve renders \"(not returned)\" and is reported on the tool stage. {{#each items}}- {{name}}\n{{/each}} repeats per item: paths inside are relative to the item, {{.}} is the item itself, and blocks do not nest."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "query": {
-                    "description": "Query-string params (any method); values may contain {{param}}/{{context}}/{{secret}} placeholders.",
+                    "description": "Query-string params (any method); values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "body": {
-                    "description": "Request body. `{\"mode\":\"kv\",\"rows\":[{\"key\":…,\"value\":…}]}` assembles a flat JSON payload from the rows; `{\"mode\":\"raw\",\"raw\":\"…\"}` sends the template as written, which is how a NESTED payload is built. In both, {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time, and single-brace {param} is normalized when it matches a declared input field or context variable. `{}` (or absent) is the legacy fallback and does NOT mean an empty request: it assembles the payload from the declared input fields. For an empty JSON payload use `{\"mode\":\"kv\",\"rows\":[]}`; for no body content at all, `{\"mode\":\"raw\",\"raw\":\"\"}`. Any other shape is refused: a plain JSON object reads like a template and is not one — it would be discarded and the request sent assembled from the declared input fields instead.",
+                    "description": "Request body, in one of the two modes. {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders are filled at call time, and single-brace {param} is normalized as in `urlTemplate`. `{}` (or absent) does NOT mean an empty request: it assembles the payload from the declared input fields. Any other shape is refused, a plain JSON object included.",
+                    "properties": {
+                      "mode": {
+                        "description": "`kv` assembles a flat JSON payload from `rows`; `raw` sends the template in `raw` as written, which is how a nested payload is built."
+                      },
+                      "rows": {
+                        "description": "With `kv`: `[{\"key\":…,\"value\":…}]`. An empty list sends an empty JSON payload."
+                      },
+                      "raw": {
+                        "description": "With `raw`: the template. An empty string sends no body content at all."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30366,7 +30517,30 @@
                     }
                   },
                   "appointment": {
-                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:\"book\"|\"cancel\", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: \"data.items.0.id\". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. \"feegow\"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: \"google_calendar\".",
+                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. A path is dot-separated keys, with a number for an array position: `data.items.0.id`.",
+                    "properties": {
+                      "action": {
+                        "description": "`book` or `cancel`."
+                      },
+                      "idPath": {
+                        "description": "Path to the appointment's id. The cancel tool has to answer the same id the book tool did."
+                      },
+                      "startPath": {
+                        "description": "Path to the start time. `book` only."
+                      },
+                      "provider": {
+                        "description": "The booking system the ids belong to, as a lowercase slug such as `feegow`. Needed only when the tenant has MORE THAN ONE, since an id is unique only within the system that issued it. The book and cancel tools of one system must carry the SAME value, or the cancel reaches no record. `google_calendar` is reserved."
+                      },
+                      "summaryPath": {
+                        "description": "Path to the text that describes the appointment."
+                      },
+                      "reminderOffsetsHours": {
+                        "description": "Hours before the start to remind at, such as [24, 1]: at most 5, clamped to 1-8760. Absent arms no reminder."
+                      },
+                      "askConfirmationOnLast": {
+                        "description": "Whether the last reminder asks the customer to confirm."
+                      }
+                    },
                     "type": [
                       "object",
                       "null"
@@ -30376,7 +30550,7 @@
                     }
                   },
                   "actedWhen": {
-                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). Only a 2xx counts, never a status declared in `expectedStatuses`. When the tool declares an `appointment`, `{}` is enough: its id in the response says it. null turns it off.",
                     "additionalProperties": false,
                     "type": [
                       "object",
@@ -30384,15 +30558,17 @@
                     ],
                     "properties": {
                       "path": {
+                        "description": "Path into the JSON body of the response, such as `data.status`. Required unless the tool declares an `appointment`. Without `equals`, the value only has to be present and not null or empty.",
                         "type": "string"
                       },
                       "equals": {
+                        "description": "The value expected at `path`, compared as JSON text, so true reads \"true\".",
                         "type": "string"
                       }
                     }
                   },
                   "conversationRefIntegrationId": {
-                    "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
+                    "description": "The GENERIC (generic webhook) integration this tool hands `{{conversation_ref}}` for: an opaque handle, stable per integration and conversation, that your system sends back to that webhook as `conversation_ref` to make the agent speak into the conversation. Required when a template uses the variable, refused otherwise; null clears it. The tool then refuses to run without a conversation (playground, test endpoint).",
                     "anyOf": [
                       {
                         "type": "string"
@@ -30447,11 +30623,11 @@
                     ]
                   },
                   "silenceTruncationAlert": {
-                    "description": "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+                    "description": "Whether a clip of this tool's response stops alerting, for a response expected to be cut (a search that returns the first N results). On, the `response_clipped` line of the flow log is `info` instead of `warn`, so no alert channel is paged. Every other warning of the tool still alerts. Default false.",
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "ackMessage": {
@@ -30494,7 +30670,7 @@
                     ]
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template. {{param}}, {{context}} and {{secret}} placeholders are filled at call time, and {{proactive.<field>}} reads the `data` of the conversation's latest proactive message that the customer can still answer and that has every field the tool uses. Without one the call is refused before the request. Single-brace {param} is normalized when it matches a declared input or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -30505,7 +30681,7 @@
                     }
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30515,21 +30691,40 @@
                     "description": "Input fields the agent supplies, as a compact map: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write."
                   },
                   "outputSchema": {
-                    "description": "How this tool's response should read by the time it reaches the model: {\"mode\": \"template\", \"template\": \"**{{razao_social}}** — {{municipio}}\nStatus: {{situacao}}\"}. A token is a dot-separated path into the response body, with a number for a list position (data.items.0.name); a path that does not resolve renders \"(not returned)\" and is reported on the tool stage. A list of unknown length renders through a block: {{#each items}}- {{name}}\n{{/each}} repeats its content per item, paths inside it are relative to the item, {{.}} is the item itself, blocks do not nest, and at most 50 items render, fewer when they would not fit the clip, with the rest counted. Rendered before the response is clipped, so a field past the clip is reachable. Omitted (or any other shape) hands the model the raw body, clipped, which is the old behaviour.",
+                    "description": "How this tool's response reads by the time it reaches the model. Rendered before the response is clipped, so a field past the clip is reachable. A list block renders at most 50 items, fewer when they would not fit the clip, with the rest counted. Omitted, or in any other shape, the model gets the raw body, clipped.",
+                    "properties": {
+                      "mode": {
+                        "description": "Always `template`."
+                      },
+                      "template": {
+                        "description": "The text the model reads. A token such as {{razao_social}} or {{data.items.0.name}} is a dot-separated path into the response body; one that does not resolve renders \"(not returned)\" and is reported on the tool stage. {{#each items}}- {{name}}\n{{/each}} repeats per item: paths inside are relative to the item, {{.}} is the item itself, and blocks do not nest."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "query": {
-                    "description": "Query-string params (any method); values may contain {{param}}/{{context}}/{{secret}} placeholders.",
+                    "description": "Query-string params (any method); values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "body": {
-                    "description": "Request body. `{\"mode\":\"kv\",\"rows\":[{\"key\":…,\"value\":…}]}` assembles a flat JSON payload from the rows; `{\"mode\":\"raw\",\"raw\":\"…\"}` sends the template as written, which is how a NESTED payload is built. In both, {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time, and single-brace {param} is normalized when it matches a declared input field or context variable. `{}` (or absent) is the legacy fallback and does NOT mean an empty request: it assembles the payload from the declared input fields. For an empty JSON payload use `{\"mode\":\"kv\",\"rows\":[]}`; for no body content at all, `{\"mode\":\"raw\",\"raw\":\"\"}`. Any other shape is refused: a plain JSON object reads like a template and is not one — it would be discarded and the request sent assembled from the declared input fields instead.",
+                    "description": "Request body, in one of the two modes. {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders are filled at call time, and single-brace {param} is normalized as in `urlTemplate`. `{}` (or absent) does NOT mean an empty request: it assembles the payload from the declared input fields. Any other shape is refused, a plain JSON object included.",
+                    "properties": {
+                      "mode": {
+                        "description": "`kv` assembles a flat JSON payload from `rows`; `raw` sends the template in `raw` as written, which is how a nested payload is built."
+                      },
+                      "rows": {
+                        "description": "With `kv`: `[{\"key\":…,\"value\":…}]`. An empty list sends an empty JSON payload."
+                      },
+                      "raw": {
+                        "description": "With `raw`: the template. An empty string sends no body content at all."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30567,7 +30762,30 @@
                     }
                   },
                   "appointment": {
-                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:\"book\"|\"cancel\", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: \"data.items.0.id\". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. \"feegow\"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: \"google_calendar\".",
+                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. A path is dot-separated keys, with a number for an array position: `data.items.0.id`.",
+                    "properties": {
+                      "action": {
+                        "description": "`book` or `cancel`."
+                      },
+                      "idPath": {
+                        "description": "Path to the appointment's id. The cancel tool has to answer the same id the book tool did."
+                      },
+                      "startPath": {
+                        "description": "Path to the start time. `book` only."
+                      },
+                      "provider": {
+                        "description": "The booking system the ids belong to, as a lowercase slug such as `feegow`. Needed only when the tenant has MORE THAN ONE, since an id is unique only within the system that issued it. The book and cancel tools of one system must carry the SAME value, or the cancel reaches no record. `google_calendar` is reserved."
+                      },
+                      "summaryPath": {
+                        "description": "Path to the text that describes the appointment."
+                      },
+                      "reminderOffsetsHours": {
+                        "description": "Hours before the start to remind at, such as [24, 1]: at most 5, clamped to 1-8760. Absent arms no reminder."
+                      },
+                      "askConfirmationOnLast": {
+                        "description": "Whether the last reminder asks the customer to confirm."
+                      }
+                    },
                     "type": [
                       "object",
                       "null"
@@ -30577,7 +30795,7 @@
                     }
                   },
                   "actedWhen": {
-                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). Only a 2xx counts, never a status declared in `expectedStatuses`. When the tool declares an `appointment`, `{}` is enough: its id in the response says it. null turns it off.",
                     "additionalProperties": false,
                     "type": [
                       "object",
@@ -30585,15 +30803,17 @@
                     ],
                     "properties": {
                       "path": {
+                        "description": "Path into the JSON body of the response, such as `data.status`. Required unless the tool declares an `appointment`. Without `equals`, the value only has to be present and not null or empty.",
                         "type": "string"
                       },
                       "equals": {
+                        "description": "The value expected at `path`, compared as JSON text, so true reads \"true\".",
                         "type": "string"
                       }
                     }
                   },
                   "conversationRefIntegrationId": {
-                    "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
+                    "description": "The GENERIC (generic webhook) integration this tool hands `{{conversation_ref}}` for: an opaque handle, stable per integration and conversation, that your system sends back to that webhook as `conversation_ref` to make the agent speak into the conversation. Required when a template uses the variable, refused otherwise; null clears it. The tool then refuses to run without a conversation (playground, test endpoint).",
                     "anyOf": [
                       {
                         "type": "string"
@@ -30648,11 +30868,11 @@
                     ]
                   },
                   "silenceTruncationAlert": {
-                    "description": "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+                    "description": "Whether a clip of this tool's response stops alerting, for a response expected to be cut (a search that returns the first N results). On, the `response_clipped` line of the flow log is `info` instead of `warn`, so no alert channel is paged. Every other warning of the tool still alerts. Default false.",
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "ackMessage": {
@@ -30695,7 +30915,7 @@
                     ]
                   },
                   "urlTemplate": {
-                    "description": "Request URL template; {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time. {{proactive.<field>}}, here and in the headers, the query and the body, is a field of the `data` your system sent with the latest proactive message of the conversation that the customer can still answer and that carries every field the tool uses. Without one the call is refused before the request. Single-brace {param} is accepted and normalized when it matches a declared input field or context variable.",
+                    "description": "Request URL template. {{param}}, {{context}} and {{secret}} placeholders are filled at call time, and {{proactive.<field>}} reads the `data` of the conversation's latest proactive message that the customer can still answer and that has every field the tool uses. Without one the call is refused before the request. Single-brace {param} is normalized when it matches a declared input or context variable.",
                     "type": "string"
                   },
                   "allowedHosts": {
@@ -30706,7 +30926,7 @@
                     }
                   },
                   "headers": {
-                    "description": "Static request headers; values may contain {{secret}} placeholders.",
+                    "description": "Request headers; values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30716,21 +30936,40 @@
                     "description": "Input fields the agent supplies, as a compact map: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write."
                   },
                   "outputSchema": {
-                    "description": "How this tool's response should read by the time it reaches the model: {\"mode\": \"template\", \"template\": \"**{{razao_social}}** — {{municipio}}\nStatus: {{situacao}}\"}. A token is a dot-separated path into the response body, with a number for a list position (data.items.0.name); a path that does not resolve renders \"(not returned)\" and is reported on the tool stage. A list of unknown length renders through a block: {{#each items}}- {{name}}\n{{/each}} repeats its content per item, paths inside it are relative to the item, {{.}} is the item itself, blocks do not nest, and at most 50 items render, fewer when they would not fit the clip, with the rest counted. Rendered before the response is clipped, so a field past the clip is reachable. Omitted (or any other shape) hands the model the raw body, clipped, which is the old behaviour.",
+                    "description": "How this tool's response reads by the time it reaches the model. Rendered before the response is clipped, so a field past the clip is reachable. A list block renders at most 50 items, fewer when they would not fit the clip, with the rest counted. Omitted, or in any other shape, the model gets the raw body, clipped.",
+                    "properties": {
+                      "mode": {
+                        "description": "Always `template`."
+                      },
+                      "template": {
+                        "description": "The text the model reads. A token such as {{razao_social}} or {{data.items.0.name}} is a dot-separated path into the response body; one that does not resolve renders \"(not returned)\" and is reported on the tool stage. {{#each items}}- {{name}}\n{{/each}} repeats per item: paths inside are relative to the item, {{.}} is the item itself, and blocks do not nest."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "query": {
-                    "description": "Query-string params (any method); values may contain {{param}}/{{context}}/{{secret}} placeholders.",
+                    "description": "Query-string params (any method); values may contain {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
                     }
                   },
                   "body": {
-                    "description": "Request body. `{\"mode\":\"kv\",\"rows\":[{\"key\":…,\"value\":…}]}` assembles a flat JSON payload from the rows; `{\"mode\":\"raw\",\"raw\":\"…\"}` sends the template as written, which is how a NESTED payload is built. In both, {{param}}, {{context}} and {{secret}} placeholders are interpolated at call time, and single-brace {param} is normalized when it matches a declared input field or context variable. `{}` (or absent) is the legacy fallback and does NOT mean an empty request: it assembles the payload from the declared input fields. For an empty JSON payload use `{\"mode\":\"kv\",\"rows\":[]}`; for no body content at all, `{\"mode\":\"raw\",\"raw\":\"\"}`. Any other shape is refused: a plain JSON object reads like a template and is not one — it would be discarded and the request sent assembled from the declared input fields instead.",
+                    "description": "Request body, in one of the two modes. {{param}}, {{context}}, {{secret}} and {{proactive.<field>}} placeholders are filled at call time, and single-brace {param} is normalized as in `urlTemplate`. `{}` (or absent) does NOT mean an empty request: it assembles the payload from the declared input fields. Any other shape is refused, a plain JSON object included.",
+                    "properties": {
+                      "mode": {
+                        "description": "`kv` assembles a flat JSON payload from `rows`; `raw` sends the template in `raw` as written, which is how a nested payload is built."
+                      },
+                      "rows": {
+                        "description": "With `kv`: `[{\"key\":…,\"value\":…}]`. An empty list sends an empty JSON payload."
+                      },
+                      "raw": {
+                        "description": "With `raw`: the template. An empty string sends no body content at all."
+                      }
+                    },
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {}
@@ -30768,7 +31007,30 @@
                     }
                   },
                   "appointment": {
-                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:\"book\"|\"cancel\", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: \"data.items.0.id\". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. \"feegow\"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: \"google_calendar\".",
+                    "description": "What this tool's RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. A path is dot-separated keys, with a number for an array position: `data.items.0.id`.",
+                    "properties": {
+                      "action": {
+                        "description": "`book` or `cancel`."
+                      },
+                      "idPath": {
+                        "description": "Path to the appointment's id. The cancel tool has to answer the same id the book tool did."
+                      },
+                      "startPath": {
+                        "description": "Path to the start time. `book` only."
+                      },
+                      "provider": {
+                        "description": "The booking system the ids belong to, as a lowercase slug such as `feegow`. Needed only when the tenant has MORE THAN ONE, since an id is unique only within the system that issued it. The book and cancel tools of one system must carry the SAME value, or the cancel reaches no record. `google_calendar` is reserved."
+                      },
+                      "summaryPath": {
+                        "description": "Path to the text that describes the appointment."
+                      },
+                      "reminderOffsetsHours": {
+                        "description": "Hours before the start to remind at, such as [24, 1]: at most 5, clamped to 1-8760. Absent arms no reminder."
+                      },
+                      "askConfirmationOnLast": {
+                        "description": "Whether the last reminder asks the customer to confirm."
+                      }
+                    },
                     "type": [
                       "object",
                       "null"
@@ -30778,7 +31040,7 @@
                     }
                   },
                   "actedWhen": {
-                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). Only a 2xx counts, never a status declared in `expectedStatuses`. When the tool declares an `appointment`, `{}` is enough: its id in the response says it. null turns it off.",
                     "additionalProperties": false,
                     "type": [
                       "object",
@@ -30786,15 +31048,17 @@
                     ],
                     "properties": {
                       "path": {
+                        "description": "Path into the JSON body of the response, such as `data.status`. Required unless the tool declares an `appointment`. Without `equals`, the value only has to be present and not null or empty.",
                         "type": "string"
                       },
                       "equals": {
+                        "description": "The value expected at `path`, compared as JSON text, so true reads \"true\".",
                         "type": "string"
                       }
                     }
                   },
                   "conversationRefIntegrationId": {
-                    "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
+                    "description": "The GENERIC (generic webhook) integration this tool hands `{{conversation_ref}}` for: an opaque handle, stable per integration and conversation, that your system sends back to that webhook as `conversation_ref` to make the agent speak into the conversation. Required when a template uses the variable, refused otherwise; null clears it. The tool then refuses to run without a conversation (playground, test endpoint).",
                     "anyOf": [
                       {
                         "type": "string"
@@ -30849,11 +31113,11 @@
                     ]
                   },
                   "silenceTruncationAlert": {
-                    "description": "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+                    "description": "Whether a clip of this tool's response stops alerting, for a response expected to be cut (a search that returns the first N results). On, the `response_clipped` line of the flow log is `info` instead of `warn`, so no alert channel is paged. Every other warning of the tool still alerts. Default false.",
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "ackMessage": {
@@ -31695,7 +31959,7 @@
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "name": {
@@ -31711,7 +31975,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   }
                 }
@@ -31739,7 +32003,7 @@
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "name": {
@@ -31755,7 +32019,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   }
                 }
@@ -31783,7 +32047,7 @@
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   },
                   "name": {
@@ -31799,7 +32063,7 @@
                     "type": "string"
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   }
                 }
@@ -31998,7 +32262,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   },
                   "enabled": {
@@ -32010,7 +32274,7 @@
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   }
                 }
@@ -32036,7 +32300,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   },
                   "enabled": {
@@ -32048,7 +32312,7 @@
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   }
                 }
@@ -32074,7 +32338,7 @@
                     "description": "The arguments the agent supplies, as the compact map an HTTP tool uses: {\"field\": {\"type\": \"string\"|\"integer\"|\"number\"|\"boolean\"|\"enum\"|\"array\"|\"object\", \"required\"?, \"description\"?, \"enumValues\"?, \"itemType\"?}}. Standard JSON Schema ({\"properties\", \"required\"}) is accepted and converted to this shape on write. The body receives them as `input`."
                   },
                   "code": {
-                    "description": "The body of `function (input, context) { … }`, plain JavaScript (ES2023): `input` holds the arguments, `context` the conversation variables (conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, proactive, conversationAttributes, contactAttributes; `proactive` holds the fields the code names, from the latest proactive message of the conversation that the customer can still answer, and without one the code does not run), and the result is what the body `return`s (rendered as JSON for the agent; console.log output is returned with it). Available inside: TIMEZONE, NOW_LOCAL, and Date in the agent's zone. No network, no imports, no async. Limits: 1000 ms of CPU, 32 MB. A `throw` or a limit is an integration failure (alerted); a business outcome is a returned value. Code that does not parse is saved and reported in `warnings`; it fails at call time.",
+                    "description": "The body of `function (input, context) { … }`, in plain JavaScript (ES2023) with no network, imports or async: `input` is the arguments, `context` the variables that `POST /v1/code-tools/test` lists. It `return`s the result as JSON. TIMEZONE, NOW_LOCAL and Date are in the agent's zone. Limits: 1000 ms of CPU, 32 MB; hitting one or a `throw` alerts.",
                     "type": "string"
                   },
                   "enabled": {
@@ -32086,7 +32350,7 @@
                     "type": "boolean"
                   },
                   "sensitive": {
-                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+                    "description": "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps only the call's line (name, status, duration, result size), and the Langfuse spans go out with input and output redacted, whatever the agent's `settings.observability.logToolValues` and the tenant's `sendContent` say. The agent still receives the result. Default false.",
                     "type": "boolean"
                   }
                 }
@@ -32318,7 +32582,7 @@
           "Resources"
         ],
         "summary": "Test a code tool",
-        "description": "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive, whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
+        "description": "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive (the result and the console.log output), whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
         "requestBody": {
           "required": true,
           "content": {
@@ -32353,7 +32617,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+                    "description": "Values for the variables a body reads on `context`: conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, others being ignored. One that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`; in a conversation it runs only with a proactive message the customer can still answer. `conversationAttributes` and `contactAttributes` are empty in a test.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -32399,7 +32663,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+                    "description": "Values for the variables a body reads on `context`: conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, others being ignored. One that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`; in a conversation it runs only with a proactive message the customer can still answer. `conversationAttributes` and `contactAttributes` are empty in a test.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -32445,7 +32709,7 @@
                     }
                   },
                   "context": {
-                    "description": "Values for the conversation/contact variables. A body that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`. Names outside the runtime's own list are ignored; the attribute bags are empty in a test.",
+                    "description": "Values for the variables a body reads on `context`: conversation_id, message_id, contact_id, contact_name, contact_email, contact_phone, contact_identifier, inbox_id, inbox_name, company_name, agent_name, others being ignored. One that reads `context.proactive.<field>` needs a value for each, as `proactive.<field>`; in a conversation it runs only with a proactive message the customer can still answer. `conversationAttributes` and `contactAttributes` are empty in a test.",
                     "type": "object",
                     "patternProperties": {
                       "^(.*)$": {
@@ -35861,7 +36125,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.\n\nEach variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.\n\nTool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -35917,7 +36181,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.\n\nEach variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.\n\nTool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -35973,7 +36237,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.\n\nEach variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.\n\nTool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -36200,7 +36464,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.\n\nEach variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.\n\nTool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -36252,7 +36516,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.\n\nEach variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.\n\nTool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -36304,7 +36568,7 @@
                         "type": "string"
                       }
                     },
-                    "description": "Request headers sent on every tool call to this server, as name -> value. A value may use the conversation variables an HTTP tool header accepts: {{contact_id}}, {{contact_phone}}, {{contact_identifier}}, {{conversation_id}}, {{inbox_id}} and the rest.\n\nEach variable is filled from the conversation when the tool is called, never by the model; one the conversation has no value for is sent empty, and a character outside printable ASCII is sent UTF-8 percent-encoded.\n\nTool discovery (tools/list) carries none of these headers, since it runs outside any conversation. Network transports only, and the credential's own header always wins."
+                    "description": "Request headers sent on every tool call to this server, never on tools/list, as name -> value. A value may use {{conversation_id}}, {{message_id}}, {{contact_id}}, {{contact_name}}, {{contact_email}}, {{contact_phone}}, {{contact_identifier}}, {{inbox_id}}, {{inbox_name}}, {{company_name}}, {{agent_name}}, never filled by the model: one with no value is sent empty, and characters outside printable ASCII percent-encoded. Network transports only, and the credential's own header always wins."
                   },
                   "enabled": {
                     "description": "Whether the connection is active.",
@@ -39381,6 +39645,11 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "description": "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+                    "type": "string"
                   }
                 }
               }
@@ -39711,6 +39980,11 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "description": "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+                    "type": "string"
                   }
                 }
               }
@@ -40041,6 +40315,11 @@
                         "type": "integer"
                       }
                     ]
+                  },
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "description": "The `updatedAt` the caller read (ISO). When the stored one is another, nothing is written and the answer is 409. Left out, the fields sent are written over whatever is stored.",
+                    "type": "string"
                   }
                 }
               }
@@ -51368,7 +51647,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Keyset cursor: pass back `nextCursor` from the previous page, verbatim. Opaque -- do not build one. Anything else is refused, a bare id included: that was the cursor before #530 and it names a position this ordering does not have.",
+              "description": "Keyset cursor: pass back `nextCursor` from the previous page, verbatim. It is opaque, so do not build one: anything else is refused, a bare id included.",
               "type": "string"
             }
           },
@@ -55432,7 +55711,7 @@
         "security": [],
         "requestBody": {
           "required": true,
-          "description": "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels in the instance's signature header. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "description": "The notification as the provider sends it. With HMAC_SHA256 the signature travels in the instance's signature header and covers the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, as Mercado Pago and Stripe sign.",
           "content": {
             "application/json": {
               "schema": {
@@ -55563,7 +55842,7 @@
                       "type": "boolean"
                     },
                     "outcome": {
-                      "description": "queued = accepted for async dispatch; duplicate = replay of an already-recorded delivery; ignored = deliberately-unhandled lifecycle event; no-mapper = the integration has no inbound mapper registered; invalid = the payload failed the mapper schema (recorded for inspection); uncorrelated = a GENERIC event whose `conversation_ref` does not name a conversation on this integration (unknown, minted by another integration, or its integration deleted): nothing was recorded and nothing will act on it, so stop sending events for that ref; refused = a proactive message refused before anything was sent, `reason` says why; status = the answer to a proactive message status question.",
+                      "description": "queued = accepted; duplicate = already recorded; ignored = an event deliberately not handled; no-mapper = the integration takes no inbound events; invalid = the payload failed the schema; uncorrelated = `conversation_ref` names no conversation of this integration, so nothing was recorded: stop sending it; refused = nothing was sent, see `reason`; status = the answer to a status question.",
                       "anyOf": [
                         {
                           "const": "queued",
@@ -61131,9 +61410,17 @@
                     ]
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -61242,9 +61529,17 @@
                     ]
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -61353,9 +61648,17 @@
                     ]
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -61607,9 +61910,17 @@
                     "type": "string"
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -61672,9 +61983,17 @@
                     "type": "string"
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -61737,9 +62056,17 @@
                     "type": "string"
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -61949,9 +62276,17 @@
                     ]
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -62060,9 +62395,17 @@
                     ]
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -62171,9 +62514,17 @@
                     ]
                   },
                   "blocks": {
-                    "description": "Ordered blocks. Each is {\"id\":\"…\",\"type\":…} plus its own fields: header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?}, divider {}. Every block also takes spaceAfter (\"none\"|\"sm\"|\"md\"|\"lg\"). Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title — each with a pt-BR alias: empresa_nome, documento_numero, …). A token that names neither is refused.",
+                    "description": "Ordered blocks, each with an `id`, a `type` and the fields of that type. Text carries {{tokens}}: a declared field by name, or a reserved name (company_name, company_document, company_address, company_phone, company_email, company_website, doc_number, doc_date, doc_title), each with a pt-BR alias such as empresa_nome or documento_numero. A token that names neither is refused.",
                     "type": "array",
                     "items": {
+                      "properties": {
+                        "type": {
+                          "description": "header {title?,subtitle?,showLogo?,showCompany?,meta?:[{label,value}]}, text {text,align?,variant?}, fields {rows:[{label,value}],columns?}, lineItems {field,columns?,showHeader?}, totals {field,rows?,discountField?,taxField?} or divider {}."
+                        },
+                        "spaceAfter": {
+                          "description": "Space below the block, in any type: `none`, `sm`, `md` or `lg`."
+                        }
+                      },
                       "type": "object",
                       "patternProperties": {
                         "^(.*)$": {}
@@ -65889,7 +66240,7 @@
                       "type": "boolean"
                     },
                     "outcome": {
-                      "description": "queued = accepted for async handling; duplicate = replay of an already-recorded event; ignored = an event shape the receiver does not handle, or a message update that repeats the last processed payload of the same message (a delivery receipt), acked with nothing recorded, or a channel connection change that is not newer than the one stored or names an inbox not mirrored here; processed = a channel connection change applied before the ack.",
+                      "description": "queued = accepted; duplicate = an event already recorded; ignored = nothing to act on, and nothing recorded: an unhandled event, a message update that repeats the last one processed (a delivery receipt), or a channel connection change that is stale or of an inbox not mirrored here; processed = a channel connection change applied before the ack.",
                       "anyOf": [
                         {
                           "const": "queued",

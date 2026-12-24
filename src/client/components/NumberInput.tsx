@@ -240,12 +240,12 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
               /^[.,]$/.test(inserted));
           if (text && !waits) {
             const plain = text.replace(/[.,](?=.*[.,])/g, "").replace(",", ".");
+            const gained = now.includes(".") && !before.current.includes(".");
             const took =
               text.length > 1
-                ? Number(plain) === Number(now)
-                : !inserted ||
-                  /[.,]/.test(inserted) ||
-                  (now.includes(".") && !before.current.includes("."));
+                ? Number(plain) === Number(now) ||
+                  (gained && now.includes(plain.trim()))
+                : !inserted || /[.,]/.test(inserted) || gained;
             setMisread(took ? "" : now);
             awaited.current = "";
           }
@@ -254,7 +254,8 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
         }}
         onKeyDown={(e) => {
           const el = e.currentTarget;
-          if (/^[.,]$/.test(e.key)) awaited.current = e.key;
+          if (/^[.,]$/.test(e.key) && !e.ctrlKey && !e.metaKey)
+            awaited.current = e.key;
           if (
             e.key.length === 1 &&
             !e.ctrlKey &&

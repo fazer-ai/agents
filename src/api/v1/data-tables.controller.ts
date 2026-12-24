@@ -115,6 +115,7 @@ import { previewBase } from "@/modules/mcp/preview-base";
 // translate('errors.dataTableTooManyOptions', 'it has {{count}} options and the limit is {{max}}')
 // translate('errors.dataTableTooManyRows', 'The table would have {{rows}} rows and the limit is {{max}}. Nothing was saved.')
 // translate('errors.dataTableTooManyTables', 'The workspace would have {{count}} tables and the limit is {{max}}.')
+// translate('errors.dataTableTypeAmbiguous', 'Column "{{column}}" cannot become a number: some values can be read two ways (rows: {{count}}), such as {{examples}}. Correct the cells first. Write {{whole}} or {{decimal}} instead of "{{value}}".')
 // translate('errors.dataTableTypeUnfit', 'Column "{{column}}" cannot change type: some values do not fit the new type (rows: {{count}}), such as {{examples}}. Correct them first.')
 // translate('errors.dataTableUnknownColumn', 'The table has no column "{{column}}". Its columns: {{columns}}.')
 // translate('errors.dataTableUnnamed', 'the table needs a name')

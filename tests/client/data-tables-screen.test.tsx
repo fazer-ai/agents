@@ -190,6 +190,25 @@ test("removing a filled column is saved only after the loss the server counted i
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
+test("a type change the server refuses keeps the form open with its sentence, and offers no loss to accept", async () => {
+  const error =
+    'Column "Product" cannot change type: "1.234" can be read two ways. Write 1234 or 1.2340.';
+  await open(() => json({ error, field: "columns" }, 422));
+  click("Edit table");
+  const dialog = await screen.findByRole("dialog");
+  const [type] = within(dialog).getAllByLabelText("Type");
+  fireEvent.change(type as HTMLSelectElement, { target: { value: "number" } });
+  click("Save");
+  await screen.findByText(error);
+  expect(writes()[0]?.body.columns).toMatchObject([
+    { id: "c1", type: "number" },
+    { id: "c2" },
+    { id: "c3" },
+  ]);
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Erase and save" })).toBeNull();
+});
+
 test("an edit of the switches alone sends nothing else", async () => {
   await open();
   click("Edit table");

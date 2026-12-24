@@ -18,6 +18,7 @@ import {
   type RowData,
   searchOf,
 } from "./columns";
+import { readsTwoWays } from "./csv";
 import { DATA_TABLE_LIMITS } from "./limits";
 
 // The columns of a table as a caller writes them, and what moving from one set of columns to another
@@ -296,6 +297,7 @@ export function moveRows(
   for (const c of to) {
     const old = before.get(c.id);
     const unfit: Cell[] = [];
+    const twoWays: string[] = [];
     let dropped = 0;
     let empty = 0;
     for (const r of rows) {
@@ -306,6 +308,15 @@ export function moveRows(
           : old?.type === c.type && c.type !== "option"
             ? { ok: true as const, value }
             : parseCell(c, cellText(value));
+      // Typed now, "1.234" is a decimal. Already stored as text, whoever wrote it may have meant a
+      // thousand, and the change would replace the only copy.
+      if (
+        c.type === "number" &&
+        typeof value === "string" &&
+        readsTwoWays(value.trim())
+      ) {
+        twoWays.push(value);
+      }
       let cell: Cell | null = null;
       if (read.ok) cell = read.value;
       else if (old?.type === "option" && c.type === "option") dropped++;
@@ -314,6 +325,7 @@ export function moveRows(
       else (next.get(r.id) as RowData)[c.id] = cell;
     }
     if (unfit.length > 0) refuseUnfit(c, unfit);
+    if (twoWays.length > 0) refuseTwoWays(c, twoWays);
     if (dropped > 0) lost.push({ column: c.name, count: dropped });
     if (c.required && empty > 0 && !(old?.required && dropped === 0)) {
       throw new AppError(
@@ -338,11 +350,35 @@ export function moveRows(
   return { changed, lost };
 }
 
-function refuseUnfit(column: DataTableColumn, values: Cell[]): never {
-  const examples = [...new Set(values.map(cellText))]
+const examplesOf = (values: Cell[]) =>
+  [...new Set(values.map(cellText))]
     .slice(0, EXAMPLES)
     .map((v) => `"${clip(v)}"`)
     .join(", ");
+
+function refuseTwoWays(column: DataTableColumn, values: string[]): never {
+  const value = (values[0] ?? "").trim();
+  const whole = value.replace(".", "");
+  const decimal = `${value}0`;
+  const examples = examplesOf(values);
+  throw new AppError(
+    `Column "${column.name}" cannot become a number: some values can be read two ways (rows: ${values.length}), such as ${examples}. Correct the cells first. Write ${whole} or ${decimal} instead of "${value}".`,
+    422,
+    "errors.dataTableTypeAmbiguous",
+    {
+      column: column.name,
+      count: values.length,
+      examples,
+      whole,
+      decimal,
+      value,
+    },
+    "columns",
+  );
+}
+
+function refuseUnfit(column: DataTableColumn, values: Cell[]): never {
+  const examples = examplesOf(values);
   throw new AppError(
     `Column "${column.name}" cannot change type: some values do not fit the new type (rows: ${values.length}), such as ${examples}. Correct them first.`,
     422,

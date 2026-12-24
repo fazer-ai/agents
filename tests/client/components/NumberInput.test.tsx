@@ -533,6 +533,37 @@ describe("NumberInput", () => {
       paste("7", "7");
       expect(save()).not.toBeDisabled();
     });
+
+    test.each([
+      ["1", ".5", "1.5", false],
+      ["-", "0.5", "-0.5", false],
+      ["1", "4,5", "145", true],
+      ["1.5", ",5", "1.55", true],
+    ])(
+      "after %p, pasting %p that leaves %p holds Save: %p",
+      (before, text, value, held) => {
+        render(<Form initial={before} optional range={wide} />);
+        fireEvent.paste(screen.getByLabelText("window"), {
+          clipboardData: { getData: () => text },
+        });
+        compose(text, "insertFromPaste");
+        insert(value, null, "insertFromPaste");
+        expect(save().hasAttribute("disabled")).toBe(held);
+      },
+    );
+
+    test.each(["ctrlKey", "metaKey"])(
+      "a shortcut with a comma (%s) is no mark",
+      (modifier) => {
+        render(<Form initial="14" optional range={wide} />);
+        fireEvent.keyDown(screen.getByLabelText("window"), {
+          key: ",",
+          [modifier]: true,
+        });
+        digit("145");
+        expect(save()).not.toBeDisabled();
+      },
+    );
   });
 
   test("only a holdOnRange button is held", () => {

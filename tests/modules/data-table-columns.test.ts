@@ -234,6 +234,54 @@ describe("moving rows to new columns", () => {
     });
   });
 
+  test.each([
+    ["1.234", "1234", "1.2340"],
+    [" -12.500 ", "-12500", "-12.5000"],
+  ])(
+    "text that reads two ways, %p, refuses the change to number and says how to write it",
+    (text, whole, decimal) => {
+      const bad = [
+        ...rows,
+        { id: 4n, data: { c1: text } },
+        { id: 5n, data: { c1: "0.125" } },
+      ];
+      for (const type of ["text", "option"] as const) {
+        const from = column(type, { options: type === "option" ? [text] : [] });
+        const refusal = refusalOf(() =>
+          moveRows(bad, [from], [column("number")]),
+        );
+        expect(refusal.translationKey).toBe("errors.dataTableTypeAmbiguous");
+        expect(refusal.translationParams).toMatchObject({
+          count: 1,
+          examples: `"${text.trim()}"`,
+          whole,
+          decimal,
+        });
+      }
+    },
+  );
+
+  test("text with a comma does not become a number either", () => {
+    const refusal = refusalOf(() =>
+      moveRows(
+        [{ id: 1n, data: { c1: "10,5" } }],
+        [column("text")],
+        [column("number")],
+      ),
+    );
+    expect(refusal.translationParams).toMatchObject({ examples: '"10,5"' });
+  });
+
+  test("a number already stored is not text to be read again", () => {
+    const stored = [{ id: 1n, data: { c1: 1.234 } }];
+    const kept = moveRows(
+      stored,
+      [column("number")],
+      [column("number", { name: "Valor" })],
+    );
+    expect(kept.changed.size).toBe(0);
+  });
+
   test("a column cannot become required while a row has it empty", () => {
     const refusal = refusalOf(() =>
       moveRows(rows, [column("text")], [column("text", { required: true })]),

@@ -867,6 +867,72 @@ describe.skipIf(!dbUp)("data tables over MCP", () => {
     expect(data(await dataTableList(who, deps)).tables).toEqual([] as never);
   });
 
+  test.each(["1.234", "10,5"])(
+    "text that is not plainly a number, %p, keeps the column and the cells, over REST and MCP",
+    async (text) => {
+      const ctx = await newTenant();
+      const who = principal(ctx);
+      const deps = { base: appDb };
+      const table = await createDataTable(
+        ctx,
+        { name: "Fretes", columns: [{ name: "Valor", type: "text" }] },
+        appDb,
+      );
+      const id = idOf(table);
+      await createDataTableRows(
+        ctx,
+        id,
+        [{ Valor: text }, { Valor: "890" }],
+        appDb,
+      );
+      const now = async () => ({
+        table: await getDataTable(ctx, id, appDb),
+        rows: (await listDataTableRows(ctx, id, {}, appDb)).rows,
+      });
+      const before = await now();
+      const columns = table.columns.map((c) => ({
+        ...c,
+        type: "number" as const,
+      }));
+
+      const rest = await refusal(
+        updateDataTable(
+          ctx,
+          id,
+          {
+            schemaVersion: table.schemaVersion,
+            columns,
+            confirmDataLoss: true,
+          },
+          appDb,
+        ),
+      );
+      expect(rest.statusCode).toBe(422);
+      const body = refusalBody(rest, "pt-BR");
+      expect(body.field).toBe("columns");
+      expect(body.error).toContain(`"${text}"`);
+      if (text === "1.234") {
+        expect(body.error).toContain("Escreva 1234 ou 1.2340");
+      }
+      expect(await now()).toEqual(before);
+
+      const args = {
+        table_id: table.id,
+        schema_version: table.schemaVersion,
+        columns,
+        confirm_data_loss: true,
+      };
+      for (const dry_run of [true, false]) {
+        const mcp = await dataTableUpdate(who, { ...args, dry_run }, deps);
+        expect(mcp).toMatchObject({
+          ok: false,
+          error: expect.stringContaining(`"${text}"`),
+        });
+      }
+      expect(await now()).toEqual(before);
+    },
+  );
+
   test("a file is previewed, refused by line and imported", async () => {
     const ctx = await newTenant();
     const who = principal(ctx);

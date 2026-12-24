@@ -135,6 +135,7 @@
     "dataTableTooManyOptions": "são {{count}} opções e o limite é {{max}}",
     "dataTableTooManyRows": "A tabela teria {{rows}} linhas e o limite é {{max}}. Nada foi salvo.",
     "dataTableTooManyTables": "A conta teria {{count}} tabelas e o limite é {{max}}.",
+    "dataTableTypeAmbiguous": "A coluna \"{{column}}\" não pode virar número: alguns valores podem ser lidos de dois jeitos (linhas: {{count}}), como {{examples}}. Corrija as células antes. Escreva {{whole}} ou {{decimal}} no lugar de \"{{value}}\".",
     "dataTableTypeUnfit": "A coluna \"{{column}}\" não pode mudar de tipo: alguns valores não cabem no tipo novo (linhas: {{count}}), como {{examples}}. Corrija antes.",
     "dataTableUnknownColumn": "A tabela não tem a coluna \"{{column}}\". As colunas são: {{columns}}.",
     "dataTableUnnamed": "a tabela precisa de um nome",

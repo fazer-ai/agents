@@ -147,7 +147,7 @@ const marksOf = (text: string) =>
   CSV_DECIMALS.filter((mark) => NUMBER_BY_MARK[mark].test(text));
 
 // "1.234" is a thousand in one country and a bit more than one in another.
-const readsTwoWays = (text: string) =>
+export const readsTwoWays = (text: string) =>
   /[.,]/.test(text) && marksOf(text).length === 2;
 
 // A number no one can read before the file's decimal mark is known.

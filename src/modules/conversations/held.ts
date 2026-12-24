@@ -215,6 +215,38 @@ export async function owesOpening(
   return cut?.[String(conversationDbId)] === "open";
 }
 
+// Takes one entry off the pass once it is settled, on the row itself: a run that fails keeps no payload
+// of its own, and an arm during the run copies what is stored. False, and the entry stays, when a newer
+// message than the one settled (`messageId`) is already there: its own turn may have been cut since.
+export async function settleCutTurn(
+  db: ScopedDb,
+  p: {
+    tenantId: bigint;
+    inboxId: bigint;
+    conversationDbId: bigint;
+    was: CutTurns[string];
+    messageId?: number | null;
+  },
+): Promise<boolean> {
+  if (p.messageId !== undefined) {
+    const conv = await db.conversation.findUnique({
+      where: { id: p.conversationDbId },
+      select: { lastInboundMessageId: true },
+    });
+    if (conv && conv.lastInboundMessageId !== p.messageId) return false;
+  }
+  const id = String(p.conversationDbId);
+  await db.$executeRaw`
+    UPDATE scheduler_jobs
+       SET payload = payload #- ARRAY['cut', ${id}]::text[], updated_at = now()
+     WHERE tenant_id = ${p.tenantId}
+       AND kind = 'HELD_CONVERSATIONS'
+       AND dedupe_key = ${heldConversationsKey(p.inboxId)}
+       AND status IN ('PENDING', 'CLAIMED')
+       AND payload->'cut'->>${id} = ${p.was}`;
+  return true;
+}
+
 // The private note of a turn stopped after a tool had already written outside.
 export const CUT_TURN_NOTE =
   "🔁 O agente que atendia esta conversa foi trocado ou desligado no meio do atendimento. Ele já tinha executado uma ação, e a resposta não foi enviada ao cliente. Confira o que foi feito antes de responder.";

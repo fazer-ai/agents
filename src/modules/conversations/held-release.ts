@@ -230,7 +230,8 @@ export async function releaseHeldConversation(p: {
   // then tells every member of the inbox. Absent for the background pass, which opens many at once and
   // must not send one notification per conversation to each of them.
   announceAs?: number | null;
-  // The inbox's own agent holds it and will not answer it: it goes to the team all the same.
+  // The inbox's own agent holds it, or nobody does, and the agent will not answer it: it goes to the
+  // team all the same.
   refused?: boolean;
   // Going to the inbox's agent, a message from before this that nobody answered goes to the team instead.
   answersFrom?: Date;
@@ -246,7 +247,8 @@ export async function releaseHeldConversation(p: {
     const held = await readHeld(tenantId, p.conversationDbId, base, p);
     return held !== null &&
       p.refused &&
-      held.holder.assigneeId === held.responder?.botId
+      (held.holder.assigneeId === null ||
+        held.holder.assigneeId === held.responder?.botId)
       ? { ...held, destination: "team" }
       : held;
   };

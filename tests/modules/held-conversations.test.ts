@@ -1419,6 +1419,157 @@ describe.skipIf(!dbUp)(
       expect(cw.at(id).status).toBe("open");
     });
 
+    const SILENT = { reason: "acknowledged", detail: "agradeceu" };
+    const nobody: Holder = { type: null, id: null };
+    const caughtBy = async (holder: Holder, messageId: number) => {
+      const id = await held(holder, {
+        extra: { lastInboundMessageId: messageId, lastInboundAt: new Date() },
+      });
+      // Only our copy can lack the number: Chatwoot always knows which bot it is.
+      if (holder.type !== null) cw.move(id, { assigneeId: BOT_A });
+      customerWrote(id, messageId);
+      return id;
+    };
+    const cutsLeft = async () =>
+      ((await jobOf(inboxId))?.payload as { cut?: object })?.cut ?? {};
+
+    for (const holder of [nobody, { type: "AgentBot", id: null } as Holder]) {
+      const who = holder.type ?? "nobody";
+      test(`a change of agent in the middle of a turn, in a conversation held by ${who} with no id: the new one answers`, async () => {
+        const id = await caughtBy(holder, 731);
+        duringModel = async () => {
+          duringModel = null;
+          await bind(agentB);
+          await off();
+        };
+        await turnOfA(id, 731);
+        expect(sends()).toEqual([]);
+        await runPass(inboxId);
+        expect(sends().map((w) => [w.id, w.as])).toEqual([
+          [id, `BOT-${BOT_B}`],
+        ]);
+        expect(await cutsLeft()).toEqual({});
+      });
+
+      test(`off and on in the middle of a turn, in a conversation held by ${who} with no id: the same agent answers`, async () => {
+        const id = await caughtBy(holder, 732);
+        duringModel = async () => {
+          duringModel = null;
+          await off();
+        };
+        await turnOfA(id, 732);
+        await updateAgent(ctx, agentA, { enabled: true }, appDb);
+        await runPass(inboxId);
+        expect(sends().map((w) => w.as)).toEqual([`BOT-${BOT_A}`]);
+      });
+
+      test(`a cut turn in a conversation held by ${who} with no id, and the new agent only watches by then: the team gets it`, async () => {
+        const id = await caughtBy(holder, 733);
+        duringModel = async () => {
+          duringModel = null;
+          await bind(agentB);
+          await off();
+        };
+        await turnOfA(id, 733);
+        await suDb.agent.update({
+          where: { id: agentB },
+          data: { mode: "monitoring" },
+        });
+        await runPass(inboxId);
+        expect(sends()).toEqual([]);
+        expect(cw.at(id).status).toBe("open");
+        expect(await cutsLeft()).toEqual({});
+      });
+    }
+
+    test("a cut turn whose new agent has a gate that does not answer is still owed", async () => {
+      const id = await caughtNow(739);
+      changeAt(1);
+      await turnOfA(id, 739);
+      await settingsOf({});
+      auth = { status: 500, authorized: false };
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      expect(Object.values(await cutsLeft())).toEqual(["answer"]);
+    });
+
+    test("the new agent decides not to reply to a cut turn: it is not asked again by the passes another conversation keeps going", async () => {
+      const id = await caughtTurn(734);
+      // Answered before, or the silence itself opens the conversation.
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { lastRepliedMessageId: 700 },
+      });
+      changeAt(1);
+      await turnOfA(id, 734);
+      const stuck = await held(bot(BOT_A));
+      cw.failing.add(stuck);
+      const before = turns;
+      script = [
+        calling("private_note", NOTE),
+        calling("skip_reply", SILENT),
+        new AIMessage(""),
+      ];
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      expect(turns).toBe(before + 3);
+      expect(cw.notes.map((n) => n.content)).toEqual([NOTE.content]);
+      expect(sends()).toEqual([]);
+      expect(await cutsLeft()).toEqual({});
+    });
+
+    test("a cut turn whose answer fails is still owed", async () => {
+      const id = await caughtTurn(735);
+      changeAt(1);
+      await turnOfA(id, 735);
+      modelDown = true;
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      expect(Object.values(await cutsLeft())).toEqual(["answer"]);
+    });
+
+    test("a newer message by the time the answer is out keeps its entry", async () => {
+      const id = await caughtTurn(736);
+      changeAt(1);
+      await turnOfA(id, 736);
+      cw.onSend(async () => {
+        cw.onSend(null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: id },
+          data: { lastInboundMessageId: 737 },
+        });
+      });
+      await runPass(inboxId, 0, 2);
+      expect(sends()).toHaveLength(1);
+      expect(Object.values(await cutsLeft())).toEqual(["answer"]);
+    });
+
+    test("opened by a retry after the passes ran out, and given back by the team: it is not opened again", async () => {
+      const id = await caughtTurn(738);
+      script = [calling("private_note", NOTE)];
+      changeAt(2);
+      await turnOfA(id, 738);
+      const stuck = await held(bot(BOT_A));
+      cw.failing.add(id);
+      cw.failing.add(stuck);
+      await expect(runPass(inboxId)).rejects.toThrow("after 5 passes");
+      cw.failing.delete(id);
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      expect(cw.at(id).status).toBe("open");
+      expect(await cutsLeft()).toEqual({});
+      const back = {
+        status: "pending",
+        assigneeType: "AgentBot" as const,
+        assigneeId: BOT_B,
+      };
+      cw.move(id, back);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: back,
+      });
+      const notes = cw.notes.length;
+      await expect(runPass(inboxId)).rejects.toThrow("cannot be settled");
+      expect(cw.at(id).status).toBe("pending");
+      expect(cw.notes).toHaveLength(notes);
+    });
+
     test("a person who takes it in the middle of a turn keeps it, and the new agent does not answer", async () => {
       const id = await caughtTurn(715);
       duringModel = async () => {

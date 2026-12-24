@@ -17,6 +17,7 @@ import {
   type InboxResponder,
   inboxResponder,
   ourBotIds,
+  settleCutTurn,
 } from "./held";
 import { agentCannotAnswer, releaseHeldConversation } from "./held-release";
 import { reengageConversation } from "./reengage";
@@ -108,6 +109,7 @@ export async function heldConversationsHandler(
   if (p.phase === "answer") {
     const res = await answerCaught({ ...answering, cursor: p.cursor });
     const unfinished = (p.unfinished ?? 0) + res.unfinished;
+    p = res.p;
     if (res.ended) return endOfPass(p, unfinished, now);
     return {
       outcome: "reschedule",
@@ -155,8 +157,7 @@ export async function heldConversationsHandler(
         announceAs: responder?.botId ?? null,
         acted: true,
       });
-      const { [id]: _done, ...cut } = p.cut ?? {};
-      p = { ...p, cut };
+      p = await withoutCut(p, base, answering, { id: conversationDbId });
     } catch (err) {
       unfinished += 1;
       logger.warn(
@@ -231,7 +232,7 @@ export async function heldConversationsHandler(
     while (!answers.ended && now().getTime() < deadline) {
       answers = await answerCaught({
         ...answering,
-        p,
+        p: answers.p,
         cursor: answers.cursor,
       });
       left += answers.unfinished;
@@ -261,6 +262,26 @@ export async function heldConversationsHandler(
 function after(cursor: string | undefined): { id?: { gt: bigint } } {
   const id = cursor === undefined ? null : parseDbId(cursor);
   return id === null ? {} : { id: { gt: id } };
+}
+
+// The payload without the entry of a conversation that is settled, in the row too.
+async function withoutCut(
+  p: PassPayload,
+  base: PrismaClient,
+  at: { tenantId: bigint; inboxId: bigint },
+  conv: { id: bigint; messageId?: number | null },
+): Promise<PassPayload> {
+  const { [String(conv.id)]: was, ...cut } = p.cut ?? {};
+  if (was === undefined) return p;
+  const gone = await runScopedOn(base, sysCtx(at.tenantId), (db) =>
+    settleCutTurn(db, {
+      ...at,
+      conversationDbId: conv.id,
+      was,
+      messageId: conv.messageId,
+    }),
+  );
+  return gone ? { ...p, cut } : p;
 }
 
 // What every payload of this inbox carries, whatever the pass is doing.
@@ -347,6 +368,17 @@ async function settleInboxBot(
   }
 }
 
+// The outcomes after which the agent has nothing more to do about the message. A turn cut again, or taken
+// over, is not among them.
+const DECIDED = new Set<string>([
+  "posted",
+  "posted-partial",
+  "skipped",
+  "empty",
+  "blocked",
+  "answered-elsewhere",
+]);
+
 async function answerCaught(a: {
   p: PassPayload;
   tenantId: bigint;
@@ -357,40 +389,54 @@ async function answerCaught(a: {
   now: () => Date;
   cursor: string | undefined;
 }): Promise<{
+  // Without the entries this run settled.
+  p: PassPayload;
   ended: boolean;
   cursor: string | undefined;
   unfinished: number;
 }> {
-  const { p, tenantId, responder, base, now } = a;
+  const { tenantId, inboxId, responder, base, now } = a;
+  let p = a.p;
   if (
     !p.answerSince ||
     responder === null ||
     !responder.enabled ||
     responder.botId === null
   )
-    return { ended: true, cursor: undefined, unfinished: 0 };
+    return { p, ended: true, cursor: undefined, unfinished: 0 };
   // Put to watch since, or outside its hours: nothing would come back for a message already here.
   const silent =
     isMonitoring(responder.mode) ||
     (await outOfHours(tenantId, responder.agentId, base, now()));
   const { since, until } = spanOf(p);
   const startedAt = now().getTime();
+  const cutIds = Object.keys(p.cut ?? {}).map(BigInt);
   const page = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.conversation.findMany({
       where: {
-        inboxId: a.inboxId,
+        inboxId,
         status: "pending",
-        assigneeType: "AgentBot",
-        assigneeId: responder.botId,
         lastInboundMessageId: { not: null },
         OR: [
           {
+            assigneeType: "AgentBot",
+            assigneeId: responder.botId,
             lastInboundAt: {
               gte: new Date(since.getTime() - ANSWER_LOOKBACK_MS),
               lte: new Date(until.getTime() + BINDING_CLOCK_SKEW_MS),
             },
           },
-          { id: { in: Object.keys(p.cut ?? {}).map(BigInt) } },
+          {
+            id: { in: cutIds },
+            assigneeType: "AgentBot",
+            assigneeId: responder.botId,
+          },
+          // Held by nobody: a turn runs there too, and the release leaves it where it is.
+          {
+            id: { in: cutIds },
+            assigneeId: null,
+            OR: [{ assigneeType: null }, { assigneeType: "AgentBot" }],
+          },
         ],
         ...after(a.cursor),
       },
@@ -419,8 +465,11 @@ async function answerCaught(a: {
     // A gate can have marked the message of a cut turn; only a reply settles that one.
     const settled =
       cut === "answer" ? conv.lastRepliedMessageId : conv.lastHandledMessageId;
-    if (settled !== null && (conv.lastInboundMessageId ?? 0) <= settled)
+    const seen = { id: conv.id, messageId: conv.lastInboundMessageId };
+    if (settled !== null && (conv.lastInboundMessageId ?? 0) <= settled) {
+      p = await withoutCut(p, base, a, seen);
       continue;
+    }
     // The release only sees what another bot holds, and this one can be on the agent's already.
     const tooOld =
       cut === "missed" &&
@@ -432,15 +481,20 @@ async function answerCaught(a: {
           ? { outcome: "agent-unavailable", refusal: "team" }
           : await reengageConversation(sysCtx(tenantId), conv.id, a.deps, base);
       // As the bot: a customer wrote and got no answer, so the team is told.
-      if (refusal === "team")
-        await releaseHeldConversation({
-          tenantId,
-          conversationDbId: conv.id,
-          base,
-          makeClient: a.deps.makeClient,
-          announceAs: responder.botId,
-          refused: true,
-        });
+      const went =
+        refusal === "team"
+          ? await releaseHeldConversation({
+              tenantId,
+              conversationDbId: conv.id,
+              base,
+              makeClient: a.deps.makeClient,
+              announceAs: responder.botId,
+              refused: true,
+            })
+          : null;
+      // Decided, so a pass that goes on for another conversation does not ask the agent again.
+      if (went === "team" || refusal === "stays" || DECIDED.has(outcome))
+        p = await withoutCut(p, base, a, seen);
       if (
         outcome === "busy" ||
         outcome === "thread-busy" ||
@@ -457,6 +511,7 @@ async function answerCaught(a: {
     }
   }
   return {
+    p,
     ended: handled === page.length && page.length < PAGE,
     cursor,
     unfinished,

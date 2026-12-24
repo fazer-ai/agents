@@ -1,10 +1,10 @@
 {
-  "source": "https://github.com/BerriAI/litellm/blob/159b5b2f7243bba757c08e4ddc45a2514e4cd037/model_prices_and_context_window.json",
+  "source": "https://github.com/BerriAI/litellm/blob/5e9ef2bae176e182d0a736806b892675d9893cd2/model_prices_and_context_window.json",
   "openrouter": {
     "source": "https://openrouter.ai/api/v1/models",
-    "hash": "4b28c18625e1"
+    "hash": "e5da2640f479"
   },
-  "readAt": "2026-10-22",
+  "readAt": "2026-12-24",
   "models": {
     "chat-latest": {
       "input": 5,
@@ -24,6 +24,13 @@
       "cachedInput": 0.25,
       "cacheWrite": 12.5,
       "cacheWrite1h": 20
+    },
+    "claude-fable-5-2": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.2,
+      "cacheWrite": 10,
+      "cacheWrite1h": 16
     },
     "claude-haiku-4-5": {
       "input": 1,
@@ -68,6 +75,13 @@
       "cachedInput": 0.25,
       "cacheWrite": 12.5,
       "cacheWrite1h": 20
+    },
+    "claude-mythos-5-2": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.2,
+      "cacheWrite": 10,
+      "cacheWrite1h": 16
     },
     "claude-mythos-preview": {
       "input": 10,
@@ -139,6 +153,13 @@
       "cacheWrite": 5,
       "cacheWrite1h": 8
     },
+    "claude-opus-5-6": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2,
+      "cacheWrite": 5,
+      "cacheWrite1h": 8
+    },
     "claude-sonnet-4-5": {
       "input": 3,
       "output": 15,
@@ -174,6 +195,13 @@
       "cacheWrite": 2.5,
       "cacheWrite1h": 4
     },
+    "claude-sonnet-5-6": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "cacheWrite1h": 4
+    },
     "computer-use-preview": {
       "input": 3,
       "output": 12
@@ -183,17 +211,17 @@
       "output": 12
     },
     "daybreak-blue-latest": {
-      "input": 4,
-      "output": 20,
-      "cachedInput": 0.4,
-      "cacheWrite": 5,
+      "input": 5,
+      "output": 30,
+      "cachedInput": 0.5,
+      "cacheWrite": 6.25,
       "tiers": [
         {
           "above": 272000,
-          "input": 8,
-          "output": 30,
-          "cachedInput": 0.8,
-          "cacheWrite": 10
+          "input": 10,
+          "output": 45,
+          "cachedInput": 1,
+          "cacheWrite": 12.5
         }
       ]
     },
@@ -503,9 +531,24 @@
       "cachedInput": 0.075
     },
     "gemini/gemini-4-argon": {
-      "input": 2,
-      "output": 10,
-      "cachedInput": 0.1
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2
+    },
+    "gemini/gemini-4-carbon": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2
+    },
+    "gemini/gemini-4-hydrogen": {
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
+    "gemini/gemini-4-neon": {
+      "input": 3,
+      "output": 15,
+      "cachedInput": 0.15
     },
     "gemini/gemini-exp-1114": {
       "input": 0,
@@ -547,7 +590,16 @@
       "input": 0.35,
       "output": 1.05
     },
+    "gemini/gemini-helium": {
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
     "gemini/gemini-omni-1.1-flash": {
+      "input": 1.5,
+      "output": 9
+    },
+    "gemini/gemini-omni-1.2-flash": {
       "input": 1.5,
       "output": 9
     },
@@ -596,6 +648,10 @@
       "input": 0,
       "output": 0
     },
+    "gemini/genie-4": {
+      "input": 1.5,
+      "output": 9
+    },
     "gemini/learnlm-1.5-pro-experimental": {
       "input": 0,
       "output": 0,
@@ -624,6 +680,10 @@
       "output": 0
     },
     "gemini/lyria-3.5-pro-preview": {
+      "input": 0,
+      "output": 0
+    },
+    "gemini/lyria-4": {
       "input": 0,
       "output": 0
     },
@@ -1016,17 +1076,17 @@
       ]
     },
     "gpt-5.6": {
-      "input": 4,
-      "output": 20,
-      "cachedInput": 0.4,
-      "cacheWrite": 5,
+      "input": 5,
+      "output": 30,
+      "cachedInput": 0.5,
+      "cacheWrite": 6.25,
       "tiers": [
         {
           "above": 272000,
-          "input": 8,
-          "output": 30,
-          "cachedInput": 0.8,
-          "cacheWrite": 10
+          "input": 10,
+          "output": 45,
+          "cachedInput": 1,
+          "cacheWrite": 12.5
         }
       ]
     },
@@ -1061,17 +1121,17 @@
       ]
     },
     "gpt-5.6-sol": {
-      "input": 4,
-      "output": 20,
-      "cachedInput": 0.4,
-      "cacheWrite": 5,
+      "input": 5,
+      "output": 30,
+      "cachedInput": 0.5,
+      "cacheWrite": 6.25,
       "tiers": [
         {
           "above": 272000,
-          "input": 8,
-          "output": 30,
-          "cachedInput": 0.8,
-          "cacheWrite": 10
+          "input": 10,
+          "output": 45,
+          "cachedInput": 1,
+          "cacheWrite": 12.5
         }
       ]
     },
@@ -1105,6 +1165,47 @@
         }
       ]
     },
+    "gpt-6-astra-healthcare": {
+      "input": 10,
+      "output": 50,
+      "cachedInput": 1,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 20,
+          "output": 75,
+          "cachedInput": 2
+        }
+      ]
+    },
+    "gpt-6-astra-law": {
+      "input": 10,
+      "output": 50,
+      "cachedInput": 1,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 20,
+          "output": 75,
+          "cachedInput": 2
+        }
+      ]
+    },
+    "gpt-6-cyber": {
+      "input": 20,
+      "output": 100,
+      "cachedInput": 2,
+      "cacheWrite": 25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 40,
+          "output": 150,
+          "cachedInput": 4,
+          "cacheWrite": 50
+        }
+      ]
+    },
     "gpt-6-luna": {
       "input": 0.1,
       "output": 0.5,
@@ -1117,6 +1218,36 @@
           "output": 0.75,
           "cachedInput": 0.02,
           "cacheWrite": 0.25
+        }
+      ]
+    },
+    "gpt-6-luna-healthcare": {
+      "input": 0.1,
+      "output": 0.5,
+      "cachedInput": 0.01,
+      "cacheWrite": 0.125,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 0.2,
+          "output": 0.75,
+          "cachedInput": 0.02,
+          "cacheWrite": 0.25
+        }
+      ]
+    },
+    "gpt-6-rosalind": {
+      "input": 10,
+      "output": 50,
+      "cachedInput": 1,
+      "cacheWrite": 12.5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 20,
+          "output": 75,
+          "cachedInput": 2,
+          "cacheWrite": 25
         }
       ]
     },
@@ -1150,6 +1281,184 @@
         }
       ]
     },
+    "gpt-6.1-sol-healthcare": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 4,
+          "output": 15,
+          "cachedInput": 0.2
+        }
+      ]
+    },
+    "gpt-6.1-terra": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
+        }
+      ]
+    },
+    "gpt-6.1-terra-healthcare": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
+        }
+      ]
+    },
+    "gpt-6.2-astra": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "gpt-6.2-astra-healthcare": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "gpt-6.2-astra-law": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "gpt-6.2-cyber": {
+      "input": 40,
+      "output": 200,
+      "cachedInput": 2,
+      "cacheWrite": 50,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 80,
+          "output": 300,
+          "cachedInput": 4,
+          "cacheWrite": 100
+        }
+      ]
+    },
+    "gpt-6.2-sol": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 4,
+          "output": 15,
+          "cachedInput": 0.2,
+          "cacheWrite": 5
+        }
+      ]
+    },
+    "gpt-6.2-sol-healthcare": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 4,
+          "output": 15,
+          "cachedInput": 0.2,
+          "cacheWrite": 5
+        }
+      ]
+    },
+    "gpt-6.3-astra": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "gpt-6.3-astra-healthcare": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "gpt-6.3-astra-law": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
     "gpt-audio": {
       "input": 2.5,
       "output": 10
@@ -1175,17 +1484,17 @@
       "output": 2.4
     },
     "gpt-daybreak-blue-latest": {
-      "input": 4,
-      "output": 20,
-      "cachedInput": 0.4,
-      "cacheWrite": 5,
+      "input": 5,
+      "output": 30,
+      "cachedInput": 0.5,
+      "cacheWrite": 6.25,
       "tiers": [
         {
           "above": 272000,
-          "input": 8,
-          "output": 30,
-          "cachedInput": 0.8,
-          "cacheWrite": 10
+          "input": 10,
+          "output": 45,
+          "cachedInput": 1,
+          "cacheWrite": 12.5
         }
       ]
     },
@@ -1291,11 +1600,11 @@
       "cachedInput": 0.5
     },
     "openrouter/~anthropic/claude-fable-latest": {
-      "input": 10,
-      "output": 50,
-      "cachedInput": 0.25,
-      "cacheWrite": 12.5,
-      "cacheWrite1h": 20
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.2,
+      "cacheWrite": 10,
+      "cacheWrite1h": 16
     },
     "openrouter/~anthropic/claude-haiku-latest": {
       "input": 0.1,
@@ -1329,49 +1638,82 @@
       "cacheWrite1h": 4
     },
     "openrouter/~deepseek/deepseek-flash-latest": {
-      "input": 0.07,
-      "output": 0.5,
-      "cachedInput": 0.008
+      "input": 0.02,
+      "output": 0.1,
+      "cachedInput": 0.018
+    },
+    "openrouter/~deepseek/deepseek-flash-latest:tee": {
+      "input": 0.21,
+      "output": 1.1,
+      "cachedInput": 0.0021
     },
     "openrouter/~deepseek/deepseek-pro-latest": {
-      "input": 0.1627,
-      "output": 8,
-      "cachedInput": 0.16
+      "input": 1.32,
+      "output": 3.96,
+      "cachedInput": 0.044
     },
     "openrouter/~deepseek/deepseek-v4-flash-latest": {
-      "input": 0.0422,
-      "output": 0.1637,
-      "cachedInput": 0.0275
+      "input": 0.06,
+      "output": 0.18,
+      "cachedInput": 0.015
+    },
+    "openrouter/~google/gemini-carbon-latest": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2
     },
     "openrouter/~google/gemini-flash-latest": {
-      "input": 0.75,
-      "output": 3.75,
-      "cachedInput": 0.075,
-      "cacheWrite": 0.041667
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
+    "openrouter/~google/gemini-helium-latest": {
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
+    "openrouter/~google/gemini-neon-latest": {
+      "input": 3,
+      "output": 15,
+      "cachedInput": 0.15
     },
     "openrouter/~google/gemini-pro-latest": {
-      "input": 2,
-      "output": 10,
-      "cachedInput": 0.1,
-      "cacheWrite": 0.1875
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2
     },
     "openrouter/~moonshotai/kimi-latest": {
-      "input": 0.238,
-      "output": 24,
-      "cachedInput": 0.228
+      "input": 0.192,
+      "output": 15.9,
+      "cachedInput": 0.182
+    },
+    "openrouter/~moonshotai/kimi-latest:tee": {
+      "input": 1.85,
+      "output": 9.5,
+      "cachedInput": 0.140045
+    },
+    "openrouter/~moonshotai/kimi-pro-latest": {
+      "input": 0.3,
+      "output": 8,
+      "cachedInput": 0.15
+    },
+    "openrouter/~moonshotai/kimi-pro-latest:tee": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.4
     },
     "openrouter/~openai/gpt-astra-latest": {
-      "input": 10,
-      "output": 50,
-      "cachedInput": 1,
-      "cacheWrite": 12.5,
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
       "tiers": [
         {
           "above": 272000,
-          "input": 20,
-          "output": 75,
-          "cachedInput": 2,
-          "cacheWrite": 25
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
         }
       ]
     },
@@ -1411,24 +1753,23 @@
       ]
     },
     "openrouter/~openai/gpt-terra-latest": {
-      "input": 2,
-      "output": 12,
-      "cachedInput": 0.2,
-      "cacheWrite": 2.5,
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
       "tiers": [
         {
           "above": 272000,
-          "input": 4,
-          "output": 18,
-          "cachedInput": 0.4,
-          "cacheWrite": 5
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
         }
       ]
     },
-    "openrouter/~unbiased/pareto-latest": {
-      "input": 0.8,
-      "output": 3.2,
-      "cachedInput": 0.03
+    "openrouter/~recursive/flint-latest:free": {
+      "input": 0,
+      "output": 0
     },
     "openrouter/~x-ai/grok-latest": {
       "input": 2,
@@ -1444,14 +1785,28 @@
       ]
     },
     "openrouter/~z-ai/glm-flash-latest": {
-      "input": 0.0052,
-      "output": 0.1985,
-      "cachedInput": 0.0052
+      "input": 0.075,
+      "output": 0.25,
+      "cachedInput": 0.015
+    },
+    "openrouter/~z-ai/glm-flash-latest:tee": {
+      "input": 0.08,
+      "output": 0.5,
+      "cachedInput": 0.012
     },
     "openrouter/~z-ai/glm-latest": {
-      "input": 0.079,
-      "output": 1.4,
-      "cachedInput": 0.078
+      "input": 1.4,
+      "output": 4.4,
+      "cachedInput": 0.26
+    },
+    "openrouter/~z-ai/glm-latest:free": {
+      "input": 0,
+      "output": 0
+    },
+    "openrouter/~z-ai/glm-latest:tee": {
+      "input": 1.8,
+      "output": 5.75,
+      "cachedInput": 0.45
     },
     "openrouter/aion-labs/aion-2.0": {
       "input": 0.8,
@@ -1482,9 +1837,24 @@
       "input": 0.8,
       "output": 1.6
     },
+    "openrouter/amazon/ergo-1.0": {
+      "input": 1,
+      "output": 3,
+      "cachedInput": 0.03
+    },
+    "openrouter/amazon/ergo-1.0:batch": {
+      "input": 0.5,
+      "output": 1.33,
+      "cachedInput": 0.015
+    },
+    "openrouter/amazon/ergo-1.0:tee": {
+      "input": 0.85,
+      "output": 2.65,
+      "cachedInput": 0.028475
+    },
     "openrouter/amazon/nova-2-lite-v1": {
-      "input": 0.3,
-      "output": 2.5
+      "input": 0.33,
+      "output": 2.75
     },
     "openrouter/amazon/nova-lite-v1": {
       "input": 0.06,
@@ -1497,7 +1867,8 @@
     "openrouter/amazon/nova-premier-v1": {
       "input": 2.5,
       "output": 12.5,
-      "cachedInput": 0.625
+      "cachedInput": 0.625,
+      "lastListed": "2026-10-22"
     },
     "openrouter/amazon/nova-pro-v1": {
       "input": 0.8,
@@ -1505,7 +1876,8 @@
     },
     "openrouter/anthracite-org/magnum-v4-72b": {
       "input": 2.5,
-      "output": 5
+      "output": 5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/anthropic/claude-fable-5": {
       "input": 10,
@@ -1534,6 +1906,20 @@
       "cachedInput": 0.125,
       "cacheWrite": 6.25,
       "cacheWrite1h": 10
+    },
+    "openrouter/anthropic/claude-fable-5.2": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.2,
+      "cacheWrite": 10,
+      "cacheWrite1h": 16
+    },
+    "openrouter/anthropic/claude-fable-5.2:batch": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.1,
+      "cacheWrite": 5,
+      "cacheWrite1h": 8
     },
     "openrouter/anthropic/claude-haiku-4.5": {
       "input": 1,
@@ -1582,6 +1968,27 @@
           "cacheWrite1h": 0.5
         }
       ]
+    },
+    "openrouter/anthropic/claude-mythos-5": {
+      "input": 10,
+      "output": 50,
+      "cachedInput": 1,
+      "cacheWrite": 12.5,
+      "cacheWrite1h": 20
+    },
+    "openrouter/anthropic/claude-mythos-5.1": {
+      "input": 10,
+      "output": 50,
+      "cachedInput": 0.25,
+      "cacheWrite": 12.5,
+      "cacheWrite1h": 20
+    },
+    "openrouter/anthropic/claude-mythos-5.2": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.2,
+      "cacheWrite": 10,
+      "cacheWrite1h": 16
     },
     "openrouter/anthropic/claude-opus-4.1": {
       "input": 15,
@@ -1681,22 +2088,26 @@
       "cacheWrite": 2.5,
       "cacheWrite1h": 4
     },
+    "openrouter/anthropic/claude-opus-5.6": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2,
+      "cacheWrite": 5,
+      "cacheWrite1h": 8
+    },
+    "openrouter/anthropic/claude-opus-5.6:batch": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "cacheWrite1h": 4
+    },
     "openrouter/anthropic/claude-sonnet-4.5": {
       "input": 3,
       "output": 15,
       "cachedInput": 0.3,
       "cacheWrite": 3.75,
-      "cacheWrite1h": 6,
-      "tiers": [
-        {
-          "above": 200000,
-          "input": 6,
-          "output": 22.5,
-          "cachedInput": 0.6,
-          "cacheWrite": 7.5,
-          "cacheWrite1h": 12
-        }
-      ]
+      "cacheWrite1h": 6
     },
     "openrouter/anthropic/claude-sonnet-4.5:batch": {
       "input": 1.5,
@@ -1713,7 +2124,8 @@
           "cacheWrite": 3.75,
           "cacheWrite1h": 6
         }
-      ]
+      ],
+      "lastListed": "2026-10-22"
     },
     "openrouter/anthropic/claude-sonnet-4.6": {
       "input": 3,
@@ -1757,10 +2169,35 @@
       "cacheWrite": 1.25,
       "cacheWrite1h": 2
     },
+    "openrouter/anthropic/claude-sonnet-5.6": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "cacheWrite1h": 4
+    },
+    "openrouter/anthropic/claude-sonnet-5.6:batch": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "cacheWrite1h": 2
+    },
     "openrouter/arcee-ai/trinity-large-thinking": {
       "input": 0.25,
       "output": 0.8,
-      "cachedInput": 0.06
+      "cachedInput": 0.06,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/baidu/ernie-5.5-flash-preview": {
+      "input": 0.28,
+      "output": 1.13,
+      "cachedInput": 0.028
+    },
+    "openrouter/baidu/ernie-light-dt-1.0-intl": {
+      "input": 1.13,
+      "output": 3.94,
+      "cachedInput": 0.113
     },
     "openrouter/bytedance-seed/seed-1.6": {
       "input": 0.25,
@@ -1771,7 +2208,8 @@
           "input": 0.5,
           "output": 4
         }
-      ]
+      ],
+      "lastListed": "2026-10-22"
     },
     "openrouter/bytedance-seed/seed-1.6-flash": {
       "input": 0.075,
@@ -1782,7 +2220,8 @@
           "input": 0.1,
           "output": 0.8
         }
-      ]
+      ],
+      "lastListed": "2026-10-22"
     },
     "openrouter/bytedance-seed/seed-2-1-turbo": {
       "input": 0.5,
@@ -1797,7 +2236,8 @@
           "input": 1,
           "output": 6
         }
-      ]
+      ],
+      "lastListed": "2026-10-22"
     },
     "openrouter/bytedance-seed/seed-2.0-lite": {
       "input": 0.25,
@@ -1827,8 +2267,8 @@
       "cachedInput": 0.1
     },
     "openrouter/cognitivecomputations/dolphin-mistral-24b-venice-edition": {
-      "input": 0.2,
-      "output": 0.9
+      "input": 0.1,
+      "output": 0.45
     },
     "openrouter/cohere/command-a": {
       "input": 2.5,
@@ -1853,16 +2293,16 @@
     },
     "openrouter/cohere/north-mini-code:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/deepseek/deepseek-chat": {
       "input": 0.2574,
       "output": 1.0287
     },
     "openrouter/deepseek/deepseek-chat-v3-0324": {
-      "input": 0.29,
-      "output": 1.14,
-      "cachedInput": 0.11
+      "input": 0.25,
+      "output": 1
     },
     "openrouter/deepseek/deepseek-chat-v3.1": {
       "input": 0.25,
@@ -1879,48 +2319,78 @@
       "output": 1
     },
     "openrouter/deepseek/deepseek-v3.2": {
-      "input": 0.28,
-      "output": 0.42,
-      "cachedInput": 0.028
+      "input": 0.26,
+      "output": 0.38,
+      "cachedInput": 0.13
     },
     "openrouter/deepseek/deepseek-v3.2-exp": {
       "input": 0.27,
       "output": 0.41
     },
     "openrouter/deepseek/deepseek-v4-flash": {
-      "input": 0.091,
-      "output": 0.182,
-      "cachedInput": 0.0182
+      "input": 0.09,
+      "output": 0.18,
+      "cachedInput": 0.018
     },
     "openrouter/deepseek/deepseek-v4-flash-0731": {
-      "input": 0.04444,
-      "output": 0.13332,
-      "cachedInput": 0.001414
+      "input": 0.06,
+      "output": 0.18,
+      "cachedInput": 0.015
+    },
+    "openrouter/deepseek/deepseek-v4-flash-0731:batch": {
+      "input": 0.048,
+      "output": 0.144,
+      "cachedInput": 0.012
     },
     "openrouter/deepseek/deepseek-v4-flash-vision-exp": {
       "input": 0.2156,
       "output": 0.6468,
-      "cachedInput": 0.00686
+      "cachedInput": 0.0069
     },
     "openrouter/deepseek/deepseek-v4-pro": {
-      "input": 0.442656,
-      "output": 0.885312,
-      "cachedInput": 0.036888
+      "input": 0.89,
+      "output": 1.5016,
+      "cachedInput": 0.2
     },
     "openrouter/deepseek/deepseek-v4-pro-0813": {
-      "input": 0.66,
-      "output": 1.98,
-      "cachedInput": 0.022
+      "input": 1.32,
+      "output": 3.96,
+      "cachedInput": 0.044
     },
     "openrouter/deepseek/deepseek-v4.1-flash": {
-      "input": 0.3,
-      "output": 1.2,
-      "cachedInput": 0.006
+      "input": 0.13,
+      "output": 0.59,
+      "cachedInput": 0.002
     },
     "openrouter/deepseek/deepseek-v4.1-flash-1017": {
-      "input": 0.15,
-      "output": 0.6,
-      "cachedInput": 0.003
+      "input": 0.098,
+      "output": 0.294,
+      "cachedInput": 0.0029
+    },
+    "openrouter/deepseek/deepseek-v4.1-flash-1017:batch": {
+      "input": 0.035,
+      "output": 0.149,
+      "cachedInput": 0.0029
+    },
+    "openrouter/deepseek/deepseek-v4.1-flash-1017:tee": {
+      "input": 0.21,
+      "output": 1.1,
+      "cachedInput": 0.0021
+    },
+    "openrouter/deepseek/deepseek-v4.1-flash-1214": {
+      "input": 0.02,
+      "output": 0.1,
+      "cachedInput": 0.018
+    },
+    "openrouter/deepseek/deepseek-v4.1-flash-1214:batch": {
+      "input": 0.035,
+      "output": 0.133,
+      "cachedInput": 0.001
+    },
+    "openrouter/deepseek/deepseek-v4.1-flash-1214:tee": {
+      "input": 0.21,
+      "output": 1.1,
+      "cachedInput": 0.0021
     },
     "openrouter/deepseek/deepseek-v4.1-flash:batch": {
       "input": 0.05,
@@ -1929,7 +2399,8 @@
     },
     "openrouter/dots-studio/dots-3-note-preview:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/elorian/glimpse": {
       "input": 0.6,
@@ -1945,7 +2416,8 @@
       "input": 0.3,
       "output": 2.5,
       "cachedInput": 0.03,
-      "cacheWrite": 0.083333
+      "cacheWrite": 0.083333,
+      "lastListed": "2026-10-22"
     },
     "openrouter/google/gemini-2.5-flash-image": {
       "input": 0.3,
@@ -1972,7 +2444,8 @@
           "cachedInput": 0.25,
           "cacheWrite": 0.375
         }
-      ]
+      ],
+      "lastListed": "2026-10-22"
     },
     "openrouter/google/gemini-2.5-pro-preview": {
       "input": 1.25,
@@ -2028,6 +2501,12 @@
     "openrouter/google/gemini-3.1-flash-lite-image": {
       "input": 0.25,
       "output": 1.5
+    },
+    "openrouter/google/gemini-3.1-flash-lite-image:batch": {
+      "input": 0.125,
+      "output": 0.75,
+      "cachedInput": 0.0125,
+      "cacheWrite": 0
     },
     "openrouter/google/gemini-3.1-flash-lite-preview": {
       "input": 0.25,
@@ -2140,20 +2619,82 @@
       "cacheWrite": 0.041667
     },
     "openrouter/google/gemini-4-argon": {
-      "input": 2,
-      "output": 10,
-      "cachedInput": 0.1,
-      "cacheWrite": 0.1875
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2
     },
     "openrouter/google/gemini-4-argon:batch": {
-      "input": 1,
-      "output": 5,
-      "cachedInput": 0.05,
-      "cacheWrite": 0.1875
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1
+    },
+    "openrouter/google/gemini-4-carbon": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2
+    },
+    "openrouter/google/gemini-4-carbon:batch": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1
+    },
+    "openrouter/google/gemini-4-hydrogen": {
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
+    "openrouter/google/gemini-4-hydrogen:batch": {
+      "input": 0.75,
+      "output": 3.75,
+      "cachedInput": 0.0375
+    },
+    "openrouter/google/gemini-4-neon": {
+      "input": 3,
+      "output": 15,
+      "cachedInput": 0.15
+    },
+    "openrouter/google/gemini-4-neon:batch": {
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
+    "openrouter/google/gemini-helium": {
+      "input": 1.5,
+      "output": 7.5,
+      "cachedInput": 0.075
+    },
+    "openrouter/google/gemini-helium:batch": {
+      "input": 0.75,
+      "output": 3.75,
+      "cachedInput": 0.0375
     },
     "openrouter/google/gemini-nano-banana-2.1": {
       "input": 1.5,
       "output": 7.5
+    },
+    "openrouter/google/gemini-nano-banana-2.1:batch": {
+      "input": 0.75,
+      "output": 3.75,
+      "cachedInput": 0.075,
+      "cacheWrite": 0
+    },
+    "openrouter/google/gemini-nano-banana-3": {
+      "input": 1.5,
+      "output": 7.5
+    },
+    "openrouter/google/gemini-nano-banana-3:batch": {
+      "input": 0.75,
+      "output": 3.75,
+      "cachedInput": 0.075,
+      "cacheWrite": 0
+    },
+    "openrouter/google/gemini-omni-1.1-flash": {
+      "input": 1.5,
+      "output": 9
+    },
+    "openrouter/google/gemini-omni-1.2-flash": {
+      "input": 1.5,
+      "output": 9
     },
     "openrouter/google/gemma-2-27b-it": {
       "input": 0.65,
@@ -2165,22 +2706,25 @@
     },
     "openrouter/google/gemma-3-27b-it": {
       "input": 0.08,
-      "output": 0.35,
-      "cachedInput": 0.04
+      "output": 0.16
     },
     "openrouter/google/gemma-3-4b-it": {
-      "input": 0.04,
-      "output": 0.05,
-      "cachedInput": 0.02
+      "input": 0.05,
+      "output": 0.1
     },
     "openrouter/google/gemma-4-26b-a4b-it": {
-      "input": 0.09,
-      "output": 0.3,
-      "cachedInput": 0.05
+      "input": 0.075,
+      "output": 0.225,
+      "cachedInput": 0.0375
     },
     "openrouter/google/gemma-4-26b-a4b-it:free": {
       "input": 0,
       "output": 0
+    },
+    "openrouter/google/gemma-4-26b-a4b-it:tee": {
+      "input": 0.032,
+      "output": 0.117,
+      "cachedInput": 0.00864
     },
     "openrouter/google/gemma-4-31b-it": {
       "input": 0.2,
@@ -2190,11 +2734,20 @@
       "input": 0,
       "output": 0
     },
+    "openrouter/google/gemma-4-31b-it:tee": {
+      "input": 0.096,
+      "output": 0.296,
+      "cachedInput": 0.05664
+    },
     "openrouter/google/lyria-3-clip-preview": {
       "input": 0,
       "output": 0
     },
     "openrouter/google/lyria-3-pro-preview": {
+      "input": 0,
+      "output": 0
+    },
+    "openrouter/google/lyria-4": {
       "input": 0,
       "output": 0
     },
@@ -2204,42 +2757,63 @@
     },
     "openrouter/ibm-granite/granite-4.0-h-micro": {
       "input": 0.017,
-      "output": 0.112
+      "output": 0.112,
+      "lastListed": "2026-10-22"
     },
     "openrouter/ibm-granite/granite-4.2-8b": {
       "input": 0.06,
-      "output": 0.25,
+      "output": 0.15,
       "cachedInput": 0.015
     },
     "openrouter/inception/mercury-2": {
       "input": 0.25,
       "output": 0.75,
-      "cachedInput": 0.025
+      "cachedInput": 0.025,
+      "lastListed": "2026-10-22"
     },
     "openrouter/inception/mercury-2.5": {
       "input": 0.04,
       "output": 0.15,
-      "cachedInput": 0.004
+      "cachedInput": 0.004,
+      "lastListed": "2026-10-22"
     },
     "openrouter/inception/mercury-3": {
       "input": 0.1,
       "output": 0.35,
-      "cachedInput": 0.01
+      "cachedInput": 0.01,
+      "lastListed": "2026-10-22"
     },
     "openrouter/inclusionai/ling-3.0-flash": {
       "input": 0.021,
       "output": 0.063,
-      "cachedInput": 0.0042
+      "cachedInput": 0.0042,
+      "lastListed": "2026-10-22"
     },
     "openrouter/inclusionai/ling-3.0-flash-vl": {
       "input": 0.06,
       "output": 0.18,
-      "cachedInput": 0.012
+      "cachedInput": 0.012,
+      "lastListed": "2026-10-22"
     },
     "openrouter/inclusionai/ling-3.1-flash": {
       "input": 0.075,
       "output": 0.225,
       "cachedInput": 0.015
+    },
+    "openrouter/inclusionai/ling-3.2-air": {
+      "input": 0.5,
+      "output": 1,
+      "cachedInput": 0.05
+    },
+    "openrouter/inclusionai/ling-3.2-flash": {
+      "input": 0.3,
+      "output": 0.9,
+      "cachedInput": 0.06
+    },
+    "openrouter/inclusionai/lingsante-3.1-air-vl": {
+      "input": 0.12,
+      "output": 0.36,
+      "cachedInput": 0.024
     },
     "openrouter/inference-net/schematron-v2-small": {
       "input": 0.05,
@@ -2251,27 +2825,48 @@
       "output": 0.15,
       "cachedInput": 0.03
     },
+    "openrouter/juice/juice-1": {
+      "input": 4,
+      "output": 22
+    },
+    "openrouter/kt/midm-k-3.0-pro": {
+      "input": 0.2,
+      "output": 0.8,
+      "cachedInput": 0.04
+    },
     "openrouter/liquid/lfm-2.5-2.6b:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/liquid/lfm-2.5-24b-a2b": {
       "input": 0.05,
       "output": 0.7,
       "cachedInput": 0.025
     },
+    "openrouter/liquid/lfm-3-1.7b": {
+      "input": 0.08,
+      "output": 0.2,
+      "cachedInput": 0.02
+    },
+    "openrouter/liquid/lfm-3-1.7b:free": {
+      "input": 0,
+      "output": 0
+    },
     "openrouter/mancer/weaver": {
       "input": 0.4,
-      "output": 0.75
+      "output": 0.75,
+      "lastListed": "2026-10-22"
     },
     "openrouter/meituan/longcat-2.0": {
       "input": 0.3,
       "output": 1.2,
-      "cachedInput": 0.006
+      "cachedInput": 0.006,
+      "lastListed": "2026-10-22"
     },
     "openrouter/meta-llama/llama-3.1-70b-instruct": {
-      "input": 0.4,
-      "output": 0.4
+      "input": 0.72,
+      "output": 0.72
     },
     "openrouter/meta-llama/llama-3.1-8b-instruct": {
       "input": 0.05,
@@ -2280,20 +2875,22 @@
     },
     "openrouter/meta-llama/llama-3.2-1b-instruct": {
       "input": 0.027,
-      "output": 0.201
+      "output": 0.201,
+      "lastListed": "2026-10-22"
     },
     "openrouter/meta-llama/llama-3.2-3b-instruct": {
-      "input": 0.0509,
-      "output": 0.335
+      "input": 0.05,
+      "output": 0.33
     },
     "openrouter/meta-llama/llama-3.3-70b-instruct": {
-      "input": 0.1,
-      "output": 0.32
+      "input": 0.59,
+      "output": 0.79,
+      "cachedInput": 0.295
     },
     "openrouter/meta-llama/llama-4-maverick": {
-      "input": 0.1875,
-      "output": 0.6525,
-      "cachedInput": 0.05
+      "input": 0.35,
+      "output": 1,
+      "cachedInput": 0.17
     },
     "openrouter/meta-llama/llama-4-scout": {
       "input": 0.1,
@@ -2303,10 +2900,30 @@
       "input": 0.18,
       "output": 0.18
     },
+    "openrouter/meta/muse-ember": {
+      "input": 0.1,
+      "output": 0.5,
+      "cachedInput": 0.004
+    },
+    "openrouter/meta/muse-ember-1.1": {
+      "input": 0.07,
+      "output": 0.35,
+      "cachedInput": 0.002
+    },
+    "openrouter/meta/muse-glimmer-1.5": {
+      "input": 0.3,
+      "output": 1.2,
+      "cachedInput": 0.04
+    },
     "openrouter/meta/muse-glimmer-30b": {
       "input": 0.3,
       "output": 1.2,
       "cachedInput": 0.04
+    },
+    "openrouter/meta/muse-glimmer-30b:batch": {
+      "input": 0.24,
+      "output": 0.96,
+      "cachedInput": 0.032
     },
     "openrouter/meta/muse-spark-1.1": {
       "input": 1.25,
@@ -2321,7 +2938,8 @@
     "openrouter/meta/muse-spark-1.2-contributor": {
       "input": 0.1,
       "output": 0.2,
-      "cachedInput": 0.002
+      "cachedInput": 0.002,
+      "lastListed": "2026-10-22"
     },
     "openrouter/meta/muse-spark-1.3": {
       "input": 1.25,
@@ -2331,7 +2949,8 @@
     "openrouter/meta/muse-spark-1.3-contributor": {
       "input": 0.1,
       "output": 0.2,
-      "cachedInput": 0.002
+      "cachedInput": 0.002,
+      "lastListed": "2026-10-22"
     },
     "openrouter/meta/muse-spark-open": {
       "input": 1.25,
@@ -2349,45 +2968,59 @@
     },
     "openrouter/minimax/minimax-01": {
       "input": 0.2,
-      "output": 1.1
+      "output": 1.1,
+      "lastListed": "2026-10-22"
     },
     "openrouter/minimax/minimax-m1": {
       "input": 0.55,
-      "output": 2.2
+      "output": 2.2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/minimax/minimax-m2": {
       "input": 0.255,
-      "output": 1.02
+      "output": 1.02,
+      "lastListed": "2026-10-22"
     },
     "openrouter/minimax/minimax-m2-her": {
       "input": 0.3,
       "output": 1.2,
-      "cachedInput": 0.03
+      "cachedInput": 0.03,
+      "lastListed": "2026-10-22"
     },
     "openrouter/minimax/minimax-m2.1": {
       "input": 0.3,
       "output": 1.2,
-      "cachedInput": 0.03
+      "cachedInput": 0.03,
+      "lastListed": "2026-10-22"
     },
     "openrouter/minimax/minimax-m2.5": {
-      "input": 0.27,
-      "output": 0.95,
-      "cachedInput": 0.03
-    },
-    "openrouter/minimax/minimax-m2.7": {
       "input": 0.3,
       "output": 1.2,
       "cachedInput": 0.06
+    },
+    "openrouter/minimax/minimax-m2.7": {
+      "input": 0.6,
+      "output": 1.8
     },
     "openrouter/minimax/minimax-m3": {
       "input": 0.3,
       "output": 1.2,
       "cachedInput": 0.06
     },
+    "openrouter/minimax/minimax-m3:batch": {
+      "input": 0.224,
+      "output": 0.88,
+      "cachedInput": 0.0448
+    },
     "openrouter/minimax/minimax-m3.1-flash": {
       "input": 0.15,
       "output": 0.6,
       "cachedInput": 0.015
+    },
+    "openrouter/minimax/minimax-m4": {
+      "input": 0.8,
+      "output": 3.1,
+      "cachedInput": 0.05
     },
     "openrouter/mistralai/codestral-2508": {
       "input": 0.3,
@@ -2402,7 +3035,8 @@
     "openrouter/mistralai/devstral-2512": {
       "input": 0.4,
       "output": 2,
-      "cachedInput": 0.04
+      "cachedInput": 0.04,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/ministral-14b-2512": {
       "input": 0.2,
@@ -2424,15 +3058,27 @@
       "output": 0.075,
       "cachedInput": 0.0075
     },
+    "openrouter/mistralai/mistral-5-flash": {
+      "input": 0.084,
+      "output": 0.24,
+      "cachedInput": 0.01
+    },
+    "openrouter/mistralai/mistral-5-nano": {
+      "input": 0.042,
+      "output": 0.12,
+      "cachedInput": 0.005
+    },
     "openrouter/mistralai/mistral-large": {
       "input": 2,
       "output": 6,
-      "cachedInput": 0.2
+      "cachedInput": 0.2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/mistral-large-2407": {
       "input": 2,
       "output": 6,
-      "cachedInput": 0.2
+      "cachedInput": 0.2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/mistral-large-2512": {
       "input": 0.5,
@@ -2445,14 +3091,15 @@
       "cachedInput": 0.025
     },
     "openrouter/mistralai/mistral-large-4-0": {
-      "input": 1.36,
-      "output": 4.18,
-      "cachedInput": 0.14
+      "input": 0.7,
+      "output": 2.1,
+      "cachedInput": 0.07
     },
     "openrouter/mistralai/mistral-medium-3": {
       "input": 0.4,
       "output": 2,
-      "cachedInput": 0.04
+      "cachedInput": 0.04,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/mistral-medium-3-5": {
       "input": 1.5,
@@ -2465,12 +3112,14 @@
     "openrouter/mistralai/mistral-medium-3.1": {
       "input": 0.4,
       "output": 2,
-      "cachedInput": 0.04
+      "cachedInput": 0.04,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/mistral-medium-3.1:batch": {
       "input": 0.2,
       "output": 1,
-      "cachedInput": 0.02
+      "cachedInput": 0.02,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/mistral-nemo": {
       "input": 0.029,
@@ -2479,7 +3128,8 @@
     "openrouter/mistralai/mistral-saba": {
       "input": 0.2,
       "output": 0.6,
-      "cachedInput": 0.02
+      "cachedInput": 0.02,
+      "lastListed": "2026-10-22"
     },
     "openrouter/mistralai/mistral-small-24b-instruct-2501": {
       "input": 0.05,
@@ -2500,13 +3150,18 @@
       "output": 0.555
     },
     "openrouter/mistralai/mistral-small-3.2-24b-instruct": {
-      "input": 0.09375,
-      "output": 0.25
+      "input": 0.075,
+      "output": 0.2
     },
     "openrouter/mistralai/mixtral-8x22b-instruct": {
       "input": 2,
       "output": 6,
-      "cachedInput": 0.2
+      "cachedInput": 0.2,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/mistralai/pixtral-large-2502": {
+      "input": 2,
+      "output": 6
     },
     "openrouter/mistralai/voxtral-small-24b-2507": {
       "input": 0.1,
@@ -2515,29 +3170,34 @@
     },
     "openrouter/moondream/moondream3-preview": {
       "input": 0.3,
-      "output": 2.5
+      "output": 2.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/moondream/moondream3.1-9b-a2b": {
       "input": 0.3,
-      "output": 2.5
+      "output": 2.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/moonshotai/kimi-k2": {
       "input": 0.57,
-      "output": 2.3
+      "output": 2.3,
+      "lastListed": "2026-10-22"
     },
     "openrouter/moonshotai/kimi-k2-0905": {
       "input": 0.6,
-      "output": 2.5
+      "output": 2.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/moonshotai/kimi-k2-thinking": {
       "input": 0.6,
       "output": 2.5,
-      "cachedInput": 0.15
+      "cachedInput": 0.15,
+      "lastListed": "2026-10-22"
     },
     "openrouter/moonshotai/kimi-k2.5": {
-      "input": 0.5,
-      "output": 2.5,
-      "cachedInput": 0.15
+      "input": 0.6,
+      "output": 3,
+      "cachedInput": 0.1
     },
     "openrouter/moonshotai/kimi-k2.6": {
       "input": 0.65,
@@ -2545,19 +3205,39 @@
       "cachedInput": 0.15
     },
     "openrouter/moonshotai/kimi-k2.7-code": {
-      "input": 0.6712,
-      "output": 3.35,
-      "cachedInput": 0.18
+      "input": 0.63,
+      "output": 3.5,
+      "cachedInput": 0.15
     },
     "openrouter/moonshotai/kimi-k3": {
-      "input": 0.239,
-      "output": 11.936,
-      "cachedInput": 0.21
+      "input": 0.192,
+      "output": 15.9,
+      "cachedInput": 0.182
     },
     "openrouter/moonshotai/kimi-k3:batch": {
       "input": 2.28,
       "output": 11.4,
       "cachedInput": 0.228
+    },
+    "openrouter/moonshotai/kimi-k3:tee": {
+      "input": 1.85,
+      "output": 9.5,
+      "cachedInput": 0.140045
+    },
+    "openrouter/moonshotai/kimi-k3.1-pro": {
+      "input": 0.3,
+      "output": 8,
+      "cachedInput": 0.15
+    },
+    "openrouter/moonshotai/kimi-k3.1-pro:batch": {
+      "input": 0.372,
+      "output": 5.583,
+      "cachedInput": 0.1
+    },
+    "openrouter/moonshotai/kimi-k3.1-pro:tee": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.4
     },
     "openrouter/morph/morph-v3-fast": {
       "input": 0.8,
@@ -2567,49 +3247,69 @@
       "input": 0.9,
       "output": 1.9
     },
+    "openrouter/morph/morph-v3-large:batch": {
+      "input": 0.45,
+      "output": 0.95
+    },
+    "openrouter/motif-technologies/motif-3": {
+      "input": 0.3,
+      "output": 1.2,
+      "cachedInput": 0.06
+    },
+    "openrouter/nex-agi/nex-ic": {
+      "input": 0.6,
+      "output": 2.4,
+      "cachedInput": 0.012
+    },
     "openrouter/nex-agi/nex-n2.5-mini": {
       "input": 0.025,
       "output": 0.1,
-      "cachedInput": 0.0025
+      "cachedInput": 0.0025,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nex-agi/nex-n2.5-pro": {
       "input": 0.075,
       "output": 0.25,
-      "cachedInput": 0.015
+      "cachedInput": 0.015,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nousresearch/hermes-3-llama-3.1-405b": {
       "input": 1,
-      "output": 1
+      "output": 1,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nousresearch/hermes-3-llama-3.1-70b": {
       "input": 0.7,
-      "output": 0.7
+      "output": 0.7,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nousresearch/hermes-4-405b": {
       "input": 1,
-      "output": 3
+      "output": 3,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nvidia/nemotron-3-nano-30b-a3b": {
       "input": 0.06,
-      "output": 0.24
+      "output": 0.24,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
       "input": 0,
       "output": 0
     },
     "openrouter/nvidia/nemotron-3-super-120b-a12b": {
-      "input": 0.3,
-      "output": 2.4,
-      "cachedInput": 0.15
+      "input": 0.075,
+      "output": 0.4
     },
     "openrouter/nvidia/nemotron-3-super-120b-a12b:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b": {
-      "input": 0.6,
-      "output": 2.4,
-      "cachedInput": 0.12
+      "input": 0.3,
+      "output": 1.2,
+      "cachedInput": 0.06
     },
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
       "input": 0,
@@ -2617,16 +3317,18 @@
     },
     "openrouter/nvidia/nemotron-3.5-content-safety": {
       "input": 0.2,
-      "output": 0.2
+      "output": 0.2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nvidia/nemotron-3.5-content-safety:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/nvidia/nemotron-3.5-lightning": {
-      "input": 0.07,
-      "output": 0.2,
-      "cachedInput": 0.04
+      "input": 0.025,
+      "output": 0.1,
+      "cachedInput": 0.005
     },
     "openrouter/nvidia/nemotron-3.5-lightning:free": {
       "input": 0,
@@ -2634,7 +3336,7 @@
     },
     "openrouter/nvidia/nemotron-3.5-super-vl": {
       "input": 0.15,
-      "output": 0.5,
+      "output": 0.47,
       "cachedInput": 0.02
     },
     "openrouter/nvidia/nemotron-3.5-super-vl:free": {
@@ -2643,35 +3345,43 @@
     },
     "openrouter/openai/gpt-3.5-turbo": {
       "input": 0.5,
-      "output": 1.5
+      "output": 1.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-3.5-turbo-0613": {
       "input": 1,
-      "output": 2
+      "output": 2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-3.5-turbo-16k": {
       "input": 3,
-      "output": 4
+      "output": 4,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-3.5-turbo-instruct": {
       "input": 1.5,
-      "output": 2
+      "output": 2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-3.5-turbo:batch": {
       "input": 0.25,
-      "output": 0.75
+      "output": 0.75,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-4": {
       "input": 30,
-      "output": 60
+      "output": 60,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-4-turbo": {
       "input": 10,
-      "output": 30
+      "output": 30,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-4-turbo:batch": {
       "input": 5,
-      "output": 15
+      "output": 15,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-4.1": {
       "input": 2,
@@ -2685,23 +3395,22 @@
     },
     "openrouter/openai/gpt-4.1-mini:batch": {
       "input": 0.2,
-      "output": 0.8,
-      "cachedInput": 0.05
+      "output": 0.8
     },
     "openrouter/openai/gpt-4.1-nano": {
       "input": 0.1,
       "output": 0.4,
-      "cachedInput": 0.025
+      "cachedInput": 0.03
     },
     "openrouter/openai/gpt-4.1-nano:batch": {
       "input": 0.05,
       "output": 0.2,
-      "cachedInput": 0.0125
+      "cachedInput": 0.0125,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-4.1:batch": {
       "input": 1,
-      "output": 4,
-      "cachedInput": 0.25
+      "output": 4
     },
     "openrouter/openai/gpt-4o": {
       "input": 2.5,
@@ -2734,13 +3443,11 @@
     },
     "openrouter/openai/gpt-4o-mini:batch": {
       "input": 0.075,
-      "output": 0.3,
-      "cachedInput": 0.0375
+      "output": 0.3
     },
     "openrouter/openai/gpt-4o:batch": {
       "input": 1.25,
-      "output": 5,
-      "cachedInput": 0.625
+      "output": 5
     },
     "openrouter/openai/gpt-5": {
       "input": 1.25,
@@ -2750,45 +3457,52 @@
     "openrouter/openai/gpt-5-image": {
       "input": 10,
       "output": 10,
-      "cachedInput": 1.25
+      "cachedInput": 1.25,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5-image-mini": {
       "input": 2.5,
       "output": 2,
-      "cachedInput": 0.25
+      "cachedInput": 0.25,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5-mini": {
       "input": 0.25,
       "output": 2,
-      "cachedInput": 0.025
+      "cachedInput": 0.03
     },
     "openrouter/openai/gpt-5-mini:batch": {
       "input": 0.125,
       "output": 1,
-      "cachedInput": 0.0125
+      "cachedInput": 0.0125,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5-nano": {
       "input": 0.05,
       "output": 0.4,
-      "cachedInput": 0.005
+      "cachedInput": 0.01
     },
     "openrouter/openai/gpt-5-nano:batch": {
       "input": 0.025,
       "output": 0.2,
-      "cachedInput": 0.0025
+      "cachedInput": 0.0025,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5-pro": {
       "input": 15,
-      "output": 120
+      "output": 120,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5-pro:batch": {
       "input": 7.5,
-      "output": 60
+      "output": 60,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5:batch": {
       "input": 0.625,
       "output": 5,
-      "cachedInput": 0.0625
+      "cachedInput": 0.0625,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/gpt-5.1": {
       "input": 1.25,
@@ -2969,6 +3683,21 @@
         }
       ]
     },
+    "openrouter/openai/gpt-5.6-cyber": {
+      "input": 12.5,
+      "output": 75,
+      "cachedInput": 1.25,
+      "cacheWrite": 15.625,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 25,
+          "output": 112.5,
+          "cachedInput": 2.5,
+          "cacheWrite": 31.25
+        }
+      ]
+    },
     "openrouter/openai/gpt-5.6-luna": {
       "input": 0.2,
       "output": 1.2,
@@ -3003,12 +3732,14 @@
       "input": 0.1,
       "output": 0.6,
       "cachedInput": 0.01,
+      "cacheWrite": 0.125,
       "tiers": [
         {
           "above": 272000,
           "input": 0.2,
           "output": 0.9,
-          "cachedInput": 0.02
+          "cachedInput": 0.02,
+          "cacheWrite": 0.25
         }
       ]
     },
@@ -3016,72 +3747,74 @@
       "input": 0.1,
       "output": 0.6,
       "cachedInput": 0.01,
+      "cacheWrite": 0.125,
       "tiers": [
         {
           "above": 272000,
           "input": 0.2,
           "output": 0.9,
-          "cachedInput": 0.02
+          "cachedInput": 0.02,
+          "cacheWrite": 0.25
         }
       ]
     },
     "openrouter/openai/gpt-5.6-sol": {
-      "input": 4,
-      "output": 20,
-      "cachedInput": 0.4,
-      "cacheWrite": 5,
+      "input": 5.5,
+      "output": 33,
+      "cachedInput": 0.55,
+      "cacheWrite": 6.875,
       "tiers": [
         {
           "above": 272000,
-          "input": 8,
-          "output": 30,
-          "cachedInput": 0.8,
-          "cacheWrite": 10
+          "input": 11,
+          "output": 49.5,
+          "cachedInput": 1.1,
+          "cacheWrite": 13.75
         }
       ]
     },
     "openrouter/openai/gpt-5.6-sol-pro": {
-      "input": 4,
-      "output": 20,
-      "cachedInput": 0.4,
-      "cacheWrite": 5,
+      "input": 5,
+      "output": 30,
+      "cachedInput": 0.5,
+      "cacheWrite": 6.25,
       "tiers": [
         {
           "above": 272000,
-          "input": 8,
-          "output": 30,
-          "cachedInput": 0.8,
-          "cacheWrite": 10
+          "input": 10,
+          "output": 45,
+          "cachedInput": 1,
+          "cacheWrite": 12.5
         }
       ]
     },
     "openrouter/openai/gpt-5.6-sol-pro:batch": {
-      "input": 2,
-      "output": 10,
-      "cachedInput": 0.2,
-      "cacheWrite": 2.5,
+      "input": 2.5,
+      "output": 15,
+      "cachedInput": 0.25,
+      "cacheWrite": 3.125,
       "tiers": [
         {
           "above": 272000,
-          "input": 4,
-          "output": 15,
-          "cachedInput": 0.4,
-          "cacheWrite": 5
+          "input": 5,
+          "output": 22.5,
+          "cachedInput": 0.5,
+          "cacheWrite": 6.25
         }
       ]
     },
     "openrouter/openai/gpt-5.6-sol:batch": {
-      "input": 2,
-      "output": 10,
-      "cachedInput": 0.2,
-      "cacheWrite": 2.5,
+      "input": 2.5,
+      "output": 15,
+      "cachedInput": 0.25,
+      "cacheWrite": 3.125,
       "tiers": [
         {
           "above": 272000,
-          "input": 4,
-          "output": 15,
-          "cachedInput": 0.4,
-          "cacheWrite": 5
+          "input": 5,
+          "output": 22.5,
+          "cachedInput": 0.5,
+          "cacheWrite": 6.25
         }
       ]
     },
@@ -3119,12 +3852,14 @@
       "input": 1,
       "output": 6,
       "cachedInput": 0.1,
+      "cacheWrite": 1.25,
       "tiers": [
         {
           "above": 272000,
           "input": 2,
           "output": 9,
-          "cachedInput": 0.2
+          "cachedInput": 0.2,
+          "cacheWrite": 2.5
         }
       ]
     },
@@ -3132,12 +3867,14 @@
       "input": 1,
       "output": 6,
       "cachedInput": 0.1,
+      "cacheWrite": 1.25,
       "tiers": [
         {
           "above": 272000,
           "input": 2,
           "output": 9,
-          "cachedInput": 0.2
+          "cachedInput": 0.2,
+          "cacheWrite": 2.5
         }
       ]
     },
@@ -3381,6 +4118,231 @@
         }
       ]
     },
+    "openrouter/openai/gpt-6.1-terra": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.1-terra-pro": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.1-terra-pro:batch": {
+      "input": 0.5,
+      "output": 2.5,
+      "cachedInput": 0.025,
+      "cacheWrite": 0.625,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 1,
+          "output": 3.75,
+          "cachedInput": 0.05,
+          "cacheWrite": 1.25
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.1-terra:batch": {
+      "input": 0.5,
+      "output": 2.5,
+      "cachedInput": 0.025,
+      "cacheWrite": 0.625,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 1,
+          "output": 3.75,
+          "cachedInput": 0.05,
+          "cacheWrite": 1.25
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-astra": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-astra-pro": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-astra-pro:batch": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2,
+      "cacheWrite": 5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 8,
+          "output": 30,
+          "cachedInput": 0.4,
+          "cacheWrite": 10
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-astra:batch": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2,
+      "cacheWrite": 5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 8,
+          "output": 30,
+          "cachedInput": 0.4,
+          "cacheWrite": 10
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-cyber": {
+      "input": 40,
+      "output": 200,
+      "cachedInput": 2,
+      "cacheWrite": 50,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 80,
+          "output": 300,
+          "cachedInput": 4,
+          "cacheWrite": 100
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-sol": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 4,
+          "output": 15,
+          "cachedInput": 0.2,
+          "cacheWrite": 5
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-sol-pro": {
+      "input": 2,
+      "output": 10,
+      "cachedInput": 0.1,
+      "cacheWrite": 2.5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 4,
+          "output": 15,
+          "cachedInput": 0.2,
+          "cacheWrite": 5
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-sol-pro:batch": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.2-sol:batch": {
+      "input": 1,
+      "output": 5,
+      "cachedInput": 0.05,
+      "cacheWrite": 1.25,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cachedInput": 0.1,
+          "cacheWrite": 2.5
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.3-astra": {
+      "input": 8,
+      "output": 40,
+      "cachedInput": 0.4,
+      "cacheWrite": 10,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 16,
+          "output": 60,
+          "cachedInput": 0.8,
+          "cacheWrite": 20
+        }
+      ]
+    },
+    "openrouter/openai/gpt-6.3-astra:batch": {
+      "input": 4,
+      "output": 20,
+      "cachedInput": 0.2,
+      "cacheWrite": 5,
+      "tiers": [
+        {
+          "above": 272000,
+          "input": 8,
+          "output": 30,
+          "cachedInput": 0.4,
+          "cacheWrite": 10
+        }
+      ]
+    },
     "openrouter/openai/gpt-audio": {
       "input": 2.5,
       "output": 10
@@ -3395,82 +4357,101 @@
       "cachedInput": 0.5
     },
     "openrouter/openai/gpt-oss-120b": {
-      "input": 0.15,
-      "output": 0.6,
-      "cachedInput": 0.075
+      "input": 0.09,
+      "output": 0.36
     },
     "openrouter/openai/gpt-oss-120b:batch": {
       "input": 0.0296,
       "output": 0.136
     },
     "openrouter/openai/gpt-oss-20b": {
-      "input": 0.018,
-      "output": 0.09,
-      "cachedInput": 0.009
+      "input": 0.03,
+      "output": 0.13,
+      "cachedInput": 0.03
     },
     "openrouter/openai/gpt-oss-20b:batch": {
       "input": 0.024,
       "output": 0.112
     },
     "openrouter/openai/gpt-oss-safeguard-20b": {
-      "input": 0.075,
-      "output": 0.3,
-      "cachedInput": 0.0375
+      "input": 0.17,
+      "output": 0.36,
+      "cachedInput": 0.09
     },
     "openrouter/openai/o1": {
       "input": 15,
       "output": 60,
-      "cachedInput": 7.5
+      "cachedInput": 7.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o1-pro": {
       "input": 150,
-      "output": 600
+      "output": 600,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o3": {
       "input": 2,
       "output": 8,
-      "cachedInput": 0.5
+      "cachedInput": 0.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o3-mini": {
       "input": 1.1,
       "output": 4.4,
-      "cachedInput": 0.55
+      "cachedInput": 0.55,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o3-mini-high": {
       "input": 1.1,
       "output": 4.4,
-      "cachedInput": 0.55
+      "cachedInput": 0.55,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o3-mini:batch": {
       "input": 0.55,
       "output": 2.2,
-      "cachedInput": 0.275
+      "cachedInput": 0.275,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o3-pro": {
       "input": 20,
-      "output": 80
+      "output": 80,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o3:batch": {
       "input": 1,
       "output": 4,
-      "cachedInput": 0.25
+      "cachedInput": 0.25,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o4-mini": {
       "input": 1.1,
       "output": 4.4,
-      "cachedInput": 0.275
+      "cachedInput": 0.275,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o4-mini-high": {
       "input": 1.1,
       "output": 4.4,
-      "cachedInput": 0.275
+      "cachedInput": 0.275,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openai/o4-mini:batch": {
       "input": 0.55,
       "output": 2.2,
-      "cachedInput": 0.1375
+      "cachedInput": 0.1375,
+      "lastListed": "2026-10-22"
     },
     "openrouter/openrouter/free": {
+      "input": 0,
+      "output": 0
+    },
+    "openrouter/particle-ai/particle-1": {
+      "input": 0.07,
+      "output": 0.5,
+      "cachedInput": 0.03
+    },
+    "openrouter/particle-ai/particle-1:free": {
       "input": 0,
       "output": 0
     },
@@ -3505,18 +4486,31 @@
     "openrouter/poolside/laguna-s-2.1": {
       "input": 0.09,
       "output": 0.18,
-      "cachedInput": 0.009
+      "cachedInput": 0.009,
+      "lastListed": "2026-10-22"
     },
     "openrouter/poolside/laguna-s-2.1:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/poolside/laguna-xs-2.1": {
       "input": 0.06,
       "output": 0.12,
-      "cachedInput": 0.03
+      "cachedInput": 0.03,
+      "lastListed": "2026-10-22"
     },
     "openrouter/poolside/laguna-xs-2.1:free": {
+      "input": 0,
+      "output": 0,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/prime-intellect/intellect-4": {
+      "input": 0.1,
+      "output": 0.4,
+      "cachedInput": 0.01
+    },
+    "openrouter/prime-intellect/intellect-4:free": {
       "input": 0,
       "output": 0
     },
@@ -3525,13 +4519,19 @@
       "output": 0.5,
       "cachedInput": 0.0375
     },
+    "openrouter/prism-ml/ternary-bonsai-2-9b": {
+      "input": 0.08,
+      "output": 0.13,
+      "cachedInput": 0.04
+    },
     "openrouter/qwen/qwen-2.5-72b-instruct": {
       "input": 0.36,
       "output": 0.4
     },
     "openrouter/qwen/qwen-2.5-7b-instruct": {
       "input": 0.1,
-      "output": 0.2
+      "output": 0.2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/qwen/qwen-2.5-coder-32b-instruct": {
       "input": 0.66,
@@ -3562,20 +4562,23 @@
       "output": 0.24
     },
     "openrouter/qwen/qwen3-235b-a22b-2507": {
-      "input": 0.09,
-      "output": 0.55
+      "input": 0.14,
+      "output": 0.8,
+      "cachedInput": 0.05
     },
     "openrouter/qwen/qwen3-235b-a22b-thinking-2507": {
       "input": 0.45,
-      "output": 3.5
+      "output": 3.5,
+      "lastListed": "2026-10-22"
     },
     "openrouter/qwen/qwen3-30b-a3b": {
       "input": 0.12,
       "output": 0.5
     },
     "openrouter/qwen/qwen3-30b-a3b-instruct-2507": {
-      "input": 0.09,
-      "output": 0.3
+      "input": 0.1,
+      "output": 0.3,
+      "cachedInput": 0.1
     },
     "openrouter/qwen/qwen3-32b": {
       "input": 0.08,
@@ -3587,8 +4590,8 @@
       "cachedInput": 0.1
     },
     "openrouter/qwen/qwen3-coder-30b-a3b-instruct": {
-      "input": 0.07,
-      "output": 0.28
+      "input": 0.15,
+      "output": 0.6
     },
     "openrouter/qwen/qwen3-coder-flash": {
       "input": 0.195,
@@ -3623,7 +4626,8 @@
     },
     "openrouter/qwen/qwen3-next-80b-a3b-thinking": {
       "input": 0.15,
-      "output": 1.2
+      "output": 1.2,
+      "lastListed": "2026-10-22"
     },
     "openrouter/qwen/qwen3-vl-235b-a22b-instruct": {
       "input": 0.21,
@@ -3636,7 +4640,8 @@
     },
     "openrouter/qwen/qwen3-vl-30b-a3b-thinking": {
       "input": 0.29,
-      "output": 1
+      "output": 1,
+      "lastListed": "2026-10-22"
     },
     "openrouter/qwen/qwen3-vl-8b-instruct": {
       "input": 0.25,
@@ -3644,13 +4649,17 @@
       "cachedInput": 0.12
     },
     "openrouter/qwen/qwen3.5-122b-a10b": {
-      "input": 0.4,
-      "output": 3.2
+      "input": 0.26,
+      "output": 2.08
     },
     "openrouter/qwen/qwen3.5-27b": {
-      "input": 0.27,
-      "output": 2.16,
-      "cachedInput": 0.27
+      "input": 0.26,
+      "output": 2.6
+    },
+    "openrouter/qwen/qwen3.5-27b:tee": {
+      "input": 0.225,
+      "output": 1.88,
+      "cachedInput": 0.05625
     },
     "openrouter/qwen/qwen3.5-35b-a3b": {
       "input": 0.14,
@@ -3658,14 +4667,14 @@
       "cachedInput": 0.05
     },
     "openrouter/qwen/qwen3.5-397b-a17b": {
-      "input": 0.5,
-      "output": 3.6,
-      "cachedInput": 0.3
+      "input": 0.45,
+      "output": 3,
+      "cachedInput": 0.22
     },
     "openrouter/qwen/qwen3.5-9b": {
-      "input": 0.08,
-      "output": 0.13,
-      "cachedInput": 0.04
+      "input": 0.085,
+      "output": 0.125,
+      "cachedInput": 0.0765
     },
     "openrouter/qwen/qwen3.5-flash-02-23": {
       "input": 0.065,
@@ -3696,14 +4705,19 @@
       ]
     },
     "openrouter/qwen/qwen3.6-27b": {
-      "input": 0.25,
-      "output": 2,
-      "cachedInput": 0.025
+      "input": 0.45,
+      "output": 3.2,
+      "cachedInput": 0.1
+    },
+    "openrouter/qwen/qwen3.6-27b:tee": {
+      "input": 0.31,
+      "output": 3.04,
+      "cachedInput": 0.1178
     },
     "openrouter/qwen/qwen3.6-35b-a3b": {
-      "input": 0.1,
-      "output": 0.95,
-      "cachedInput": 0.05
+      "input": 0.12,
+      "output": 0.9,
+      "cachedInput": 0.108
     },
     "openrouter/qwen/qwen3.6-flash": {
       "input": 0.1875,
@@ -3784,19 +4798,35 @@
       "cachedInput": 0.25
     },
     "openrouter/qwen/qwen3.8-27b": {
+      "input": 0.06,
+      "output": 1.96,
+      "cachedInput": 0.059
+    },
+    "openrouter/qwen/qwen3.8-27b:batch": {
+      "input": 0.16,
+      "output": 2,
+      "cachedInput": 0.04
+    },
+    "openrouter/qwen/qwen3.8-27b:tee": {
       "input": 0.04,
-      "output": 1.35,
-      "cachedInput": 0.018
+      "output": 1.25,
+      "cachedInput": 0.01632
     },
     "openrouter/qwen/qwen3.8-flash": {
       "input": 0.15,
       "output": 0.47,
-      "cachedInput": 0.016
+      "cachedInput": 0.016,
+      "cacheWrite": 0.2
     },
     "openrouter/qwen/qwen3.8-max-0902": {
       "input": 2,
       "output": 6,
-      "cachedInput": 0.25
+      "cachedInput": 0.25,
+      "cacheWrite": 2.5
+    },
+    "openrouter/qwen/qwen3.8-max-0902:batch": {
+      "input": 1.15,
+      "output": 3.45
     },
     "openrouter/qwen/qwen3.8-max-prime": {
       "input": 4,
@@ -3808,14 +4838,44 @@
       "output": 0.47,
       "cachedInput": 0.016
     },
+    "openrouter/qwen/qwen4-35b-a3b": {
+      "input": 0.02,
+      "output": 0.15
+    },
+    "openrouter/qwen/qwen4-35b-a3b:batch": {
+      "input": 0.03,
+      "output": 0.18,
+      "cachedInput": 0.002
+    },
+    "openrouter/qwen/qwen4-35b-a3b:tee": {
+      "input": 0.029,
+      "output": 0.175,
+      "cachedInput": 0.00145
+    },
+    "openrouter/qwen/qwen4-max": {
+      "input": 1.425,
+      "output": 4.275,
+      "cachedInput": 0.07125,
+      "cacheWrite": 1.78125
+    },
+    "openrouter/radixark/daisyrose-27b": {
+      "input": 0.2,
+      "output": 2.5,
+      "cachedInput": 0.05
+    },
     "openrouter/recursive/flint-v1.0:free": {
+      "input": 0,
+      "output": 0,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/recursive/flint-v1.1:free": {
       "input": 0,
       "output": 0
     },
     "openrouter/reflection/beam-1.0-501b-a23b": {
-      "input": 0.25,
-      "output": 1,
-      "cachedInput": 0.05
+      "input": 0.125,
+      "output": 0.4,
+      "cachedInput": 0.015
     },
     "openrouter/rekaai/reka-edge": {
       "input": 0.1,
@@ -3832,6 +4892,11 @@
     "openrouter/relace/relace-search": {
       "input": 1,
       "output": 3
+    },
+    "openrouter/ricursiveai/ripple-65b-preview": {
+      "input": 0.2,
+      "output": 0.6,
+      "cachedInput": 0.02
     },
     "openrouter/sakana/fugu-max": {
       "input": 2,
@@ -3865,9 +4930,9 @@
       ]
     },
     "openrouter/sakana/sakana-namazu": {
-      "input": 0.95,
-      "output": 4,
-      "cachedInput": 0.15
+      "input": 1.9,
+      "output": 6,
+      "cachedInput": 0.3
     },
     "openrouter/sao10k/l3-lunaris-8b": {
       "input": 0.04,
@@ -3875,7 +4940,8 @@
     },
     "openrouter/sao10k/l3.1-euryale-70b": {
       "input": 0.85,
-      "output": 0.85
+      "output": 0.85,
+      "lastListed": "2026-10-22"
     },
     "openrouter/scaledown/extract": {
       "input": 0.04,
@@ -3885,23 +4951,44 @@
       "input": 0.04,
       "output": 0
     },
+    "openrouter/scaledown/toolcall-fast": {
+      "input": 0.04,
+      "output": 0
+    },
+    "openrouter/scaledown/toolcall:free": {
+      "input": 0,
+      "output": 0
+    },
     "openrouter/stepfun/step-3.5-flash": {
       "input": 0.1,
-      "output": 0.3
+      "output": 0.3,
+      "lastListed": "2026-10-22"
     },
     "openrouter/stepfun/step-3.7-flash": {
       "input": 0.2,
       "output": 1.15,
       "cachedInput": 0.04
     },
-    "openrouter/stepfun/step-5-preview": {
+    "openrouter/stepfun/step-5": {
       "input": 1,
       "output": 2.7,
       "cachedInput": 0.1
     },
+    "openrouter/stepfun/step-5-preview": {
+      "input": 1,
+      "output": 2.7,
+      "cachedInput": 0.1,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/subquadratic/subq-savant-1.5": {
+      "input": 0.05,
+      "output": 0.25,
+      "cachedInput": 0.005
+    },
     "openrouter/tencent/hunyuan-a13b-instruct": {
       "input": 0.14,
-      "output": 0.57
+      "output": 0.57,
+      "lastListed": "2026-10-22"
     },
     "openrouter/tencent/hy-mt2-1.8b": {
       "input": 0.044,
@@ -3918,17 +5005,35 @@
     "openrouter/tencent/hy3": {
       "input": 0.132,
       "output": 0.528,
-      "cachedInput": 0.033
+      "cachedInput": 0.033,
+      "lastListed": "2026-10-22"
     },
     "openrouter/tencent/hy3-preview": {
       "input": 0.18,
       "output": 0.6,
-      "cachedInput": 0.06
+      "cachedInput": 0.06,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/tencent/hy4": {
+      "input": 0.417,
+      "output": 1.2505,
+      "cachedInput": 0.021
+    },
+    "openrouter/tencent/hy4-flash": {
+      "input": 0.035,
+      "output": 0.1405,
+      "cachedInput": 0.0015
     },
     "openrouter/tencent/hy4-preview": {
       "input": 0.834,
       "output": 2.501,
-      "cachedInput": 0.042
+      "cachedInput": 0.042,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/tencent/hy4.1-flash": {
+      "input": 0.035,
+      "output": 0.1405,
+      "cachedInput": 0.0015
     },
     "openrouter/thedrummer/cydonia-24b-v4.1": {
       "input": 0.3,
@@ -3945,46 +5050,93 @@
       "output": 0.4
     },
     "openrouter/thinkingmachines/inkling": {
-      "input": 1,
-      "output": 4.05,
-      "cachedInput": 0.17
+      "input": 1.2,
+      "output": 5,
+      "cachedInput": 0.27
+    },
+    "openrouter/thinkingmachines/inkling-2-mini": {
+      "input": 0.02475,
+      "output": 0.099,
+      "cachedInput": 0.01176
+    },
+    "openrouter/thinkingmachines/inkling-2-mini:tee": {
+      "input": 0.06,
+      "output": 0.24,
+      "cachedInput": 0.02838
+    },
+    "openrouter/thinkingmachines/inkling-2-small": {
+      "input": 0.15,
+      "output": 0.5,
+      "cachedInput": 0.03
+    },
+    "openrouter/thinkingmachines/inkling-2-small:tee": {
+      "input": 0.3,
+      "output": 1,
+      "cachedInput": 0.03
     },
     "openrouter/thinkingmachines/inkling-small": {
       "input": 0.45,
       "output": 1.2,
       "cachedInput": 0.1
     },
+    "openrouter/thinkingmachines/inkling-small:batch": {
+      "input": 0.36,
+      "output": 0.96,
+      "cachedInput": 0.08
+    },
     "openrouter/thinkingmachines/inkling-small:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/thinkingmachines/inkling:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/tngtech/deepseek-r1t2-chimera": {
+      "input": 1,
+      "output": 2.625,
+      "cachedInput": 0.02
     },
     "openrouter/unbiased/pareto-26.10": {
       "input": 0.8,
       "output": 3.2,
-      "cachedInput": 0.03
+      "cachedInput": 0.03,
+      "lastListed": "2026-10-22"
     },
     "openrouter/unbiased/pareto-26.9": {
       "input": 2.5,
       "output": 7.5,
-      "cachedInput": 0.25
+      "cachedInput": 0.25,
+      "lastListed": "2026-10-22"
     },
     "openrouter/undi95/remm-slerp-l2-13b": {
       "input": 0.35,
-      "output": 0.65
+      "output": 0.65,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/upstage/solar-mini-4-5": {
+      "input": 0.03,
+      "output": 0.12,
+      "cachedInput": 0.003
     },
     "openrouter/upstage/solar-mini4": {
       "input": 0.05,
       "output": 0.2,
-      "cachedInput": 0.005
+      "cachedInput": 0.005,
+      "lastListed": "2026-10-22"
     },
     "openrouter/upstage/solar-pro-3": {
       "input": 0.15,
       "output": 0.6,
-      "cachedInput": 0.015
+      "cachedInput": 0.015,
+      "lastListed": "2026-10-22"
+    },
+    "openrouter/upstage/solar-pro-4-contributor": {
+      "input": 0.09,
+      "output": 0.36,
+      "cachedInput": 0.018
     },
     "openrouter/upstage/solar-pro4": {
       "input": 0.15,
@@ -4073,6 +5225,19 @@
         }
       ]
     },
+    "openrouter/x-ai/grok-4.6:batch": {
+      "input": 1.6,
+      "output": 4.8,
+      "cachedInput": 0.4,
+      "tiers": [
+        {
+          "above": 200000,
+          "input": 3.2,
+          "output": 9.6,
+          "cachedInput": 0.8
+        }
+      ]
+    },
     "openrouter/x-ai/grok-4.7": {
       "input": 2,
       "output": 6,
@@ -4083,6 +5248,19 @@
           "input": 4,
           "output": 12,
           "cachedInput": 1
+        }
+      ]
+    },
+    "openrouter/x-ai/grok-4.7:batch": {
+      "input": 1.6,
+      "output": 4.8,
+      "cachedInput": 0.4,
+      "tiers": [
+        {
+          "above": 200000,
+          "input": 3.2,
+          "output": 9.6,
+          "cachedInput": 0.8
         }
       ]
     },
@@ -4097,22 +5275,30 @@
           "output": 4,
           "cachedInput": 0.4
         }
-      ]
+      ],
+      "lastListed": "2026-10-22"
     },
     "openrouter/xiaomi/mimo-v2.5": {
       "input": 0.119,
       "output": 0.238,
-      "cachedInput": 0.00255
+      "cachedInput": 0.00255,
+      "lastListed": "2026-10-22"
     },
     "openrouter/xiaomi/mimo-v2.5-pro": {
       "input": 0.3045,
       "output": 0.609,
-      "cachedInput": 0.0028
+      "cachedInput": 0.0028,
+      "lastListed": "2026-10-22"
     },
     "openrouter/xiaomi/mimo-v2.6-flash": {
       "input": 0.14,
       "output": 0.28,
       "cachedInput": 0.0028
+    },
+    "openrouter/xiaomi/mimo-v2.6-flash-mopd": {
+      "input": 0.5,
+      "output": 1,
+      "cachedInput": 0.05
     },
     "openrouter/xiaomi/mimo-v2.6-pro": {
       "input": 0.435,
@@ -4126,91 +5312,124 @@
     },
     "openrouter/xingchen-agi/xing4.0-29b-a4b:free": {
       "input": 0,
-      "output": 0
+      "output": 0,
+      "lastListed": "2026-10-22"
     },
     "openrouter/z-ai/glm-4.5": {
       "input": 0.6,
       "output": 2.2,
-      "cachedInput": 0.11
+      "cachedInput": 0.11,
+      "lastListed": "2026-10-22"
     },
     "openrouter/z-ai/glm-4.5-air": {
-      "input": 0.13,
-      "output": 0.85,
-      "cachedInput": 0.025
+      "input": 0.2,
+      "output": 1.1,
+      "cachedInput": 0.03
     },
     "openrouter/z-ai/glm-4.5v": {
       "input": 0.6,
       "output": 1.8,
-      "cachedInput": 0.11
+      "cachedInput": 0.11,
+      "lastListed": "2026-10-22"
     },
     "openrouter/z-ai/glm-4.6": {
-      "input": 0.55,
-      "output": 2.2,
-      "cachedInput": 0.11
+      "input": 0.5,
+      "output": 2,
+      "cachedInput": 0.1
     },
     "openrouter/z-ai/glm-4.6v": {
       "input": 0.3,
       "output": 0.9,
-      "cachedInput": 0.055
+      "cachedInput": 0.05
     },
     "openrouter/z-ai/glm-4.7": {
-      "input": 0.54,
-      "output": 1.98,
-      "cachedInput": 0.099
+      "input": 0.4,
+      "output": 1.75,
+      "cachedInput": 0.08
     },
     "openrouter/z-ai/glm-4.7-flash": {
       "input": 0.0605,
       "output": 0.4
     },
     "openrouter/z-ai/glm-5": {
-      "input": 1,
-      "output": 3.2,
-      "cachedInput": 0.2
+      "input": 0.6,
+      "output": 1.92,
+      "cachedInput": 0.12
     },
     "openrouter/z-ai/glm-5-turbo": {
       "input": 1.2,
       "output": 4,
-      "cachedInput": 0.24
+      "cachedInput": 0.24,
+      "lastListed": "2026-10-22"
     },
     "openrouter/z-ai/glm-5.1": {
-      "input": 1.4,
-      "output": 4.4,
-      "cachedInput": 0.26
+      "input": 0.966,
+      "output": 3.036,
+      "cachedInput": 0.1794
+    },
+    "openrouter/z-ai/glm-5.1:tee": {
+      "input": 1.25,
+      "output": 4,
+      "cachedInput": 0.2
     },
     "openrouter/z-ai/glm-5.2": {
-      "input": 0.0341,
-      "output": 7,
-      "cachedInput": 0.033
+      "input": 0.62,
+      "output": 2.42,
+      "cachedInput": 0.14
     },
     "openrouter/z-ai/glm-5.3": {
-      "input": 0.079,
-      "output": 1.4,
-      "cachedInput": 0.078
+      "input": 0.0774,
+      "output": 1.554,
+      "cachedInput": 0.0765
     },
     "openrouter/z-ai/glm-5.3-flash": {
-      "input": 0.0052,
-      "output": 0.1985,
-      "cachedInput": 0.0052
+      "input": 0.075,
+      "output": 0.25,
+      "cachedInput": 0.015
     },
     "openrouter/z-ai/glm-5.3-flash:batch": {
-      "input": 0.05,
-      "output": 0.18,
-      "cachedInput": 0.01
+      "input": 0.023,
+      "output": 0.068,
+      "cachedInput": 0.009
+    },
+    "openrouter/z-ai/glm-5.3-flash:tee": {
+      "input": 0.08,
+      "output": 0.5,
+      "cachedInput": 0.012
     },
     "openrouter/z-ai/glm-5.3-flashx": {
       "input": 0.37,
       "output": 1.25,
-      "cachedInput": 0.09
+      "cachedInput": 0.075
+    },
+    "openrouter/z-ai/glm-5.3-flashx-legal": {
+      "input": 0.37,
+      "output": 1.25,
+      "cachedInput": 0.075
     },
     "openrouter/z-ai/glm-5.3-prime": {
-      "input": 2.8,
-      "output": 8.8,
-      "cachedInput": 0.56
+      "input": 1.68,
+      "output": 5.28,
+      "cachedInput": 0.336
     },
     "openrouter/z-ai/glm-5.3:batch": {
-      "input": 0.45,
-      "output": 2,
-      "cachedInput": 0.1
+      "input": 0.28,
+      "output": 1.249,
+      "cachedInput": 0.061
+    },
+    "openrouter/z-ai/glm-5.3:free": {
+      "input": 0,
+      "output": 0
+    },
+    "openrouter/z-ai/glm-5.3:tee": {
+      "input": 1.8,
+      "output": 5.75,
+      "cachedInput": 0.45
+    },
+    "openrouter/z-ai/glm-5.4": {
+      "input": 1.4,
+      "output": 4.4,
+      "cachedInput": 0.26
     },
     "openrouter/z-ai/glm-5v-turbo": {
       "input": 1.2,

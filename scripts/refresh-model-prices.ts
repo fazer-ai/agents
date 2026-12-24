@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Regenerates src/modules/pricing/model-prices.json from LiteLLM's price table (MIT), pinned to its
-// commit, and OpenRouter's models API for the `openrouter/` rows, pinned to a hash of those rows. The
-// diff is the review, and nothing reads the network at runtime.
+// commit, and OpenRouter's models API, pinned to a hash of its rows. A model its source no longer
+// lists keeps its row (`nextModels`). The diff is the review; nothing reads the network at runtime.
 //
 //   bun scripts/refresh-model-prices.ts
 //
@@ -10,10 +10,11 @@
 
 import {
   countBySource,
-  litellmModels,
+  nextModels,
   OPENROUTER_MODELS_URL,
-  openrouterModels,
+  OPENROUTER_PREFIX,
   rowsHash,
+  type TableRow,
 } from "./price-sources";
 import { implausibleSource } from "./refresh-guard";
 
@@ -48,7 +49,7 @@ const tableRes = await fetch(
 if (!tableRes.ok) {
   throw new Error(`GitHub answered ${tableRes.status} for the LiteLLM table`);
 }
-const litellm = litellmModels(await tableRes.json());
+const litellm = await tableRes.json();
 
 const openrouterRes = await fetch(OPENROUTER_MODELS_URL);
 if (!openrouterRes.ok) {
@@ -56,19 +57,16 @@ if (!openrouterRes.ok) {
     `OpenRouter answered ${openrouterRes.status} for its models list`,
   );
 }
-const openrouter = openrouterModels(await openrouterRes.json());
-const models = { ...litellm, ...openrouter };
+const table = (await Bun.file(OUT).json()) as {
+  readAt: string;
+  models: Record<string, TableRow>;
+};
+const models = nextModels(table, litellm, await openrouterRes.json());
 
 // A source that answers 200 with a truncated or empty file would otherwise write a table with most
-// models gone, and the scheduled job would propose removing them. A real refresh moves a handful of
-// rows; losing more than half of them is a broken read, not a price change.
-const previous = countBySource(
-  (
-    (await Bun.file(OUT)
-      .json()
-      .catch(() => ({}))) as { models?: Record<string, unknown> }
-  ).models ?? {},
-);
+// models marked as gone, their prices frozen. A real refresh moves a handful of rows; losing more than
+// half of them is a broken read, not a price change.
+const previous = countBySource(table.models);
 const kept = countBySource(models);
 const broken = implausibleSource(kept, previous);
 if (broken) {
@@ -78,11 +76,12 @@ if (broken) {
   );
 }
 
-const openrouterHash = rowsHash(openrouter).slice(0, 12);
+const openrouterHash = rowsHash(
+  Object.fromEntries(
+    Object.entries(models).filter(([k]) => k.startsWith(OPENROUTER_PREFIX)),
+  ),
+).slice(0, 12);
 const readAt = new Date().toISOString().slice(0, 10);
-const sorted = Object.fromEntries(
-  Object.entries(models).sort(([a], [b]) => a.localeCompare(b)),
-);
 await Bun.write(
   OUT,
   `${JSON.stringify(
@@ -90,7 +89,7 @@ await Bun.write(
       source: `https://github.com/${REPO}/blob/${sha}/${FILE}`,
       openrouter: { source: OPENROUTER_MODELS_URL, hash: openrouterHash },
       readAt,
-      models: sorted,
+      models,
     },
     null,
     2,
@@ -105,5 +104,5 @@ export const PRICE_TABLE_VERSION =
 `,
 );
 console.log(
-  `${kept.litellm} models from ${REPO}@${sha.slice(0, 12)} and ${kept.openrouter} from OpenRouter@${openrouterHash} → ${OUT}`,
+  `${kept.litellm} models from ${REPO}@${sha.slice(0, 12)}, ${kept.openrouter} from OpenRouter@${openrouterHash} and ${Object.keys(models).length - kept.litellm - kept.openrouter} no longer listed → ${OUT}`,
 );

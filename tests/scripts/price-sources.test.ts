@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Entry } from "@/../scripts/price-sources";
+import type { Entry, TableRow } from "@/../scripts/price-sources";
 import {
   countBySource,
   litellmModels,
+  nextModels,
   openrouterModels,
   rowsHash,
 } from "@/../scripts/price-sources";
@@ -201,6 +202,127 @@ describe("the refresh guard, per source", () => {
     expect(
       countBySource({ "gpt-x": {}, "openrouter/a/b": {}, "openrouter/c": {} }),
     ).toEqual({ litellm: 1, openrouter: 2 });
+  });
+});
+
+describe("a model that leaves its source", () => {
+  const gpt = (input = 0.000001) => ({
+    mode: "chat",
+    litellm_provider: "openai",
+    input_cost_per_token: input,
+    output_cost_per_token: 0.000004,
+  });
+  const router = (...ids: string[]) => ({
+    data: ids.map((id) => ({
+      id,
+      pricing: { prompt: "0.000002", completion: "0.000008" },
+    })),
+  });
+  const read = (
+    previous: Record<string, TableRow>,
+    readAt: string,
+    litellm: unknown,
+    openrouter: unknown,
+  ) => nextModels({ readAt, models: previous }, litellm, openrouter);
+
+  const first = read(
+    {},
+    "2026-10-01",
+    { a: gpt(), b: gpt() },
+    router("x/a", "x/b"),
+  );
+
+  test("keeps its last rates, marked with the last read that had it, in both sources", () => {
+    const next = read(first, "2026-10-22", { a: gpt() }, router("x/a"));
+    expect(next).toEqual({
+      a: { input: 1, output: 4 },
+      b: { input: 1, output: 4, lastListed: "2026-10-22" },
+      "openrouter/x/a": { input: 2, output: 8 },
+      "openrouter/x/b": { input: 2, output: 8, lastListed: "2026-10-22" },
+    });
+  });
+
+  test("sits in its place in the table, which is sorted", () => {
+    const next = read(first, "2026-10-22", { b: gpt() }, router("x/b"));
+    expect(Object.keys(next)).toEqual([
+      "a",
+      "b",
+      "openrouter/x/a",
+      "openrouter/x/b",
+    ]);
+  });
+
+  test("an OpenRouter model is gone when only LiteLLM still names it", () => {
+    const next = read(
+      first,
+      "2026-10-22",
+      {
+        a: gpt(),
+        b: gpt(),
+        "openrouter/x/b": { ...gpt(), litellm_provider: "openrouter" },
+      },
+      router("x/a"),
+    );
+    expect(next["openrouter/x/b"]?.lastListed).toBe("2026-10-22");
+  });
+
+  test("stays through the reads that follow, under the same date", () => {
+    const second = read(first, "2026-10-22", { a: gpt() }, router("x/a"));
+    const third = read(second, "2026-12-24", { a: gpt() }, router("x/a"));
+    expect(third).toEqual(second);
+  });
+
+  test("follows its source again when it comes back", () => {
+    const second = read(
+      first,
+      "2026-10-22",
+      { a: gpt() },
+      router("x/a", "x/b"),
+    );
+    expect(second.b?.lastListed).toBe("2026-10-22");
+    const third = read(
+      second,
+      "2026-12-24",
+      { a: gpt(), b: gpt(0.000005) },
+      router("x/a", "x/b"),
+    );
+    expect(third.b).toEqual({ input: 5, output: 4 });
+  });
+
+  test("is dropped when it is still listed but has no fixed price", () => {
+    const next = read(
+      first,
+      "2026-10-22",
+      { a: gpt(), b: { mode: "chat", litellm_provider: "openai" } },
+      {
+        data: [
+          ...router("x/a").data,
+          { id: "x/b", pricing: { prompt: "-1", completion: "-1" } },
+        ],
+      },
+    );
+    expect(Object.keys(next)).toEqual(["a", "openrouter/x/a"]);
+  });
+
+  test("is not counted by the refresh guard, before or after", () => {
+    const gone = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [
+        `openrouter/gone/${i}`,
+        { input: 1, output: 1, lastListed: "2026-10-22" },
+      ]),
+    );
+    const live = ["1", "2", "3", "4"].map((n) => `x/${n}`);
+    const table = read(gone, "2026-10-22", { a: gpt() }, router(...live));
+    const guard = (openrouter: unknown) =>
+      implausibleSource(
+        countBySource(read(table, "2026-12-24", { a: gpt() }, openrouter)),
+        countBySource(table),
+      );
+    // Whole and half reads pass however many rows are kept, and those rows cannot pass for a read.
+    expect(guard(router(...live))).toBeNull();
+    expect(guard(router("x/1", "x/2"))).toBeNull();
+    expect(guard(router("x/1"))).toBe("OpenRouter");
+    expect(guard({ data: [] })).toBe("OpenRouter");
   });
 });
 

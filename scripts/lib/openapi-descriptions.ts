@@ -179,7 +179,7 @@ export function gitRepoSlug(run: GitRun = runGit): string | null {
 export const NO_DESCRIPTION =
   "no description: say what the route does in at least one sentence";
 
-// A parameter or response description is held to the word limit and the reference rule, not to the
+// The description of a parameter, a body, a response or a field of one is held to the word limit and the reference rule, not to the
 // sentence limit: the sentence limit is what pushes detail out of a route description into these.
 export function descriptionProblems(
   description: string,
@@ -215,7 +215,7 @@ export function descriptionProblems(
 export interface DescriptionProblem {
   method: string;
   path: string;
-  // The parameter or response the problems are about, absent for the route's own description.
+  // The parameter, body, response or field the problems are about, absent for the route's own description.
   where?: string;
   problems: string[];
 }
@@ -259,27 +259,54 @@ export function operationDescriptionProblems(
   return out;
 }
 
-// The descriptions of an operation's parameters and responses, each with what it describes.
+// The keys whose children are named by the caller's vocabulary, so a field called `description` or
+// `example` is a field.
+const NAMED = new Set(["properties", "patternProperties", "headers"]);
+// Payloads, not schema: a `description` in one is data of the caller's.
+const PAYLOADS = new Set(["example", "examples", "default", "const", "enum"]);
+
+// Every description of an operation below its own, each with where it is: a parameter, the request
+// body or a response, and the field inside it (`request body field settings.mode`). The openapi
+// plugin writes a parameter's text on its schema and a body's on its fields, so both are read at any
+// depth.
 function partDescriptions(operation: object): [string, string][] {
-  const { parameters, responses } = operation as {
+  const { parameters, requestBody, responses } = operation as {
     parameters?: unknown;
+    requestBody?: unknown;
     responses?: unknown;
   };
   const out: [string, string][] = [];
+  // A body declared for several media types carries the same field once in each.
+  const seen = new Set<string>();
+  const read = (node: unknown, part: string, field: string) => {
+    if (Array.isArray(node)) {
+      for (const item of node) read(item, part, field);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    for (const [key, value] of Object.entries(node)) {
+      if (PAYLOADS.has(key)) continue;
+      if (key === "description" && typeof value === "string") {
+        const where = field ? `${part} field ${field}` : part;
+        if (seen.has(`${where} ${value}`)) continue;
+        seen.add(`${where} ${value}`);
+        out.push([where, value]);
+      } else if (NAMED.has(key) && value && typeof value === "object")
+        for (const [name, child] of Object.entries(value))
+          read(child, part, field ? `${field}.${name}` : name);
+      else read(value, part, field);
+    }
+  };
   if (Array.isArray(parameters))
-    for (const parameter of parameters) {
-      const { name, description } = (parameter ?? {}) as {
-        name?: unknown;
-        description?: unknown;
-      };
-      if (typeof description === "string")
-        out.push([`parameter ${String(name)}`, description]);
-    }
+    for (const parameter of parameters)
+      read(
+        parameter,
+        `parameter ${String((parameter as { name?: unknown } | null)?.name)}`,
+        "",
+      );
+  read(requestBody, "request body", "");
   if (responses && typeof responses === "object")
-    for (const [status, response] of Object.entries(responses)) {
-      const { description } = (response ?? {}) as { description?: unknown };
-      if (typeof description === "string")
-        out.push([`response ${status}`, description]);
-    }
+    for (const [status, response] of Object.entries(responses))
+      read(response, `response ${status}`, "");
   return out;
 }

@@ -1033,11 +1033,11 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
               z.object({
                 column: z.string(),
                 op: z.enum(LOOKUP_OPS),
-                value: z.string().optional(),
+                value: z.string().nullish(),
               }),
             )
             .optional()
-            .describe("A row has to meet all of them."),
+            .describe("A row meets them all."),
           order_by: z.string().optional(),
           descending: z.boolean().optional(),
           limit: z.number().int().optional().describe("Default 10, up to 50."),

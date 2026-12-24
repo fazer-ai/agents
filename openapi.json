@@ -33612,7 +33612,10 @@
                         },
                         "value": {
                           "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         }
                       }
                     }
@@ -33698,7 +33701,10 @@
                         },
                         "value": {
                           "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         }
                       }
                     }
@@ -33784,7 +33790,10 @@
                         },
                         "value": {
                           "description": "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         }
                       }
                     }

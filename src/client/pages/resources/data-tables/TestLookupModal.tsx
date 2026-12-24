@@ -106,7 +106,15 @@ function LookupForm({ table }: { table: DataTable }) {
 
   // A number as this language writes it, sent in the one spelling the lookup takes. The agent's own
   // lookup takes no comma, because nobody can ask a model which mark it meant.
-  function numberProblem(column: string, text: string): string | null {
+  function valueProblem(column: string, text: string): string | null {
+    if (text.trim() === "") {
+      return t(
+        "dataTables.testNoValue",
+        'Column "{{column}}": type a value, or choose “{{option}}” to find the rows without one.',
+        { column, option: t("dataTables.op.is_empty", "is empty") },
+      );
+    }
+    if (!isNumber(column)) return null;
     const cell = parseCell(NUMBER, text);
     if (cell.ok) return null;
     const mark = nf.formatToParts(1.5).find((p) => p.type === "decimal");
@@ -142,8 +150,8 @@ function LookupForm({ table }: { table: DataTable }) {
 
   async function run() {
     const problem = conditions
-      .filter((c) => c.op !== "is_empty" && isNumber(c.column))
-      .map((c) => numberProblem(c.column, c.value))
+      .filter((c) => c.op !== "is_empty")
+      .map((c) => valueProblem(c.column, c.value))
       .find((p) => p !== null);
     if (problem) {
       setAnswer(null);

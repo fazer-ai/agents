@@ -1592,6 +1592,7 @@
     "testHint": "Runs the same lookup an agent makes and shows the text it reads. Without a condition, it reads the first rows.",
     "testNoColumns": "Every column is hidden from agents, so there is nothing to look up. Turn on “Agents see this column” in at least one of them.",
     "testNotNumber": "Column \"{{column}}\": write a number like {{example}}, with up to 15 digits and no currency or thousands separator.",
+    "testNoValue": "Column \"{{column}}\": type a value, or choose “{{option}}” to find the rows without one.",
     "testOp": "Comparison of condition {{n}}",
     "testRemove": "Remove condition {{n}}",
     "testRun": "Look up",

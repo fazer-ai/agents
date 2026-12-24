@@ -285,6 +285,11 @@ test("a number is typed as the language writes it, and goes out with a point", a
       filters: [{ column: "Price", op: "eq", value: "14.5" }],
     });
 
+    // No value: the way out is the option as this screen names it.
+    look(" ");
+    expect(screen.getByRole("alert").textContent).toContain("está vazia");
+    expect(writes()).toHaveLength(1);
+
     // The spelling the refusal above tells to write.
     look("1,2340");
     await waitFor(() => expect(writes()).toHaveLength(2));

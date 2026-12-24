@@ -90,7 +90,7 @@ function withoutNulls(
 ): LookupFilter[] | undefined {
   const raw = Array.isArray(written?.filters) ? written.filters : [];
   return filters?.map((f, i) =>
-    raw[i]?.value === null ? { ...f, value: undefined } : f,
+    raw[i]?.value === null ? { ...f, value: null } : f,
   );
 }
 

@@ -1668,6 +1668,7 @@
     "testHint": "Faz a mesma consulta que um agente faz e mostra o texto que ele lê. Sem condição, ele lê as primeiras linhas.",
     "testNoColumns": "Todas as colunas estão ocultas dos agentes, então não há o que consultar. Ligue “Os agentes veem esta coluna” em pelo menos uma.",
     "testNotNumber": "Coluna \"{{column}}\": escreva um número como {{example}}, com até 15 dígitos, sem moeda nem separador de milhar.",
+    "testNoValue": "Coluna \"{{column}}\": escreva um valor ou escolha “{{option}}” para achar as linhas sem valor.",
     "testOp": "Comparação da condição {{n}}",
     "testRemove": "Remover a condição {{n}}",
     "testRun": "Consultar",

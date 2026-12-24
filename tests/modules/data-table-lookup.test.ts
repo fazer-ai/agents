@@ -74,6 +74,13 @@ describe("the conditions of a lookup", () => {
     expect(refused(() => one(column, op, value))).toContain(said);
   });
 
+  test("a null value is no value", () => {
+    const plan = (op: "eq" | "is_empty") => () =>
+      planLookup(VISIBLE, { filters: [{ column: "Preço", op, value: null }] });
+    expect(plan("is_empty")().conditions[0]?.value).toBeNull();
+    expect(refused(plan("eq"))).toContain("use is_empty");
+  });
+
   test("a page out of range is brought into it, and too many conditions are refused", () => {
     const plan = (limit?: number, offset?: number) => {
       const p = planLookup(VISIBLE, { limit, offset });

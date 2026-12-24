@@ -32,7 +32,8 @@ export type LookupOp = (typeof LOOKUP_OPS)[number];
 export interface LookupFilter {
   column: string;
   op: LookupOp;
-  value?: string;
+  // Null is no value: what a model writes when it has none.
+  value?: string | null;
 }
 
 export interface LookupArgs {

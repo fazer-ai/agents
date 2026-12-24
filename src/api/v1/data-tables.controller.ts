@@ -312,10 +312,12 @@ export const queryBody = t.Object({
             "Text and option columns take `eq` and `contains`; number and date columns `eq`, `gt`, `gte`, `lt` and `lte`; boolean columns `eq`; any column `is_empty`.",
         }),
         value: t.Optional(
-          t.String({
-            description:
-              "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
-          }),
+          t.Nullable(
+            t.String({
+              description:
+                "What to compare with, except for `is_empty`. Text ignores case and accents, numbers use a point as the decimal mark, dates are YYYY-MM-DD.",
+            }),
+          ),
         ),
       }),
       {

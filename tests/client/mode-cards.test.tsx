@@ -101,7 +101,7 @@ describe("Mode on General is a group of cards", () => {
     const [testCard, prodCard, monCard] = radios(group("Mode")).map(
       (r) => r.label,
     );
-    expect(testCard?.includes("/teste")).toBe(true);
+    expect(testCard?.includes("sends /test,")).toBe(true);
     expect(/every customer/i.test(prodCard ?? "")).toBe(true);
     expect(/never answers/i.test(monCard ?? "")).toBe(true);
     // Choosing monitoring changes the screen, and the card says so.

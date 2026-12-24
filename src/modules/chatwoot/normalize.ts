@@ -859,15 +859,16 @@ export function isNewHumanReplyToCustomer(
 }
 
 // The control commands an operator types into the conversation to drive the agent (matched on the
-// trimmed, case-insensitive text content; text-only by design). `/teste` activates a test agent for
-// THIS conversation; `/reset` clears its memory/state. Both are handled by the webhook gate.
+// trimmed, case-insensitive text content; text-only by design). `/teste` and `/test` are one
+// command, which activates a test agent for THIS conversation; `/reset` clears its memory/state. Both
+// are handled by the webhook gate.
 export type ControlCommand = "teste" | "reset";
 
 export function controlCommand(
   e: NormalizedChatwootEvent,
 ): ControlCommand | null {
   const lc = (e.message?.content ?? "").trim().toLowerCase();
-  if (lc === "/teste") return "teste";
+  if (lc === "/teste" || lc === "/test") return "teste";
   if (lc === "/reset") return "reset";
   return null;
 }

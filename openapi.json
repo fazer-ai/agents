@@ -21978,6 +21978,7 @@
                     "type": "boolean"
                   },
                   "mode": {
+                    "description": "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
                     "type": "string",
                     "enum": [
                       "test",
@@ -22049,6 +22050,7 @@
                     "type": "boolean"
                   },
                   "mode": {
+                    "description": "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
                     "type": "string",
                     "enum": [
                       "test",
@@ -22120,6 +22122,7 @@
                     "type": "boolean"
                   },
                   "mode": {
+                    "description": "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
                     "type": "string",
                     "enum": [
                       "test",
@@ -22363,6 +22366,7 @@
                     "type": "boolean"
                   },
                   "mode": {
+                    "description": "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
                     "type": "string",
                     "enum": [
                       "test",
@@ -22506,6 +22510,7 @@
                     "type": "boolean"
                   },
                   "mode": {
+                    "description": "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
                     "type": "string",
                     "enum": [
                       "test",
@@ -22649,6 +22654,7 @@
                     "type": "boolean"
                   },
                   "mode": {
+                    "description": "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
                     "type": "string",
                     "enum": [
                       "test",

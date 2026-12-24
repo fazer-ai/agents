@@ -2116,7 +2116,7 @@ export function buildAgentGraph({
     return {
       messages: [
         ...calls.map(held ? turnReviewHeldToolResult : calledOffToolResult),
-        new AIMessage(""),
+        held ? new AIMessage("") : calledOffTerminator(),
       ],
     };
   };

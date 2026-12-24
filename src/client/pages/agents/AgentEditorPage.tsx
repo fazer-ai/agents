@@ -3804,12 +3804,13 @@ function AgentEditor() {
     force ? { settingsMode: "replace" as const } : {};
 
   // A 409 means another writer advanced the agent since we loaded. Surface the banner + stash a retry
-  // that re-runs the SAME save forcing the overwrite. Returns true when handled (caller stops).
+  // that re-runs the SAME save forcing the overwrite. Returns true when handled (caller stops). A 409
+  // that names a field is about that value, and forcing the save would be refused again.
   function handleConflict(
     err: { status?: number } | null | undefined,
     retry: () => void,
   ): boolean {
-    if (err && err.status === 409) {
+    if (err && err.status === 409 && !readRefusal(err)?.field) {
       setConflictRetry(() => retry);
       setStaleNotice(true);
       showToast(

@@ -4,6 +4,8 @@
     "agentAnswersCalls": "Este agente atende as ligações de uma caixa. Tire-o da caixa antes.",
     "agentClientTurnRunning": "Uma conversa deste agente numa aplicação embutida está rodando agora. Tente de novo em instantes.",
     "agentConfirmMismatch": "O nome do agente não confere",
+    "agentHasCurrentCalendar": "Um agente usa uma integração do Google Calendar por vez. Este já usa \"{{current}}\" e não pode usar também \"{{legacy}}\" (legada). Tire uma delas do agente, ou abra a legada e troque para a integração nova.",
+    "agentHasLegacyCalendar": "Um agente usa uma integração do Google Calendar por vez. Este já usa \"{{legacy}}\" (legada) e não pode usar também \"{{current}}\". Tire uma delas do agente, ou abra a legada e troque para a integração nova.",
     "agentIsResponder": "Este agente já atende esta caixa de entrada; ele não pode observá-la também.",
     "agentModifiedElsewhere": "Este agente foi alterado em outro lugar. Recarregue-o e tente novamente.",
     "agentNotDecisionsObserver": "Só um agente que observa com perguntas e regras pode ser testado numa conversa.",

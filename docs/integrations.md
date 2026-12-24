@@ -205,7 +205,7 @@ An installation that updates and changes nothing stays on the legacy one, and ev
 
 **The legacy toolpack is not to be changed for the sake of the MCP one.** Whatever the coexistence needs lives around it, in `toolpacks/google-calendar-legacy.ts`, which is what is registered under `GOOGLE_CALENDAR`.
 
-**One of the two per agent.** Both would offer the same tool names. Saving an agent's tools and importing an agent refuse the pair (`one-calendar-path.ts`, 409 `errors.agentTwoCalendarIntegrations`), a disabled integration included, since enabling it later passes through no agent's save. Several integrations of the same type on one agent are allowed, as before.
+**One of the two per agent.** Both would offer the same tool names. Saving an agent's tools and importing an agent refuse the pair (`one-calendar-path.ts`, 409), and say which of the two the agent already has (`errors.agentHasLegacyCalendar`, `errors.agentHasCurrentCalendar`, or `errors.agentTwoCalendarIntegrations` when it has neither yet). The refusal carries `field: "grants"`, which is how the editor tells it from the 409 of an agent changed elsewhere. A disabled integration counts, since enabling it later passes through no agent's save. Several integrations of the same type on one agent are allowed, as before.
 
 **Switching** (`integrations/calendar-switch.ts`, `GET`/`POST /v1/integrations/instances/:id/switch`, MCP `integration_switch`, the button in the integration's editor) changes the type of the row, in either direction. The request names the type to end on (`to`), and one that is already there is refused (409 `errors.integrationSwitchAlready`), so a repeated request never switches back. The id stays, so the tools granted to each agent and the whole configuration stay.
 

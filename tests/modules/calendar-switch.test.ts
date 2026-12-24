@@ -4,6 +4,7 @@ import config from "@/config";
 import { AppError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
 import {
+  assertAgentToolGrantsResolvable,
   replaceAgentToolSelections,
   updateAgentAndGrants,
 } from "@/modules/agents/service";
@@ -676,11 +677,29 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
         s.app,
       ),
     );
-    expect([e.statusCode, e.translationKey, e.translationParams]).toEqual([
+    // The refusal says which of them the agent already has, and names the input for the console.
+    expect([
+      e.statusCode,
+      e.translationKey,
+      e.translationParams,
+      e.field,
+    ]).toEqual([
       409,
-      "errors.agentTwoCalendarIntegrations",
+      "errors.agentHasLegacyCalendar",
       { legacy: legacy.name, current: mcp.name },
+      "grants",
     ]);
+    expect(e.message).toContain(`already uses "${legacy.name}" (legacy)`);
+    // The preview of the MCP tool says the same as the write.
+    const preview = await refusal(
+      assertAgentToolGrantsResolvable(
+        ctx(),
+        [grant(legacy.id), grant(mcp.id)],
+        s.app,
+        a.id,
+      ),
+    );
+    expect(preview.message).toBe(e.message);
     const both = await refusal(
       updateAgentAndGrants(
         ctx(),
@@ -690,8 +709,45 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
         s.app,
       ),
     );
-    expect(both.translationKey).toBe("errors.agentTwoCalendarIntegrations");
+    expect(both.translationKey).toBe("errors.agentHasLegacyCalendar");
+    // Of several of a type, the one named is the one the agent has.
+    const older = await integration(LEGACY);
+    const newer = await integration(LEGACY);
+    await replaceAgentToolSelections(ctx(), a.id, [grant(newer.id)], s.app);
+    const among = await refusal(
+      replaceAgentToolSelections(
+        ctx(),
+        a.id,
+        [grant(older.id), grant(newer.id), grant(mcp.id)],
+        s.app,
+      ),
+    );
+    expect(among.translationParams).toEqual({
+      legacy: newer.name,
+      current: mcp.name,
+    });
+    // An agent with neither has none to name.
+    await replaceAgentToolSelections(ctx(), a.id, [], s.app);
+    const neither = await refusal(
+      replaceAgentToolSelections(
+        ctx(),
+        a.id,
+        [grant(legacy.id), grant(mcp.id)],
+        s.app,
+      ),
+    );
+    expect(neither.translationKey).toBe("errors.agentTwoCalendarIntegrations");
     await replaceAgentToolSelections(ctx(), a.id, [grant(mcp.id)], s.app);
+    const wayBack = await refusal(
+      replaceAgentToolSelections(
+        ctx(),
+        a.id,
+        [grant(legacy.id), grant(mcp.id)],
+        s.app,
+      ),
+    );
+    expect(wayBack.translationKey).toBe("errors.agentHasCurrentCalendar");
+    expect(wayBack.message).toContain(`already uses "${mcp.name}"`);
     // An import that brings both is refused as well, and leaves no agent behind.
     const bundle = await exportAgent(ctx(), a.id, s.app);
     const brought = named("Importada");

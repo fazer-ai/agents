@@ -4,6 +4,8 @@
     "agentAnswersCalls": "This agent answers the calls of an inbox. Take it off the inbox first.",
     "agentClientTurnRunning": "A conversation of this agent in an embedded app is running right now. Try again in a moment.",
     "agentConfirmMismatch": "The agent name does not match",
+    "agentHasCurrentCalendar": "An agent uses one Google Calendar integration at a time. This one already uses \"{{current}}\", so it cannot use \"{{legacy}}\" (legacy) as well. Remove one of them from the agent, or open the legacy one and switch it to the new integration.",
+    "agentHasLegacyCalendar": "An agent uses one Google Calendar integration at a time. This one already uses \"{{legacy}}\" (legacy), so it cannot use \"{{current}}\" as well. Remove one of them from the agent, or open the legacy one and switch it to the new integration.",
     "agentIsResponder": "This agent already answers this inbox; it cannot observe it too.",
     "agentModifiedElsewhere": "This agent was changed somewhere else. Reload it and try again.",
     "agentNotDecisionsObserver": "Only an agent that observes with questions and rules can be tested on a conversation.",

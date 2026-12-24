@@ -79,6 +79,8 @@ function inboundUrlOf(routeToken: string | null): string | null {
 // translate('errors.integrationSheetsConfigInvalid', '"{{field}}" must be the spreadsheet id or the numeric tab id, not a URL or a tab name. Pick the spreadsheet and the tab again in the integration settings.')
 // translate('errors.integrationSheetsConfigMissing', '"{{field}}" is missing. Choose the spreadsheet and the tab in the integration settings.')
 // translate('errors.integrationNoInboundWebhook', 'The {{integration}} integration has no inbound webhook.')
+// translate('errors.agentHasLegacyCalendar', 'An agent uses one Google Calendar integration at a time. This one already uses "{{legacy}}" (legacy), so it cannot use "{{current}}" as well. Remove one of them from the agent, or open the legacy one and switch it to the new integration.')
+// translate('errors.agentHasCurrentCalendar', 'An agent uses one Google Calendar integration at a time. This one already uses "{{current}}", so it cannot use "{{legacy}}" (legacy) as well. Remove one of them from the agent, or open the legacy one and switch it to the new integration.')
 // translate('errors.agentTwoCalendarIntegrations', 'An agent uses one Google Calendar integration at a time. This one would have "{{legacy}}" (legacy) and "{{current}}". Remove one of them from the agent, or open the legacy one and switch it to the new integration.')
 // translate('errors.integrationSwitchNotCalendar', 'Only a Google Calendar integration can be switched.')
 // translate('errors.integrationSwitchNameTaken', 'There is already an integration named "{{name}}" of the other type. Rename one of them and try again.')

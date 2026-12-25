@@ -2088,7 +2088,7 @@
     "configIssueKnowledge": "Knowledge base \"{{name}}\" has documents that need indexing.",
     "configIssueOutOfHoursBoth": "Chatwoot and this agent both send out-of-hours messages on {{inboxes}}, so the customer receives both. Their schedules are configured separately, and Chatwoot's has no dates; they also conflict on holidays.",
     "configIssueOutOfHoursChatwoot": "Chatwoot sends an out-of-hours message on {{inboxes}}, but this agent follows only its own schedule. The customer can be told the business is closed and receive service moments later.",
-    "configIssueOutOfHoursUnconfirmed": "When a customer writes outside the business hours, this agent now opens the conversation for the team. The upgrade chose this for you: confirm it or pick another option.",
+    "configIssueOutOfHoursUnconfirmed": "New: when a customer writes outside the business hours, this agent now opens the conversation for the team. Before, it only left a note. Keep it this way or pick another option.",
     "configIssuePending": {
       "choiceCheckModel": "The choice-check credential is referenced but not filled in yet, so every tool that requires the customer's choice is refused.",
       "contactAuth": "The contact-authorization credential is referenced but not filled in yet, so the check fails and the agent stays silent.",
@@ -3125,7 +3125,7 @@
     "outOfHoursNoteHint": "The conversation stays pending with a private note. Nobody answers until the team does or the customer writes again.",
     "outOfHoursTeam": "Open for the team",
     "outOfHoursTeamHint": "The conversation goes to the team's queue as soon as the message arrives, and the agent stays quiet in it until it is handed back.",
-    "outOfHoursUnconfirmed": "This option was chosen by the upgrade, not by you. Keep it or pick another one, then save.",
+    "outOfHoursUnconfirmed": "New: a message that arrives out of hours now opens the conversation for the team. Before, it only got a note. Keep it this way or pick another option, then save.",
     "outsideAllowedLabels": "A label outside the list",
     "outsideAllowedLabelsAccept": "Is written, and counted in the logs",
     "outsideAllowedLabelsRefuse": "Is refused and not written",

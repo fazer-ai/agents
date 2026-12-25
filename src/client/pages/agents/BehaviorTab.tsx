@@ -2562,7 +2562,7 @@ export function BehaviorTab({
                     />
                     {t(
                       "editor.outOfHoursUnconfirmed",
-                      "This option was chosen by the upgrade, not by you. Keep it or pick another one, then save.",
+                      "New: a message that arrives out of hours now opens the conversation for the team. Before, it only got a note. Keep it this way or pick another option, then save.",
                     )}
                   </span>
                   <Button

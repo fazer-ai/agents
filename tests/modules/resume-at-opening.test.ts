@@ -1258,9 +1258,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     await deliver(night, 40);
     expect(night.cw.sent).toEqual([]);
     expect(night.cw.notes.length).toBe(1);
-    expect(night.cw.notes[0]).toContain(
-      "vai responder esta conversa quando o horário abrir",
-    );
+    expect(night.cw.notes[0]).toContain("vai responder quando o horário abrir");
     const [job] = await jobs();
     expect(job?.payload).toMatchObject({
       sinceMessageId: 40,
@@ -1303,7 +1301,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     await setAgent({});
     await say(53, "vocês têm wifi?");
     expect(night.cw.notes.length).toBe(3);
-    expect(night.cw.notes[2]).toContain("vai responder esta conversa");
+    expect(night.cw.notes[2]).toContain("vai responder quando o horário abrir");
 
     const [row] = await jobs();
     expect(row?.payload).toMatchObject({

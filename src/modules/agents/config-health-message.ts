@@ -155,7 +155,7 @@ export function configIssueMessage(
   if (issue.key === "outOfHoursUnconfirmed") {
     return t(
       "editor.configIssueOutOfHoursUnconfirmed",
-      "When a customer writes outside the business hours, this agent now opens the conversation for the team. The upgrade chose this for you: confirm it or pick another option.",
+      "New: when a customer writes outside the business hours, this agent now opens the conversation for the team. Before, it only left a note. Keep it this way or pick another option.",
     );
   }
   if (issue.key === "decisionsRuleNotGranted") {

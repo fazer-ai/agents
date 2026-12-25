@@ -2172,7 +2172,7 @@
     "configIssueKnowledge": "A base de conhecimento \"{{name}}\" tem documentos que precisam ser indexados.",
     "configIssueOutOfHoursBoth": "O Chatwoot e este agente enviam mensagens de fora do horário em {{inboxes}}, então o cliente recebe as duas. Os horários são configurados separadamente, e o do Chatwoot não inclui datas; eles também divergem em feriados.",
     "configIssueOutOfHoursChatwoot": "O Chatwoot envia uma mensagem de fora do horário em {{inboxes}}, mas este agente segue apenas o próprio horário. O cliente pode receber um aviso de que a empresa está fechada e ser atendido logo depois.",
-    "configIssueOutOfHoursUnconfirmed": "Quando um cliente escreve fora do horário, este agente agora abre a conversa para a equipe. A atualização escolheu isso por você: confirme ou escolha outra opção.",
+    "configIssueOutOfHoursUnconfirmed": "Novidade: quando um cliente escreve fora do horário, este agente agora abre a conversa para a equipe. Antes, ele só deixava uma nota. Mantenha assim ou escolha outra opção.",
     "configIssuePending": {
       "choiceCheckModel": "A credencial da conferência de escolha está referenciada, mas ainda não foi preenchida, então toda ferramenta que exige a escolha do cliente é recusada.",
       "contactAuth": "A credencial da autorização do contato está referenciada, mas ainda não foi preenchida; a verificação falha e o agente fica em silêncio.",
@@ -3237,7 +3237,7 @@
     "outOfHoursNoteHint": "A conversa continua pendente, com uma nota privada. Ninguém responde até a equipe agir ou o cliente escrever de novo.",
     "outOfHoursTeam": "Abrir para a equipe",
     "outOfHoursTeamHint": "A conversa vai para a fila da equipe assim que a mensagem chega, e o agente não responde nela até alguém devolver.",
-    "outOfHoursUnconfirmed": "Esta opção foi escolhida pela atualização, não por você. Mantenha ou escolha outra e salve.",
+    "outOfHoursUnconfirmed": "Novidade: a mensagem que chega fora do horário agora abre a conversa para a equipe. Antes, ela só recebia uma nota. Mantenha assim ou escolha outra opção, e salve.",
     "outsideAllowedLabels": "Uma etiqueta fora da lista",
     "outsideAllowedLabelsAccept": "É gravada, e contada nos logs",
     "outsideAllowedLabelsRefuse": "É recusada e não é gravada",

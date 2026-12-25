@@ -155,34 +155,34 @@ export const FATE_BY_SEND_MODE: Record<ProactiveSendMode, OutOfHoursFate> = {
   note: "window-closed-at-opening",
 };
 
-const NOTE_START = "🌙 Mensagem recebida fora do horário de atendimento.";
-const WHERE_TO_CHANGE =
-  "Para mudar o que acontece com as mensagens recebidas fora do horário, abra as configurações do agente, seção Disponibilidade.";
+// Each note is a private message on Chatwoot, which renders Markdown: what happened comes first, and
+// each thing the team can do is a paragraph of its own.
+const NOTE_START = "🌙 **Mensagem fora do horário.**";
 // The agent answers a conversation that is pending with no person assigned, so both paths lead there:
 // the console's button, and the same two changes made by hand in Chatwoot.
 export const HOW_TO_GIVE_BACK =
-  'Enquanto ela estiver aberta, o agente não responde aqui. Para devolver ao agente, clique em "Devolver para a IA" nesta conversa, no painel dos agentes, ou, no Chatwoot, remova a pessoa atribuída e marque a conversa como pendente. Dentro do horário de atendimento, ele volta a responder a partir da próxima mensagem do cliente.';
+  '**Devolver ao agente:** clique em "Devolver para a IA" no painel dos agentes ou, no Chatwoot, remova a pessoa atribuída e marque como pendente. Ele só responde mensagens novas, dentro do horário.';
 
 export function outOfHoursNote(fate: OutOfHoursFate): string {
   switch (fate) {
     case "answered-at-opening":
-      return `${NOTE_START} O agente não respondeu agora e vai responder esta conversa quando o horário abrir, a menos que alguém da equipe responda antes.`;
+      return `${NOTE_START} O agente vai responder quando o horário abrir, se ninguém da equipe responder antes.`;
     case "template-at-opening":
-      return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado, então ele vai enviar o template aprovado em vez de uma resposta livre, a menos que alguém da equipe responda antes.`;
+      return `${NOTE_START} Quando o horário abrir, o agente vai enviar o template aprovado, porque a janela de 24 horas do WhatsApp já terá fechado.\n\nSe alguém da equipe responder antes, ele não envia nada.`;
     case "window-closed-at-opening":
-      return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então ele não vai poder responder: a conversa será aberta para a equipe. Para o cliente ter resposta antes disso, alguém da equipe precisa responder.`;
+      return `${NOTE_START} O agente não vai poder responder: quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado, e não há template configurado.\n\nNa abertura, a conversa vai para a equipe. Para o cliente ter resposta antes disso, alguém da equipe precisa responder.`;
     case "not-answered":
-      return `${NOTE_START} O agente não respondeu e não vai responder esta mensagem quando o horário abrir, só as novas que chegarem a partir daí. Para ele responder também as recebidas com o horário fechado, escolha "Responder na abertura" em Disponibilidade, nas configurações do agente.`;
+      return `${NOTE_START} O agente não vai responder esta mensagem, só as que chegarem com o horário aberto.\n\n**Mudar esta regra:** escolha "Responder na abertura" em Disponibilidade, nas configurações do agente.`;
     case "not-armed":
-      return `${NOTE_START} O agente não respondeu, e uma falha interna impediu de agendar a resposta para quando o horário abrir. Esta mensagem pode ficar sem resposta: alguém da equipe precisa conferir.`;
+      return `${NOTE_START} O agente não respondeu, e uma falha interna impediu de agendar a resposta para a abertura.\n\nEsta mensagem pode ficar sem resposta: alguém da equipe precisa conferir.`;
     case "opened-for-team":
-      return `${NOTE_START} O agente não respondeu e abriu esta conversa para a equipe. ${HOW_TO_GIVE_BACK} ${WHERE_TO_CHANGE}`;
+      return `${NOTE_START} O agente não respondeu e abriu a conversa para a equipe.\n\n${HOW_TO_GIVE_BACK}\n\n**Mudar esta regra:** abra Disponibilidade, nas configurações do agente.`;
     case "not-served":
-      return `${NOTE_START} O agente não respondeu e não abriu esta conversa para a equipe, porque este contato não está autorizado para ele e a transferência de contatos recusados está desligada, em "Quem este agente atende".`;
+      return `${NOTE_START} O agente não respondeu nem abriu a conversa para a equipe.\n\nEste contato não está autorizado para ele, e a transferência de contatos recusados está desligada, em "Quem este agente atende".`;
     case "draft-at-opening":
-      return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então a resposta dele vai ficar aqui como nota privada. Ele está em modo de teste e não abre a conversa para a equipe.`;
+      return `${NOTE_START} O agente está em modo de teste e não abre a conversa para a equipe.\n\nQuando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então a resposta dele vai ficar aqui como nota privada.`;
     case "not-opened":
-      return `${NOTE_START} O agente não respondeu, e uma falha impediu de abrir esta conversa para a equipe. Ela continua pendente: alguém da equipe precisa abrir e responder.`;
+      return `${NOTE_START} O agente não respondeu, e uma falha impediu de abrir a conversa para a equipe.\n\nEla continua pendente: alguém da equipe precisa abrir e responder.`;
     case "test-mode":
       return `${NOTE_START} O agente não respondeu. Ele está em modo de teste, então não abre a conversa para a equipe.`;
     case "never-opens":

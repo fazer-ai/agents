@@ -101,15 +101,14 @@ function sysCtx(tenantId: bigint): TenantContext {
 const BUSY_BACKOFF_MS = 30_000;
 const BUSY_LIMIT = 40;
 
-export const RESUME_WINDOW_SILENT_NOTE =
-  "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
-export const RESUME_NOT_AUTHORIZED_NOTE =
-  "🌙 O horário de atendimento abriu, mas o contato não está autorizado a ser atendido por este agente. A mensagem recebida fora do horário continua sem resposta.";
+const NOT_ANSWERED = "🌙 **O horário abriu, mas o agente não respondeu.**";
+const TEAM_SENDS_TEMPLATE =
+  "O cliente continua sem resposta: alguém da equipe precisa retomar com um template.";
 
-export const RESUME_PROACTIVE_LIMIT_NOTE =
-  "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o limite de mensagens proativas foi atingido, então o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
-
-export const RESUME_WINDOW_OPENED_NOTE = `🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e não há template configurado, então o agente não pode responder e abriu esta conversa para a equipe. O cliente continua sem resposta: para falar com ele, alguém precisa enviar um template aprovado. ${HOW_TO_GIVE_BACK} Para o agente retomar sozinho nesses casos, configure um template em "Janela de 24h do WhatsApp", nas configurações do agente.`;
+export const RESUME_WINDOW_SILENT_NOTE = `${NOT_ANSWERED} A janela de 24 horas do WhatsApp já fechou.\n\n${TEAM_SENDS_TEMPLATE}`;
+export const RESUME_NOT_AUTHORIZED_NOTE = `${NOT_ANSWERED} Este contato não está autorizado a ser atendido por ele.\n\nA mensagem recebida fora do horário continua sem resposta.`;
+export const RESUME_PROACTIVE_LIMIT_NOTE = `${NOT_ANSWERED} A janela de 24 horas do WhatsApp já fechou, e o limite de mensagens proativas foi atingido.\n\n${TEAM_SENDS_TEMPLATE}`;
+export const RESUME_WINDOW_OPENED_NOTE = `${NOT_ANSWERED} A janela de 24 horas do WhatsApp já fechou e não há template configurado, então a conversa foi aberta para a equipe.\n\n**Responder ao cliente:** envie um template aprovado.\n\n${HOW_TO_GIVE_BACK}\n\n**Para o agente retomar sozinho:** configure um template em "Janela de 24h do WhatsApp", nas configurações do agente.`;
 
 // How long a claimed message may go without a visible reply before it counts as one that was never
 // sent: past the slowest delivery of a reply in balloons.

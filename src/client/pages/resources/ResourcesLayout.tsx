@@ -9,6 +9,7 @@ import {
   LibraryBig,
   Plug,
   SlidersHorizontal,
+  Table2,
   Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -21,6 +22,7 @@ import { ResourcesContext } from "./ResourcesContext";
 // t('resources.tabs.tools', 'Tools')
 // t('resources.tabs.mcp', 'MCP servers')
 // t('resources.tabs.knowledge', 'Knowledge')
+// t('resources.tabs.tables', 'Tables')
 // t('resources.tabs.documents', 'Document templates')
 // t('resources.tabs.hours', 'Hours')
 // t('resources.tabs.integrations', 'Integrations')
@@ -36,6 +38,11 @@ const TABS: { to: string; labelKey: string; icon: LucideIcon; badge?: true }[] =
       labelKey: "resources.tabs.knowledge",
       icon: BookOpen,
       badge: true,
+    },
+    {
+      to: "/resources/tables",
+      labelKey: "resources.tabs.tables",
+      icon: Table2,
     },
     {
       to: "/resources/documents",

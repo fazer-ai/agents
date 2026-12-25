@@ -495,6 +495,7 @@ describe("the Tools tab offers every granted tool, and flags a rule on one that 
         args: [],
       },
     ],
+    dataTables: [],
     integrationInstances: [
       {
         id: "9",

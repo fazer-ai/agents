@@ -158,6 +158,21 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
     const [dropped, setDropped] = useState(false);
     // biome-ignore lint/correctness/useExhaustiveDependencies: a new value is what releases the hold
     useEffect(() => setDropped(false), [value]);
+    // The decimal mark of another language is dropped too, and the digits after it are kept: "14,5"
+    // reads 145. Such a number holds for as long as the value starts with it.
+    const [misread, setMisread] = useState("");
+    const awaited = useRef("");
+    const before = useRef("");
+    // The native event, not React's onBeforeInput: an Android keyboard names the mark nowhere else.
+    useEffect(() => {
+      const el = own.current;
+      const onBefore = ({ data }: InputEvent) => {
+        before.current = el?.value ?? "";
+        if (data && /^[.,]$/.test(data)) awaited.current = data;
+      };
+      el?.addEventListener("beforeinput", onBefore);
+      return () => el?.removeEventListener("beforeinput", onBefore);
+    }, []);
     const setRefs = useCallback(
       (el: HTMLInputElement | null) => {
         own.current = el;
@@ -167,7 +182,11 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
       [ref],
     );
     const problem =
-      unreadable || dropped ? "range" : numberProblem(value, range, optional);
+      unreadable || dropped
+        ? "range"
+        : misread && String(value ?? "").startsWith(misread)
+          ? "misread"
+          : numberProblem(value, range, optional);
     // `disabled` is a field the operator cannot change right now, so it holds nothing.
     const held = problem !== null && !props.disabled;
     useEffect(() => {
@@ -177,12 +196,17 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
     const message =
       problem === null
         ? undefined
-        : problem === "whole"
-          ? t("numberInput.whole", "Use a whole number.")
-          : t("numberInput.range", "Between {{min}} and {{max}}.", {
-              min: range.min.toLocaleString(i18n.language),
-              max: range.max.toLocaleString(i18n.language),
-            });
+        : problem === "misread"
+          ? t(
+              "numberInput.misread",
+              "The browser dropped the point or comma. Erase the number and type it again with the other one.",
+            )
+          : problem === "whole"
+            ? t("numberInput.whole", "Use a whole number.")
+            : t("numberInput.range", "Between {{min}} and {{max}}.", {
+                min: range.min.toLocaleString(i18n.language),
+                max: range.max.toLocaleString(i18n.language),
+              });
     return (
       <Input
         ref={setRefs}
@@ -205,11 +229,33 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
             edit.data || edit.dataTransfer?.getData("text") || "";
           if (inserted) setDropped(NOT_NUMBER_TEXT.test(inserted));
           else if (edit.inputType?.startsWith("delete")) setDropped(false);
+          const now = e.currentTarget.value;
+          if (!now.startsWith(misread)) setMisread("");
+          const text = awaited.current;
+          // Safari tells of a dropped mark with an edit of no text, and a composition tells of the
+          // mark whether it was taken or not: the next digit shows which.
+          const waits =
+            edit.data === "" ||
+            (edit.inputType === "insertCompositionText" &&
+              /^[.,]$/.test(inserted));
+          if (text && !waits) {
+            const plain = text.replace(/[.,](?=.*[.,])/g, "").replace(",", ".");
+            const gained = now.includes(".") && !before.current.includes(".");
+            const took =
+              text.length > 1
+                ? Number(plain) === Number(now) ||
+                  (gained && now.includes(plain.trim()))
+                : !inserted || /[.,]/.test(inserted) || gained;
+            setMisread(took ? "" : now);
+            awaited.current = "";
+          }
           readScreen();
           onInput?.(e);
         }}
         onKeyDown={(e) => {
           const el = e.currentTarget;
+          if (/^[.,]$/.test(e.key) && !e.ctrlKey && !e.metaKey)
+            awaited.current = e.key;
           if (
             e.key.length === 1 &&
             !e.ctrlKey &&
@@ -231,6 +277,7 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
           // neither data nor dataTransfer.
           const text = e.clipboardData?.getData("text") ?? "";
           if (text) setDropped(NOT_NUMBER_TEXT.test(text));
+          awaited.current = /[.,]\d/.test(text) ? text : "";
           onPaste?.(e);
         }}
         {...props}

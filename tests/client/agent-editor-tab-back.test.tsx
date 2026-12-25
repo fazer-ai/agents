@@ -66,6 +66,7 @@ function stubApi(agent: typeof AGENT): void {
           rag: [],
           toolDefinitions: [],
           mcpConnections: [],
+          dataTables: [],
           integrationInstances: [],
           knowledgeBases: [],
           codeTools: [],

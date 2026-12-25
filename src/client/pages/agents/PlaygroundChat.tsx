@@ -349,6 +349,7 @@ export function PlaygroundChat({
 // t('playground.toolsim.cat.knowledge','Knowledge')
 // t('playground.toolsim.cat.code','Code')
 // t('playground.toolsim.cat.http','HTTP')
+// t('playground.toolsim.cat.table','Table')
 // t('playground.toolsim.cat.mcp','MCP')
 // t('playground.toolsim.cat.integration','Integration')
 // t('playground.toolsim.cat.external','External')

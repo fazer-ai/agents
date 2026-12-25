@@ -20,6 +20,12 @@ export interface TranslatedParam {
   params?: Record<string, string | number | TranslatedParam>;
 }
 
+export interface FileProblem {
+  line: number;
+  column: string | null;
+  problem: TranslatedParam;
+}
+
 // A phrase whose English text is `message`. The params are the key's interpolation values; `message`
 // arrives pre-interpolated, like AppError's, because it is the log line and the untranslated fallback.
 export function phrase(
@@ -94,6 +100,13 @@ export class AppError extends Error {
   // the Logs page. Set by the playground's entry points on the way out rather than in the
   // constructor, since the error is usually raised far below the code that knows the turn.
   turnId?: string;
+  // Optional. The problems of a refused file, by line: `told` is the part an answer carries and
+  // `count` is all of them.
+  fileProblems?: { told: FileProblem[]; count: number };
+  // Optional. The revision of the data this refusal describes, which accepting it has to send back.
+  revision?: number;
+  // Optional. The agents this refusal is about, whose ids accepting it has to send back.
+  agents?: { id: string; name: string }[];
   constructor(
     message: string,
     statusCode: number,

@@ -1,3 +1,4 @@
+import type { ProactiveRecordMeta } from "@/graph/ingest";
 import { DATA_FENCE } from "@/graph/markers";
 import { formatWithPattern } from "@/graph/time";
 import { clipText } from "@/lib/text";
@@ -48,6 +49,10 @@ export interface SendRecordInput {
   answerUntil: Date;
   timezone: string;
 }
+
+const AUTOMATIC_MESSAGE =
+  "(Registro do sistema: mensagem automática enviada a este cliente pelo sistema da empresa. Não foi escrita por você nem por um atendente.)";
+const TEXT_LABEL = "Texto que o cliente recebeu:";
 
 // What each behavior does, in the words the agent needs to act on a tap.
 function behaviorText(option: ProactiveOption): string {
@@ -104,7 +109,7 @@ export function renderSendRecord(r: SendRecordInput): string {
     "YYYY-MM-DD HH:mm",
   );
   const head = [
-    "(Registro do sistema: mensagem automática enviada a este cliente pelo sistema da empresa. Não foi escrita por você nem por um atendente.)",
+    AUTOMATIC_MESSAGE,
     `Tipo: ${inline(r.name, 120)} (${inline(r.key, 64)})`,
   ];
   const tail: string[] = [];
@@ -123,7 +128,6 @@ export function renderSendRecord(r: SendRecordInput): string {
   let left = RECORD_TEXT_MAX - size(head) - size(tail);
 
   const middle: string[] = [];
-  const TEXT_LABEL = "Texto que o cliente recebeu:";
   const text = fencedWithin(block(r.text), left - TEXT_LABEL.length - 1);
   if (text) {
     middle.push(TEXT_LABEL, text);
@@ -144,6 +148,24 @@ export function renderSendRecord(r: SendRecordInput): string {
   if (description && room > 0)
     head.push(`${DESCRIPTION_LABEL}${clipText(description, room)}`);
   return [...head, ...middle, ...tail].join("\n");
+}
+
+// The same record for a message posted under the platform's mark, which no dispatch of ours sent: all
+// there is to tell is the text. The id is no dispatch's, so nothing is acknowledged or corrected by it.
+export function platformMessageRecord(
+  messageId: number,
+  text: string,
+): { text: string; record: ProactiveRecordMeta } {
+  const room =
+    RECORD_TEXT_MAX - AUTOMATIC_MESSAGE.length - TEXT_LABEL.length - 2;
+  return {
+    text: [
+      AUTOMATIC_MESSAGE,
+      TEXT_LABEL,
+      fencedWithin(block(text), room) ?? "",
+    ].join("\n"),
+    record: { dispatchId: `platform:${messageId}`, answerUntil: null },
+  };
 }
 
 // What takes the send record's place when the channel refused the message after it was recorded.

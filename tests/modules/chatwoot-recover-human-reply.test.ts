@@ -595,7 +595,9 @@ describe.skipIf(!dbUp)(
           makeClient,
         }),
       ).toBe("remembered");
-      expect(await ingestArmedFor(convId, 700)).toBe(true);
+      const [job] = await ingestJobs(convId);
+      expect(job?.payload.role).toBe("proactive_record");
+      expect(job?.text).toContain("| Seu pedido saiu para entrega.");
     });
 
     // A lost reply that was a voice note is read as the live path reads it, by the inbox's

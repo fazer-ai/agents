@@ -10,6 +10,7 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { ingestsContinuously } from "@/modules/agents/mode";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { readMemoryConfig } from "@/modules/memory/settings";
+import { platformMessageRecord } from "@/modules/proactive-messages/record";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { loadChatwootClient } from "./instance";
@@ -17,6 +18,7 @@ import {
   attendantRenderable,
   type HumanReplyShape,
   isNewHumanReplyToCustomer,
+  newHumanReplyRoute,
   normalizeChatwootEvent,
   resolveHumanReplyRoute,
 } from "./normalize";
@@ -580,9 +582,20 @@ export async function recoverStrandedHumanReply(
     base,
     deps: params.makeClient ? { makeClient: params.makeClient } : undefined,
   });
-  const text = renderAttendantMessage(attendantRenderable(normalized));
+  // The record the live path writes (`ingestUnhandledMessage`), told by the message just read.
+  const platform =
+    newHumanReplyRoute(normalized, {
+      whatsappProvider: bound.whatsappProvider,
+    }) === "platform";
+  const words = renderAttendantMessage(
+    attendantRenderable(normalized),
+    platform ? "sistema" : "atendente",
+  );
   // An empty reply is nothing to remember, and the receiver's ingestion answers the same way.
-  if (!text.trim()) return "not-owed";
+  if (!words.trim()) return "not-owed";
+  const { text, record } = platform
+    ? platformMessageRecord(messageId, words)
+    : { text: words, record: undefined };
 
   // ASKED AGAIN, IMMEDIATELY BEFORE THE ARM, because the read above happened before a REST round
   // trip and a `/reset` inside that stretch is exactly the one this fence exists for: the command
@@ -659,7 +672,8 @@ export async function recoverStrandedHumanReply(
       ),
       messageId,
       text,
-      role: "human_agent",
+      role: record ? "proactive_record" : "human_agent",
+      ...(record ? { record } : {}),
       sentAt: messageCreatedAt(message),
       agentId: owner.agentId,
       compactionEnabled: readMemoryConfig(owner.settings).compaction.enabled,

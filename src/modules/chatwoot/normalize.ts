@@ -792,8 +792,8 @@ export function mayBeNewHumanReply(e: NormalizedChatwootEvent): boolean {
 // `user` sender vs no sender), so the order they are asked in decides nothing.
 export type HumanReplyRoute = "composer" | "device" | "platform";
 // `platform` names NO person: a public message under a user's token with the platform's mark. The
-// customer read it and no turn of ours wrote it, so the memory takes it like a reply, and this keeps
-// it from ending the attendance.
+// customer read it and no turn of ours wrote it, so the memory takes it, as an automatic message, and
+// this keeps it from ending the attendance.
 export type TakeoverRoute = Exclude<HumanReplyRoute, "platform">;
 
 export function takeoverRoute(

@@ -2,6 +2,7 @@ import type { Prisma } from "@/../generated/prisma/client";
 import { withEntityLock } from "@/lib/locks";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
+import { threadsOwedOutOfHours } from "@/modules/availability/resume";
 import { upsertJobRow } from "@/modules/scheduler/service";
 
 // The conversations an inbox's bot is holding for an agent that will not answer them.
@@ -134,6 +135,25 @@ export function unansweredSince(
       },
     ],
   };
+}
+
+// The same, of a conversation going from one agent to another: a message the closed schedule silenced
+// reads as handled, but the answer or the opening it was promised stands down with the agent that
+// promised it, so it is waiting too.
+export async function unansweredByPrevious(
+  db: ScopedDb,
+  before: Date,
+): Promise<Prisma.ConversationWhereInput> {
+  const unanswered = unansweredSince(db, before);
+  const owed = await threadsOwedOutOfHours(db);
+  return owed.length === 0
+    ? unanswered
+    : {
+        OR: [
+          unanswered,
+          { lastInboundAt: { lt: before }, threadId: { in: owed } },
+        ],
+      };
 }
 
 interface HeldInbox {

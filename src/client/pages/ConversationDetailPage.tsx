@@ -577,6 +577,12 @@ function ActivityTrailMarker({ entry }: { entry: TrailEntry }) {
   } else if (entry.kind === "redirect") {
     Icon = Megaphone;
     label = t("conversation.trail.redirectSent", "Redirect follow-up sent");
+  } else if (entry.kind === "opening") {
+    Icon = CalendarClock;
+    label = followUpBadgeText(
+      { kind: "opening", step: null, total: 0, integrationName: null },
+      t,
+    );
   } else if (entry.kind === "approval") {
     // The bubble's own words, and no claim of a send: a marker means no message carried the PDF here
     // (the WhatsApp window closed and only a note was posted, or the message is on an older page).

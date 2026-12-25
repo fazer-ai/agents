@@ -20,6 +20,10 @@ import { clearFlushHold, markFlushHold } from "@/graph/inflight";
 import { inFlightWork } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
+import {
+  openForTeamDedupeKey,
+  resumeDedupeKey,
+} from "@/modules/availability/resume";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { bindInbox } from "@/modules/chatwoot/management";
 import { ensureAgentBot } from "@/modules/chatwoot/provisioning";
@@ -813,6 +817,60 @@ describe.skipIf(!dbUp)(
       expect(sends().map((w) => w.id)).toEqual(ids);
       expect(cw.notes).toEqual([]);
     });
+    });
+
+    // The closed schedule silenced the message, which reads as handled, and promised it something.
+    const promised = async (messageId: number, openForTeam: boolean) => {
+      const id = await held(bot(BOT_A), {
+        extra: {
+          lastInboundMessageId: messageId,
+          lastHandledMessageId: messageId,
+          lastInboundAt: new Date(Date.now() - 60 * 60_000),
+        },
+      });
+      customerWrote(id, messageId);
+      const threadId = `heldjob-${process.pid}-${id}`;
+      await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "RESUME_AT_OPENING",
+          dedupeKey: openForTeam
+            ? openForTeamDedupeKey(threadId)
+            : resumeDedupeKey(threadId),
+          runAt: new Date(Date.now() + 60 * 60_000),
+          payload: {
+            threadId,
+            agentId: String(agentA),
+            sinceMessageId: messageId,
+            ...(openForTeam ? { openForTeam: true } : {}),
+          },
+        },
+      });
+      return id;
+    };
+
+    for (const openForTeam of [false, true])
+      test(`a message from the closed hours, waiting for ${openForTeam ? "the retry of its opening" : "the answer at the opening"}: a change of agent opens it for the team, and the number says so`, async () => {
+        const id = await promised(530, openForTeam);
+        const settled = await held(bot(BOT_A), {
+          extra: {
+            lastInboundMessageId: 531,
+            lastHandledMessageId: 531,
+            lastInboundAt: new Date(Date.now() - 60 * 60_000),
+          },
+        });
+        expect(
+          await previewInboxChange(ctx, inboxId, agentB, appDb),
+        ).toMatchObject({ count: 1, goesTo: "team", toAgent: 1 });
+        await bind(agentB);
+        await runPass(inboxId);
+        expect(cw.at(id)).toMatchObject({ status: "open", assigneeId: null });
+        expect(cw.at(settled)).toMatchObject({
+          status: "pending",
+          assigneeId: BOT_B,
+        });
+        expect(turns).toBe(0);
+      });
 
     test("a queue that is late, but not by ten minutes: the new agent answers", async () => {
       const id = await waiting(522);

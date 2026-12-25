@@ -21,7 +21,7 @@ import {
   OVERDUE_NOTE,
   ourBotIds,
   owesOpening,
-  unansweredSince,
+  unansweredByPrevious,
 } from "./held";
 import { customerWaitingOn } from "./held-evidence";
 import {
@@ -126,7 +126,10 @@ async function readHeld(
       // Given back by the team since, it is the agent's.
       conv.openedForTeamMessageId !== conv.lastInboundMessageId &&
       (await db.conversation.count({
-        where: { id: conv.id, ...unansweredSince(db, p.answersFrom) },
+        where: {
+          id: conv.id,
+          ...(await unansweredByPrevious(db, p.answersFrom)),
+        },
       })) > 0;
     return {
       id: conv.id,

@@ -1,4 +1,5 @@
 import {
+  AlarmClockCheck,
   AlertTriangle,
   ArrowRightLeft,
   BellRing,
@@ -114,6 +115,10 @@ import {
   SNOOZED_CADENCE_LABEL_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
+import type {
+  OutOfHoursAction,
+  OutOfHoursChoice,
+} from "@/modules/availability/away";
 import { formatWindowsSummary } from "@/modules/business-hours/announce";
 import { SCOPE_MODEL } from "@/modules/chatwoot/attributes";
 import {
@@ -472,6 +477,8 @@ interface BehaviorTabProps {
   setAwayEnabled: (v: boolean) => void;
   awayMessage: string;
   setAwayMessage: (v: string) => void;
+  outOfHours: OutOfHoursChoice;
+  setOutOfHours: (v: OutOfHoursChoice) => void;
   followUpHoursId: string;
   setFollowUpHoursId: (v: string) => void;
   debounce: DebounceState;
@@ -1788,6 +1795,8 @@ export function BehaviorTab({
   setAwayEnabled,
   awayMessage,
   setAwayMessage,
+  outOfHours,
+  setOutOfHours,
   followUpHoursId,
   setFollowUpHoursId,
   debounce,
@@ -2440,7 +2449,7 @@ export function BehaviorTab({
             title={t("editor.availability", "Availability")}
             description={t(
               "editor.availabilityHint",
-              "When the agent is active and answering. Outside these hours it stays silent, notifies the operator with a private note, and, if you turn it on below, tells the customer too.",
+              "When the agent is active and answering. Outside these hours it stays silent and notifies the operator with a private note. Below, choose what else it does with those messages.",
             )}
           >
             <FormField
@@ -2487,6 +2496,89 @@ export function BehaviorTab({
                 />
               </FormField>
             )}
+            <FormField
+              label={t("editor.outOfHours", "Messages received while closed")}
+              group
+              help={t(
+                "editor.outOfHoursHelp",
+                "Every option leaves a private note, once per closed period, saying what will happen.\n\nAnswer at the opening: one reply per conversation in the first minutes. When WhatsApp's 24-hour window has closed and there is no template, the conversation is opened for the team instead.\n\nOpen for the team: while the conversation is open the agent does not answer in it, until somebody hands it back. Applies to new messages. An agent in test mode does not use this option: it keeps the rules of test mode.",
+              )}
+            >
+              <ChoiceCards<OutOfHoursAction>
+                value={outOfHours.action}
+                onChange={(action) =>
+                  setOutOfHours({ action, unconfirmed: false })
+                }
+                aria-label={t(
+                  "editor.outOfHours",
+                  "Messages received while closed",
+                )}
+                className="sm:grid-cols-3"
+                options={[
+                  {
+                    value: "answer_at_opening",
+                    icon: AlarmClockCheck,
+                    title: t(
+                      "editor.outOfHoursAnswer",
+                      "Answer at the opening",
+                    ),
+                    hint: t(
+                      "editor.outOfHoursAnswerHint",
+                      "The agent answers in the first minutes after the hours open. The customer waits until then.",
+                    ),
+                    testId: "out-of-hours-answer_at_opening",
+                  },
+                  {
+                    value: "open_for_team",
+                    icon: Inbox,
+                    title: t("editor.outOfHoursTeam", "Open for the team"),
+                    hint: t(
+                      "editor.outOfHoursTeamHint",
+                      "The conversation goes to the team's queue as soon as the message arrives, and the agent stays quiet in it until it is handed back.",
+                    ),
+                    testId: "out-of-hours-open_for_team",
+                  },
+                  {
+                    value: "note_only",
+                    icon: StickyNote,
+                    title: t("editor.outOfHoursNote", "Only leave the note"),
+                    hint: t(
+                      "editor.outOfHoursNoteHint",
+                      "The conversation stays pending with a private note. Nobody answers until the team does or the customer writes again.",
+                    ),
+                    testId: "out-of-hours-note_only",
+                  },
+                ]}
+              />
+              {outOfHours.unconfirmed && businessHoursId !== "" && (
+                <div
+                  role="status"
+                  className="border-warning bg-warning-soft text-text-primary mt-3 flex flex-col gap-2 rounded-lg border px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <span className="flex items-start gap-2">
+                    <AlertTriangle
+                      className="text-warning mt-0.5 h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {t(
+                      "editor.outOfHoursUnconfirmed",
+                      "New: a message that arrives out of hours now opens the conversation for the team. Before, it only got a note. Keep it this way or pick another option, then save.",
+                    )}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="self-start sm:self-auto"
+                    data-testid="out-of-hours-confirm"
+                    onClick={() =>
+                      setOutOfHours({ ...outOfHours, unconfirmed: false })
+                    }
+                  >
+                    {t("editor.outOfHoursConfirm", "Keep this option")}
+                  </Button>
+                </div>
+              )}
+            </FormField>
           </Section>
 
           <Section

@@ -16,6 +16,7 @@ import {
   inboxResponder,
   ourBotIds,
   type PassPayload,
+  unansweredByPrevious,
   unansweredSince,
 } from "./held";
 import { outOfHours, whyNotRunnable } from "./runnable";
@@ -98,7 +99,11 @@ async function countHeldMoves(
   const taken = await db.conversation.count({
     where: { AND: [where, answers] },
   });
-  const agent = taken - (await waited({ AND: [where, answers] }, before));
+  const agent =
+    taken -
+    (await db.conversation.count({
+      where: { AND: [where, answers, await unansweredByPrevious(db, before)] },
+    }));
   const left =
     (await waited({ AND: [stays, answers] }, before)) +
     (mode === "test"

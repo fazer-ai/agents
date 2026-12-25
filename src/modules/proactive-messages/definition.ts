@@ -3,6 +3,8 @@ import { intRange } from "@/lib/number-range";
 
 // The prefix of a proactive dispatch's send id, the name its template carries in `content_attributes`.
 export const PROACTIVE_SEND_ID_PREFIX = "proactive:";
+// The text a fixed action answers a tap with.
+export const PROACTIVE_TAP_SEND_ID_PREFIX = "proactive-tap:";
 
 // The shape of a proactive message definition (docs/proactive-messages.md), pure: what is stored, how
 // a write is read, and which data fields a dispatch must carry. No database, no channel.

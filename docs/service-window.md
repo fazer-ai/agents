@@ -1,6 +1,6 @@
 # WhatsApp 24h service window + HSM templates
 
-WhatsApp only allows free-form business messages within 24h of the customer's last inbound message. Outside that window, a proactive message must be an **approved template (HSM)** or it is rejected. This gates the **proactive** paths (follow-up / inbound-event nudge) — the reactive reply is always in-window (the customer just messaged). Per agent, **on by default**.
+WhatsApp only allows free-form business messages within 24h of the customer's last inbound message. Outside that window, a proactive message must be an **approved template (HSM)** or it is rejected. This gates the **proactive** paths (follow-up / inbound-event nudge / the answer at the opening of the schedule once the window closed) — the reactive reply is always in-window (the customer just messaged). Per agent, **on by default**.
 
 ## Anchor
 

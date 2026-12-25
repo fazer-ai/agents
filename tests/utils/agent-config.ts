@@ -40,6 +40,7 @@ export function makeConfig(
 ): AgentConfig {
   return {
     agentId: 1n,
+    monitoring: false,
     agentBotId: null,
     agentBotToken: null,
     conversationDbId: null,

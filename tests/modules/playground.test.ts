@@ -1194,6 +1194,81 @@ describe.skipIf(!dbUp)("playground", () => {
     expect(loaded?.systemPrompt).toContain("23:00");
     expect(loaded?.systemPrompt).toContain("10/03/2026");
   });
+
+  // The inbox ends an observation once its writes leave nothing to call, and goes on while one is
+  // left. A playground that always answered showed the operator a turn the inbox never runs.
+  for (const [mode, natives, calls] of [
+    ["monitoring", ["set_conversation_priority"], 1],
+    ["monitoring", ["set_conversation_priority", "private_note"], 2],
+    // Not offered to an observer, so not something left to call.
+    ["monitoring", ["set_conversation_priority", "react_to_message"], 1],
+    ["production", ["set_conversation_priority"], 2],
+  ] as const) {
+    test(`a ${mode} agent with ${natives.join(" and ")} calls the model ${calls} time(s)`, async () => {
+      const { id } = await suDb.agent.create({
+        data: {
+          tenantId,
+          name: "Observer",
+          systemPrompt: "x",
+          mode,
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: llmRef,
+          },
+        },
+      });
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId: id,
+          source: "NATIVE",
+          enabledTools: [...natives],
+          knowledgeBaseIds: [],
+        },
+      });
+      const model = new ScriptedCaptureModel([
+        { call: "set_conversation_priority", args: { priority: "urgent" } },
+        { reply: "pronto" },
+      ]);
+      const r = await runPlaygroundTurn({
+        ctx: ctx(tenantId),
+        agentId: id,
+        message: "cobraram duas vezes",
+        base: appDb,
+        deps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+        },
+      });
+      expect(model.seen).toHaveLength(calls);
+      expect(r.reply).toBe(calls === 1 ? "" : "pronto");
+      const listed = await listPlaygroundTools({
+        ctx: ctx(tenantId),
+        agentId: id,
+        base: appDb,
+      });
+      expect(listed.map((t) => t.name).sort()).toEqual(
+        [...(model.boundToolNames ?? [])].sort(),
+      );
+      if (mode === "production") return;
+      // The simulated follow-up is written for a customer, whatever the agent's mode.
+      const followup = await runPlaygroundFollowup({
+        ctx: ctx(tenantId),
+        agentId: id,
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new ScriptedCaptureModel([
+              { call: "set_conversation_priority", args: { priority: "high" } },
+              { reply: "Oi, tudo certo?" },
+            ]) as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+        },
+      });
+      expect(followup.reply).toBe("Oi, tudo certo?");
+    });
+  }
 });
 
 describe("runPlaygroundAudioTurn guards", () => {

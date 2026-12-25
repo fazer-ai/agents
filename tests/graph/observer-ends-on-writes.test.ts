@@ -17,7 +17,7 @@ import { buildAgentGraph } from "@/graph/graph";
 import { markEffectFree } from "@/graph/tools/effect-free";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fenceReporterOf } from "@/graph/tools/fence-report";
-import { markRead } from "@/graph/tools/reads";
+import { markRead, markReadOnly } from "@/graph/tools/reads";
 
 type Call = { name: string; args?: Record<string, unknown> };
 
@@ -153,7 +153,7 @@ async function run(
 const toolResults = (round: BaseMessage[] | undefined) =>
   (round ?? []).filter((m) => m.getType() === "tool") as ToolMessage[];
 
-describe("an observation ends after a step of writes alone", () => {
+describe("an observation ends after a step of writes that leaves nothing to call", () => {
   test("one accepted write: one model call, and the turn ends on an empty message", async () => {
     const { model, messages } = await run([[{ name: "w" }]], [write("w")]);
     expect(model.calls).toBe(1);
@@ -188,6 +188,70 @@ describe("an observation ends after a step of writes alone", () => {
     );
     expect(model.calls).toBe(1);
     expect(ran.sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("an observation goes on while the model may still have something to do", () => {
+  // The bug it catches: the turn ended on the first accepted write, so a model that calls one tool at
+  // a time did the first thing its prompt asked for and nothing else.
+  test("three writes asked for one at a time all run, once each", async () => {
+    const { model } = await run(
+      [[{ name: "a" }], [{ name: "b" }], [{ name: "c" }], []],
+      [write("a"), write("b"), write("c")],
+    );
+    expect(ran).toEqual(["a", "b", "c"]);
+    expect(model.calls).toBe(4);
+    expect(toolResults(model.seen[1])).toHaveLength(1);
+  });
+
+  test("one tool that takes one item per call is asked again", async () => {
+    const { model } = await run(
+      [
+        [{ name: "set_custom_attribute" }],
+        [{ name: "set_custom_attribute" }],
+        [],
+      ],
+      [write("set_custom_attribute")],
+    );
+    expect(ran).toHaveLength(2);
+    expect(model.calls).toBe(3);
+  });
+
+  test("a tool that may write (MCP) left uncalled keeps the next call, a lookup does not", async () => {
+    const mcp = await run([[{ name: "w" }], []], [write("w"), read("mcp")]);
+    expect(mcp.model.calls).toBe(2);
+    const lookups = await run(
+      [[{ name: "w" }], []],
+      [write("w"), effectFree, utility, markReadOnly(read("get"))],
+    );
+    expect(lookups.model.calls).toBe(1);
+  });
+
+  test("the spent budget ends the turn with a write left uncalled, and no forced call", async () => {
+    const { model } = await run(
+      [[{ name: "a" }], [{ name: "b" }], []],
+      [write("a"), write("b"), write("c")],
+      { maxToolCalls: 2 },
+    );
+    expect(ran).toEqual(["a", "b"]);
+    expect(model.calls).toBe(2);
+    expect(model.bareCalls).toBe(0);
+  });
+
+  test("a model that says it is done (skip_reply) is not asked again", async () => {
+    const { model } = await run(
+      [[{ name: "a" }, { name: "skip_reply" }], []],
+      [write("a"), write("b"), write("skip_reply")],
+    );
+    expect(model.calls).toBe(1);
+  });
+
+  test("skip_reply left uncalled is nothing left to do", async () => {
+    const { model } = await run(
+      [[{ name: "a" }], []],
+      [write("a"), write("skip_reply")],
+    );
+    expect(model.calls).toBe(1);
   });
 });
 
@@ -320,7 +384,7 @@ describe("a turn that owes an answer goes on until it has sent it", () => {
   test("the step that sends the answer ends the turn as before", async () => {
     const { model } = await run(
       [[{ name: "note" }], [{ name: "note" }]],
-      [write("note")],
+      [write("note"), write("lookup")],
       { answerSent: () => ran.includes("note") },
     );
     expect(model.calls).toBe(1);

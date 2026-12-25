@@ -91,6 +91,7 @@ import {
   writesJson,
 } from "./silence";
 import { inCallScope } from "./tools/call-scope";
+import type { NativeToolName } from "./tools/catalog";
 import {
   type CallReport,
   fenceReporterOf,
@@ -376,6 +377,9 @@ export const DEFAULT_MAX_TOOL_CALLS = 10;
 export function recursionLimitFor(maxToolCalls?: number): number {
   return Math.max(25, 2 * (maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS) + 4);
 }
+
+// The one native that writes a single item per call (`nothingLeft`).
+const SET_CUSTOM_ATTRIBUTE_TOOL: NativeToolName = "set_custom_attribute";
 
 // Count tool executions since the last customer (Human) message: ToolMessages after the last
 // HumanMessage in the history. One per tool call the model issued and we ran this turn.
@@ -2033,20 +2037,44 @@ export function buildAgentGraph({
     return t !== undefined && !isReadOnlyTool(t);
   };
 
-  // An observation ends after a step of writes alone, every one accepted: its client is muted, so the
-  // closing model call could only write text nobody receives, and it resends the whole window to do
-  // it. A read in the step keeps the call (its result is what the next step acts on), and so does any
-  // call that failed or was refused, so the model can see why and fix it. A name the toolset does not
-  // have is answered with an error, which keeps the call too. A responder always goes on: its last
-  // message is the reply.
+  // Whether a step of writes leaves an observation nothing to go on for. A model may call one tool at
+  // a time, so a write that was accepted does not say the prompt was done. What does: the budget is
+  // spent, the model declared it was done (`skip_reply`), or the step called every tool that can
+  // change something. `set_custom_attribute` takes one attribute per call, so having called it says
+  // nothing about the next one.
+  const canChange = (tools ?? [])
+    .map((t) => t.name)
+    .filter((name) => name !== SKIP_REPLY_TOOL && isWriteName(name));
+  const nothingLeft = (
+    calls: readonly { name: string }[],
+    toolCalls: number,
+  ): boolean => {
+    const called = new Set(calls.map((c) => c.name));
+    return (
+      toolCalls >= max ||
+      called.has(SKIP_REPLY_TOOL) ||
+      (!called.has(SET_CUSTOM_ATTRIBUTE_TOOL) &&
+        canChange.every((name) => called.has(name)))
+    );
+  };
+
+  // An observation ends after a step of writes alone, every one accepted, when nothing is left that
+  // the model could still ask for (`nothingLeft`): its client is muted, so the closing model call
+  // could only write text nobody receives, and it resends the whole window to do it. A read in the
+  // step keeps the call (its result is what the next step acts on), and so does any call that failed
+  // or was refused, so the model can see why and fix it. A name the toolset does not have is answered
+  // with an error, which keeps the call too. A responder always goes on: its last message is the reply.
   const endsOnWrites = (
     step: AIMessage,
     results: BaseMessage[],
     refused: boolean,
+    toolCalls: number,
   ): boolean => {
     const calls = step.tool_calls ?? [];
     if (!noReplyChannel || refused || calls.length === 0) return false;
-    if (answerSent && !answerSent()) return false;
+    // A note turn has its own end: the note it owes.
+    if (answerSent ? !answerSent() : !nothingLeft(calls, toolCalls))
+      return false;
     const writes = calls.every((c) => {
       const t = toolsByName.get(c.name);
       return t !== undefined && !isReadTool(t);
@@ -2328,7 +2356,18 @@ export function buildAgentGraph({
               const ran = await runTools(serverView, heard);
               const last = serverView.messages.at(-1) as AIMessage;
               const nothingWritten = (noEffectCount?.() ?? 0) > before;
-              if (endsOnWrites(last, ran.messages, fenced || nothingWritten)) {
+              const toolCalls = toolCallsSinceLastHuman([
+                ...state.messages,
+                ...ran.messages,
+              ]);
+              if (
+                endsOnWrites(
+                  last,
+                  ran.messages,
+                  fenced || nothingWritten,
+                  toolCalls,
+                )
+              ) {
                 endedOnWrites = true;
                 // The empty terminator the called-off path ends on, for the same reason: the runtime
                 // reads the turn's text off the LAST message, which must not be a tool result.

@@ -159,7 +159,7 @@ const WHERE_TO_CHANGE =
 // The agent answers a conversation that is pending with no person assigned, so both paths lead there:
 // the console's button, and the same two changes made by hand in Chatwoot.
 export const HOW_TO_GIVE_BACK =
-  'Enquanto ela estiver aberta, o agente não responde aqui. Para devolver ao agente, clique em "Devolver para a IA" nesta conversa, no painel dos agentes, ou, no Chatwoot, remova a pessoa atribuída e marque a conversa como pendente. Ele volta a responder a partir da próxima mensagem do cliente.';
+  'Enquanto ela estiver aberta, o agente não responde aqui. Para devolver ao agente, clique em "Devolver para a IA" nesta conversa, no painel dos agentes, ou, no Chatwoot, remova a pessoa atribuída e marque a conversa como pendente. Dentro do horário de atendimento, ele volta a responder a partir da próxima mensagem do cliente.';
 
 export function outOfHoursNote(fate: OutOfHoursFate): string {
   switch (fate) {

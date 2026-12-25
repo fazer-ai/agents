@@ -138,6 +138,8 @@ describe.skipIf(!dbUp)(
     let memory = new MemorySaver();
     // What the next look at the clock adds: the time a turn took.
     let took = 0;
+    // The run's deadline, when a test has one.
+    let deadline: AbortController | null = null;
 
     async function mkAgent(name: string, botId: number) {
       const agent = await suDb.agent.create({
@@ -199,6 +201,7 @@ describe.skipIf(!dbUp)(
       cw = heldChatwoot();
       clock = new Date(0);
       took = 0;
+      deadline = null;
       memory = new MemorySaver();
       turns = 0;
       prompts = [];
@@ -314,10 +317,17 @@ describe.skipIf(!dbUp)(
             clock = at;
             return at;
           },
+          deadline?.signal,
         ).catch(async (err: unknown) => {
           await write({ status: "PENDING", attempts: job.attempts + 1 });
           throw err;
         });
+        // Failed at its deadline, whatever it returns after it.
+        if (deadline?.signal.aborted) {
+          deadline = null;
+          await write({ status: "PENDING", attempts: job.attempts + 1 });
+          return runs;
+        }
         if (res.outcome !== "reschedule") {
           if (await write({ status: "DONE" })) return runs;
           continue;
@@ -777,6 +787,31 @@ describe.skipIf(!dbUp)(
       expect(cw.at(id).status).toBe("open");
       expect(opened(id)).toHaveLength(1);
       expect(cw.notes).toEqual([{ id, content: OVERDUE_NOTE }]);
+    });
+
+    test("the run's deadline ends the turn: nothing is sent or opened, the next conversation is not looked at, and the next run answers", async () => {
+      const ids = [await waiting(531), await waiting(532)];
+      await bind(agentB);
+      deadline = new AbortController();
+      const cut = deadline;
+      // The provider ignores the signal and answers anyway.
+      const readAfter: number[] = [];
+      duringModel = async () => {
+        cut.abort(new Error("deadline exceeded"));
+        cw.onRead(async (id) => {
+          readAfter.push(id);
+        });
+      };
+      await runPass(inboxId);
+      cw.onRead(null);
+      expect(turns).toBe(1);
+      expect(readAfter).not.toContain(ids[1]);
+      expect(sends()).toEqual([]);
+      expect(ids.flatMap(opened)).toEqual([]);
+      duringModel = null;
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual(ids);
+      expect(cw.notes).toEqual([]);
     });
 
     test("a queue that is late, but not by ten minutes: the new agent answers", async () => {
@@ -2718,6 +2753,74 @@ describe.skipIf(!dbUp)(
         expect(sends().map((w) => w.content)).toEqual(["tabela.pdf"]);
         expect(cw.at(t.ids[0] ?? 0).status).toBe("pending");
         expect(cw.notes).toEqual([]);
+      });
+
+    // The tool that is running ends, and what follows it does not start.
+    for (const [when, call] of [
+      ["while the tool runs", 1],
+      ["while the model answers it", 2],
+    ] as const)
+      test(`the new agent acts outside and the run's deadline comes ${when}: the team gets it with a note, and nobody acts again`, async () => {
+        const t = await failingTurns([0], 0);
+        await spokenBefore();
+        let acted = 0;
+        deadline = new AbortController();
+        const cut = deadline;
+        const end = () => cut.abort(new Error("deadline exceeded"));
+        registerToolpack({
+          catalogType: "TEST_HELD_ACT_PACK",
+          toolSpecs: [{ name: "pack_book", schema: z.object({}) }],
+          build: () => [
+            tool(
+              async () => {
+                if (call === 1) end();
+                acted += 1;
+                return "booked";
+              },
+              {
+                name: "pack_book",
+                description: "books a time",
+                schema: z.object({}),
+              },
+            ),
+          ],
+        });
+        const pack = await suDb.integrationInstance.create({
+          data: {
+            tenantId,
+            catalogType: "TEST_HELD_ACT_PACK",
+            name: `Agenda ${call}`,
+            config: {},
+          },
+        });
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agentB,
+            source: "INTEGRATION",
+            integrationInstanceId: pack.id,
+            enabledTools: ["pack_book"],
+            knowledgeBaseIds: [],
+          },
+        });
+        const first = turns + 1;
+        duringModel = async (n) => {
+          modelDown = false;
+          if (call === 2 && n === first + 1) end();
+          script = [
+            n === first || n > first + 1
+              ? calling("pack_book", {})
+              : new AIMessage("Marcado."),
+          ];
+        };
+        await runPass(inboxId);
+        expect(acted).toBe(1);
+        expect(turns - first + 1).toBe(call);
+        await runPass(inboxId);
+        expect(acted).toBe(1);
+        expect(sends()).toEqual([]);
+        expect(cw.at(t.ids[0] ?? 0).status).toBe("open");
+        expect(cw.notes.map((n) => n.content)).toEqual([CUT_TURN_NOTE]);
       });
 
     for (const [what, how] of [

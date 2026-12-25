@@ -904,6 +904,8 @@ export type TenantFence = bigint | readonly bigint[];
 // A claim that shares its slots between tenants and leaves none of them more than `perTenant`.
 export interface TenantShare {
   perTenant: number;
+  // The runs that count towards it. `excludeIds` when left out.
+  holding?: bigint[];
 }
 
 // A claim ordered by kind, then by the row's age (`trafficOrder`). Age is `created_at`, not `run_at`:
@@ -965,13 +967,15 @@ export function claimSql(
     typeof share === "object"
       ? Prisma.sql`AND r.share <= ${share.perTenant}`
       : Prisma.empty;
+  const holding =
+    (typeof share === "object" ? share.holding : undefined) ?? excludeIds;
   const due = share
     ? Prisma.sql`
     inflight AS (
       ${
-        excludeIds && excludeIds.length > 0
+        holding && holding.length > 0
           ? Prisma.sql`SELECT tenant_id, count(*)::int AS n FROM scheduler_jobs
-      WHERE id IN (${Prisma.join(excludeIds)}) AND ${kindFilter} GROUP BY tenant_id`
+      WHERE id IN (${Prisma.join(holding)}) AND ${kindFilter} GROUP BY tenant_id`
           : Prisma.sql`SELECT NULL::bigint AS tenant_id, 0 AS n WHERE false`
       }
     ),
@@ -1223,13 +1227,14 @@ export function claimDueJobs(
 const HELD_FILTER = Prisma.sql`kind = 'HELD_CONVERSATIONS'`;
 
 // The passes over what a stopped agent was holding, claimed by their own drain (./worker.ts,
-// runHeldTick). The runs of this process count towards the tenant's share.
+// runHeldTick). `holding` is that drain's rows with a slot, which count towards their tenant's share.
 export function claimDueHeldJobs(
   limit: number,
   perTenant: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
   tenantId?: TenantFence,
+  holding: bigint[] = [],
 ): Promise<ClaimedJob[]> {
   return claimWhere(
     limit,
@@ -1239,7 +1244,7 @@ export function claimDueHeldJobs(
     tenantId,
     undefined,
     undefined,
-    { perTenant },
+    { perTenant, holding },
   );
 }
 

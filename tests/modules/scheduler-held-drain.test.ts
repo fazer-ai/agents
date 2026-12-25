@@ -20,6 +20,7 @@ import {
   getJobHandler,
   type JobHandler,
   registerJobHandler,
+  type StartOptions,
   startScheduler,
   stopScheduler,
   unregisterJobHandler,
@@ -57,6 +58,7 @@ const suDb = su as PrismaClient;
 const HELD = "HELD_CONVERSATIONS";
 let one = 0n;
 let two = 0n;
+let three = 0n;
 
 async function until(holds: () => boolean, ms = POLL_DEADLINE_MS) {
   const end = Date.now() + ms;
@@ -102,17 +104,18 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
     (inFlightWork().byKind[HELD] ?? 0) + (inFlightWork().byKind.FOLLOWUP ?? 0);
   const rows = () =>
     suDb.schedulerJob.findMany({
-      where: { tenantId: { in: [one, two] } },
+      where: { tenantId: { in: [one, two, three] } },
       select: { dedupeKey: true, status: true, attempts: true },
     });
-  const start = (budget = 20) =>
+  const start = (budget = 20, opts: StartOptions = {}) =>
     startScheduler({
       base: appDb,
       intervalMs: 40,
       observeIntervalMs: 60_000,
-      tenantId: [one, two],
+      tenantId: [one, two, three],
       providerConcurrency: sharedProviderConcurrency(budget),
       modelConcurrency: budget,
+      ...opts,
     });
 
   beforeAll(async () => {
@@ -124,6 +127,7 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
       ).id;
     one = await mk(1);
     two = await mk(2);
+    three = await mk(3);
     for (const kind of [HELD, "FOLLOWUP"] as const)
       before.set(kind, getJobHandler(kind));
   });
@@ -143,12 +147,14 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
       if (was) registerJobHandler(kind, was);
       else unregisterJobHandler(kind);
     await suDb.schedulerJob.deleteMany({
-      where: { tenantId: { in: [one, two] } },
+      where: { tenantId: { in: [one, two, three] } },
     });
   }, POLL_DEADLINE_MS + 5_000);
 
   afterAll(async () => {
-    await suDb.tenant.deleteMany({ where: { id: { in: [one, two] } } });
+    await suDb.tenant.deleteMany({
+      where: { id: { in: [one, two, three] } },
+    });
     await suDb.$disconnect();
     await appDb.$disconnect();
   });
@@ -273,6 +279,73 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
     const left = (await rows()).find((r) => r.dedupeKey === "healthy-followup");
     expect(left?.status).toBe("CLAIMED");
   });
+
+  // A run is failed at its deadline and its row leaves its hands, but its turn may still be waiting on a
+  // model call, which is what the slot stands for.
+  const pastDeadline = async (n: number) => {
+    const end = Date.now() + POLL_DEADLINE_MS;
+    const failed = () =>
+      suDb.schedulerJob.count({
+        where: {
+          tenantId: { in: [one, two, three] },
+          lastError: { contains: "deadline" },
+        },
+      });
+    while ((await failed()) < n && Date.now() < end) await Bun.sleep(10);
+    expect(await failed()).toBe(n);
+  };
+
+  test.each([
+    { budget: 4, ofOne: 1 },
+    { budget: 20, ofOne: 5 },
+  ])(
+    "a run past its deadline keeps its slot and its account's until it ends, with $budget model calls",
+    async ({ budget, ofOne }) => {
+      for (let i = 0; i < ofOne; i++) await arm(one, `stuck-one-${i}`);
+      await arm(two, "stuck-two");
+      start(budget, { staleMs: 2_500 });
+      await until(() => h.started.length === ofOne + 1);
+      await arm(one, "healthy-one");
+      await arm(two, "healthy-two");
+      await arm(three, "healthy-three");
+      await pastDeadline(ofOne + 1);
+      // Several ticks of the drain.
+      await until(() => h.started.length > ofOne + 1, 400);
+      expect(h.started).toHaveLength(ofOne + 1);
+      h.release();
+      await until(() => h.started.length === ofOne + 4, 3_000);
+      expect(h.started.slice(ofOne + 1).sort()).toEqual([
+        "healthy-one",
+        "healthy-three",
+        "healthy-two",
+      ]);
+    },
+  );
+
+  test.each([4, 20])(
+    "a run that never ends gives back its slot and its account's at the most it may take, with %i model calls",
+    async (budget) => {
+      const ofOne = budget === 4 ? 1 : 5;
+      for (let i = 0; i < ofOne; i++) await arm(one, `stuck-${i}`);
+      await arm(two, "stuck-two");
+      start(budget, { staleMs: 2_500, heldLateMs: 600 });
+      await until(() => h.started.length === ofOne + 1);
+      await arm(one, "healthy-one");
+      await arm(three, "healthy-three");
+      await until(() => h.started.length === ofOne + 3, 6_000);
+      expect(h.started.slice(ofOne + 1).sort()).toEqual([
+        "healthy-one",
+        "healthy-three",
+      ]);
+      // Its own row still waits for it: due again, it does not run beside itself.
+      await suDb.schedulerJob.updateMany({
+        where: { tenantId: { in: [one, two] }, status: "PENDING" },
+        data: { runAt: new Date(Date.now() - 60_000) },
+      });
+      await until(() => h.started.length > ofOne + 3, 400);
+      expect(h.started).toHaveLength(ofOne + 3);
+    },
+  );
 
   test("a stopped worker claims no more", async () => {
     await arm(one, "stuck");

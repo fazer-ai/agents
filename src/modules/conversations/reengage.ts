@@ -277,6 +277,8 @@ export async function reengageConversation(
   // greeting after the customer's message does not answer it, and what an arriving message's turn leaves
   // out stays out.
   endsTail?: (m: ChatwootMessageRow, provider: string | null) => boolean,
+  // That pass's job's signal, handed to the turn as a flush's is.
+  signal?: AbortSignal,
 ): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
 
@@ -635,6 +637,7 @@ export async function reengageConversation(
         // An operator pressing "re-engage" in the console: the turn IS the action, there is no queued
         // job behind it and nothing that could call it off while it runs.
         stillWanted: null,
+        signal,
         tenantId,
         instanceId: resolved.instanceId,
         conversationId: resolved.conversationId,

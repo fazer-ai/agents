@@ -7,6 +7,7 @@ import {
   type LucideIcon,
   Plug,
   ScrollText,
+  Table2,
   Webhook,
   Wrench,
 } from "lucide-react";
@@ -40,7 +41,7 @@ export const fmt = (n: number, lang: string) => `~${n.toLocaleString(lang)}`;
 export type ToolRef =
   // A native, HTTP or code row: the name plus the kind of row, since an operator's tool can share a
   // name with a pack's, and only one of the two is offered.
-  | { name: string; kind: "native" | "http" | "code" }
+  | { name: string; kind: "native" | "http" | "code" | "table" }
   | { mcp: { connectionId: string; tool: string } }
   | { templateId: string }
   | { integration: { instanceId: string; tool: string } }
@@ -48,12 +49,13 @@ export type ToolRef =
   | { system: string };
 
 const KIND_CATEGORIES: Record<
-  "native" | "http" | "code",
+  "native" | "http" | "code" | "table",
   readonly CallFloorTool["category"][]
 > = {
   native: ["native", "utility"],
   http: ["http"],
   code: ["code"],
+  table: ["table"],
 };
 
 export function findTool(
@@ -306,6 +308,7 @@ function toolIcon(tl: CallFloorTool, t: TFunction): LucideIcon {
   if (tl.category === "integration") return toolpackToolMeta(tl.name, t).icon;
   if (tl.category === "http") return Webhook;
   if (tl.category === "code") return Code2;
+  if (tl.category === "table") return Table2;
   if (tl.category === "mcp") return Plug;
   if (tl.category === "knowledge") return BookOpen;
   if (tl.templateId) return FileText;

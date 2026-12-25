@@ -298,6 +298,7 @@ function config(over: Partial<AgentConfig>): AgentConfig {
     contactDbId: null,
     conversationDbId: null,
     contactVoiceReply: null,
+    dataTableSelections: [],
     documentSelections: [],
     handoffConfig: HANDOFF_DEFAULTS,
     kanbanConfig: KANBAN_DEFAULTS,

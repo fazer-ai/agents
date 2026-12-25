@@ -206,6 +206,7 @@ describe("one Save, one request", () => {
             rag: [],
             toolDefinitions: [],
             mcpConnections: [],
+            dataTables: [],
             integrationInstances: [],
             codeTools: [],
             documentTemplates: [],

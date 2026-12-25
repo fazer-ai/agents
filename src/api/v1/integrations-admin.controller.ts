@@ -180,6 +180,7 @@ export const integrationsAdminController = new Elysia({
       const spreadsheets = await listCredentialSpreadsheets(
         ctx,
         query.credentialRef,
+        query.search,
       );
       return { instance: instanceIdentity, spreadsheets };
     },
@@ -187,13 +188,20 @@ export const integrationsAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "List Google spreadsheets for a credential",
-        "Lists the spreadsheets a connected google_oauth credential can see through Drive (needs a Drive read scope), so the operator can pick the one the Sheets integration works on. Read-only against Google.",
+        "Lists the spreadsheets a connected google_oauth credential can see through Drive (needs a Drive read scope), most recently modified first, up to 200, optionally only those whose name matches `search`, so the operator can pick the one the Sheets integration works on. Read-only against Google.",
       ),
       query: t.Object({
         credentialRef: t.String({
           description:
             "Vault reference (vault:<id>) of a connected google_oauth credential.",
         }),
+        search: t.Optional(
+          t.String({
+            maxLength: 200,
+            description:
+              "Text to look for in the spreadsheet names. Google matches it from the start of each word.",
+          }),
+        ),
       }),
       response: errors(400, 401, 403, 404, 422),
     },

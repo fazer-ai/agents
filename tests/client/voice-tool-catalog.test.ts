@@ -16,6 +16,7 @@ describe("the tools a voice agent's Tools tab offers", () => {
       "update_labels",
       "kanban_move_card",
     ),
+    dataTables: [],
     integrationInstances: [
       { id: "1", tools: named("drive_send_file", "drive_search_files") },
       {

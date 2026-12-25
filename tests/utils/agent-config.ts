@@ -71,6 +71,7 @@ export function makeConfig(
     mcpSelections: [],
     integrationSelections: [],
     documentSelections: [],
+    dataTableSelections: [],
     ragConfig: undefined,
     langfuseCfg: null,
     ttsConfig: TTS_DEFAULTS,

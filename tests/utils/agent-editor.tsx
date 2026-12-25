@@ -41,6 +41,7 @@ const EMPTY_CATALOG = {
   rag: [],
   toolDefinitions: [],
   mcpConnections: [],
+  dataTables: [],
   integrationInstances: [],
   codeTools: [],
   documentTemplates: [],

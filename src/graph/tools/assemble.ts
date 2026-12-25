@@ -2,6 +2,8 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { AgentToolSource, Prisma } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import type { ScopedDb } from "@/lib/tenancy";
+import { readColumns } from "@/modules/data-tables/columns";
+import { agentColumns } from "@/modules/data-tables/lookup";
 import type { DocumentField } from "@/modules/documents/blocks";
 import { parseTemplateContent } from "@/modules/documents/validate";
 import { operatorToolRef } from "@/modules/guardrails/settings";
@@ -14,6 +16,7 @@ import {
   readVaultRefId,
   resolveVaultEntryForTurn,
 } from "@/modules/vault/service";
+import type { DataTableSelection } from "./data-tables";
 import type { DocumentSelection } from "./documents";
 import { buildHttpTool, type HttpToolDef, type HttpToolDeps } from "./http";
 import type { McpSelection } from "./mcp";
@@ -119,6 +122,8 @@ export interface AgentToolSelections {
   // Fail-closed like HTTP/MCP/integration/RAG: a document template the agent was not granted is
   // never exposed, so no agent gains a tool that hands out priced paperwork on upgrade.
   documentSelections: DocumentSelection[];
+  // Fail-closed like the rest. A table that is off, or shows the agent no column, is not here.
+  dataTableSelections: DataTableSelection[];
 }
 
 // THE PRECEDENCE WHEN TWO TOOLS CLAIM ONE NAME: `namespacedToolName` gives the plain name to the
@@ -135,6 +140,7 @@ const GRANT_ORDER: Prisma.AgentToolSelectionOrderByWithRelationInput[] = [
   { toolDefinitionId: "asc" },
   { codeToolDefinitionId: "asc" },
   { documentTemplateId: "asc" },
+  { dataTableId: "asc" },
 ];
 
 // The grant rows in assembly order: source first, then the source's NAME for the two sources that can
@@ -239,6 +245,17 @@ const GRANT_SELECT = {
       enabled: true,
     },
   },
+  dataTable: {
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      description: true,
+      columns: true,
+      enabled: true,
+      sensitive: true,
+    },
+  },
 } satisfies Prisma.AgentToolSelectionSelect;
 
 type GrantRow = Prisma.AgentToolSelectionGetPayload<{
@@ -269,6 +286,7 @@ export interface GrantRef {
   integrationInstanceId: bigint | null;
   documentTemplateId: bigint | null;
   codeToolDefinitionId: bigint | null;
+  dataTableId: bigint | null;
   knowledgeBaseIds: bigint[];
   enabledTools: string[];
 }
@@ -304,14 +322,19 @@ export async function selectionsFromGrants(
     where: { id: { in: idsOf("documentTemplateId") } },
     select: GRANT_SELECT.documentTemplate.select,
   });
+  const table = await db.dataTable.findMany({
+    where: { id: { in: idsOf("dataTableId") } },
+    select: GRANT_SELECT.dataTable.select,
+  });
   const byId = <T extends { id: bigint }>(rows: T[]) =>
     new Map(rows.map((r) => [r.id, r]));
-  const [h, m, i, c, d] = [
+  const [h, m, i, c, d, t] = [
     byId(http),
     byId(mcp),
     byId(integration),
     byId(code),
     byId(document),
+    byId(table),
   ];
   const pick = <T>(map: Map<bigint, T>, id: bigint | null): T | null =>
     id == null ? null : (map.get(id) ?? null);
@@ -326,6 +349,7 @@ export async function selectionsFromGrants(
       integrationInstance: pick(i, g.integrationInstanceId),
       codeToolDefinition: pick(c, g.codeToolDefinitionId),
       documentTemplate: pick(d, g.documentTemplateId),
+      dataTable: pick(t, g.dataTableId),
     })),
   );
 }
@@ -342,6 +366,7 @@ export async function selectionsFromRows(
     mcpSelections: [],
     integrationSelections: [],
     documentSelections: [],
+    dataTableSelections: [],
   };
 
   for (const row of [...rows].sort(byContestedName)) {
@@ -482,6 +507,21 @@ export async function selectionsFromRows(
           slug: tpl.slug,
           description: tpl.description,
           fields: content.content.fields as DocumentField[],
+        });
+        break;
+      }
+      case "DATA_TABLE": {
+        const table = row.dataTable;
+        if (!table?.enabled) break;
+        const columns = agentColumns(readColumns(table.columns));
+        if (columns.length === 0) break;
+        result.dataTableSelections.push({
+          tableId: table.id,
+          name: table.name,
+          slug: table.slug,
+          description: table.description,
+          columns,
+          sensitive: table.sensitive,
         });
         break;
       }

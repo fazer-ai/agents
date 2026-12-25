@@ -69,6 +69,7 @@ const CATALOG = {
   rag: [],
   toolDefinitions: [],
   mcpConnections: [],
+  dataTables: [],
   integrationInstances: [],
   codeTools: [],
   documentTemplates: [],

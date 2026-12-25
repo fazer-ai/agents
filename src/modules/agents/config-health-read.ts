@@ -6,7 +6,11 @@ import { canonicalVaultRef, formatVaultRef } from "@/client/lib/credentialRef";
 import { readModelFallbackConfig } from "@/graph/fallback-settings";
 import { loadToolSelections } from "@/graph/tools/assemble";
 import { readChoiceCheckConfig } from "@/graph/tools/choice-check-settings";
-import { configNativeNames, grantedToolNames } from "@/graph/tools/name-owners";
+import {
+  configNativeNames,
+  grantedToolNames,
+  selectionsFor,
+} from "@/graph/tools/name-owners";
 import { requireDbId } from "@/lib/db-id";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
@@ -40,7 +44,7 @@ import {
   readGuardrailsConfig,
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
-import { readMonitoringConfig } from "@/modules/observe/settings";
+import { decidesByRules } from "@/modules/observe/settings";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
 import { readSttConfig } from "@/modules/stt/settings";
 import { getTenantSettings } from "@/modules/tenant-settings/service";
@@ -207,9 +211,7 @@ export async function readAgentConfigHealth(
   const redirect = readChannelRedirectConfig(settings);
 
   // The grants a Decisions rule is checked against, read only for an agent that decides by rules.
-  const decidesByRules =
-    agent.mode === "monitoring" &&
-    readMonitoringConfig(settings).engine === "decisions";
+  const byRules = decidesByRules({ mode: agent.mode, settings });
   const [
     tenantSettings,
     knowledgeBasesNeedingIndex,
@@ -225,10 +227,13 @@ export async function readAgentConfigHealth(
     agent.businessHoursId
       ? readSchedule(ctx, agent.businessHoursId, base)
       : Promise.resolve(null),
-    decidesByRules
+    byRules
       ? runScopedOn(base ?? basePrisma, ctx, async (db) =>
           grantedToolNames(
-            await loadToolSelections(db, agentId),
+            selectionsFor(
+              { mode: agent.mode, settings },
+              await loadToolSelections(db, agentId),
+            ),
             configNativeNames(tts),
           ),
         )

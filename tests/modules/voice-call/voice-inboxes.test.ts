@@ -1751,6 +1751,7 @@ describe.skipIf(!dbUp)("the voice agent bound to an inbox's calls", () => {
         ({
           systemPrompt: "x",
           agentBotToken: null,
+          dataTableSelections: [],
           documentSelections: [{ templateId: "1" }],
         }) as unknown as Awaited<ReturnType<typeof prepare.loadAgentConfig>>,
     );
@@ -1816,6 +1817,7 @@ describe.skipIf(!dbUp)("the voice agent bound to an inbox's calls", () => {
       async () =>
         ({
           systemPrompt: "x",
+          dataTableSelections: [],
           documentSelections: [{ templateId: "1" }],
         }) as unknown as Awaited<ReturnType<typeof prepare.loadAgentConfig>>,
     );

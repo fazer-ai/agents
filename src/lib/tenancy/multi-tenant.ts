@@ -67,6 +67,8 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "ProactiveBreaker",
   "UnpricedModelAnnouncement",
   "DocumentTemplate",
+  "DataTable",
+  "DataTableRow",
   "IssuedDocument",
   "DocumentApprovalRequest",
   "Experiment",

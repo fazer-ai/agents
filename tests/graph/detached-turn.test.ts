@@ -64,6 +64,7 @@ function config(): AgentConfig {
     contactDbId: null,
     conversationDbId: null,
     contactVoiceReply: null,
+    dataTableSelections: [],
     documentSelections: [
       {
         templateId: 1n,

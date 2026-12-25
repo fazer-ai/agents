@@ -30,8 +30,12 @@ export function downloadCsv(
   header: string[],
   rows: CsvCell[][],
 ): void {
+  saveCsv(filename, toCsv(header, rows));
+}
+
+export function saveCsv(filename: string, csv: string): void {
   // The BOM makes Excel read the file as UTF-8, so accented labels survive.
-  const blob = new Blob([`﻿${toCsv(header, rows)}`], {
+  const blob = new Blob([`﻿${csv}`], {
     type: "text/csv;charset=utf-8",
   });
   const url = URL.createObjectURL(blob);

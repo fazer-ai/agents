@@ -24,6 +24,7 @@ import { chatwootController } from "@/api/v1/chatwoot.controller";
 import { chatwootAdminController } from "@/api/v1/chatwoot-admin.controller";
 import { codeToolsController } from "@/api/v1/code-tools.controller";
 import { dashboardController } from "@/api/v1/dashboard.controller";
+import { dataTablesController } from "@/api/v1/data-tables.controller";
 import { documentApprovalsController } from "@/api/v1/document-approvals.controller";
 import { documentTemplatesController } from "@/api/v1/document-templates.controller";
 import { documentsController } from "@/api/v1/documents.controller";
@@ -211,6 +212,7 @@ const api = new Elysia()
   .use(agentsController)
   .use(toolsController)
   .use(codeToolsController)
+  .use(dataTablesController)
   .use(mcpConnectionsController)
   .use(businessHoursController)
   .use(proactiveMessagesController)

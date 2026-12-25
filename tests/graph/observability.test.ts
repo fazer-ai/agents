@@ -98,6 +98,7 @@ function mockDb(options: {
           baseUrl: options.vaultEntry.baseUrl,
           paramName: options.vaultEntry.paramName,
           name: options.vaultEntry.name,
+          updatedAt: new Date(0),
         };
       },
     },

@@ -3,6 +3,7 @@ import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { ConflictError } from "@/lib/errors";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { threadsOwedByOthers } from "@/modules/availability/resume";
 import { ChatwootStatusConflictError } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import {
@@ -21,7 +22,7 @@ import {
   OVERDUE_NOTE,
   ourBotIds,
   owesOpening,
-  unansweredByPrevious,
+  unansweredSince,
 } from "./held";
 import { customerWaitingOn } from "./held-evidence";
 import {
@@ -121,16 +122,18 @@ async function readHeld(
     const acted = conv.cutAfterAction;
     const waited =
       !acted &&
-      destination === "agent" &&
       p.answersFrom !== undefined &&
       // Given back by the team since, it is the agent's.
       conv.openedForTeamMessageId !== conv.lastInboundMessageId &&
-      (await db.conversation.count({
-        where: {
-          id: conv.id,
-          ...(await unansweredByPrevious(db, p.answersFrom)),
-        },
-      })) > 0;
+      ((destination === "agent" &&
+        (await db.conversation.count({
+          where: { id: conv.id, ...unansweredSince(db, p.answersFrom) },
+        })) > 0) ||
+        (destination !== "team" &&
+          responder !== null &&
+          (await threadsOwedByOthers(db, responder.agentId)).includes(
+            conv.threadId,
+          )));
     return {
       id: conv.id,
       chatwootInstanceId: conv.chatwootInstanceId,

@@ -45,6 +45,7 @@ import {
   processChatwootDelivery,
   runResolutionHooks,
 } from "@/modules/chatwoot/webhook";
+import { heldConversationsKey } from "@/modules/conversations/held";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { clearSpendCeilingFlights } from "@/modules/spend-ceiling/notice";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -551,6 +552,35 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     });
     expect(night.cw.live.status).toBe("open");
     expect(model.read).toBe("");
+    expect(night.cw.sent).toEqual([]);
+  });
+
+  test("the promise of an agent that left the inbox outlives the pass over the change, which reads it", async () => {
+    const night = await silenced();
+    const { inboxId } = await suDb.conversation.findUniqueOrThrow({
+      where: { id: night.id },
+      select: { inboxId: true },
+    });
+    const pass = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "HELD_CONVERSATIONS",
+        dedupeKey: heldConversationsKey(inboxId as bigint),
+        runAt: new Date(),
+        payload: { inboxId: String(inboxId) },
+      },
+    });
+    const left = { payload: { agentId: String(world.agentId + 1_000_000n) } };
+    expect((await open(night, await claimed(night, left))).outcome).toBe(
+      "reschedule",
+    );
+    await suDb.schedulerJob.update({
+      where: { id: pass.id },
+      data: { status: "DONE" },
+    });
+    expect(await open(night, await claimed(night, left))).toEqual({
+      outcome: "done",
+    });
     expect(night.cw.sent).toEqual([]);
   });
 

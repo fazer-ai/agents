@@ -6,6 +6,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { normalizeAgentMode } from "@/modules/agents/mode";
 import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
+import { threadsOwedByOthers } from "@/modules/availability/resume";
 import {
   ANSWER_LOOKBACK_MS,
   armHeldByAgent,
@@ -16,7 +17,6 @@ import {
   inboxResponder,
   ourBotIds,
   type PassPayload,
-  unansweredByPrevious,
   unansweredSince,
 } from "./held";
 import { outOfHours, whyNotRunnable } from "./runnable";
@@ -49,10 +49,14 @@ async function countHeldMoves(
   responder: InboxResponder | null,
   binding = false,
 ): Promise<{ team: number; agent: number }> {
+  const owed = responder
+    ? await threadsOwedByOthers(db, responder.agentId)
+    : [];
   const where = heldMoves(
     inbox.id,
     await ourBotIds(db, inbox.chatwootInstanceId),
     responder,
+    owed,
   );
   const count = await db.conversation.count({ where });
   if (!responder?.enabled) return { team: count, agent: 0 };
@@ -60,6 +64,7 @@ async function countHeldMoves(
   const stays: Prisma.ConversationWhereInput = {
     inboxId: inbox.id,
     status: "pending",
+    NOT: { threadId: { in: owed } },
     OR: [
       { assigneeType: null },
       { assigneeType: "AgentBot", assigneeId: null },
@@ -102,7 +107,13 @@ async function countHeldMoves(
   const agent =
     taken -
     (await db.conversation.count({
-      where: { AND: [where, answers, await unansweredByPrevious(db, before)] },
+      where: {
+        AND: [
+          where,
+          answers,
+          { OR: [unansweredSince(db, before), { threadId: { in: owed } }] },
+        ],
+      },
     }));
   const left =
     (await waited({ AND: [stays, answers] }, before)) +

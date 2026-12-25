@@ -46,6 +46,7 @@ import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import { heldConversationsKey } from "@/modules/conversations/held";
 import { settleHolder } from "@/modules/conversations/held-release";
 import {
   answerAtOpening,
@@ -150,6 +151,7 @@ function loadState(
         lastErrorAt: true,
         inbox: {
           select: {
+            id: true,
             agentId: true,
             chatwootInboxId: true,
             channelType: true,
@@ -192,6 +194,14 @@ function loadState(
     });
     return {
       conv,
+      changing:
+        (await db.schedulerJob.count({
+          where: {
+            kind: "HELD_CONVERSATIONS",
+            dedupeKey: heldConversationsKey(conv.inbox.id),
+            status: { in: ["PENDING", "CLAIMED"] },
+          },
+        })) > 0,
       inbox: conv.inbox,
       agent,
       hours: bh ? parseSchedule(bh) : null,
@@ -249,6 +259,13 @@ export async function resumeAtOpeningHandler(
   if (!state) return standDown("no agent answers this conversation any more");
   const { conv, inbox, agent, hours } = state;
   const changed = changedSince(state, payload.agentId, openForTeam);
+  // The pass over the change reads this row to know the team is owed the conversation, so the row waits
+  // for it to end.
+  if (agent.id !== payload.agentId && state.changing)
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
+    };
   if (changed !== null && !openForTeam) return standDown(changed);
 
   const now = deps.now?.() ?? new Date();

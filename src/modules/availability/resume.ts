@@ -233,9 +233,13 @@ export async function owedResumeAt(
   return row?.runAt ?? null;
 }
 
-// The conversations still owed one of the two, of the tenant in scope. The pass after a change of agent
-// asks (../conversations/held.ts): the row dies with the agent that armed it.
-export async function threadsOwedOutOfHours(db: ScopedDb): Promise<string[]> {
+// The conversations still owed one of the two by an agent that is not the inbox's any more, of the tenant
+// in scope. The pass after a change of agent asks (../conversations/held.ts): the row dies with the agent
+// that armed it.
+export async function threadsOwedByOthers(
+  db: ScopedDb,
+  agentId: bigint,
+): Promise<string[]> {
   const rows = await db.schedulerJob.findMany({
     where: {
       kind: "RESUME_AT_OPENING",
@@ -245,7 +249,7 @@ export async function threadsOwedOutOfHours(db: ScopedDb): Promise<string[]> {
   });
   return rows.flatMap((r) => {
     const p = readResumePayload(r.payload as Prisma.JsonObject);
-    return p ? [p.threadId] : [];
+    return p && p.agentId !== agentId ? [p.threadId] : [];
   });
 }
 

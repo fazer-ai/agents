@@ -820,8 +820,15 @@ describe.skipIf(!dbUp)(
     });
 
     // The closed schedule silenced the message, which reads as handled, and promised it something.
-    const promised = async (messageId: number, openForTeam: boolean) => {
-      const id = await held(bot(BOT_A), {
+    const promised = async (
+      messageId: number,
+      openForTeam: boolean,
+      by: { holder: Holder; agent: bigint } = {
+        holder: bot(BOT_A),
+        agent: agentA,
+      },
+    ) => {
+      const id = await held(by.holder, {
         extra: {
           lastInboundMessageId: messageId,
           lastHandledMessageId: messageId,
@@ -840,7 +847,7 @@ describe.skipIf(!dbUp)(
           runAt: new Date(Date.now() + 60 * 60_000),
           payload: {
             threadId,
-            agentId: String(agentA),
+            agentId: String(by.agent),
             sinceMessageId: messageId,
             ...(openForTeam ? { openForTeam: true } : {}),
           },
@@ -871,6 +878,29 @@ describe.skipIf(!dbUp)(
         });
         expect(turns).toBe(0);
       });
+
+    test("a promise in a conversation nobody holds is opened too; the new agent's own promise is kept", async () => {
+      const nobody: Holder = { type: null, id: null };
+      const id = await promised(532, false, { holder: nobody, agent: agentA });
+      // Written again since, and not read yet: still one conversation in the number.
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { lastHandledMessageId: 531 },
+      });
+      const kept = await promised(533, false, {
+        holder: nobody,
+        agent: agentB,
+      });
+      expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
+        count: 1,
+        goesTo: "team",
+      });
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.at(id)).toMatchObject({ status: "open", assigneeId: null });
+      expect(cw.at(kept).status).toBe("pending");
+      expect(turns).toBe(0);
+    });
 
     test("a queue that is late, but not by ten minutes: the new agent answers", async () => {
       const id = await waiting(522);

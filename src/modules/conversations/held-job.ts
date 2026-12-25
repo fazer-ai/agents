@@ -4,6 +4,7 @@ import type { RuntimeDeps } from "@/graph/runtime";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
+import { threadsOwedByOthers } from "@/modules/availability/resume";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import { BINDING_CLOCK_SKEW_MS } from "@/modules/chatwoot/responder-coverage";
@@ -108,9 +109,11 @@ export async function heldConversationsHandler(
       },
     });
     if (!inbox || inbox.instance.disconnectedAt !== null) return null;
+    const responder = await inboxResponder(db, inbox);
     return {
       inbox,
-      responder: await inboxResponder(db, inbox),
+      responder,
+      owed: responder ? await threadsOwedByOthers(db, responder.agentId) : [],
       bots: await ourBotIds(db, inbox.chatwootInstanceId),
     };
   });
@@ -166,7 +169,7 @@ export async function heldConversationsHandler(
   }
 
   const answersFrom = new Date(spanOf(p).since.getTime() - ANSWER_LOOKBACK_MS);
-  const where = heldMoves(inboxId, state.bots, responder);
+  const where = heldMoves(inboxId, state.bots, responder, state.owed);
   const deadline = now().getTime() + RUN_BUDGET_MS;
   let cursor = p.cursor;
   let ended = false;

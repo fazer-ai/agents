@@ -647,6 +647,12 @@ export async function reengageConversation(
         // The same expression the pre-check above used, re-evaluated against a FRESH fetch: the
         // authorization call between them is a round trip long enough for the tail to change.
         selectPending,
+        ...(endsTail
+          ? {
+              countsAsAnswer: (m: ChatwootMessageRow) =>
+                endsTail(m, resolved.loaded.whatsappProvider),
+            }
+          : {}),
         catchUp,
         // NOTE: The one caller that answers what the watermark already covers: a deliberate skip (a
         // human-owned stretch, an out-of-hours silence, a turn that ended without a reply) advances it

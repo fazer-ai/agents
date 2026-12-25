@@ -210,6 +210,9 @@ export interface CoalesceTurnContext {
   selectPending: (
     messages: ChatwootMessageRow[],
   ) => ChatwootMessageRow[] | Promise<ChatwootMessageRow[]>;
+  // What counts as somebody else's answer when a turn asks before posting. Unset, every message
+  // `foreignReplyBoundary` takes. For a caller whose `selectPending` reads the tail by a narrower rule.
+  countsAsAnswer?: (m: ChatwootMessageRow) => boolean;
   // Whether the run that queued this turn is still wanted, handed straight to `runLoadedTurn`,
   // which asks it inside the `ingest:` lock and again before each post. REQUIRED and nullable so a
   // future caller has to answer it: `null` says "nothing queued this, nothing can call it off".
@@ -1101,8 +1104,14 @@ export async function coalesceAndRunTurn(
         messageIds: pendingIncoming(latest, null).map((m) => m.id),
         base,
       });
+      const { countsAsAnswer } = ctx;
+      const judged = countsAsAnswer
+        ? latest.filter(
+            (m) => m.messageType === "incoming" || countsAsAnswer(m),
+          )
+        : latest;
       const above = selectOpenMessages({
-        page: latest,
+        page: judged,
         scalarFloor: targetWatermark,
         state,
         purpose: "reply",
@@ -1124,7 +1133,7 @@ export async function coalesceAndRunTurn(
       // And whether somebody else already answered this burst, which writes no row. Asked as
       // the foreign-reply boundary, not "are my ids still open": a member another TURN claimed is not
       // open either, and that case belongs to the claim, whose `partial` sends the flush back.
-      const boundary = foreignReplyBoundary(latest, {
+      const boundary = foreignReplyBoundary(judged, {
         managedBotId: ctx.managedBotId,
         whatsappProvider: ctx.whatsappProvider,
       });

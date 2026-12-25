@@ -24,11 +24,13 @@ const fromCustomer = (m: ChatwootMessageRow): boolean =>
   m.messageType === "incoming" && !m.private && !m.isReaction && !m.imported;
 
 // A message nobody signed is Chatwoot's own (a greeting, an automation, a survey), unless it came from
-// the phone paired to the number.
+// the phone paired to the number. Nor did anybody sign one a system posted on its own with a person's
+// token, which says so (`platformSent`).
 export const isSigned = (
   m: ChatwootMessageRow,
   provider: string | null,
-): boolean => m.senderType !== null || phoneReplyMarked(m, provider);
+): boolean =>
+  !m.platformSent && (m.senderType !== null || phoneReplyMarked(m, provider));
 
 // Somebody's reply, a bot's or a person's.
 const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>

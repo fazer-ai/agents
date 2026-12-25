@@ -363,6 +363,11 @@ describe.skipIf(!dbUp)(
       sender: { id: BOT_A, type: "agent_bot" },
       ...extra,
     });
+    // Posted with a person's token by a system that says so.
+    const NOTICE = {
+      sender: { id: 5, type: "user" },
+      content_attributes: { fazer_ai_platform_sent: true },
+    };
     const answered = (id: number, extra: Record<string, unknown> = {}) =>
       cw.messages.set(id, [...(cw.messages.get(id) ?? []), reply(extra)]);
     const factsOf = (id: number) =>
@@ -2040,6 +2045,7 @@ describe.skipIf(!dbUp)(
     for (const [what, extra, ends] of [
       ["a delivered reply", {}, "pending"],
       ["a person's reply", { sender: { id: 5, type: "user" } }, "pending"],
+      ["a notice a system posted as a user", NOTICE, "open"],
       ["a reply that was not delivered", { status: "failed" }, "open"],
       ["a private note", { private: true }, "open"],
       ["an activity line", { message_type: 2, sender: null }, "open"],
@@ -2541,6 +2547,7 @@ describe.skipIf(!dbUp)(
 
     for (const [what, extra, replies] of [
       ["Chatwoot's own greeting", { message_type: 3, sender: null }, 1],
+      ["a notice a system posted as a user", NOTICE, 1],
       ["a reply the channel refused", { status: "failed" }, 0],
     ] as const)
       test(`after the customer's message, only ${what}: ${replies ? "the new agent answers it" : "the team gets it, with no turn run"}`, async () => {
@@ -2556,6 +2563,48 @@ describe.skipIf(!dbUp)(
         expect(cw.at(id).status).toBe(replies ? "pending" : "open");
         expect(cw.notes).toHaveLength(1 - replies);
       });
+
+    for (const [what, extra, replies] of [
+      ["a notice a system posted as a user", NOTICE, 1],
+      ["the same message typed by the person", { sender: NOTICE.sender }, 0],
+    ] as const)
+      test(`the agent is replaced, and the customer's message has only ${what} after it: ${replies} replies`, async () => {
+        const id = await waiting(10);
+        answered(id, { id: 11, ...extra });
+        await bind(agentB);
+        const before = turns;
+        await runPass(inboxId);
+        expect(turns - before).toBe(replies);
+        expect(sends().map((w) => [w.id, w.as])).toEqual(
+          replies ? [[id, `BOT-${BOT_B}`]] : [],
+        );
+        expect(cw.at(id).status).toBe("pending");
+        expect(cw.notes).toHaveLength(0);
+      });
+
+    test("the customer writes again under such a notice while the new agent answers: one reply, to both messages", async () => {
+      const id = await waiting(10);
+      await bind(agentB);
+      duringModel = async () => {
+        duringModel = null;
+        answered(id, {
+          id: 12,
+          content: "e no sábado?",
+          message_type: 0,
+          sender: null,
+        });
+        answered(id, { id: 13, ...NOTICE });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: id },
+          data: { lastInboundMessageId: 12, lastInboundAt: new Date() },
+        });
+      };
+      const before = turns;
+      await runPass(inboxId);
+      expect(turns - before).toBe(2);
+      expect(sends().map((w) => w.id)).toEqual([id]);
+      expect(cw.at(id).status).toBe("pending");
+    });
 
     test("the change stops a turn that had only told the customer to wait: the team gets it", async () => {
       const id = await caughtTurn(840);

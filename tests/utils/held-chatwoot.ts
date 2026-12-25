@@ -205,6 +205,16 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
         notes.push({ id, content });
         return { id: 1 };
       },
+      sendMessageAsAdmin: async (
+        id: number,
+        content: string,
+        opts: { private?: boolean } = {},
+      ) => {
+        signed(asAdmin);
+        if (opts.private) notes.push({ id, content });
+        else writes.push({ call: "send", id, content, as: "admin" });
+        return { id: 1 };
+      },
     } as unknown as ChatwootClient;
   };
   return {

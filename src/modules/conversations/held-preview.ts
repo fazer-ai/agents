@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { ConflictError, NotFoundError } from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
@@ -232,6 +233,22 @@ export async function previewInboxChange(
       await countHeldMoves(db, requireTenant(ctx), inbox, next, true),
     );
   });
+}
+
+// The number for a change being APPLIED: it only informs, so a count that fails (a transaction that ran
+// out of time) does not stop the change. What the change itself refuses, it refuses by itself.
+export async function heldForApply(
+  count: Promise<HeldPreview>,
+): Promise<{ heldConversations?: HeldPreview }> {
+  try {
+    return { heldConversations: await count };
+  } catch (err) {
+    logger.warn(
+      "conversations: could not count what a change moves, applying it all the same: %s",
+      err instanceof Error ? err.message : String(err),
+    );
+    return {};
+  }
 }
 
 // Opens for the team what an agent that is ALREADY off is still holding: the conversations it kept from

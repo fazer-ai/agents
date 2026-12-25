@@ -199,11 +199,11 @@ export async function owesOpening(
 
 // The private note of a turn stopped after a tool had already written outside, or told the customer to wait.
 export const CUT_TURN_NOTE =
-  "🔁 O agente desta caixa foi trocado, ligado ou desligado há pouco, e o atendimento desta conversa parou no meio, depois de uma ação executada ou de um aviso ao cliente. A resposta não foi enviada. Confira o que foi feito antes de responder.";
+  "🔁 O agente desta caixa foi trocado, ligado, desligado ou excluído há pouco, e o atendimento desta conversa parou no meio, depois de uma ação executada ou de um aviso ao cliente. A resposta não foi enviada. Confira o que foi feito antes de responder.";
 
 // The private note of a conversation the inbox's agent did not answer in time after a change.
 export const OVERDUE_NOTE =
-  "⏰ O agente desta caixa mudou e a última mensagem do cliente ficou mais de dez minutos sem resposta. A conversa foi aberta para a equipe responder.";
+  "⏰ O agente desta caixa foi trocado, ligado ou desligado há pouco, e a última mensagem do cliente ficou mais de dez minutos sem resposta. A conversa foi aberta para a equipe responder.";
 
 // Asked by a turn (or a gate before one) that stood down because the conversation is no longer its
 // agent's, or its agent was silenced. "owed": the inbox changed agents, and the message is now owed by

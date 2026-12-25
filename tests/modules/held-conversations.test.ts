@@ -1757,6 +1757,23 @@ describe.skipIf(!dbUp)(
       expect(cw.notes.at(-1)?.content).toBe(CUT_TURN_NOTE);
     });
 
+    test("deleted in the middle of a turn that had acted: the team is told in a note, with no bot left to sign it", async () => {
+      const id = await caughtTurn(719);
+      script = [calling("private_note", NOTE)];
+      duringModel = async (n) => {
+        if (n !== 2) return;
+        await deleteAgent(ctx, agentA, appDb);
+      };
+      await turnOfA(id, 719);
+      await runPass(inboxId);
+      expect(sends()).toEqual([]);
+      expect(cw.at(id).status).toBe("open");
+      expect(cw.notes.map((n) => n.content)).toEqual([
+        NOTE.content,
+        CUT_TURN_NOTE,
+      ]);
+    });
+
     test("off and on again in the middle of a turn: the same agent answers", async () => {
       const id = await caughtTurn(718);
       duringModel = async () => {
@@ -2975,6 +2992,50 @@ describe.skipIf(!dbUp)(
       await agentUpdate(as, { agent_id, enabled: false, dry_run: false }, mcp);
       await runPass(inboxId);
       expect(cw.at(kept).status).toBe("open");
+    });
+
+    test("over MCP, a count that fails does not stop the change it is about, and still fails a preview", async () => {
+      const as: VerifiedToken = {
+        userId: 1n,
+        tenantId,
+        role: "TENANT_ADMIN",
+        scopes: ["mcp:read", "mcp:write"],
+        clientId: "c",
+        jti: "j",
+      };
+      const uncounted = appDb.$extends({
+        query: {
+          conversation: {
+            count: async () => {
+              throw new Error("expired transaction");
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      const mcp = { base: uncounted, makeClient: cw.makeClient as never };
+      const agent_id = String(agentA);
+      const inbox_id = String(inboxId);
+      const dry_run = false;
+      const changes = {
+        off: (o: object) =>
+          agentUpdate(as, { agent_id, enabled: false, ...o }, mcp),
+        delete: (o: object) => agentDelete(as, { agent_id, ...o }, mcp),
+        bind: (o: object) =>
+          inboxBind(as, { inbox_id, agent_id: String(agentB), ...o }, mcp),
+      };
+      for (const change of Object.values(changes))
+        await expect(change({})).rejects.toThrow("expired transaction");
+      for (const change of Object.values(changes)) {
+        const applied = await change({ dry_run });
+        expect(applied).toMatchObject({ ok: true, data: { applied: true } });
+        expect(applied.ok && "heldConversations" in applied.data).toBe(false);
+      }
+      expect(await suDb.agent.count({ where: { id: agentA } })).toBe(0);
+      expect(
+        (await suDb.inbox.findUniqueOrThrow({ where: { id: inboxId } }))
+          .agentId,
+      ).toBe(agentB);
+      expect(await jobOf(inboxId)).not.toBeNull();
     });
 
     // A customer who tapped an option of a proactive message of ours, with what its action (or the

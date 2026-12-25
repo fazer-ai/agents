@@ -32,7 +32,10 @@ import {
   unobserveInbox,
   updateChatwootDeployment,
 } from "@/modules/chatwoot/management";
-import { previewInboxChange } from "@/modules/conversations/held-preview";
+import {
+  heldForApply,
+  previewInboxChange,
+} from "@/modules/conversations/held-preview";
 import {
   bindInboxVoiceAgent,
   checkVoiceBinding,
@@ -451,11 +454,8 @@ export async function inboxBind(
     // The bind's own refusals first, so none of them is reported as the count's; and the count before
     // the bind, which is what starts moving them.
     await assertInboxBindable(ctx, inboxId, agentId, base);
-    const heldConversations = await previewInboxChange(
-      ctx,
-      inboxId,
-      agentId,
-      base,
+    const held = await heldForApply(
+      previewInboxChange(ctx, inboxId, agentId, base),
     );
     const updated = await bindInbox(
       ctx,
@@ -470,7 +470,7 @@ export async function inboxBind(
       applied: true,
       target,
       inbox: updated,
-      heldConversations,
+      ...held,
     });
   } catch (e) {
     return failOf(e);

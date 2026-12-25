@@ -184,7 +184,8 @@ async function readBack(
 }
 
 // Best-effort: the conversation is already the team's, and running this again would find it open. Signed
-// by the inbox's bot, or by the one that had the conversation: a note goes out on a bot's token only.
+// by the inbox's bot, or by the one that had the conversation. A deleted agent left no token of its
+// own, so the note goes out as the account's admin: without it the team could do again what the turn did.
 async function leaveNote(
   tenantId: bigint,
   held: Held,
@@ -202,7 +203,10 @@ async function leaveNote(
       ...(token === null ? {} : { botToken: token }),
       base,
     });
-    await client.sendPrivateNote(held.chatwootConversationId, note);
+    const id = held.chatwootConversationId;
+    if (token === null)
+      await client.sendMessageAsAdmin(id, note, { private: true });
+    else await client.sendPrivateNote(id, note);
   } catch (err) {
     logger.warn(
       "conversations: could not leave the note of a conversation opened for the team (conv=%s): %s",

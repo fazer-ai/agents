@@ -45,7 +45,10 @@ import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import type { WriteResult } from "@/modules/mcp/write";
 import { agentDelete, agentUpdate } from "@/modules/mcp/write-agents";
 import { inboxBind } from "@/modules/mcp/write-channels";
-import type { ClaimedJob } from "@/modules/scheduler/service";
+import {
+  type ClaimedJob,
+  retireJobsByDedupeKey,
+} from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
@@ -1553,7 +1556,11 @@ describe.skipIf(!dbUp)(
     });
 
     // The previous agent's turn, with the change landing while it runs.
-    async function turnOfA(id: number, messageId: number) {
+    async function turnOfA(
+      id: number,
+      messageId: number,
+      signal?: AbortSignal,
+    ) {
       const threadId = `${tenantId}:${instanceId}:${id}`;
       const row = await suDb.schedulerJob.create({
         data: {
@@ -1574,6 +1581,7 @@ describe.skipIf(!dbUp)(
         job: row as unknown as ClaimedJob,
         base: appDb,
         deps: deps(),
+        signal,
       });
     }
     // The bind, and as much of its pass as fits in the turn: the release, and the first try at the
@@ -2394,6 +2402,80 @@ describe.skipIf(!dbUp)(
         expect(cw.notes).toEqual([{ id, content: CUT_TURN_NOTE }]);
         expect(await t.told()).toBe(0);
       });
+
+    // The three ways a deadline ends a turn without an error.
+    for (const what of [
+      "while a provider that ignores it answers",
+      "with the reply ready and not sent",
+      "with another tool asked for",
+    ])
+      test(`the previous agent acts outside, the inbox changes agents, and the deadline comes ${what}: the retry leaves it to the team, and nobody acts again`, async () => {
+        const id = await caughtTurn(1901);
+        await spokenBefore();
+        const tool = await toolThenFailure(null, {});
+        const cut = new AbortController();
+        const end = () => cut.abort(new Error("deadline exceeded"));
+        const ignored = what.startsWith("while");
+        let call = 0;
+        duringModel = async () => {
+          call += 1;
+          const acts =
+            call % 2 === 1 || (call === 2 && what.startsWith("with another"));
+          script = [
+            acts ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
+          ];
+          if (call !== 2) return;
+          await bind(agentB);
+          // Zero milliseconds: after this answer reaches the turn, before the turn's next read ends.
+          if (ignored) end();
+          else setTimeout(end, 0);
+        };
+        try {
+          await turnOfA(id, 1901, cut.signal);
+          expect(cut.signal.aborted).toBe(true);
+          expect(sends()).toEqual([]);
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId, kind: "DEBOUNCE" },
+          });
+          await turnOfA(id, 1901);
+          await runPass(inboxId);
+        } finally {
+          await tool.end();
+        }
+        expect(tool.requests()).toBe(1);
+        expect(sends()).toEqual([]);
+        expect(cw.at(id).status).toBe("open");
+        expect(cw.notes).toEqual([{ id, content: CUT_TURN_NOTE }]);
+      });
+
+    test("the previous agent acts outside, the inbox changes agents, and /reset withdraws the turn: the team is not told of a cut turn", async () => {
+      const id = await caughtTurn(1902);
+      await spokenBefore();
+      const tool = await toolThenFailure(null, {});
+      let call = 0;
+      duringModel = async () => {
+        call += 1;
+        script = [
+          call === 1 ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
+        ];
+        if (call !== 2) return;
+        await bind(agentB);
+        await retireJobsByDedupeKey(
+          tenantId,
+          "DEBOUNCE",
+          debounceDedupeKey(`${tenantId}:${instanceId}:${id}`),
+          appDb,
+        );
+      };
+      try {
+        await turnOfA(id, 1902);
+      } finally {
+        await tool.end();
+      }
+      expect(tool.requests()).toBe(1);
+      expect(sends()).toEqual([]);
+      expect((await factsOf(id)).cutAfterAction).toBe(false);
+    });
 
     for (const ending of ["fails", "says nothing"])
       test(`the new agent sends the customer a file from a tool, and then ${ending}: they were answered, so it is not opened`, async () => {

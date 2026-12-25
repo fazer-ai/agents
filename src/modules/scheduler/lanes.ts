@@ -659,7 +659,7 @@ export const JOB_DEATH_CONSEQUENCE: Record<SchedulerJobKind, string> = {
     "the customer will not be told the approval decision",
   SNOOZED_FOLLOWUP: "this snoozed conversation's follow-up will not be sent",
   RESUME_AT_OPENING:
-    "the message this customer sent out of hours will not be answered",
+    "the message this customer sent out of hours was neither answered nor opened for the team",
 };
 
 // Kinds that must never stay DEAD: one row per tenant that reschedules itself forever, whose death

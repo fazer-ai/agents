@@ -201,6 +201,7 @@
             "modelNotRunnable",
             "outOfHoursBoth",
             "outOfHoursChatwoot",
+            "outOfHoursUnconfirmed",
             "redirect",
             "stt",
             "suggestionReviewModel",
@@ -15510,11 +15511,28 @@
           },
           "effective": {
             "properties": {
+              "availability": {
+                "properties": {
+                  "outOfHoursAction": {
+                    "enum": [
+                      "answer_at_opening",
+                      "note_only",
+                      "open_for_team"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outOfHoursAction"
+                ],
+                "type": "object"
+              },
               "limits": {
                 "$ref": "#/components/schemas/LimitsConfig"
               }
             },
             "required": [
+              "availability",
               "limits"
             ],
             "type": "object"

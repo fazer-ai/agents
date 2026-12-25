@@ -278,9 +278,11 @@ describe("settings", () => {
       ).toBeUndefined();
   });
 
-  test("a new agent answers at the opening; a write that replaces the bag keeps that, not a configured block", () => {
+  test("a new agent is created answering at the opening, unless it names something else", () => {
     const stored = withNewAgentDefaults({}) as Record<string, unknown>;
-    expect(stored.availability).toEqual({ resumeAtOpening: true });
+    expect(stored.availability).toEqual({
+      outOfHoursAction: "answer_at_opening",
+    });
     // The two defaults are stamped apart: naming one block does not cost the other.
     expect(
       (
@@ -288,25 +290,14 @@ describe("settings", () => {
           guardrails: { input: { contextMessages: 0 } },
         }) as Record<string, unknown>
       ).availability,
-    ).toEqual({ resumeAtOpening: true });
+    ).toEqual({ outOfHoursAction: "answer_at_opening" });
     expect(
       (
         withNewAgentDefaults({
-          availability: { resumeAtOpening: false, awayMessage: "oi" },
+          availability: { outOfHoursAction: "note_only", awayMessage: "oi" },
         }) as Record<string, unknown>
       ).availability,
-    ).toEqual({ resumeAtOpening: false, awayMessage: "oi" });
-    const next: Record<string, unknown> = { followUp: { enabled: true } };
-    keepCreationDefaults(next, stored);
-    expect(next.availability).toEqual({ resumeAtOpening: true });
-    for (const configured of [
-      { resumeAtOpening: true, awayMessage: "Voltamos às 9h." },
-      { resumeAtOpening: false },
-    ]) {
-      const bag: Record<string, unknown> = { followUp: { enabled: true } };
-      keepCreationDefaults(bag, { availability: configured });
-      expect(bag.availability).toBeUndefined();
-    }
+    ).toEqual({ outOfHoursAction: "note_only", awayMessage: "oi" });
   });
 
   test("the new-agent default keeps the rest of the block", () => {

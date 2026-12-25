@@ -17,7 +17,11 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
 import { isTestSilenced } from "@/modules/agents/test-mode";
-import { readAvailabilityConfig } from "@/modules/availability/away";
+import {
+  HOW_TO_GIVE_BACK,
+  outOfHoursNote,
+  readAvailabilityConfig,
+} from "@/modules/availability/away";
 import {
   isOpenAt,
   parseSchedule,
@@ -28,6 +32,7 @@ import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
+import { openForHumanQueue } from "@/modules/chatwoot/human-takeover";
 import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
   type ChatwootMessageRow,
@@ -38,6 +43,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
 import {
@@ -76,7 +82,9 @@ import {
   type SpendCeilingResult,
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
+import { postOutOfHoursNotice } from "./notice";
 import { readResumePayload, resumeRunAt } from "./resume";
+import { servesContact } from "./serves";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
 // is answered if nobody did it first. Everything decided at the arm is asked again here, hours later,
@@ -93,13 +101,14 @@ function sysCtx(tenantId: bigint): TenantContext {
 const BUSY_BACKOFF_MS = 30_000;
 const BUSY_LIMIT = 40;
 
-export const RESUME_WINDOW_SILENT_NOTE =
-  "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
-export const RESUME_NOT_AUTHORIZED_NOTE =
-  "🌙 O horário de atendimento abriu, mas o contato não está autorizado a ser atendido por este agente. A mensagem recebida fora do horário continua sem resposta.";
+const NOT_ANSWERED = "🌙 **O horário abriu, mas o agente não respondeu.**";
+const TEAM_SENDS_TEMPLATE =
+  "O cliente continua sem resposta: alguém da equipe precisa retomar com um template.";
 
-export const RESUME_PROACTIVE_LIMIT_NOTE =
-  "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o limite de mensagens proativas foi atingido, então o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
+export const RESUME_WINDOW_SILENT_NOTE = `${NOT_ANSWERED} A janela de 24 horas do WhatsApp já fechou.\n\n${TEAM_SENDS_TEMPLATE}`;
+export const RESUME_NOT_AUTHORIZED_NOTE = `${NOT_ANSWERED} Este contato não está autorizado a ser atendido por ele.\n\nA mensagem recebida fora do horário continua sem resposta.`;
+export const RESUME_PROACTIVE_LIMIT_NOTE = `${NOT_ANSWERED} A janela de 24 horas do WhatsApp já fechou, e o limite de mensagens proativas foi atingido.\n\n${TEAM_SENDS_TEMPLATE}`;
+export const RESUME_WINDOW_OPENED_NOTE = `${NOT_ANSWERED} A janela de 24 horas do WhatsApp já fechou e não há template configurado, então a conversa foi aberta para a equipe.\n\n**Responder ao cliente:** envie um template aprovado.\n\n${HOW_TO_GIVE_BACK}\n\n**Para o agente retomar sozinho:** configure um template em "Janela de 24h do WhatsApp", nas configurações do agente.`;
 
 // How long a claimed message may go without a visible reply before it counts as one that was never
 // sent: past the slowest delivery of a reply in balloons.
@@ -205,7 +214,8 @@ export async function resumeAtOpeningHandler(
     );
     return DONE;
   }
-  const { threadId, sinceMessageId, lastSilencedId, notOwed } = payload;
+  const { threadId, sinceMessageId, lastSilencedId, notOwed, openForTeam } =
+    payload;
   const { tenantId, instanceId, conversationId } = parsed;
   const standDown = (why: string): JobResult => {
     logger.info(
@@ -237,17 +247,16 @@ export async function resumeAtOpeningHandler(
   const state = await loadState(base, tenantId, instanceId, conversationId);
   if (!state) return standDown("no agent answers this conversation any more");
   const { conv, inbox, agent, hours } = state;
-  if (agent.id !== payload.agentId)
-    return standDown("another agent answers this inbox now");
-  if (!agent.enabled || isMonitoring(agent.mode))
-    return standDown("the agent is switched off or only watching");
-  if (isTestSilenced(agent.mode, state.testActivatedAt))
-    return standDown("the agent is in test mode and not activated here");
-  if (!readAvailabilityConfig(agent.settings).resumeAtOpening)
-    return standDown("the setting was turned off");
+  const changed = changedSince(state, payload.agentId, openForTeam);
+  if (changed !== null && !openForTeam) return standDown(changed);
 
   const now = deps.now?.() ?? new Date();
-  if (hours && hours.windows.length > 0 && !isOpenAt(hours, now)) {
+  if (
+    !openForTeam &&
+    hours &&
+    hours.windows.length > 0 &&
+    !isOpenAt(hours, now)
+  ) {
     const runAt = resumeRunAt(hours, now, threadId);
     return runAt
       ? { outcome: "reschedule", runAt }
@@ -272,7 +281,72 @@ export async function resumeAtOpeningHandler(
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
-  if (!ownedLive) return standDown("a person has it, or it was closed");
+  const noteOnOpened = async (text: string): Promise<boolean> => {
+    try {
+      await client.sendPrivateNote(conversationId, text);
+      return true;
+    } catch (err) {
+      logger.error(
+        { err, conversationId: String(conversationId) },
+        "resume: the conversation was opened for the team without the note that says why",
+      );
+      return false;
+    }
+  };
+  // The operator's note about the opening this retry owed, once per closed period. With the
+  // conversation open the team has it, so a refused note is only logged; still pending, nothing else
+  // tells them, so the run comes back to say it.
+  const noteForTeam = async (
+    fate: "opened-for-team" | "not-opened",
+  ): Promise<void> => {
+    const text = outOfHoursNote(fate);
+    if (fate === "not-opened" && !(await stillWanted({ strict: false })))
+      return;
+    let refused: unknown = null;
+    const post = async () => {
+      if (fate === "opened-for-team") return noteOnOpened(text);
+      try {
+        await client.sendPrivateNote(conversationId, text);
+        return true;
+      } catch (err) {
+        refused = err;
+        return false;
+      }
+    };
+    if (hours)
+      await postOutOfHoursNotice({
+        tenantId,
+        conversationRowId: conv.id,
+        hours,
+        now,
+        fate,
+        post,
+        base,
+      });
+    else await post();
+    if (refused !== null) throw refused;
+  };
+  if (!ownedLive) {
+    // An attempt whose answer was lost may have opened it all the same, and the note is still owed.
+    if (openForTeam && (await openWithNobody(tenantId, conv.id, base)))
+      await noteForTeam("opened-for-team");
+    return standDown("a person has it, or it was closed");
+  }
+  const serves = () =>
+    servesContact({
+      tenantId,
+      agentId: agent.id,
+      settings: agent.settings,
+      contactDbId: conv.contactId,
+      conversationDbId: conv.id,
+      conversationId,
+      inboxId: inbox.chatwootInboxId,
+      channelType: inbox.channelType,
+      messageText: null,
+      requestKey: `job:${job.id}`,
+      base,
+      fetchImpl: deps.contactAuthFetch,
+    });
 
   const selectTail = async (page: ChatwootMessageRow[]) =>
     (await splitTail(page)).owed;
@@ -323,6 +397,8 @@ export async function resumeAtOpeningHandler(
     );
     return {
       byNobodyElse,
+      // Somebody spoke after the message, or a turn took it or a later one.
+      settled: Math.max(answeredThrough, repliedThrough) >= sinceMessageId,
       owed: byNobodyElse.filter(
         (m) => m.id > repliedThrough && !resetLandedAfter(m.id, marks.resetAt),
       ),
@@ -334,6 +410,55 @@ export async function resumeAtOpeningHandler(
     reactionArmed: true,
   });
   const tail = await splitTail(page);
+  // Opens the conversation for the team, on Chatwoot's word that it is still the bot's. A refusal means
+  // somebody has it already. A failure fails the run: its retries open it, and past them the hand-over
+  // of any failed turn tells the team.
+  const openForTheTeam = async (
+    note: () => Promise<unknown>,
+  ): Promise<JobResult> => {
+    const live = () =>
+      readLiveOwnership({
+        client,
+        tenantId,
+        instanceId,
+        conversationId,
+        ourAgentBotId,
+        base,
+      });
+    const outcome = await openForHumanQueue({
+      gate: "out-of-hours",
+      conversationId,
+      stillOurs: async () =>
+        (await stillWanted({ strict: true })) && (await live()) === true,
+      client: async () => client,
+    });
+    if (outcome === "failed")
+      throw new Error("the conversation could not be opened for the team");
+    if (outcome === "refused") return standDown("somebody has it already");
+    run?.commit();
+    // The mirror learns it now rather than from Chatwoot's event, so a message on its way does not
+    // find the conversation still the bot's. The conversation is open either way.
+    await live().catch((err: unknown) => {
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "resume: the mirror was not refreshed after opening the conversation for the team",
+      );
+    });
+    await note();
+    return DONE;
+  };
+  // Any message opens the conversation, one with nothing in it for a model to answer included.
+  if (openForTeam) {
+    if (tail.settled) return standDown("somebody already answered");
+    // Set to do something else since the message arrived: nothing is opened, and nothing else owes the
+    // message an answer or a word.
+    if (changed !== null) {
+      await noteForTeam("not-opened");
+      return standDown(changed);
+    }
+    // The contact gate was asked when the message arrived, with its text, which this run does not have.
+    return openForTheTeam(() => noteForTeam("opened-for-team"));
+  }
   const newest = Math.max(
     sinceMessageId,
     ...tail.byNobodyElse.map((m) => m.id),
@@ -430,6 +555,21 @@ export async function resumeAtOpeningHandler(
       tell,
       base,
     });
+  // Nothing the agent may send reaches the customer any more, so the team gets the conversation, unless
+  // the agent does not serve the contact and the hand-off of refused contacts is off. An agent in test mode opens nothing: its draft stays
+  // as a note, below.
+  if (mode === "note" && agent.mode !== "test") {
+    if (!readContactAuthConfig(agent.settings).handoffEnabled) {
+      const verdict = await serves();
+      if (verdict === "unknown")
+        throw new Error("the contact authorization check did not answer");
+      if (verdict === "refused") {
+        await tell(RESUME_NOT_AUTHORIZED_NOTE);
+        return DONE;
+      }
+    }
+    return openForTheTeam(() => noteOnOpened(RESUME_WINDOW_OPENED_NOTE));
+  }
   if (mode !== "freeform") {
     const held: { why: NudgeHeldBack | null } = { why: null };
     const outcome = await runAgentNudge({
@@ -626,6 +766,41 @@ async function chatwootSaysOurs(
   );
   if (!live) throw new Error("the live conversation could not be read");
   return shouldBotHandle(live, { ourAgentBotId });
+}
+
+// Why this run no longer applies: the agent or its settings changed since the message arrived.
+function changedSince(
+  state: NonNullable<Awaited<ReturnType<typeof loadState>>>,
+  agentId: bigint,
+  openForTeam: boolean,
+): string | null {
+  const { agent, testActivatedAt } = state;
+  if (agent.id !== agentId) return "another agent answers this inbox now";
+  if (!agent.enabled || isMonitoring(agent.mode))
+    return "the agent is switched off or only watching";
+  if (isTestSilenced(agent.mode, testActivatedAt))
+    return "the agent is in test mode and not activated here";
+  if (openForTeam && agent.mode === "test")
+    return "an agent in test mode opens nothing";
+  return readAvailabilityConfig(agent.settings).outOfHoursAction ===
+    (openForTeam ? "open_for_team" : "answer_at_opening")
+    ? null
+    : "the agent was set to do something else";
+}
+
+// Open with no person assigned, as an opening for the team leaves it.
+async function openWithNobody(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: { status: true, assigneeType: true },
+    }),
+  );
+  return row?.status === "open" && row.assigneeType !== "User";
 }
 
 async function readLiveOwnership(p: {

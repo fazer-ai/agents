@@ -15,7 +15,7 @@
   "availability": {
     "enabled": false,
     "awayMessage": "",
-    "resumeAtOpening": false
+    "outOfHoursAction": "answer_at_opening"
   },
   "debounce": {
     "enabled": true,

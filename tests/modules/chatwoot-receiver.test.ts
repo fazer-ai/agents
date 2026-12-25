@@ -34,9 +34,9 @@ import {
 } from "@/modules/chatwoot/route-token-cache";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import {
-  outOfHoursGate,
   receiveChatwootWebhook,
   recordAndProcessChatwootDelivery,
+  silencedByHours,
 } from "@/modules/chatwoot/webhook";
 import { chatwootOutgoingUrl } from "@/modules/chatwoot/webhook-mount";
 import {
@@ -63,7 +63,7 @@ describe("chatwoot webhook mount", () => {
 });
 
 // ── reactive availability gate (unit) ──
-describe("outOfHoursGate", () => {
+describe("silencedByHours", () => {
   // Mon 09:00-17:00 UTC. 2024-01-08 is a Monday; 2024-01-07 a Sunday → fixed instants, no real clock.
   const HOURS = {
     windows: [{ day: 1, start: "09:00", end: "17:00" }],
@@ -75,42 +75,19 @@ describe("outOfHoursGate", () => {
   const SUNDAY = new Date("2024-01-07T12:00:00Z"); // closed (no Sunday window)
 
   test("no schedule / empty windows → always on (never silenced)", () => {
-    expect(outOfHoursGate(null, MON_NIGHT, false)).toEqual({
-      silence: false,
-      postNote: false,
-    });
+    expect(silencedByHours(null, MON_NIGHT)).toBe(false);
     expect(
-      outOfHoursGate(
+      silencedByHours(
         { windows: [], exceptions: [], timezone: "UTC" },
         MON_NIGHT,
-        false,
       ),
-    ).toEqual({ silence: false, postNote: false });
+    ).toBe(false);
   });
 
-  test("inside the window → responds (no silence, no note)", () => {
-    expect(outOfHoursGate(HOURS, MON_MIDDAY, false)).toEqual({
-      silence: false,
-      postNote: false,
-    });
-  });
-
-  test("outside the window, notice not yet sent → silence + post the one-shot note", () => {
-    expect(outOfHoursGate(HOURS, MON_NIGHT, false)).toEqual({
-      silence: true,
-      postNote: true,
-    });
-    expect(outOfHoursGate(HOURS, SUNDAY, false)).toEqual({
-      silence: true,
-      postNote: true,
-    });
-  });
-
-  test("outside the window, notice already sent → silence WITHOUT re-posting (anti-spam)", () => {
-    expect(outOfHoursGate(HOURS, MON_NIGHT, true)).toEqual({
-      silence: true,
-      postNote: false,
-    });
+  test("silent outside the window, and only there", () => {
+    expect(silencedByHours(HOURS, MON_MIDDAY)).toBe(false);
+    expect(silencedByHours(HOURS, MON_NIGHT)).toBe(true);
+    expect(silencedByHours(HOURS, SUNDAY)).toBe(true);
   });
 });
 

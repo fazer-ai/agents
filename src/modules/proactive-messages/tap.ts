@@ -12,7 +12,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText, makeStorable } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
-import { resumeDedupeKey } from "@/modules/availability/resume";
+import { owedDedupeKeys } from "@/modules/availability/resume";
 import {
   deliveryRecoveryDedupeKey,
   WHATSAPP_RECOVERY_AGE_MS,
@@ -429,7 +429,10 @@ async function answerComing(p: {
           tenantId: p.tenantId,
           OR: [
             { kind: "DEBOUNCE", dedupeKey: debounceDedupeKey(threadId) },
-            { kind: "RESUME_AT_OPENING", dedupeKey: resumeDedupeKey(threadId) },
+            {
+              kind: "RESUME_AT_OPENING",
+              dedupeKey: { in: owedDedupeKeys(threadId) },
+            },
           ],
           status: { in: ["PENDING", "CLAIMED"] },
         },

@@ -274,7 +274,11 @@ describe.skipIf(!dbUp)("out-of-hours away message (issue #153)", () => {
         settings: {
           debounce: { enabled: false },
           split: { enabled: false },
-          availability: { enabled: true, awayMessage: AWAY_COPY },
+          availability: {
+            enabled: true,
+            awayMessage: AWAY_COPY,
+            outOfHoursAction: "note_only",
+          },
         },
       },
       select: { id: true },
@@ -296,7 +300,11 @@ describe.skipIf(!dbUp)("out-of-hours away message (issue #153)", () => {
         settings: {
           debounce: { enabled: false },
           split: { enabled: false },
-          availability: { enabled: true, awayMessage: AWAY_COPY },
+          availability: {
+            enabled: true,
+            awayMessage: AWAY_COPY,
+            outOfHoursAction: "note_only",
+          },
         },
       },
       select: { id: true },
@@ -309,7 +317,11 @@ describe.skipIf(!dbUp)("out-of-hours away message (issue #153)", () => {
         settings: {
           debounce: { enabled: false },
           split: { enabled: false },
-          availability: { enabled: false, awayMessage: AWAY_COPY },
+          availability: {
+            enabled: false,
+            awayMessage: AWAY_COPY,
+            outOfHoursAction: "note_only",
+          },
         },
       },
       select: { id: true },
@@ -388,7 +400,11 @@ describe.skipIf(!dbUp)("out-of-hours away message (issue #153)", () => {
         settings: {
           debounce: { enabled: false },
           split: { enabled: false },
-          availability: { enabled: true, awayMessage: AWAY_COPY },
+          availability: {
+            enabled: true,
+            awayMessage: AWAY_COPY,
+            outOfHoursAction: "note_only",
+          },
         },
       },
       select: { id: true },
@@ -790,10 +806,9 @@ describe.skipIf(!dbUp)("out-of-hours away message (issue #153)", () => {
 
   // A WhatsApp conversation is never closed, so a watermark from a previous day is the ordinary case,
   // not an edge one: the customer asking again tomorrow is asking again, and gets an answer.
-  test("a new day re-sends the away message without re-posting the note", async () => {
+  test("a new closed period re-sends the away message and the note, once each", async () => {
     const convId = 9104;
-    // Both watermarks carry the older day: the away message is due again, the note is not (it is
-    // one-shot per conversation, and this conversation already has one).
+    // Both watermarks carry an older closed period.
     await seedConversation(
       convId,
       inboxWithCopyId,
@@ -806,6 +821,6 @@ describe.skipIf(!dbUp)("out-of-hours away message (issue #153)", () => {
     await deliverCustomerMessage(convId, INBOX_WITH_COPY, 7);
 
     expect(publicOn(convId)).toHaveLength(1);
-    expect(notesOn(convId)).toEqual([]);
+    expect(notesOn(convId)).toHaveLength(1);
   });
 });

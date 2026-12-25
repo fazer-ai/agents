@@ -116,6 +116,9 @@ export type ConfigIssueKey =
   // agent, which reads a schedule Chatwoot cannot see, serves the customer through it.
   | "outOfHoursBoth"
   | "outOfHoursChatwoot"
+  // What the agent does with a message received out of hours was chosen by the upgrade, and nobody has
+  // confirmed or changed it.
+  | "outOfHoursUnconfirmed"
   | "textCap"
   // The tenant's Langfuse credential, and the credential of an MCP connection granted to this agent,
   // when the current ENCRYPTION_KEY cannot decrypt them. Raised for that state only: tracing is
@@ -1242,6 +1245,18 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
       // screen — but every move the operator can make from this console starts there.
       sectionId: "availability",
       inboxNames: outOfOffice.map((i) => i.name),
+    });
+  }
+  // Asked only of an agent whose schedule closes: with none, the choice has nothing to act on.
+  if (
+    !input.agentMonitoring &&
+    scheduleCanClose(input.savedSchedule) &&
+    readAvailabilityConfig(input.settings).outOfHoursUnconfirmed
+  ) {
+    issues.push({
+      key: "outOfHoursUnconfirmed",
+      tab: "behavior",
+      sectionId: "availability",
     });
   }
   // Last: these are about text already in the row, not about a feature that cannot run, so they read

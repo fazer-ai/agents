@@ -1170,7 +1170,11 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
       appDb,
       { settingsMode: "replace" },
     );
-    expect(replaced.settings).toEqual({ split: { enabled: false } });
+    // What to do with messages out of hours is the one choice a replace has to name to change.
+    expect(replaced.settings).toEqual({
+      split: { enabled: false },
+      availability: { outOfHoursAction: "answer_at_opening" },
+    });
   });
 
   // ORDER, and it is the reason the drop rule is first among the settings rules: a bag that is both

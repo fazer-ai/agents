@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage } from "@langchain/core/messages";
+import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { setPublisher } from "@/api/features/realtime/realtime.service";
 import { encryptJson } from "@/api/lib/crypto";
+import type { RuntimeDeps } from "@/graph/runtime";
 import { createChatwootClient } from "@/modules/chatwoot/client";
 import {
   claimOpenForHumanQueue,
@@ -101,6 +105,9 @@ let whileToggling: (() => Promise<void>) | null = null;
 // committing between a live read and what its caller does with it.
 const whileReading = new Map<number, () => Promise<void>>();
 const posted: { url: string; body: unknown }[] = [];
+// The messages a conversation holds, for the tests that run a whole turn: the page a live read answers
+// with, which the turn's own reply joins when it is sent.
+const livePages = new Map<number, Record<string, unknown>[]>();
 const realFetch = globalThis.fetch;
 
 const stubFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -128,6 +135,21 @@ const stubFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       );
     }
     liveStatus.set(Number(toggle[1]), String(body.status));
+  }
+  const messages = url.match(/\/conversations\/(\d+)\/messages/);
+  const messagesPage = messages && livePages.get(Number(messages[1]));
+  if (messagesPage) {
+    if ((init?.method ?? "GET") === "GET")
+      return Response.json({ payload: messagesPage });
+    messageSeq += 1;
+    const sent = {
+      ...(body as Record<string, unknown>),
+      id: messageSeq,
+      message_type: 1,
+      sender: { id: OUR_BOT, type: "agent_bot" },
+    };
+    messagesPage.push(sent);
+    return Response.json(sent);
   }
   // The live read the takeover reconciles from, answered the way the REST show does: the current
   // status, the bot still holding it, and an `updated_at` — the field the toggle response itself
@@ -380,9 +402,16 @@ describe.skipIf(!dbUp)("a human reply ends the agent's attendance", () => {
     // Chatwoot fans one message to the conversation's assigned bot AND the inbox's.
     route: number | null = OUR_BOT,
     holder = OUR_BOT,
+    runtime: Partial<RuntimeDeps> = {},
   ): Promise<"processed" | "skipped"> {
     deliverySeq += 1;
     messageSeq += 1;
+    livePages.get(convId)?.push({
+      private: false,
+      ...over,
+      id: messageSeq,
+      message_type: over.message_type === "incoming" ? 0 : 1,
+    });
     const event = (over.event as string) ?? "message_created";
     // The stub's Chatwoot now holds this message, which is what a live read after it would see.
     liveLatestMessageId.set(convId, messageSeq);
@@ -410,7 +439,7 @@ describe.skipIf(!dbUp)("a human reply ends the agent's attendance", () => {
       deliveryRowId: delivery.id,
       agentBotId: route,
       normalized: n,
-      deps,
+      deps: { ...deps, ...runtime },
       onDirectTurn: () => {
         turnsRan += 1;
       },
@@ -472,6 +501,12 @@ describe.skipIf(!dbUp)("a human reply ends the agent's attendance", () => {
     content: text,
     message_type: "outgoing",
     sender: { id: 5, name: "Ana", type: "user" },
+  });
+
+  // An external system's notice, posted on a user's token and naming itself as the platform's.
+  const platformNotice = (text: string) => ({
+    ...composerReply(text),
+    content_attributes: { fazer_ai_platform_sent: true },
   });
 
   const customerSays = (text: string) => ({
@@ -565,6 +600,76 @@ describe.skipIf(!dbUp)("a human reply ends the agent's attendance", () => {
       via: "composer",
     });
   });
+
+  // Chatwoot files a platform send under the token's owner, a user. Nobody answered the customer, so
+  // the conversation stays with the agent, which goes on answering; what the notice said is still
+  // remembered, since the customer read it.
+  test("a message marked as the platform's is not a person, and is still remembered", async () => {
+    const conv = 8404;
+    turnsRan = 0;
+    await deliver(conv, { ...customerSays("bom dia") });
+    await deliver(conv, { ...platformNotice("Seu pedido saiu para entrega") });
+    expect(toggles(conv)).toHaveLength(0);
+    expect((await convRow(conv))?.status).toBe("pending");
+    expect(await takeoverRows(conv)).toHaveLength(0);
+    const jobs = await suDb.schedulerJob.findMany({
+      where: { tenantId, kind: "INGEST_MESSAGE" },
+      select: { payload: true },
+    });
+    expect(
+      jobs
+        .map((j) => j.payload as Record<string, unknown>)
+        .filter((p) => p.conversationId === conv && p.role === "human_agent"),
+    ).toHaveLength(1);
+    await deliver(conv, { ...customerSays("que horas chega?") });
+    expect(turnsRan).toBe(2);
+  });
+
+  // The same message landing while the turn is thinking.
+  test.each([
+    ["the platform's mark, the agent answers once", true, 1, "pending"],
+    ["no mark, the person has the conversation", false, 0, "open"],
+  ] as const)(
+    "a user's message during a turn: with %s",
+    async (_name, marked, replies, status) => {
+      const conv = marked ? 8405 : 8406;
+      const REPLY = "Chega até as 18h.";
+      livePages.set(conv, []);
+      let calls = 0;
+      const answer = async () => {
+        calls += 1;
+        if (calls === 1)
+          await deliver(conv, {
+            ...(marked ? platformNotice : composerReply)("Pedido em rota"),
+          });
+        return new AIMessage(REPLY);
+      };
+      await deliver(
+        conv,
+        { ...customerSays("que horas chega?") },
+        INBOX_ID,
+        OUR_BOT,
+        OUR_BOT,
+        {
+          makeModel: () =>
+            ({
+              invoke: answer,
+              bindTools: () => ({ invoke: answer }),
+            }) as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+          sleep: async () => {},
+        },
+      );
+      expect(calls).toBeGreaterThan(0);
+      expect(
+        (livePages.get(conv) ?? []).filter((m) => m.content === REPLY),
+      ).toHaveLength(replies);
+      expect((await convRow(conv))?.status).toBe(status);
+      expect(toggles(conv)).toHaveLength(marked ? 0 : 1);
+      livePages.delete(conv);
+    },
+  );
 
   // Re-delivery is idempotent through the gate, not through bookkeeping: the second pass finds the
   // conversation no longer `pending`, so nothing is written and nothing is logged twice.

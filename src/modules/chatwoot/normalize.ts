@@ -609,8 +609,13 @@ export function inboundTranscriptionOnUpdate(
 // excluded (our own is already in the memory thread; another bot's is not this agent's dialogue), and
 // so are private notes (the team talking to itself). A REACTION is excluded too: the fork stores an
 // emoji react as a real outgoing message from `Current.user`, and ingesting it would put
-// `atendente: 👍` in the attendance's memory. It is a nod, not something the team said.
+// `atendente: 👍` in the attendance's memory. It is a nod, not something the team said. Nor is a
+// message carrying the platform's mark, which Chatwoot files under the token's owner.
 export function isHumanAgentMessage(e: NormalizedChatwootEvent): boolean {
+  return isPublicUserMessage(e) && e.message?.platformSent !== true;
+}
+
+function isPublicUserMessage(e: NormalizedChatwootEvent): boolean {
   return (
     e.message?.messageType === "outgoing" &&
     e.message.private !== true &&
@@ -785,7 +790,17 @@ export function mayBeNewHumanReply(e: NormalizedChatwootEvent): boolean {
 // joined once here. The route rather than a boolean, so the caller that acts and the flow-log line
 // that says why (the CRM or somebody's phone) cannot disagree. The two predicates are DISJOINT (a
 // `user` sender vs no sender), so the order they are asked in decides nothing.
-export type HumanReplyRoute = "composer" | "device";
+export type HumanReplyRoute = "composer" | "device" | "platform";
+// `platform` names NO person: a public message under a user's token with the platform's mark. The
+// customer read it and no turn of ours wrote it, so the memory takes it like a reply, and this keeps
+// it from ending the attendance.
+export type TakeoverRoute = Exclude<HumanReplyRoute, "platform">;
+
+export function takeoverRoute(
+  route: HumanReplyRoute | null,
+): TakeoverRoute | null {
+  return route === "platform" ? null : route;
+}
 // What the payload alone can say: a route, or a phone reply carrying only Cloud's marks, which only a
 // Cloud inbox makes a `device` route (`resolveHumanReplyRoute`).
 export type HumanReplyShape = HumanReplyRoute | "cloud_echo";
@@ -798,6 +813,7 @@ export function humanReplyShape(
   e: NormalizedChatwootEvent,
 ): HumanReplyShape | null {
   if (isHumanAgentMessage(e)) return "composer";
+  if (isPublicUserMessage(e)) return "platform";
   return deviceReplyShape(e);
 }
 
@@ -816,7 +832,7 @@ export function resolveHumanReplyRoute(
   shape: HumanReplyShape | null,
   opts: { whatsappProvider: string | null },
 ): HumanReplyRoute | null {
-  if (shape === "composer") return "composer";
+  if (shape === "composer" || shape === "platform") return shape;
   if (
     shape === "device" &&
     phoneReplyMarked(

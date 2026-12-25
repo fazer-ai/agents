@@ -285,6 +285,7 @@ import {
   normalizeChatwootEvent,
   parseLiveConversation,
   shouldBotHandle,
+  takeoverRoute,
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
@@ -7225,8 +7226,9 @@ async function processDelivery(
   const humanReplyBy = newHumanReplyRoute(n, {
     whatsappProvider: rt?.whatsappProvider ?? null,
   });
+  const takenOverBy = takeoverRoute(humanReplyBy);
   if (
-    humanReplyBy !== null &&
+    takenOverBy !== null &&
     act &&
     rt?.mode === "production" &&
     n.conversationId !== null &&
@@ -7237,7 +7239,7 @@ async function processDelivery(
       tenantId: params.tenantId,
       instanceId: params.instanceId,
       conversationId,
-      route: humanReplyBy,
+      route: takenOverBy,
       // NOTE: The ROUTE's bot, the identity `act` asked about: asking the inbox persona instead makes a
       // stricter second gate that neither fanned delivery passes, leaving the answered conversation
       // `pending`. The token stays the inbox persona's: the fence asks whether THIS DELIVERY may act, the

@@ -417,8 +417,10 @@ The receiver closes it: on a human reply it puts the conversation in the human q
 
 | route | how it looks on the wire |
 | --- | --- |
-| Chatwoot composer | `outgoing`, `sender.type == "user"` (`isHumanAgentMessage`) |
+| Chatwoot composer | `outgoing`, `sender.type == "user"`, without the platform's mark (`isHumanAgentMessage`) |
 | the paired phone / another WhatsApp client | `outgoing`, `sender == null`, `content_attributes.external_sender_name == "WhatsApp"` (`isDeviceAttendantMessage`) |
+
+**A message marked `fazer_ai_platform_sent` is not a person**, although Chatwoot files it under a user (the owner of the token that posted it). It is a route of its own, `platform`: the customer read it and no turn wrote it, so it goes into the memory and its media is read as before, but `takeoverRoute` answers null for it, live and in the recovery, and the conversation stays with the agent.
 
 The device row also requires the inbox's **provider** to be one whose send path reserves its WhatsApp id before the request (`baileys`, `native`, `uazapi`), read from the mirrored `Inbox.provider`. WhatsApp echoes back every message the session sends, our own replies included, and those echoes are matched to the row that produced them by `source_id` — written from the send RESPONSE. When that response is lost and the job retries, the echo carries an id Chatwoot never saw and is stored as a **new** sender-less outgoing message with the same marker; the fork's own comment names the shape, "rendered as if an agent had replied from the phone". The three providers above close it with a reservation, so an unmatched echo of our own reply cannot exist there. `zapi` writes the marker and matches on `source_id` alone, so the device leg is refused on it — acting there would have the agent take the conversation away from itself and file its own reply in the contact's memory as the attendant's. The composer leg is unaffected on every provider: it is sender-typed.
 

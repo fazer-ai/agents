@@ -583,7 +583,7 @@ model ChatwootWebhookDelivery {
   // column above, and nothing here can hold what the customer wrote.
   inboundMessageId           Int?                  @map("inbound_message_id")
   // WHAT THIS DELIVERY OWED, when what it owed was a human-reply takeover (issue #439). `composer`
-  // or `device`, from `humanReplyShape` — the half of the route the PAYLOAD answers, written at
+  // or `device` (or `platform`, which owes only its memory), from `humanReplyShape` — the half of the route the PAYLOAD answers, written at
   // INSERT so a process that dies before the takeover still leaves the fact behind. Null on every
   // other delivery, and on every row written before this column existed.
   //

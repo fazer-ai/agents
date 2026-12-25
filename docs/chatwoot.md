@@ -294,9 +294,9 @@ is no principal of this system.
 
 `settings.availability.resumeAtOpening` (`src/modules/availability/resume.ts`, `resume-job.ts`) answers, when the agent's schedule opens, the conversations that got a customer message while it was closed. Absent is off, so an agent saved without the field behaves as before; an agent created from scratch is born with it on, whichever door creates it (`withNewAgentDefaults`), and a clone, an import or a restored version carries what its source says.
 
-**Arming.** The availability gate arms one `RESUME_AT_OPENING` job per conversation, before it posts the operator's note, so the note promises only what was armed. The payload keeps the first message still owed (`sinceMessageId`) and the agent that silenced it; a second message in the same night moves the row and keeps that first id. `runAt` is the next opening plus a fixed place per conversation within five minutes (`RESUME_SPREAD_MS`), or the opening itself when the schedule closes again before that place. Nothing is armed for a message that arrived with the setting off, so turning it on answers nothing old. A changed schedule, a removed one, or an agent moved to another one re-times the pending rows (`retimeResumesOfAgents`): a later opening would be found by the run itself, an earlier one would not.
+**Arming.** The availability gate arms one `RESUME_AT_OPENING` job per conversation, before it posts the operator's note, so the note promises only what was armed. The payload keeps the first message still owed (`sinceMessageId`) and the agent that silenced it; a second message in the same night moves the row and keeps that first id. `runAt` is the next opening plus a fixed place per conversation within five minutes (`RESUME_SPREAD_MS`), or the opening itself when the schedule closes again before that place. Nothing is armed for a message that arrived with the setting or the agent off, and one that finds an answer already waiting is left out of it (`notOwed` in the payload), so turning it on answers nothing old. A changed schedule, a removed one, or an agent moved to another one re-times the pending rows (`retimeResumesOfAgents`): a later opening would be found by the run itself, an earlier one would not.
 
-**What the operator's note says** depends on the state (`outOfHoursNote`): it will be answered at the opening unless somebody answers first; it will not, and where to turn the setting on; the schedule has no next opening; the agent is switched off. It is posted once per conversation, until `/reset`.
+**What the operator's note says** depends on the state (`outOfHoursNote`): it will be answered at the opening unless somebody answers first; WhatsApp's 24 hours will be over by then, so a template goes out instead or, with none configured, nothing reaches the customer; it will not be answered, and where to turn the setting on; the schedule has no next opening; the agent is switched off. It is posted once per conversation, until `/reset`, and again when what it says changed (`conversations.out_of_hours_notice_fate`).
 
 **The run asks everything again**, because hours went by:
 
@@ -308,11 +308,12 @@ is no principal of this system.
 | Chatwoot does not answer | the job fails and retries: the mirror's word could talk over whoever took the conversation |
 | A person, another bot or a later turn already answered | nothing is sent for what came before the answer; what the customer wrote after it is still owed |
 | The contact is not authorized | a private note |
-| The account is over its spend ceiling | the operator's sentence, the handoff and the note, as for a live message |
-| The WhatsApp 24h window closed | a proactive send: the default template, or the drafted reply as a private note ([`service-window.md`](service-window.md)) |
+| The authorization check does not answer | the job fails and retries |
+| The account is over its spend ceiling | the operator's sentence, the handoff and the note, as for a live message (past the 24h window, only the handoff and the note) |
+| The WhatsApp 24h window closed | a proactive send: the default template, or the drafted reply as a private note ([`service-window.md`](service-window.md)), or a note that the proactive limit was reached |
 | Another turn holds the conversation | the job comes back in 30 s |
 
-The agent's own away message is not an answer. The reply itself is the re-engage button's path (`answerAtOpening` in `src/modules/conversations/reengage.ts`): one turn over the whole tail, claimed at most once, with `initiatedBy: "opening"` overturning the silence that the gate recorded and nothing else. A send that fails after the claim cannot be repeated by a later run, so the next run hands the conversation to the team with the note any failed turn leaves, and so does a job that runs out of attempts. `/reset` retires the job.
+The agent's own away message is not an answer. The reply itself is the re-engage button's path (`answerAtOpening` in `src/modules/conversations/reengage.ts`): one turn over the whole tail, claimed at most once, with `initiatedBy: "opening"` overturning the silence that the gate recorded and nothing else. A send that fails after the claim, or a process that dies before it, cannot be repeated by a later run, so the next run (once the claim is five minutes old and the thread still shows no reply) hands the conversation to the team with the note any failed turn leaves, and so does a job that runs out of attempts. `/reset` retires the job.
 
 ## Attribution gate (`shouldBotHandle`)
 

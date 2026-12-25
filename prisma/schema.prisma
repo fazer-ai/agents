@@ -1351,10 +1351,11 @@ model Conversation {
   // took it. Cleared by /teste.
   testParkedOpenAt                DateTime? @map("test_parked_open_at")
   testParkedAssigneeId            Int?      @map("test_parked_assignee_id")
-  // When the one-shot "message received outside business hours" private note was posted. Same anti-spam
-  // one-shot as testNoticeSentAt: the agent stays silent outside its configured business hours and the
-  // operator is notified once per conversation (NULL = not yet). /reset clears it.
+  // When the "message received outside business hours" private note was last posted, and what it said
+  // would happen to the message (`OutOfHoursFate`). The operator is told once per conversation (NULL =
+  // not yet), and again only when the answer changed. /reset clears both.
   outOfHoursNoticeSentAt          DateTime? @map("out_of_hours_notice_sent_at")
+  outOfHoursNoticeFate            String?   @map("out_of_hours_notice_fate")
   // When the customer-facing out-of-hours message was last SENT (issue #153). Separate from the note
   // above because the two answer different questions on different clocks: the note tells the operator
   // why the bot is quiet, once per conversation; the message tells the CUSTOMER, once per local day,

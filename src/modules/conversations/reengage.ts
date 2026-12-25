@@ -525,6 +525,12 @@ async function answerTail(
       },
       contactAuthFlowEvent(auth),
     );
+    // NOTE: a check that did not answer says nothing about the contact. The button's operator presses
+    // again; the opening has a job whose retries do.
+    if (opening && auth.outcome === "error")
+      throw new Error(
+        `the contact authorization check did not answer (${auth.reason ?? "unknown"})`,
+      );
     if (auth.outcome !== "allowed") return { outcome: "not-authorized" };
     // The facts the endpoint volunteered about this contact, for the prompt of the turn below: this
     // path re-asks the gate for the same reason it re-reads the mirror, so the answer is current.

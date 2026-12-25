@@ -62,6 +62,8 @@ export interface ResumePayload {
   agentId: bigint;
   // The first message silenced since the conversation was last answered: nothing older is owed.
   sinceMessageId: number;
+  // Messages received after it that no answer was promised to: the setting or the agent was off.
+  notOwed: number[];
 }
 
 export function readResumePayload(
@@ -75,7 +77,16 @@ export function readResumePayload(
   )
     return null;
   const id = parseDbId(agentId);
-  return id === null ? null : { threadId, agentId: id, sinceMessageId };
+  return id === null
+    ? null
+    : { threadId, agentId: id, sinceMessageId, notOwed: notOwedOf(payload) };
+}
+
+function notOwedOf(payload: unknown): number[] {
+  const v = (payload as { notOwed?: unknown } | null)?.notOwed;
+  return Array.isArray(v)
+    ? v.filter((id): id is number => typeof id === "number")
+    : [];
 }
 
 function sinceOf(payload: unknown): number | null {
@@ -123,6 +134,7 @@ export async function armResumeAtOpening(params: {
               agentId: String(agentId),
               sinceMessageId:
                 owed === null ? messageId : Math.min(owed, messageId),
+              ...(owed === null ? {} : { notOwed: notOwedOf(row?.payload) }),
             },
             rearm: "new-work",
           });
@@ -131,6 +143,47 @@ export async function armResumeAtOpening(params: {
     { label: `resume arm (thread=${threadId})`, sleep: params.sleep },
   );
   return runAt;
+}
+
+// Leaves one message out of the answer that is waiting, if any: it arrived with the setting or the
+// agent off, and turning either back on answers only what arrived while it was on. Best-effort, as the
+// note that says so.
+export async function excludeFromResume(params: {
+  tenantId: bigint;
+  threadId: string;
+  messageId: number;
+  base?: PrismaClient;
+}): Promise<void> {
+  const { tenantId, threadId, messageId } = params;
+  try {
+    await runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), (db) =>
+      withEntityLock(db, `resume-arm:${threadId}`, async () => {
+        const row = await db.schedulerJob.findFirst({
+          where: {
+            kind: "RESUME_AT_OPENING",
+            dedupeKey: resumeDedupeKey(threadId),
+            status: "PENDING",
+          },
+          select: { id: true, payload: true },
+        });
+        if (!row) return;
+        await db.schedulerJob.updateMany({
+          where: { id: row.id, status: "PENDING" },
+          data: {
+            payload: {
+              ...(row.payload as Prisma.JsonObject),
+              notOwed: [...new Set([...notOwedOf(row.payload), messageId])],
+            },
+          },
+        });
+      }),
+    );
+  } catch (err) {
+    logger.warn(
+      { err, tenantId: String(tenantId), messageId },
+      "resume: could not leave a message out of the waiting answer",
+    );
+  }
 }
 
 // Re-times the waiting answers of these agents after their schedule changed. An opening moved later

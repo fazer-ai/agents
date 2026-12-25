@@ -1,9 +1,16 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import { parseThreadId, runAgentNudge } from "@/graph/nudge";
-import { isRepairableNudgeRefusal, nextNudgeRetry } from "@/graph/nudge-retry";
-import type { AgentConfig } from "@/graph/prepare";
+import {
+  type NudgeHeldBack,
+  parseThreadId,
+  runAgentNudge,
+} from "@/graph/nudge";
+import {
+  isRepairableNudgeRefusal,
+  nextNudgeRetry,
+  nudgeReachedConversation,
+} from "@/graph/nudge-retry";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -55,7 +62,10 @@ import {
   readServiceWindowConfig,
 } from "@/modules/service-window/service";
 import { announceSpendCeilingOnConversation } from "@/modules/spend-ceiling/notice";
-import type { SpendCeilingResult } from "@/modules/spend-ceiling/service";
+import {
+  type SpendCeilingResult,
+  spendCeilingVerdict,
+} from "@/modules/spend-ceiling/service";
 import { readResumePayload, resumeRunAt } from "./resume";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
@@ -77,6 +87,15 @@ export const RESUME_WINDOW_SILENT_NOTE =
   "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
 export const RESUME_NOT_AUTHORIZED_NOTE =
   "🌙 O horário de atendimento abriu, mas o contato não está autorizado a ser atendido por este agente. A mensagem recebida fora do horário continua sem resposta.";
+
+export const RESUME_PROACTIVE_LIMIT_NOTE =
+  "🌙 O horário de atendimento abriu, mas a janela de 24 horas do WhatsApp desta conversa já fechou e o limite de mensagens proativas foi atingido, então o agente não enviou nada. A mensagem recebida fora do horário continua sem resposta: alguém da equipe precisa retomar com um template.";
+
+// How long a claimed message may go without a visible reply before it counts as one that was never
+// sent: past the slowest delivery of a reply in balloons.
+const CLAIM_SETTLE_MS = 5 * 60_000;
+// Chatwoot stamps its messages on its own clock.
+const CLOCK_SKEW_MS = 60_000;
 
 const DONE: JobResult = { outcome: "done" };
 
@@ -177,7 +196,7 @@ export async function resumeAtOpeningHandler(
     );
     return DONE;
   }
-  const { threadId, sinceMessageId } = payload;
+  const { threadId, sinceMessageId, notOwed } = payload;
   const { tenantId, instanceId, conversationId } = parsed;
   const standDown = (why: string): JobResult => {
     logger.info(
@@ -232,7 +251,7 @@ export async function resumeAtOpeningHandler(
   // What the customer wrote since the silence began, and which of it nobody answered.
   const splitTail = async (page: ChatwootMessageRow[]) => {
     const written = pendingIncoming(page, sinceMessageId - 1).filter(
-      (m) => !m.imported,
+      (m) => !m.imported && !notOwed.includes(m.id),
     );
     const answeredThrough = foreignReplyBoundary(page, {
       managedBotId: bot?.chatwootAgentBotId ?? null,
@@ -255,25 +274,41 @@ export async function resumeAtOpeningHandler(
       ),
     };
   };
-  const tail = await splitTail(
-    await readBurstPage(client, conversationId, {
-      armedLast: null,
-      after: sinceMessageId - 1,
-      reactionArmed: true,
-    }),
-  );
+  const page = await readBurstPage(client, conversationId, {
+    armedLast: null,
+    after: sinceMessageId - 1,
+    reactionArmed: true,
+  });
+  const tail = await splitTail(page);
   const newest = Math.max(
     sinceMessageId,
     ...tail.byNobodyElse.map((m) => m.id),
   );
   if (tail.owed.length === 0) {
-    // NOTE: a run whose send failed had already claimed the messages, and a claim is never given back:
-    // no later turn may answer them, so the conversation goes to the team.
-    if (
-      job.attempts > 0 &&
-      conv.lastError !== null &&
-      tail.byNobodyElse.length > 0
-    ) {
+    // A run that claimed the messages and did not send, by a refused send or a process that died,
+    // leaves a claim nobody gives back: no later turn may answer them, so the conversation goes to the
+    // team. With no error recorded, only a reply missing from the thread tells it from an answer.
+    const retried = job.attempts > 0 || job.payload.unsent === true;
+    const unsent =
+      !retried || tail.byNobodyElse.length === 0
+        ? "no"
+        : conv.lastError !== null
+          ? "yes"
+          : await claimWithoutReply({
+              tenantId,
+              conversationDbId: conv.id,
+              messageIds: tail.byNobodyElse.map((m) => m.id),
+              page,
+              now,
+              base,
+            });
+    if (unsent === "too-early")
+      return {
+        outcome: "reschedule",
+        runAt: new Date(now.getTime() + CLAIM_SETTLE_MS),
+        payloadPatch: { unsent: true },
+      };
+    if (unsent === "yes") {
       await announceFailedTurn({
         tenantId,
         instanceId,
@@ -283,7 +318,7 @@ export async function resumeAtOpeningHandler(
           fence: (await jobRetired(job, base)) ? "superseded" : "clear",
         }),
         aboutMessageId: newest,
-        error: conv.lastError,
+        error: conv.lastError ?? "the reply was interrupted before it was sent",
         base,
         deps: { makeClient: deps.makeClient },
       });
@@ -312,8 +347,30 @@ export async function resumeAtOpeningHandler(
     now,
     { channelType: inbox.channelType, provider: inbox.provider },
   );
+  const announceCeiling = (
+    verdict: SpendCeilingResult,
+    speaker: { agentId: bigint; agentBotId: number | null },
+  ) =>
+    announceOverCeiling({
+      tenantId,
+      instanceId,
+      conversationId,
+      conversationRowId: conv.id,
+      lastMessageId: newest,
+      verdict,
+      speaker,
+      customerReachable: mode === "freeform",
+      client,
+      stillWanted: () => stillWanted({ strict: false }),
+      note,
+      base,
+    });
   if (mode !== "freeform") {
+    const held: { why: NudgeHeldBack | null } = { why: null };
     const outcome = await runAgentNudge({
+      onHeldBack: (why) => {
+        held.why = why;
+      },
       signal: run?.signal,
       runKey: `job:${job.id}`,
       expectAgentId: agent.id,
@@ -337,6 +394,20 @@ export async function resumeAtOpeningHandler(
       base,
       deps,
     });
+    if (outcome === "over-ceiling") {
+      const verdict = await spendCeilingVerdict({
+        tenantId,
+        source: "inbox",
+        base,
+      });
+      if (verdict.state === "over") {
+        await announceCeiling(verdict, {
+          agentId: agent.id,
+          agentBotId: bot?.chatwootAgentBotId ?? null,
+        });
+        return DONE;
+      }
+    }
     if (isRepairableNudgeRefusal(outcome)) {
       const retry = nextNudgeRetry(job.payload, now);
       if (retry.retry)
@@ -345,10 +416,16 @@ export async function resumeAtOpeningHandler(
           runAt: retry.runAt,
           payloadPatch: { nudgeRetries: retry.attempt },
         };
-      await note(RESUME_WINDOW_SILENT_NOTE);
-      return DONE;
+      // NOTE: the job's own retries, then the note and the handoff any turn that failed leaves.
+      throw new Error(`the agent stayed unable to answer (${outcome})`);
     }
-    if (outcome === "silent") await note(RESUME_WINDOW_SILENT_NOTE);
+    if (held.why === "authorization-unavailable")
+      throw new Error("the contact authorization check did not answer");
+    if (held.why === "not-authorized") await note(RESUME_NOT_AUTHORIZED_NOTE);
+    else if (held.why === "proactive-limit")
+      await note(RESUME_PROACTIVE_LIMIT_NOTE);
+    else if (nudgeReachedConversation(outcome)) run?.commit();
+    else if (outcome === "silent") await note(RESUME_WINDOW_SILENT_NOTE);
     return DONE;
   }
 
@@ -362,20 +439,7 @@ export async function resumeAtOpeningHandler(
         signal: run?.signal,
         afterThrow: jobRetriesAfterFailure(job) ? "retry" : "dead_letter",
         stillWanted,
-        onOverCeiling: (verdict, loaded) =>
-          announceOverCeiling({
-            tenantId,
-            instanceId,
-            conversationId,
-            conversationRowId: conv.id,
-            lastMessageId: newest,
-            verdict,
-            loaded,
-            client,
-            stillWanted: () => stillWanted({ strict: false }),
-            note,
-            base,
-          }),
+        onOverCeiling: announceCeiling,
       },
       deps,
       base,
@@ -410,6 +474,41 @@ export async function resumeAtOpeningHandler(
     }
     throw err;
   }
+}
+
+// Whether the newest claim over these messages has no reply of ours in the thread after it. The away
+// message is ours too, but it left while the schedule was closed, before any claim.
+async function claimWithoutReply(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  messageIds: number[];
+  page: readonly ChatwootMessageRow[];
+  now: Date;
+  base: PrismaClient;
+}): Promise<"yes" | "no" | "too-early"> {
+  const claim = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.messageReplyClaim.findFirst({
+      where: {
+        conversationId: p.conversationDbId,
+        messageId: { in: p.messageIds },
+        reason: "CLAIMED",
+      },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    }),
+  );
+  if (!claim) return "no";
+  const claimedAt = claim.createdAt.getTime();
+  const replied = p.page.some(
+    (m) =>
+      (m.messageType === "outgoing" || m.messageType === "template") &&
+      !m.private &&
+      !m.isReaction &&
+      !m.imported &&
+      (!m.createdAt || m.createdAt.getTime() >= claimedAt - CLOCK_SKEW_MS),
+  );
+  if (replied) return "no";
+  return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";
 }
 
 async function readLiveOwnership(p: {
@@ -451,7 +550,9 @@ async function announceOverCeiling(p: {
   conversationRowId: bigint;
   lastMessageId: number;
   verdict: SpendCeilingResult;
-  loaded: AgentConfig;
+  speaker: { agentId: bigint; agentBotId: number | null };
+  // False past WhatsApp's 24 hours, where the operator's sentence would be refused.
+  customerReachable: boolean;
   client: ChatwootClient;
   stillWanted: () => Promise<boolean>;
   note: (text: string) => Promise<void>;
@@ -466,8 +567,8 @@ async function announceOverCeiling(p: {
     );
     return (
       held !== null &&
-      shouldBotHandle(held, { ourAgentBotId: p.loaded.agentBotId }) &&
-      (await agentStillSpeaks(p.tenantId, p.loaded.agentId, p.base)) &&
+      shouldBotHandle(held, { ourAgentBotId: p.speaker.agentBotId }) &&
+      (await agentStillSpeaks(p.tenantId, p.speaker.agentId, p.base)) &&
       (await p.stillWanted())
     );
   };
@@ -490,8 +591,11 @@ async function announceOverCeiling(p: {
     occasion: `burst:${p.lastMessageId}`,
     cfg: p.verdict.cfg,
     verdict: p.verdict,
-    postPublicMessage: (text) =>
-      act("message", () => p.client.sendMessage(p.conversationId, text)),
+    postPublicMessage: async (text) =>
+      p.customerReachable &&
+      (await act("message", () =>
+        p.client.sendMessage(p.conversationId, text),
+      )),
     postPrivateNote: async (text) => {
       await p.note(text);
       return true;

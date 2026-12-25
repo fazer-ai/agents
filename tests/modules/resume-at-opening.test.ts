@@ -25,6 +25,7 @@ import {
 } from "@/modules/availability/resume";
 import {
   RESUME_NOT_AUTHORIZED_NOTE,
+  RESUME_PROACTIVE_LIMIT_NOTE,
   resumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
 import { parseSchedule } from "@/modules/business-hours/hours";
@@ -38,6 +39,7 @@ import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { clearSpendCeilingFlights } from "@/modules/spend-ceiling/notice";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { outboundUrl } from "@/tests/utils/outbound";
 import {
   dropReengageWorld,
   fakeModel,
@@ -173,6 +175,7 @@ interface Msg {
   content: string;
   message_type: number;
   private: boolean;
+  created_at?: number;
   sender?: { id: number; type: string };
 }
 const customer = (id: number, content: string): Msg => ({
@@ -557,7 +560,72 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(night.cw.notes).toEqual([RESUME_NOT_AUTHORIZED_NOTE]);
   });
 
-  test("over the spend ceiling the conversation gets what a live turn gives it", async () => {
+  // The endpoint is asked about the contact's phone, so these conversations have one.
+  const knownContact = async () => {
+    const { id } = await suDb.contact.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: world.instanceId,
+        chatwootContactId: 700_000 + seq,
+        phone: `+55119${String(80_000_000 + seq)}`,
+      },
+      select: { id: true },
+    });
+    return { contactId: id };
+  };
+  const authSettings = (extra: Record<string, unknown> = {}) => ({
+    ...extra,
+    contactAuth: {
+      enabled: true,
+      mode: "always",
+      url: outboundUrl("/check"),
+    },
+  });
+  const endpoint = (status: number, body: object) =>
+    (async () =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+
+  test("an authorization check that does not answer is retried, never read as a refusal", async () => {
+    await setAgent({ settings: authSettings() });
+    for (const closedWindow of [false, true]) {
+      seq += 1;
+      const night = await silenced(undefined, await knownContact());
+      const run = () =>
+        open(night, undefined, { contactAuthFetch: endpoint(503, {}) });
+      if (closedWindow)
+        await pastTheWindow(night, async () => {
+          await expect(run()).rejects.toThrow("did not answer");
+        });
+      else await expect(run()).rejects.toThrow("did not answer");
+      expect(night.cw.sent).toEqual([]);
+      expect(night.cw.notes).toEqual([]);
+    }
+  });
+
+  // An official WhatsApp conversation whose last inbound is older than the window.
+  async function pastTheWindow(night: Night, fn: () => Promise<void>) {
+    await suDb.inbox.update({
+      where: { id: world.inboxDbId },
+      data: { channelType: "Channel::Whatsapp", provider: "whatsapp_cloud" },
+    });
+    try {
+      await suDb.conversation.update({
+        where: { id: night.id },
+        data: { lastInboundAt: new Date(Date.now() - 40 * 3_600_000) },
+      });
+      await fn();
+    } finally {
+      await suDb.inbox.update({
+        where: { id: world.inboxDbId },
+        data: { channelType: null, provider: null },
+      });
+    }
+  }
+
+  async function overCeiling(fn: () => Promise<void>) {
     await suDb.tenant.update({
       where: { id: tenantId },
       data: {
@@ -584,12 +652,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       },
     });
     try {
-      const night = await silenced();
-      await open(night);
-      expect(night.cw.sent).toEqual(["Já chamo alguém."]);
-      expect(night.cw.toggled).toEqual(["open"]);
-      expect(night.cw.notes.length).toBe(1);
-      expect(night.cw.notes[0]).toContain("limite de gasto");
+      await fn();
     } finally {
       await suDb.tenant.update({
         where: { id: tenantId },
@@ -597,28 +660,130 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       });
       await suDb.spendCostSnapshot.deleteMany({ where: { tenantId } });
     }
+  }
+
+  test("over the spend ceiling the conversation gets what a live turn gives it", async () => {
+    await overCeiling(async () => {
+      const night = await silenced();
+      await open(night);
+      expect(night.cw.sent).toEqual(["Já chamo alguém."]);
+      expect(night.cw.toggled).toEqual(["open"]);
+      expect(night.cw.notes.length).toBe(1);
+      expect(night.cw.notes[0]).toContain("limite de gasto");
+    });
+  });
+
+  test("over the ceiling and past the window, the team gets the handoff and the reason, the customer nothing", async () => {
+    await overCeiling(async () => {
+      const night = await silenced();
+      await pastTheWindow(night, async () => {
+        expect(await open(night)).toEqual({ outcome: "done" });
+      });
+      expect(night.cw.sent).toEqual([]);
+      expect(night.cw.toggled).toEqual(["open"]);
+      expect(night.cw.notes.length).toBe(1);
+      expect(night.cw.notes[0]).toContain("limite de gasto");
+    });
   });
 
   test("past WhatsApp's 24 hours without a template, the reply becomes an explained note", async () => {
-    await suDb.inbox.update({
-      where: { id: world.inboxDbId },
-      data: { channelType: "Channel::Whatsapp", provider: "whatsapp_cloud" },
+    const night = await silenced();
+    let commits = 0;
+    await pastTheWindow(night, async () => {
+      expect(
+        await resumeAtOpeningHandler(
+          await claimed(night),
+          appDb,
+          {
+            makeModel: fakeModel,
+            makeClient: night.cw.make,
+            checkpointer: new MemorySaver(),
+          },
+          {
+            signal: new AbortController().signal,
+            commit: () => {
+              commits += 1;
+            },
+          },
+        ),
+      ).toEqual({ outcome: "done" });
     });
-    try {
-      const night = await silenced();
-      await suDb.conversation.update({
-        where: { id: night.id },
-        data: { lastInboundAt: new Date(Date.now() - 40 * 3_600_000) },
+    expect(night.cw.sent).toEqual([]);
+    expect(night.cw.notes).toEqual([`${OUTSIDE_WINDOW_NOTE_PREFIX}${REPLY}`]);
+    // From here a deadline may not start the run over.
+    expect(commits).toBe(1);
+  });
+
+  test("past the window, a contact the gate refuses is named as that", async () => {
+    await setAgent({ settings: authSettings() });
+    const night = await silenced(undefined, await knownContact());
+    await pastTheWindow(night, async () => {
+      await open(night, undefined, {
+        contactAuthFetch: endpoint(200, { authorized: false }),
       });
+    });
+    expect(night.cw.notes).toEqual([RESUME_NOT_AUTHORIZED_NOTE]);
+  });
+
+  test("past the window, a proactive limit already reached is said on the conversation", async () => {
+    await setAgent({ settings: { limits: { maxProactivePerDay: 1 } } });
+    const night = await silenced();
+    await suDb.agentTurnDelivery.create({
+      data: { tenantId, conversationId: night.id, proactive: true },
+    });
+    await pastTheWindow(night, async () => {
       expect(await open(night)).toEqual({ outcome: "done" });
-      expect(night.cw.sent).toEqual([]);
-      expect(night.cw.notes).toEqual([`${OUTSIDE_WINDOW_NOTE_PREFIX}${REPLY}`]);
-    } finally {
-      await suDb.inbox.update({
-        where: { id: world.inboxDbId },
-        data: { channelType: null, provider: null },
+    });
+    expect(night.cw.sent).toEqual([]);
+    expect(night.cw.notes).toEqual([RESUME_PROACTIVE_LIMIT_NOTE]);
+  });
+
+  test("a run that died between the claim and the send goes to the team, once the claim has settled", async () => {
+    const claim = (night: Night, minutesAgo: number) =>
+      suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: night.id,
+          messageId: 10,
+          reason: "CLAIMED",
+          createdAt: new Date(Date.now() - minutesAgo * 60_000),
+        },
       });
-    }
+    const ours = (id: number, minutesAgo: number): Msg => ({
+      id,
+      content: "Estamos fechados.",
+      message_type: 1,
+      private: false,
+      created_at: Math.floor(Date.now() / 1000) - minutesAgo * 60,
+      sender: { id: 9, type: "agent_bot" },
+    });
+
+    const night = await silenced();
+    // The night's away message is ours and is not the reply.
+    night.cw.messages.push(ours(11, 600));
+    await claim(night, 1);
+    const early = await open(night, await claimed(night, { attempts: 1 }));
+    if (early.outcome !== "reschedule")
+      throw new Error("expected a reschedule");
+    expect(early.payloadPatch).toEqual({ unsent: true });
+    expect(night.cw.notes).toEqual([]);
+    await suDb.messageReplyClaim.updateMany({
+      where: { conversationId: night.id },
+      data: { createdAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    // The wait gave the job its attempts back.
+    await open(night, await claimed(night, { payload: { unsent: true } }));
+    expect(night.cw.sent).toEqual([]);
+    expect(night.cw.toggled).toEqual(["open"]);
+    expect(night.cw.notes[0]).toContain("não conseguiu responder");
+
+    seq += 1;
+    const replied = await silenced();
+    await claim(replied, 10);
+    replied.cw.messages.push(ours(12, 9));
+    await open(replied, await claimed(replied, { attempts: 1 }));
+    expect(replied.cw.notes).toEqual([]);
+    expect(replied.cw.toggled).toEqual([]);
   });
 
   test("a send that failed after the claim goes to the team on the next run", async () => {
@@ -801,6 +966,44 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     await deliver(night, 41);
     expect(await jobs()).toEqual([]);
     expect(night.cw.notes[0]).toContain("não vai responder esta mensagem");
+  });
+
+  test("what arrives while the setting is off stays out of the answer, and the note follows the setting", async () => {
+    await setHours(closedNow());
+    const night = await silenced([customer(8, "antes")]);
+    const say = async (id: number, text: string) => {
+      night.cw.messages.push(customer(id, text));
+      await deliver(night, id);
+    };
+    await say(50, "tem estacionamento?");
+    await say(51, "e bicicletário?");
+    expect(night.cw.notes.length).toBe(1);
+    await setAgent({ settings: { availability: {} } });
+    await say(52, "e no feriado?");
+    expect(night.cw.notes.length).toBe(2);
+    expect(night.cw.notes[1]).toContain("não vai responder esta mensagem");
+    await setAgent({});
+    await say(53, "vocês têm wifi?");
+    expect(night.cw.notes.length).toBe(3);
+    expect(night.cw.notes[2]).toContain("vai responder esta conversa");
+
+    const [row] = await jobs();
+    expect(row?.payload).toMatchObject({ sinceMessageId: 50, notOwed: [52] });
+    await setHours([]);
+    const model = new ReadingModel();
+    await open(
+      night,
+      await claimed(night, { payload: row?.payload as object, since: 50 }),
+      { makeModel: () => model },
+    );
+    expect(night.cw.sent).toEqual([REPLY]);
+    expect(model.read).toContain("estacionamento");
+    expect(model.read).toContain("wifi");
+    const claims = await suDb.messageReplyClaim.findMany({
+      where: { conversationId: night.id, reason: "CLAIMED" },
+      select: { messageId: true },
+    });
+    expect(claims.map((c) => c.messageId).sort()).toEqual([50, 51, 53]);
   });
 
   test("a disabled agent promises nothing", async () => {

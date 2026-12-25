@@ -155,6 +155,7 @@ async function seedConversation(
       lastInboundAt: new Date(Date.now() - 3 * 60_000),
       awayMessageSentAt: awaySentAt,
       outOfHoursNoticeSentAt: noticeSentAt,
+      outOfHoursNoticeFate: "not-answered",
     },
     select: { id: true },
   });

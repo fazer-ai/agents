@@ -54,6 +54,7 @@ import {
 import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import {
   awayMessageDue,
+  FATE_BY_SEND_MODE,
   type OutOfHoursFate,
   outOfHoursNote,
   readAvailabilityConfig,
@@ -61,6 +62,7 @@ import {
 } from "@/modules/availability/away";
 import {
   armResumeAtOpening,
+  excludeFromResume,
   resumeDedupeKey,
 } from "@/modules/availability/resume";
 import {
@@ -224,6 +226,10 @@ import {
   retireJobsByDedupeKey,
   revokeJobsByKeyPrefixOn,
 } from "@/modules/scheduler/service";
+import {
+  proactiveSendMode,
+  readServiceWindowConfig,
+} from "@/modules/service-window/service";
 import { announceSpendCeilingOnConversation } from "@/modules/spend-ceiling/notice";
 import {
   announceSpendCeiling,
@@ -2930,6 +2936,7 @@ async function maybeConsumeCommandOrGate(params: {
         assigneeType: true,
         assigneeId: true,
         outOfHoursNoticeSentAt: true,
+        outOfHoursNoticeFate: true,
         awayMessageSentAt: true,
         redirectSentAt: true,
         redirectCount: true,
@@ -2943,6 +2950,7 @@ async function maybeConsumeCommandOrGate(params: {
     let agentId: bigint | null = null;
     let inboxChatwootId: number | null = null;
     let channelType: string | null = null;
+    let provider: string | null = null;
     let agentSettings: unknown = null;
     let mode = "production";
     let agentEnabled = true;
@@ -2950,10 +2958,16 @@ async function maybeConsumeCommandOrGate(params: {
     if (conv.inboxId !== null) {
       const inbox = await db.inbox.findUnique({
         where: { id: conv.inboxId },
-        select: { agentId: true, chatwootInboxId: true, channelType: true },
+        select: {
+          agentId: true,
+          chatwootInboxId: true,
+          channelType: true,
+          provider: true,
+        },
       });
       inboxChatwootId = inbox?.chatwootInboxId ?? null;
       channelType = inbox?.channelType ?? null;
+      provider = inbox?.provider ?? null;
       if (inbox?.agentId) {
         agentId = inbox.agentId;
         const agent = await db.agent.findUnique({
@@ -2989,6 +3003,7 @@ async function maybeConsumeCommandOrGate(params: {
       hours,
       inboxChatwootId,
       channelType,
+      provider,
       agentSettings,
     };
   });
@@ -3845,6 +3860,7 @@ async function maybeConsumeCommandOrGate(params: {
             lastRepliedAt: null,
             testNoticeSentAt: null,
             outOfHoursNoticeSentAt: null,
+            outOfHoursNoticeFate: null,
             awayMessageSentAt: null,
             ...redirectAnchors,
             lastError: null,
@@ -4568,7 +4584,17 @@ async function maybeConsumeCommandOrGate(params: {
           base,
           sleep: deps?.sleep,
         });
-        if (at) fate = "answered-at-opening";
+        // NOTE: WhatsApp's 24 hours count from this message, so what the opening may send is known now.
+        if (at)
+          fate =
+            FATE_BY_SEND_MODE[
+              proactiveSendMode(
+                readServiceWindowConfig(ctx.agentSettings),
+                now,
+                at,
+                { channelType: ctx.channelType, provider: ctx.provider },
+              )
+            ];
       } catch (err) {
         logger.error(
           { err, conversationId: String(conversationId) },
@@ -4576,16 +4602,30 @@ async function maybeConsumeCommandOrGate(params: {
         );
       }
     }
-    // ── The operator note: one shot per conversation, stamped after it is posted. ──
+    // NOTE: a message the agent did not promise to answer stays out of an answer already waiting.
     if (
-      availability.postNote &&
+      (!ctx.agentEnabled || !awayCfg.resumeAtOpening) &&
+      isNewIncomingMessage(n) &&
+      n.message?.id != null
+    ) {
+      await excludeFromResume({
+        tenantId,
+        threadId: chatwootThreadId(tenantId, instanceId, conversationId),
+        messageId: n.message.id,
+        base,
+      });
+    }
+    // ── The operator note: once per conversation and again when what it says changed, stamped after
+    //    it is posted. ──
+    if (
+      (availability.postNote || ctx.conv.outOfHoursNoticeFate !== fate) &&
       (await postPrivateNote(outOfHoursNote(fate)))
     ) {
       try {
         await runScopedOn(base, sysCtx(tenantId), (db) =>
           db.conversation.update({
             where: { id: ctx.conv.id },
-            data: { outOfHoursNoticeSentAt: now },
+            data: { outOfHoursNoticeSentAt: now, outOfHoursNoticeFate: fate },
           }),
         );
       } catch (err) {

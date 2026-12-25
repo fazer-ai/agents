@@ -6,6 +6,7 @@ import {
   nextOpenAt,
   type Schedule,
 } from "@/modules/business-hours/hours";
+import type { ProactiveSendMode } from "@/modules/service-window/service";
 
 // The customer-facing side of the availability gate. The gate silences the agent outside its schedule
 // and tells the OPERATOR with a private note; `awayMessage` is operator-authored copy sent to the
@@ -103,9 +104,18 @@ export function renderAwayMessage(params: {
 // What the operator's private note promises about a message the closed schedule silenced.
 export type OutOfHoursFate =
   | "answered-at-opening"
+  | "template-at-opening"
+  | "window-closed-at-opening"
   | "not-answered"
   | "never-opens"
   | "agent-disabled";
+
+// What the opening can still send, by what WhatsApp's 24-hour window allows at that instant.
+export const FATE_BY_SEND_MODE: Record<ProactiveSendMode, OutOfHoursFate> = {
+  freeform: "answered-at-opening",
+  template: "template-at-opening",
+  note: "window-closed-at-opening",
+};
 
 const NOTE_START = "🌙 Mensagem recebida fora do horário de atendimento.";
 
@@ -113,6 +123,10 @@ export function outOfHoursNote(fate: OutOfHoursFate): string {
   switch (fate) {
     case "answered-at-opening":
       return `${NOTE_START} O agente não respondeu agora e vai responder esta conversa quando o horário abrir, a menos que alguém da equipe responda antes.`;
+    case "template-at-opening":
+      return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado, então ele vai enviar o template aprovado em vez de uma resposta livre, a menos que alguém da equipe responda antes.`;
+    case "window-closed-at-opening":
+      return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então o cliente não vai receber resposta do agente: ela ficará como nota privada nesta conversa. Para o cliente ser atendido, alguém da equipe precisa responder antes disso.`;
     case "not-answered":
       return `${NOTE_START} O agente não respondeu e não vai responder esta mensagem quando o horário abrir, só as novas que chegarem a partir daí. Para ele responder também as recebidas com o horário fechado, ligue "Responder na abertura" em Disponibilidade, nas configurações do agente.`;
     case "never-opens":

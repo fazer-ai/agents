@@ -498,6 +498,9 @@ export interface RunLoadedTurnParams {
     // The ids this turn is exclusive over, one row each; disjoint lists do not exclude each other.
     // `toMessageId` is where the scalar column moves to, for readers below the per-message floor.
     messageIds: readonly number[];
+    // The newest message that is not a reaction, the one a chosen silence answers; null when there is
+    // only a reaction, and `toMessageId` when left out.
+    silenceUpTo?: number | null;
     // Who asked, forwarded to the claim: only the operator's re-engage may overturn a deliberate
     // silence.
     initiatedBy: "automatic" | "operator";
@@ -1666,13 +1669,13 @@ async function runScopedTurnBody(
   // (../modules/conversations/held-evidence.ts). Unwritten, the answer is yes, and the team gets it.
   const rememberSilence = async (): Promise<void> => {
     const claim = params.claimReply;
-    if (!claim) return;
+    const upTo =
+      claim?.silenceUpTo === undefined ? claim?.toMessageId : claim.silenceUpTo;
+    if (!claim || upTo == null) return;
     await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.conversation.update({
         where: { id: claim.conversationDbId },
-        data: {
-          settledMessageId: Math.max(claim.toMessageId, ...claim.messageIds),
-        },
+        data: { settledMessageId: upTo },
       }),
     ).catch((err: unknown) =>
       logger.warn(
@@ -3619,10 +3622,15 @@ async function runScopedTurnBody(
       (await settleCutTurn(acted, reached.outcome === "agent-unavailable"))
         ? refused("agent-changed")
         : reached;
+    // A turn the deadline ended with no error is answered by its retry, which reads what it did. Not when
+    // it had told the customer to wait: the next agent reads that as the reply.
     if (
-      (ended.outcome === "empty" || ended.outcome === "blocked") &&
       acted &&
-      !silenceWasChosen(result.messages as BaseMessage[])
+      ((ended.outcome === "stale" &&
+        pastDeadline() &&
+        turnState.spokeOutsideTheReply === true) ||
+        ((ended.outcome === "empty" || ended.outcome === "blocked") &&
+          !silenceWasChosen(result.messages as BaseMessage[])))
     )
       await settleCutTurn(true, false, true);
     if (!ended.undo && sentInDraftsPlace !== null)

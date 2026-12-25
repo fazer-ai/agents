@@ -1307,6 +1307,7 @@ export async function coalesceAndRunTurn(
       // NOTE: `inTurn`, not `pending`: claiming a member that never reached the model (a voice note
       // awaiting transcription) would close a message the reply never read.
       messageIds: inTurn.map((m) => m.id),
+      silenceUpTo: pending.findLast((m) => !m.isReaction)?.id ?? null,
       initiatedBy: ctx.initiatedBy,
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },

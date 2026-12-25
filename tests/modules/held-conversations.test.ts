@@ -40,6 +40,7 @@ import { createDataTableRows } from "@/modules/data-tables/rows";
 import { createDataTable } from "@/modules/data-tables/service";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { debounceDedupeKey } from "@/modules/debounce/service";
+import { claimReplyBurst } from "@/modules/debounce/watermark";
 import { registerToolpack } from "@/modules/integrations/toolpacks";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import type { WriteResult } from "@/modules/mcp/write";
@@ -2159,26 +2160,77 @@ describe.skipIf(!dbUp)(
       expect(cw.at(id).status).toBe("open");
     });
 
-    test("near a change, the customer writes and then reacts, and the agent chooses not to answer: not asked again, not opened", async () => {
+    for (const apart of [false, true])
+      test(`near a change, the customer writes and then reacts${apart ? ", in a turn of its own" : ""}, and the agent chooses not to answer: not asked again, not opened`, async () => {
+        await off();
+        await updateAgent(ctx, agentA, { enabled: true }, appDb);
+        const id = await caughtTurn(806);
+        await spokenBefore();
+        const silence = () => [
+          calling("skip_reply", SILENT),
+          new AIMessage(""),
+        ];
+        if (apart) {
+          script = silence();
+          await turnOfA(id, 806);
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId, kind: "DEBOUNCE" },
+          });
+        }
+        cw.messages.get(id)?.push({
+          id: 807,
+          content: "👍",
+          message_type: 0,
+          private: false,
+          content_attributes: { is_reaction: true },
+        });
+        script = silence();
+        const before = turns;
+        await turnOfA(id, 807);
+        expect(turns).toBe(before + 2);
+        expect((await factsOf(id)).settledMessageId).toBe(806);
+        await runPass(inboxId);
+        expect(turns).toBe(before + 2);
+        expect(cw.at(id).status).toBe("pending");
+        expect(cw.notes).toEqual([]);
+      });
+
+    test("a claimed reply that never went out, and then only a reaction the agent chooses not to answer: the customer is still answered", async () => {
       await off();
       await updateAgent(ctx, agentA, { enabled: true }, appDb);
-      const id = await caughtTurn(806);
+      const id = await caughtTurn(808);
       await spokenBefore();
+      const { id: conversationDbId } = await suDb.conversation.findFirstOrThrow(
+        {
+          where: { tenantId, chatwootConversationId: id },
+          select: { id: true },
+        },
+      );
+      const claim = await claimReplyBurst({
+        tenantId,
+        conversationDbId,
+        toMessageId: 808,
+        messageIds: [808],
+        initiatedBy: "automatic",
+        maxHandledAllowed: 807,
+        base: appDb,
+      });
+      expect(claim.won).toBe(true);
       cw.messages.get(id)?.push({
-        id: 807,
+        id: 809,
         content: "👍",
         message_type: 0,
         private: false,
         content_attributes: { is_reaction: true },
       });
       script = [calling("skip_reply", SILENT), new AIMessage("")];
-      await turnOfA(id, 806);
-      expect((await factsOf(id)).settledMessageId).toBe(807);
       const before = turns;
+      await turnOfA(id, 809);
+      expect(turns).toBe(before + 2);
+      expect((await factsOf(id)).settledMessageId).toBeNull();
+      expect(sends()).toEqual([]);
       await runPass(inboxId);
-      expect(turns).toBe(before);
-      expect(cw.at(id).status).toBe("pending");
-      expect(cw.notes).toEqual([]);
+      expect(sends().map((w) => w.id)).toEqual([id]);
     });
 
     test("a turn still running at the ten minutes: it waits ten more, and then the team gets it", async () => {
@@ -2427,15 +2479,21 @@ describe.skipIf(!dbUp)(
         expect(await t.told()).toBe(0);
       });
 
-    for (const [what, swaps] of [
-      ["while a provider that ignores it answers", true],
-      ["with the reply ready and not sent", true],
-      ["with another tool asked for", true],
-      ["with another tool asked for", false],
-    ] as const)
-      test(`an agent acts outside${swaps ? ", the inbox changes agents" : ""}, and the deadline comes ${what}: the retry reads the result and answers, once`, async () => {
+    for (const [what, swaps, ack] of [
+      ["while a provider that ignores it answers", true, null],
+      ["with the reply ready and not sent", true, null],
+      ["with another tool asked for", true, null],
+      ["with another tool asked for", false, null],
+      ["while a provider that ignores it answers", true, WAIT],
+      ["with the reply ready and not sent", true, WAIT],
+      ["with another tool asked for", true, WAIT],
+      ["with another tool asked for", false, WAIT],
+    ] as const) {
+      // The next agent reads the wait message as somebody's reply, so its retry would answer nothing.
+      const team = swaps && ack !== null;
+      test(`an agent acts outside${ack ? " and says it will look" : ""}${swaps ? ", the inbox changes agents" : ""}, and the deadline comes ${what}: ${team ? "the team gets it, with a note" : "the retry reads the result and answers, once"}`, async () => {
         const id = await caughtTurn(1901);
-        const tool = await toolThenFailure(null, {});
+        const tool = await toolThenFailure(ack, {});
         const cut = new AbortController();
         const end = () => cut.abort(new Error("deadline exceeded"));
         const first = turns;
@@ -2444,18 +2502,22 @@ describe.skipIf(!dbUp)(
             !readsResult() ||
             (n === first + 2 && what === "with another tool asked for");
           script = [
-            acts ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
+            acts
+              ? calling("reserva_lenta", ack ? { __wait_message: ack } : {})
+              : new AIMessage("Marcado."),
           ];
           if (n !== first + 2) return;
+          if (ack) answered(id, { id: 1902, content: ack });
           if (swaps) await bind(agentB);
           // Zero milliseconds: after this answer reaches the turn, before the turn's next read ends.
           if (what.startsWith("while")) end();
           else setTimeout(end, 0);
         };
+        const waits = ack ? [[id, `BOT-${BOT_A}`]] : [];
         try {
           await turnOfA(id, 1901, cut.signal);
           expect(cut.signal.aborted).toBe(true);
-          expect(sends()).toEqual([]);
+          expect(sends().map((w) => [w.id, w.as])).toEqual(waits);
           await suDb.schedulerJob.deleteMany({
             where: { tenantId, kind: "DEBOUNCE" },
           });
@@ -2466,11 +2528,13 @@ describe.skipIf(!dbUp)(
         }
         expect(tool.requests()).toBe(1);
         expect(sends().map((w) => [w.id, w.as])).toEqual([
-          [id, `BOT-${swaps ? BOT_B : BOT_A}`],
+          ...waits,
+          ...(team ? [] : [[id, `BOT-${swaps ? BOT_B : BOT_A}`]]),
         ]);
-        expect(cw.at(id).status).toBe("pending");
-        expect(cw.notes).toEqual([]);
+        expect(cw.at(id).status).toBe(team ? "open" : "pending");
+        expect(cw.notes).toEqual(team ? [{ id, content: CUT_TURN_NOTE }] : []);
       });
+    }
 
     test("the previous agent acts outside, the inbox changes agents, and /reset withdraws the turn: the team is not told of a cut turn", async () => {
       const id = await caughtTurn(1902);

@@ -90,10 +90,7 @@ export async function customerWaitingOn(p: {
   );
   // Off the page, it is the one the mirror has.
   const last = page.findLast(fromCustomer)?.id ?? conv.lastInboundMessageId;
-  if (last === null) return null;
-  // Not an equality: the mark is the newest message the turn read, which can be a reaction.
-  if (conv.settledMessageId !== null && last <= conv.settledMessageId)
-    return null;
+  if (last === null || last === conv.settledMessageId) return null;
   const provider = conv.inbox?.provider ?? null;
   return page.some((m) => m.id > last && isReply(m, provider)) ? null : last;
 }

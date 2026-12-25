@@ -50,12 +50,15 @@ export interface ProactiveChannel {
   // The conversation a message to `phone` on this inbox goes to, by the rule the channel applies to
   // the customer's next incoming message there, so a reply lands in it. With `open: false` nothing
   // is created and null means there is no such conversation (or no such contact) yet. Otherwise null
-  // means the channel would put the message in a conversation of another number. `forSend`, with `open:
-  // false`, asks of the conversation found everything a send needs, its pairing included.
+  // means the channel would put the message in a conversation of another number. `reach` is who the message
+  // reaches: where only an existing conversation is reached, a resolved one is used when there is no other.
+  // `forSend`, with `open: false`, asks of the conversation found everything a send needs, its pairing
+  // included.
   locateConversation(p: {
     inbox: ProactiveInbox;
     phone: string;
     open: boolean;
+    reach: TextReach;
     forSend?: boolean;
   }): Promise<LocatedConversation | null>;
   // The inbox's approved templates. Throws when the channel cannot be read.

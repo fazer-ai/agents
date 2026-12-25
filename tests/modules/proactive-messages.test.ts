@@ -2169,6 +2169,19 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(cw.state.attributeWrites).toHaveLength(1);
   });
 
+  // A write waits for whoever else can look before it: another writer beside it, or nobody within
+  // the time a look takes.
+  const besides = () => {
+    let writers = 0;
+    return async () => {
+      writers++;
+      const alone = Bun.nanoseconds() + 200e6;
+      await until(
+        "another writer, or none",
+        () => writers > 1 || Bun.nanoseconds() > alone,
+      );
+    };
+  };
   // One dispatch channel per process of the app: each has a hold of its own.
   const channelOfProcess = () => {
     const holds = new CustomerHolds({ connect: holdConnection });
@@ -2214,19 +2227,6 @@ describe.skipIf(!dbUp)("proactive messages", () => {
           assigneeId: null,
         });
       }
-      // A write waits for whoever else can look before it: another writer beside it, or nobody within
-      // the time a look takes.
-      const besides = () => {
-        let writers = 0;
-        return async () => {
-          writers++;
-          const alone = Bun.nanoseconds() + 200e6;
-          await until(
-            "another writer, or none",
-            () => writers > 1 || Bun.nanoseconds() > alone,
-          );
-        };
-      };
       cw.state.beforeCreate = besides();
       cw.state.beforeOpen = besides();
       const channels = Array.from({ length: processes }, channelOfProcess);
@@ -3976,6 +3976,116 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       );
       expect(cw.state.sent.map((s) => s.conversationId)).toEqual([c.id]);
       expect(cw.state.contacts.size).toBe(1);
+    });
+
+    test("on a session WhatsApp a pairing keyed by LID is the customer's, open or resolved", async () => {
+      const lid = "123456789012345";
+      const { chatwootInboxId } = await textOn(
+        "t-lid",
+        "Channel::Whatsapp",
+        "baileys",
+      );
+      const c = known("+5521999999999", chatwootInboxId, { sourceId: lid });
+      const go = async (id: string) => {
+        await fire(
+          event(id, { message: "t-lid", to: { phone: "+5521999999999" } }),
+        );
+        return (await dispatchOf(id)).status;
+      };
+      expect(await go("ev-t-lid-1")).toBe("sent");
+      expect(cw.state.sent.map((s) => s.conversationId)).toEqual([c.id]);
+      c.status = "resolved";
+      expect(await go("ev-t-lid-2")).toBe("sent");
+      expect(cw.state.conversations).toHaveLength(2);
+      expect(cw.state.conversations.at(-1)?.sourceId).toBe(lid);
+    });
+
+    test("a person saved as two contacts, one per spelling, is written to where they already talk", async () => {
+      for (const [key, channelType, provider, inbox] of [
+        ["t-two-session", "Channel::Whatsapp", "baileys", {}],
+        ["t-two-api", "Channel::Api", null, {}],
+        [
+          "t-two-window",
+          "Channel::Api",
+          null,
+          { additional_attributes: { agent_reply_time_window: "24" } },
+        ],
+        ["t-two-twilio", "Channel::TwilioSms", null, { medium: "whatsapp" }],
+      ] as const) {
+        const { chatwootInboxId } = await textOn(key, channelType, provider);
+        cw.state.inbox = inbox;
+        cw.state.contacts.set("+5521999999999", cw.state.nextId++);
+        const c = known("+552199999999", chatwootInboxId, { canReply: true });
+        await fire(
+          event(`ev-${key}`, {
+            message: key,
+            to: { phone: "+5521999999999" },
+          }),
+        );
+        expect((await dispatchOf(`ev-${key}`)).status).toBe("sent");
+        expect(cw.state.sent.map((s) => s.conversationId)).toEqual([c.id]);
+        expect(cw.state.conversations).toHaveLength(1);
+      }
+    });
+
+    test("two dispatches at once in the two spellings of a new number open one conversation", async () => {
+      await textOn("t-spell", "Channel::Api");
+      cw.state.beforeCreate = besides();
+      const channel = channelOfProcess();
+      await Promise.all(
+        ["+5521999999999", "+552199999999"].map((phone, i) =>
+          fire(
+            event(`ev-t-spell-${i}`, { message: "t-spell", to: { phone } }),
+            {
+              channel,
+              turnDeadline: () => Date.now() + 10_000,
+            },
+          ),
+        ),
+      );
+      expect(cw.state.sent).toHaveLength(2);
+      expect(cw.state.contacts.size).toBe(1);
+      expect(cw.state.conversations).toHaveLength(1);
+    });
+
+    test("a test agent reaches a resolved conversation under test where nothing can be opened", async () => {
+      const { chatwootInboxId, inboxId } = await textOn(
+        "t-test-resolved",
+        "Channel::Instagram",
+      );
+      const c = known("+5521999999999", chatwootInboxId, {
+        status: "resolved",
+        canReply: true,
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: c.id,
+          inboxId,
+          status: "resolved",
+          threadId: `${tenantId}:${instanceId}:${c.id}`,
+          testActivatedAt: new Date(),
+        },
+      });
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "test" },
+      });
+      try {
+        await fire(
+          event("ev-t-test-resolved", {
+            message: "t-test-resolved",
+            to: { phone: "+5521999999999" },
+          }),
+        );
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { mode: "production" },
+        });
+      }
+      expect((await dispatchOf("ev-t-test-resolved")).status).toBe("sent");
     });
 
     test("a value of the data with Liquid in it reaches the customer as written", async () => {

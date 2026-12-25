@@ -1054,6 +1054,7 @@ async function dispatchClaimed(
       inbox,
       phone: p.phone,
       open: false,
+      reach,
     });
     if (!located || isTestSilenced(agent.mode, located.testActivatedAt))
       return end("not_sent", "test_mode");
@@ -1062,6 +1063,7 @@ async function dispatchClaimed(
       inbox,
       phone: p.phone,
       open: reach === "anyone",
+      reach,
       forSend: true,
     });
     if (!located && reach === "existing_conversation")

@@ -45,7 +45,10 @@ import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import type { WriteResult } from "@/modules/mcp/write";
 import { agentDelete, agentUpdate } from "@/modules/mcp/write-agents";
 import { inboxBind } from "@/modules/mcp/write-channels";
-import type { ClaimedJob } from "@/modules/scheduler/service";
+import {
+  type ClaimedJob,
+  retireJobsByDedupeKey,
+} from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
@@ -2332,8 +2335,10 @@ describe.skipIf(!dbUp)(
       expect(await t.told()).toBe(1);
     });
 
-    // The inbox's agent calls an HTTP tool, and then the model fails, on every turn, or goes on with
-    // `next`. Returns how many requests the tool made.
+    // Whether what the model was last given has the tool's result in it.
+    const readsResult = () => prompts.at(-1)?.includes("HTTP 200") ?? false;
+    // The inbox's agent calls an HTTP tool, and then the model fails every time, or goes on with `next`.
+    // It asks for the tool only while the result is not in what it reads, as a real one does.
     const toolThenFailure = async (
       ackMessage: string | null,
       o: { method?: "GET" | "POST"; next?: AIMessage[] } = {},
@@ -2370,7 +2375,7 @@ describe.skipIf(!dbUp)(
       let call = 0;
       duringModel = async () => {
         call += 1;
-        modelDown = o.next === undefined && call % 2 === 0;
+        modelDown = o.next === undefined && readsResult();
         if (!modelDown && (call === 1 || o.next === undefined))
           script = [
             calling(
@@ -2422,7 +2427,6 @@ describe.skipIf(!dbUp)(
         expect(await t.told()).toBe(0);
       });
 
-    // The model asks for the tool only while its result is not in what it reads, as a real one does.
     for (const [what, swaps] of [
       ["while a provider that ignores it answers", true],
       ["with the reply ready and not sent", true],
@@ -2437,7 +2441,7 @@ describe.skipIf(!dbUp)(
         const first = turns;
         duringModel = async (n) => {
           const acts =
-            !prompts.at(-1)?.includes("HTTP 200") ||
+            !readsResult() ||
             (n === first + 2 && what === "with another tool asked for");
           script = [
             acts ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
@@ -2467,6 +2471,35 @@ describe.skipIf(!dbUp)(
         expect(cw.at(id).status).toBe("pending");
         expect(cw.notes).toEqual([]);
       });
+
+    test("the previous agent acts outside, the inbox changes agents, and /reset withdraws the turn: the team is not told of a cut turn", async () => {
+      const id = await caughtTurn(1902);
+      await spokenBefore();
+      const tool = await toolThenFailure(null, {});
+      let call = 0;
+      duringModel = async () => {
+        call += 1;
+        script = [
+          call === 1 ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
+        ];
+        if (call !== 2) return;
+        await bind(agentB);
+        await retireJobsByDedupeKey(
+          tenantId,
+          "DEBOUNCE",
+          debounceDedupeKey(`${tenantId}:${instanceId}:${id}`),
+          appDb,
+        );
+      };
+      try {
+        await turnOfA(id, 1902);
+      } finally {
+        await tool.end();
+      }
+      expect(tool.requests()).toBe(1);
+      expect(sends()).toEqual([]);
+      expect((await factsOf(id)).cutAfterAction).toBe(false);
+    });
 
     for (const ending of ["fails", "says nothing"])
       test(`the new agent sends the customer a file from a tool, and then ${ending}: they were answered, so it is not opened`, async () => {
@@ -2611,12 +2644,15 @@ describe.skipIf(!dbUp)(
     test("the new agent only reads, and fails: it is asked again, until the ten minutes end", async () => {
       const t = await failingTurns([0], 0);
       const tool = await toolThenFailure(null, { method: "GET" });
+      const before = turns;
       try {
         await runPass(inboxId);
       } finally {
         await tool.end();
       }
-      expect(tool.requests()).toBeGreaterThan(1);
+      // The tool's call, the failure after it, and at least one more try.
+      expect(turns - before).toBeGreaterThan(2);
+      expect(tool.requests()).toBe(1);
       expect(t.asked(t.ids[0])[0]).toBeGreaterThanOrEqual(10);
       expect(cw.notes.map((n) => n.content)).toEqual([OVERDUE_NOTE]);
     });

@@ -253,7 +253,7 @@ export async function passCutTurnOn(
     // Watching now, the message is its ingestion's.
     if (!agent || isMonitoring(agent.mode)) return null;
     if (agent.enabled && !params.silenced) {
-      // A pass over the inbox would ask it again, and have the tool write outside a second time.
+      // A pass over the inbox would ask it again, and the tool could write outside a second time.
       if (!params.failed || conv.status !== "pending") return null;
       if (!(await passIsOpen(db, conv.inbox.id))) return null;
       sameSpan = true;

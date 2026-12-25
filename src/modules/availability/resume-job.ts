@@ -378,11 +378,12 @@ export async function resumeAtOpeningHandler(
       });
       if (handedOver === "failed")
         throw new Error("the unanswered conversation could not be handed over");
-      // Coalesced says an earlier note covers this one, not that the conversation left the bot: when it
-      // is still the bot's the hand-over did not happen, and only another attempt gives it to the team.
+      // Posted says the note left, and coalesced that an earlier one covers it, neither that the
+      // conversation left the bot: when it is still the bot's the hand-over did not happen, and only
+      // another attempt gives it to the team.
       // Chatwoot's own word, since the mirror says open for as long as the refused hand-over's claim.
       if (
-        handedOver === "coalesced" &&
+        (handedOver === "posted" || handedOver === "coalesced") &&
         (await stillWanted({ strict: true })) &&
         (await chatwootSaysOurs(client, conversationId, ourAgentBotId))
       )

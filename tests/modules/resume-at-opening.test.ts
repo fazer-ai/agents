@@ -1037,6 +1037,22 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     });
     expect(refused.cw.toggled).toEqual(["open"]);
 
+    // Chatwoot takes the note and refuses the status: said, and still the bot's.
+    seq += 1;
+    const noted = await claimedAndUnsent();
+    noted.cw.failToggles = true;
+    await expect(open(noted, await claimed(noted, again))).rejects.toThrow(
+      "still the bot's",
+    );
+    expect(noted.cw.notes).toHaveLength(1);
+    noted.cw.failToggles = false;
+    await suDb.conversation.update({
+      where: { id: noted.id },
+      data: { statusClaimUntil: new Date(Date.now() - 1_000) },
+    });
+    await open(noted, await claimed(noted, again));
+    expect(noted.cw.toggled).toEqual(["open"]);
+
     // A turn of the same contact is running: the run comes back, and gives up after a bounded wait.
     seq += 1;
     const busy = await claimedAndUnsent();

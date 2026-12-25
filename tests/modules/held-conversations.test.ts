@@ -2756,11 +2756,11 @@ describe.skipIf(!dbUp)(
       });
 
     // The tool that is running ends, and what follows it does not start.
-    for (const [when, call] of [
-      ["while the tool runs", 1],
-      ["while the model answers it", 2],
+    for (const [when, call, ends] of [
+      ["while the tool runs", 1, "the team gets it with a note"],
+      ["while the model answers it", 2, "the next try answers"],
     ] as const)
-      test(`the new agent acts outside and the run's deadline comes ${when}: the team gets it with a note, and nobody acts again`, async () => {
+      test(`the new agent acts outside and the run's deadline comes ${when}: ${ends}, and nobody acts again`, async () => {
         const t = await failingTurns([0], 0);
         await spokenBefore();
         let acted = 0;
@@ -2808,19 +2808,26 @@ describe.skipIf(!dbUp)(
           modelDown = false;
           if (call === 2 && n === first + 1) end();
           script = [
-            n === first || n > first + 1
-              ? calling("pack_book", {})
-              : new AIMessage("Marcado."),
+            prompts.at(-1)?.includes("booked")
+              ? new AIMessage("Marcado.")
+              : calling("pack_book", {}),
           ];
         };
         await runPass(inboxId);
-        expect(acted).toBe(1);
-        expect(turns - first + 1).toBe(call);
         await runPass(inboxId);
+        expect(cut.signal.aborted).toBe(true);
         expect(acted).toBe(1);
-        expect(sends()).toEqual([]);
-        expect(cw.at(t.ids[0] ?? 0).status).toBe("open");
-        expect(cw.notes.map((n) => n.content)).toEqual([CUT_TURN_NOTE]);
+        // The call the deadline cut, and with it the one that answers.
+        expect(turns - first + 1).toBe(call === 1 ? 1 : 3);
+        expect(sends().map((w) => w.content)).toEqual(
+          call === 1 ? [] : ["Marcado."],
+        );
+        expect(cw.at(t.ids[0] ?? 0).status).toBe(
+          call === 1 ? "open" : "pending",
+        );
+        expect(cw.notes.map((n) => n.content)).toEqual(
+          call === 1 ? [CUT_TURN_NOTE] : [],
+        );
       });
 
     for (const [what, how] of [

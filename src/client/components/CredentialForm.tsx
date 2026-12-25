@@ -464,7 +464,7 @@ export function CredentialForm({
         baseURL: secretTypeSupportsBaseUrl(kind) ? effectiveBaseUrl : null,
         paramName: needsParamName ? paramName.trim() || null : null,
       });
-      return credentialTestState(data, !!err);
+      return credentialTestState(data, err);
     } catch {
       return { kind: "fail", code: "unreachable" };
     }
@@ -481,7 +481,7 @@ export function CredentialForm({
           // only for a null, so an emptied optional field is sent as "" and probes the public host.
           baseURL: secretTypeSupportsBaseUrl(kind) ? baseUrl.trim() : null,
         });
-      return credentialTestState(data, !!err);
+      return credentialTestState(data, err);
     } catch {
       return { kind: "fail", code: "unreachable" };
     }
@@ -840,10 +840,12 @@ export function CredentialForm({
   const noTypeResults = serviceTypes.length === 0 && genericTypes.length === 0;
 
   // The Save button reads "Save anyway" after a failed test, but only for a failure the operator
-  // can decide to ignore. `surrounding_whitespace` is the write's own verdict, refused by
+  // can decide to ignore. `surrounding_whitespace` and `refused` are the write's own verdict, given by
   // createVaultEntry/updateVaultEntry every time, so offering it advertises an action that cannot succeed.
   const testFailedRecoverably =
-    testResult?.kind === "fail" && testResult.code !== "surrounding_whitespace";
+    testResult?.kind === "fail" &&
+    testResult.code !== "surrounding_whitespace" &&
+    testResult.code !== "refused";
   const saveLabel = testFailedRecoverably
     ? t("vault.saveAnyway", "Save anyway")
     : t("common.save", "Save");

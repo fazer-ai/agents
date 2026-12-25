@@ -6415,6 +6415,7 @@
       "header": "Cabeçalho do token",
       "headerHint": "Cabeçalho em que o token vai quando a API é chamada.",
       "more": "Mais opções",
+      "obtainedAt": "Último obtido em {{date}}.",
       "paramAdd": "Adicionar parâmetro",
       "paramName": "Parâmetro",
       "paramRemove": "Remover parâmetro",

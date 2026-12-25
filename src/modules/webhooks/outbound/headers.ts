@@ -6,6 +6,7 @@ import {
   quotingReason,
   type TranslatedParam,
 } from "@/lib/errors";
+import { TokenRequestError } from "@/modules/vault/access-token";
 import { resolveInjectableCredentialEntry } from "@/modules/vault/injectable";
 import type { RenewableToken } from "@/modules/vault/renewing-fetch";
 import { resolveSecretInjection } from "@/modules/vault/secret-types";
@@ -214,7 +215,10 @@ export async function resolveWebhookHeaders(
       base,
       tenantId,
       h.secretRef,
-    ).catch(() => null);
+    ).catch((err) => (err instanceof TokenRequestError ? err : null));
+    // Filled, and refused or unreachable at its token endpoint: its message is our own sentence.
+    if (entry instanceof TokenRequestError)
+      return { ok: false, error: `header "${h.name}": ${entry.message}` };
     if (!entry)
       return {
         ok: false,

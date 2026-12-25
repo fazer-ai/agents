@@ -1,18 +1,27 @@
 import { useTranslation } from "react-i18next";
 import { tokenFailureMessage } from "@/client/components/CredentialTokenState";
+import { readRefusal } from "@/client/lib/fieldRefusal";
 import { formatDateTime } from "@/client/lib/utils";
 
 export type CredentialTestState =
   // `expiresAt`: the end of the token a credential that obtains its own just got.
   | { kind: "ok"; expiresAt?: string }
-  | { kind: "fail"; code: string; status?: number; oauthError?: string }
+  | {
+      kind: "fail";
+      code: string;
+      status?: number;
+      oauthError?: string;
+      // The server's own sentence, with the code "refused".
+      message?: string;
+    }
   | null;
 
 // The state of what POST /v1/vault[/:id]/test answered. An answer that is not a verdict reads as the
-// service being out of reach.
+// service being out of reach, unless the server refused the values themselves (a 400): then nothing
+// was asked of the service, and the write would refuse them too.
 export function credentialTestState(
   answer: unknown,
-  failed: boolean,
+  error: unknown,
 ): NonNullable<CredentialTestState> {
   const r = answer as
     | {
@@ -25,7 +34,13 @@ export function credentialTestState(
       }
     | null
     | undefined;
-  if (failed || !r || r.testable === false)
+  const refused =
+    (error as { status?: number } | null)?.status === 400
+      ? readRefusal(error)
+      : null;
+  if (refused)
+    return { kind: "fail", code: "refused", message: refused.message };
+  if (error || !r || r.testable === false)
     return { kind: "fail", code: "unreachable" };
   return r.ok
     ? { kind: "ok", expiresAt: r.expiresAt }
@@ -104,6 +119,7 @@ export function CredentialTestResult({
       break;
     default:
       message =
+        result.message ??
         tokenFailureMessage(t, code, status, result.oauthError) ??
         t("vault.testFail.unreachable", "Could not reach the service.");
   }

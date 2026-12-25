@@ -22,6 +22,7 @@ import {
 } from "@/modules/vault/service";
 import { createWebhookSubscription } from "@/modules/webhooks/outbound/subscriptions";
 import { sendWebhookTest } from "@/modules/webhooks/outbound/test";
+import { processOutboundBatch } from "@/modules/webhooks/outbound/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { outboundUrl } from "@/tests/utils/outbound";
 
@@ -204,6 +205,95 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
     expect(calls[1]?.headers.get("authorization")).toBe("Token issued-token-2");
   });
 
+  // The token endpoint stops answering: every sender below holds a token the API has just refused.
+  const tokenEndpointDown = () => {
+    const api = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).startsWith(TOKEN_URL)
+        ? new Response("down", { status: 503 })
+        : api(input as string, init)) as unknown as typeof fetch;
+  };
+
+  test("a refused token that cannot be renewed is the credential's failure, not the customer's", async () => {
+    await resolveInjectableCredentialEntry(appDb, tenantId, ref);
+    revoked.add("issued-token-1");
+    const credential = await resolveInjectableCredentialEntry(
+      appDb,
+      tenantId,
+      ref,
+    );
+    tokenEndpointDown();
+    const verdict = await checkContactAuthorization(
+      { url: API, timeoutMs: 5_000 } as unknown as Parameters<
+        typeof checkContactAuthorization
+      >[0],
+      { phone: "+5511999990000" } as unknown as Parameters<
+        typeof checkContactAuthorization
+      >[1],
+      credential,
+    );
+    expect(statuses()).toEqual([401]);
+    expect(verdict).toEqual({
+      outcome: "error",
+      reason: "credential_unavailable",
+    });
+    const err = await runTool().then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(err?.message).toContain("HTTP 503");
+  });
+
+  test("a delivery whose token cannot be renewed is retried, and says why", async () => {
+    const sub = await createWebhookSubscription(
+      ctx(),
+      {
+        url: API,
+        events: ["conversation.created"],
+        headers: [{ name: "Authorization", secretRef: ref }],
+      } as unknown as Parameters<typeof createWebhookSubscription>[1],
+      appDb,
+    );
+    const { id: delivery } = await suDb.outboundWebhookDelivery.create({
+      data: {
+        tenantId,
+        subscriptionId: BigInt(sub.id),
+        event: "conversation.created",
+        payload: {},
+        status: "PENDING",
+      },
+    });
+    const attempt = async () => {
+      await suDb.outboundWebhookDelivery.update({
+        where: { id: delivery },
+        data: { nextAttemptAt: new Date(0) },
+      });
+      await processOutboundBatch({
+        base: appDb,
+        tenantId,
+        fetchImpl: globalThis.fetch,
+        assertSafe: async (u) => new URL(u),
+      });
+      const row = await suDb.outboundWebhookDelivery.findUniqueOrThrow({
+        where: { id: delivery },
+      });
+      return [row.status, /HTTP 503/.test(row.lastError ?? "")];
+    };
+    await resolveInjectableCredentialEntry(appDb, tenantId, ref);
+    revoked.add("issued-token-1");
+    tokenEndpointDown();
+    // The receiver refuses the token, and no other can be had.
+    expect(await attempt()).toEqual(["PENDING", true]);
+    // No token at all: the header is not reported as an empty credential.
+    await updateVaultEntry(
+      ctx(),
+      id,
+      { value: { ...CLIENT, clientId: "client-2" } },
+      appDb,
+    );
+    expect(await attempt()).toEqual(["PENDING", true]);
+  });
+
   test("contact authorization renews before it reads a 401 as a refusal", async () => {
     const credential = async () =>
       resolveInjectableCredentialEntry(appDb, tenantId, ref);
@@ -298,7 +388,12 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
   });
 
   test("an exported agent carries the settings and no secret, and arrives asking for the client", async () => {
-    await updateVaultEntry(ctx(), id, { paramName: "X-Access-Token" }, appDb);
+    await updateVaultEntry(
+      ctx(),
+      id,
+      { paramName: "X-Access-Token", baseUrl: API },
+      appDb,
+    );
     await resolveInjectableCredentialEntry(appDb, tenantId, ref);
     const agent = await suDb.agent.create({
       data: {
@@ -316,7 +411,8 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
         label: "Lookup",
         description: "x",
         method: "GET",
-        urlTemplate: API,
+        // Called on the credential's base URL, without which the import drops the tool.
+        urlTemplate: "/orders",
         allowedHosts: [new URL(API).hostname],
         headers: {},
         inputSchema: {},
@@ -347,7 +443,13 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
       name: `cred-${seq}`,
       status: "pending",
       paramName: "X-Access-Token",
+      baseUrl: API,
       oauth: { tokenUrl: TOKEN_URL },
     });
+    expect(
+      await suDb.toolDefinition.count({
+        where: { tenantId: destId, name: `lookup_${seq}` },
+      }),
+    ).toBe(1);
   });
 });

@@ -28,6 +28,10 @@ const RENEWAL_MARGIN_MS = 5 * 60_000;
 // Longer than one renewal can take, so a claim only lapses when its process died.
 const LEASE_SECONDS = 20;
 const WAIT_STEP_MS = 150;
+// How long a call that already holds a working token waits for the renewal it started: less than the
+// budget of the shortest caller (contact authorization). And how long a failed one is not repeated.
+const RENEWAL_PATIENCE_MS = 1_000;
+const RENEWAL_BACKOFF_MS = 10_000;
 const WAIT_LIMIT_MS = (LEASE_SECONDS + 5) * 1_000;
 
 export type TokenFailCode =
@@ -383,8 +387,13 @@ export async function ensureAccessToken(
     if (!snap) return null;
     const token = usable(snap.row);
     if (token) return token;
+    // A token that still works never waits for its replacement: not for another caller's renewal, not
+    // for one that has just failed, and for its own only a moment.
+    const current = unexpired(snap.row);
+    const failedAt = snap.row?.errorAt?.getTime();
+    if (current && failedAt && now() - failedAt < RENEWAL_BACKOFF_MS)
+      return current;
     if (failedMeanwhile(snap.row)) {
-      const current = unexpired(snap.row);
       if (current) return current;
       throw new TokenRequestError(storedFailure(snap.row as TokenRow));
     }
@@ -392,15 +401,17 @@ export async function ensureAccessToken(
     if (claim.state === "gone") return null;
     if (claim.state === "renewed") return claim.token;
     if (claim.state === "claimed") {
-      return renew(ctx, id, base, claim.leaseId, claim.snap, {
+      const { row } = claim.snap;
+      const renewal = renew(ctx, id, base, claim.leaseId, claim.snap, {
         ...opts,
         now,
-        fallback: () => unexpired(claim.snap.row),
+        fallback: () => unexpired(row),
       });
+      // Past the moment the renewal goes on by itself, and stores what it gets.
+      return firstOf(renewal, unexpired(row), RENEWAL_PATIENCE_MS);
     }
+    if (current) return current;
     if (Date.now() > giveUpAt) {
-      const current = unexpired(snap.row);
-      if (current) return current;
       throw new TokenRequestError({
         code: "token_timeout",
         status: null,
@@ -410,6 +421,19 @@ export async function ensureAccessToken(
     await new Promise((r) => setTimeout(r, WAIT_STEP_MS));
     snap = await read();
   }
+}
+
+async function firstOf(
+  renewal: Promise<string>,
+  current: string | null,
+  ms: number,
+): Promise<string> {
+  if (!current) return renewal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const patience = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(current), ms);
+  });
+  return Promise.race([renewal, patience]).finally(() => clearTimeout(timer));
 }
 
 function storedFailure(row: TokenRow): TokenFailure {

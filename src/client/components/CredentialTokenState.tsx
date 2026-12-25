@@ -107,6 +107,10 @@ export function CredentialTokenState({
       data-testid="token-state"
     >
       {text}
+      {token.obtainedAt &&
+        ` ${t("vault.token.obtainedAt", "Last obtained on {{date}}.", {
+          date: formatDateTime(token.obtainedAt, i18n.language),
+        })}`}
     </p>
   );
 }

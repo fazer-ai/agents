@@ -3,6 +3,7 @@ import { sanitizePromptValue } from "@/graph/prompt";
 import { assertSafeOutboundUrl, SsrfError } from "@/lib/ssrf";
 import { clipText, OVERFLOW_PROBE_MARGIN } from "@/lib/text";
 
+import { TokenRequestError } from "@/modules/vault/access-token";
 import type { InjectableCredential } from "@/modules/vault/injectable";
 import { renewingFetch } from "@/modules/vault/renewing-fetch";
 import { resolveSecretInjection } from "@/modules/vault/secret-types";
@@ -423,7 +424,12 @@ export async function checkContactAuthorization(
   } catch (err) {
     const aborted =
       signal.aborted || (err instanceof Error && err.name === "AbortError");
-    return { outcome: "error", reason: aborted ? "timeout" : "network" };
+    if (aborted) return { outcome: "error", reason: "timeout" };
+    // The endpoint refused the token and no other could be had: the credential's failure, never a
+    // verdict on the customer.
+    if (err instanceof TokenRequestError)
+      return { outcome: "error", reason: "credential_unavailable" };
+    return { outcome: "error", reason: "network" };
   } finally {
     if (timer) clearTimeout(timer);
   }

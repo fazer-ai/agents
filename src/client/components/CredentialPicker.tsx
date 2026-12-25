@@ -242,7 +242,7 @@ export function CredentialPicker({
       const { data, error: err } = await api.api.v1
         .vault({ id })
         .test.post({ baseURL: testBaseUrl?.trim() || null });
-      setTestResult(credentialTestState(data, !!err));
+      setTestResult(credentialTestState(data, err));
     } catch {
       setTestResult({ kind: "fail", code: "unreachable" });
     } finally {

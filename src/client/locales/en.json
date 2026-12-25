@@ -6174,6 +6174,7 @@
       "header": "Token header",
       "headerHint": "Header the token goes in when the API is called.",
       "more": "More options",
+      "obtainedAt": "Last obtained on {{date}}.",
       "paramAdd": "Add parameter",
       "paramName": "Parameter",
       "paramRemove": "Remove parameter",

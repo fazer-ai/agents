@@ -112,6 +112,8 @@ describe("nothing reads a base URL past the gate", () => {
     "src/modules/vault/mcp-oauth.ts": "gated",
     "src/graph/tools/assemble.ts": "gated",
     "src/modules/tool-definitions/test-run.ts": "gated",
+    // The export, of the kinds that obtain their own token alone, which all take one.
+    "src/modules/agents/transfer.ts": "raw by design",
     // The four resolvers, the audit projection (the row as it was), `listVaultInfos` (the row as the
     // console shows it) and `readVaultRefFacts` (which hands the tool writer the stored value on
     // purpose — the wiring warning judges what the ROW says, and its own gate is the resolve).

@@ -23,7 +23,7 @@ afterAll(() => {
   globalThis.fetch = realFetch;
 });
 
-function serve(testAnswer: unknown) {
+function serve(testAnswer: unknown, testStatus = 200) {
   const sent: { url: string; method: string; body: Record<string, unknown> }[] =
     [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -37,7 +37,7 @@ function serve(testAnswer: unknown) {
       ? testAnswer
       : { id: "1", ref: "vault:1", entries: [] };
     return new Response(JSON.stringify(answer), {
-      status: 200,
+      status: url.includes("/test") ? testStatus : 200,
       headers: { "content-type": "application/json" },
     });
   }) as unknown as typeof fetch;
@@ -139,6 +139,34 @@ describe("the form of a credential that obtains its own token", () => {
     expect(put?.body.oauth).toEqual({ ...OAUTH, scope: "read" });
     expect(put?.body.paramName).toBe("X-Access-Token");
     expect(put?.body.value).toBeUndefined();
+  });
+
+  test("a value the server refuses to test is said in its own words, with no way around it", async () => {
+    const refusal = "The token URL must be a valid https URL";
+    serve({ error: refusal, field: "oauth.tokenUrl" }, 400);
+    const { container } = open();
+    fireEvent.click(testButton());
+    await waitFor(() => {
+      if (!container.textContent?.includes(refusal))
+        throw new Error("no message");
+    });
+    expect(/save anyway/i.test(container.textContent ?? "")).toBe(false);
+  });
+
+  test("the state says when the token was obtained and until when it holds", () => {
+    serve({});
+    const { container } = open({
+      initialToken: {
+        state: "valid",
+        obtainedAt: "2098-01-02T10:00:00.000Z",
+        expiresAt: "2099-03-04T10:00:00.000Z",
+        lastError: null,
+      },
+    });
+    const line = container.querySelector('[data-testid="token-state"]');
+    expect(
+      /valid until.*2099.*obtained on.*2098/i.test(line?.textContent ?? ""),
+    ).toBe(true);
   });
 
   test("the state says why there is no token", () => {

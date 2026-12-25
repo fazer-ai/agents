@@ -452,6 +452,7 @@ export const agentExportSchema = z.object({
         kind: z.string(),
         // The readable half of a credential that obtains its own token, so the destination's pending
         // entry asks for the client alone. Judged by the write's own rules on import.
+        baseUrl: z.string().nullable().optional(),
         paramName: z.string().nullable().optional(),
         oauth: z.record(z.string(), z.unknown()).nullable().optional(),
       }),
@@ -1393,7 +1394,11 @@ export async function exportAgent(
     const kindByRef = new Map<string, string>();
     const tokenSettingsByRef = new Map<
       string,
-      { paramName: string | null; oauth: Record<string, unknown> }
+      {
+        baseUrl: string | null;
+        paramName: string | null;
+        oauth: Record<string, unknown>;
+      }
     >();
     if (exportIdRefs.length > 0) {
       const ids: bigint[] = [];
@@ -1408,6 +1413,7 @@ export async function exportAgent(
           id: true,
           name: true,
           kind: true,
+          baseUrl: true,
           paramName: true,
           oauth: true,
         },
@@ -1418,6 +1424,7 @@ export async function exportAgent(
         const oauth = readTokenConfig(e.oauth);
         if (oauth)
           tokenSettingsByRef.set(formatVaultRef(e.id), {
+            baseUrl: e.baseUrl,
             paramName: e.paramName,
             oauth: { ...oauth },
           });
@@ -1701,8 +1708,13 @@ export async function importAgent(
         // unset. That is asked BEFORE the write, by the write's own guard, never by catching the write:
         // a failed statement aborts the import's transaction and every statement after it.
         const meta = metaByName.get(name);
-        const settled = secretTypeGrant(kind)
+        const grant = secretTypeGrant(kind);
+        // Kept on its own when the rest is refused: without it the import drops every tool whose URL
+        // starts with "/".
+        const onBase = grant ? { baseUrl: meta?.baseUrl ?? null } : {};
+        const settled = grant
           ? {
+              ...onBase,
               paramName: meta?.paramName ?? null,
               oauth: (meta?.oauth ?? null) as TokenConfigInput | null,
             }
@@ -1711,6 +1723,7 @@ export async function importAgent(
         // whoever fills the entry in, rather than costing the field its credential.
         const entry = [
           { name: storedName, kind, ...settled },
+          { name: storedName, kind, ...onBase },
           { name: storedName, kind },
         ].find((candidate) => {
           try {

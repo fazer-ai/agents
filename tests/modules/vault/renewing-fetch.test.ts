@@ -77,22 +77,11 @@ describe("renewingFetch", () => {
     }
   });
 
-  test("no other token, a renewal that fails or a guard that says no leaves the 401", async () => {
+  test("no other token, or a caller that no longer wants the answer, leaves the 401", async () => {
     const cases = [
       { renew: renewTo(null) },
       { renew: renewTo(OLD) },
-      {
-        renew: async () => {
-          throw new Error("endpoint down");
-        },
-      },
       { renew: renewTo(NEW), beforeResend: async () => false },
-      {
-        renew: renewTo(NEW),
-        beforeResend: async () => {
-          throw new Error("blocked");
-        },
-      },
     ];
     for (const { renew, beforeResend } of cases) {
       const { seen, impl } = api([401]);
@@ -102,6 +91,27 @@ describe("renewingFetch", () => {
       const res = await send("https://api.example.com/");
       expect(res.status).toBe(401);
       expect(await res.text()).toBe("body");
+      expect(seen).toHaveLength(1);
+    }
+  });
+
+  test("a renewal that fails or a target the guard blocks is an error, never the 401", async () => {
+    const down = async () => {
+      throw new Error("no answer to give");
+    };
+    for (const c of [
+      { renew: down },
+      { renew: renewTo(NEW), beforeResend: down },
+    ]) {
+      const { seen, impl } = api([401]);
+      const send = renewingFetch(impl, [{ token: OLD, renew: c.renew }], {
+        beforeResend: c.beforeResend,
+      });
+      const said = await send("https://api.example.com/").then(
+        (r) => r.status,
+        (e: Error) => e.message,
+      );
+      expect(said).toBe("no answer to give");
       expect(seen).toHaveLength(1);
     }
   });

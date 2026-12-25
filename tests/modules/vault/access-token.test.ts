@@ -387,6 +387,41 @@ describe.if(dbUp)("the stored token", () => {
     expect(err.failure.status).toBe(503);
   });
 
+  test("a call that holds a working token does not wait for a renewal that hangs", async () => {
+    const release = Promise.withResolvers<void>();
+    const s = tokenServer(undefined, async (n) =>
+      n === 1 ? undefined : release.promise,
+    );
+    const t0 = Date.now();
+    await get(s, { at: t0 });
+    const at = t0 + 57 * 60_000;
+    const began = performance.now();
+    const all = await Promise.all([get(s, { at }), get(s, { at })]);
+    expect(performance.now() - began).toBeLessThan(5_000);
+    expect(all).toEqual(["tok-1", "tok-1"]);
+    expect(s.sent).toHaveLength(2);
+    // It went on by itself, and the next call has what it brought.
+    release.resolve();
+    for (let i = 0; i < 100 && (await row())?.leaseUntil; i++)
+      await new Promise((r) => setTimeout(r, 20));
+    expect(await get(s, { at })).toBe("tok-2");
+  });
+
+  test("a failed renewal is not repeated at once while the token still works", async () => {
+    const s = tokenServer((n) =>
+      n === 2
+        ? { status: 503, body: "down" }
+        : { body: { access_token: `tok-${n}`, expires_in: 3600 } },
+    );
+    const t0 = Date.now();
+    await get(s, { at: t0 });
+    const at = t0 + 57 * 60_000;
+    expect(await get(s, { at })).toBe("tok-1");
+    expect(await get(s, { at: at + 5_000 })).toBe("tok-1");
+    expect(s.sent).toHaveLength(2);
+    expect(await get(s, { at: at + 11_000 })).toBe("tok-3");
+  });
+
   test("a token the API refused is never the fallback of a failed renewal", async () => {
     const s = tokenServer((n) =>
       n === 1

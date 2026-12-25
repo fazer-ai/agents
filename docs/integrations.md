@@ -51,9 +51,9 @@ It works wherever a header credential does: HTTP tools (automatic injection and 
 
 - **One resolver.** `resolveInjectableCredentialEntry` (`src/modules/vault/injectable.ts`) hands out the token, never the client. The other grants a provider may ask for are a request builder in `src/modules/vault/access-token.ts` plus a `grant` in the catalog entry. The cache, the renewal and the callers stay as they are.
 - **The cache** is `vault_access_tokens`, one row per entry, the token encrypted. It is a table of its own so that a renewal does not move the entry's `updated_at`, which contact authorization reads as "the credential changed". A write that changes the client or the `oauth` settings deletes the row in its own transaction, so no request goes out with a token of the old client.
-- **When it renews.** Ahead of `expires_in`, by 10% of its lifetime and at most 5 minutes. An answer with no usable `expires_in` counts as one hour, and the 401 rule below covers an API that ends it sooner. A renewal that fails while the current token is still valid keeps using it.
-- **One renewal at a time, across processes.** The renewer takes a 20 second lease on the row, on the database clock, and the network call runs outside any transaction (rule 3 of [`tenancy.md`](tenancy.md)). Whoever finds the lease taken waits for the result. A process that dies mid renewal holds the others back for the lease at most.
-- **A 401 renews once.** `renewingFetch` (`src/modules/vault/renewing-fetch.ts`) answers a 401 by obtaining a new token and sending the same request once more. If another process already renewed, it uses that token and asks for none. A second 401 is the API's answer. Any other status, a 403 included, never renews.
+- **When it renews.** Ahead of `expires_in`, by 10% of its lifetime and at most 5 minutes. An answer with no usable `expires_in` counts as one hour, and the 401 rule below covers an API that ends it sooner. A renewal that fails while the current token is still valid keeps using it and is not repeated for 10 seconds. A call that holds a valid token waits one second at most for its replacement, and none for a renewal another call started.
+- **One renewal at a time, across processes.** The renewer takes a 20 second lease on the row, on the database clock, and the network call runs outside any transaction (rule 3 of [`tenancy.md`](tenancy.md)). Whoever finds the lease taken and has no valid token waits for the result. A process that dies mid renewal holds the others back for the lease at most.
+- **A 401 renews once.** `renewingFetch` (`src/modules/vault/renewing-fetch.ts`) answers a 401 by obtaining a new token and sending the same request once more. If another process already renewed, it uses that token and asks for none. A second 401 is the API's answer. When no new token can be had, the call fails with the reason instead of the 401, so contact authorization does not refuse the customer and a webhook delivery is retried. Any other status, a 403 included, never renews.
 - **The token endpoint is an outbound call like the others**: `assertSafeOutboundUrl`, no redirects followed, a timeout and a bounded body.
 - **What is never shown.** The secret and the token appear in no read, log, audit row, export or error. An error carries the endpoint's `error` code (when it has the shape of one) and the HTTP status, never its free text, which some providers fill with the request. The body an HTTP tool reads back is scrubbed of the token, in the editor's test run too.
 
@@ -73,7 +73,7 @@ Example, an app that wants the token in its own header with no prefix:
 
 Over MCP, `credential_create` takes the readable half (`param_name` and `oauth: { token_url, scope, params, client_auth, token_prefix }`) and creates the entry pending. The fill link opens a form with those settings in place that asks for the client.
 
-An agent export carries `paramName` and `oauth` next to the credential's name and kind, so the import creates a pending entry that only lacks the client.
+An agent export carries `baseUrl`, `paramName` and `oauth` next to the credential's name and kind, so the import creates a pending entry that only lacks the client.
 
 ## Generic inbound receptor (`src/modules/webhooks/inbound/`)
 

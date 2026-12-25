@@ -1,5 +1,3 @@
-import logger from "@/api/lib/logger";
-
 // The single retry of a request whose token the API refused (docs/integrations.md, "Credentials that
 // obtain their own token"). Wrapped around a caller's own `fetch`, so its timeout, body cap and
 // redirect rule hold over both requests together.
@@ -17,7 +15,7 @@ export interface RenewableToken {
 
 export interface RenewingFetchOptions {
   // Asked after the renewal and before the second request: the guards the first one passed, which a
-  // renewal may have outlived. False or a throw leaves the 401 as the answer.
+  // renewal may have outlived. False leaves the 401 as the answer, a throw is the caller's error.
   beforeResend?: (url: string) => Promise<boolean>;
 }
 
@@ -52,6 +50,9 @@ function underSignal<T>(
   });
 }
 
+// A renewal that fails THROWS, as a token that could not be obtained for the first request does: the
+// 401 only says the token was refused, and handed on it reads as "this customer is not allowed" to
+// contact authorization and as a permanent refusal to a webhook.
 export function renewingFetch(
   fetchImpl: FetchCall,
   tokens: RenewableToken[],
@@ -118,32 +119,19 @@ export function renewingFetch(
     const res = await fetchImpl(url, sent);
     const replayable = init?.body == null || typeof init.body === "string";
     if (res.status !== 401 || !replayable) return res;
-    let fresh: string[];
-    try {
-      fresh = await underSignal(
-        Promise.all(
-          tokens.map(
-            async (t, i) =>
-              (await t.renew(used[i] as string)) ?? (used[i] as string),
-          ),
+    const fresh = await underSignal(
+      Promise.all(
+        tokens.map(
+          async (t, i) =>
+            (await t.renew(used[i] as string)) ?? (used[i] as string),
         ),
-        init?.signal,
-      );
-    } catch (err) {
-      if (init?.signal?.aborted) throw err;
-      logger.warn(
-        "vault: a request answered 401 and its token could not be renewed: %s",
-        err instanceof Error ? err.message : String(err),
-      );
-      return res;
-    }
+      ),
+      init?.signal,
+    );
     if (fresh.every((f, i) => f === used[i])) return res;
     for (const [i, f] of fresh.entries()) current[i] = f;
     const [againUrl, again] = withCurrent(String(input), init, original, fresh);
-    const allowed = opts.beforeResend
-      ? await opts.beforeResend(againUrl).catch(() => false)
-      : true;
-    if (!allowed) return res;
+    if (opts.beforeResend && !(await opts.beforeResend(againUrl))) return res;
     await res.body?.cancel().catch(() => undefined);
     return fetchImpl(againUrl, again);
   }) as typeof fetch;

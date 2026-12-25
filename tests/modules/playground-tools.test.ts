@@ -7,7 +7,12 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { SKIP_REPLY_TOOL, skipReplyRan } from "@/graph/silence";
 import { buildSimulatedNativeTools } from "@/graph/tools/native";
-import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
+import {
+  isReadOnlyTool,
+  isReadTool,
+  markRead,
+  markReadOnly,
+} from "@/graph/tools/reads";
 import { isSensitiveTool, markSensitiveTool } from "@/graph/tools/sensitive";
 import type { TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
@@ -120,6 +125,19 @@ describe("applyToolMocks (P4)", () => {
     });
     const mocked = applyToolMocks([get, post], { consultar: "x", gravar: "y" });
     expect(mocked.map(isReadOnlyTool)).toEqual([true, false]);
+  });
+
+  // The bug it catches: a mocked lookup counting as an accepted write, so an observer's playground
+  // turn ended without the model reading what the mock answered.
+  test("a mocked lookup is still a read, and a mocked write is not", () => {
+    const schema = z.object({});
+    const make = (name: string) =>
+      tool(async () => "real", { name, description: "", schema });
+    const mocked = applyToolMocks([markRead(make("a")), make("b")], {
+      a: "x",
+      b: "y",
+    });
+    expect(mocked.map(isReadTool)).toEqual([true, false]);
   });
 
   // The bug it catches: a mocked pack tool lost which source built it, so in the playground a turn

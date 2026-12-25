@@ -96,7 +96,7 @@ function newestTurn(
       if (m.imported) return "answered";
       return m;
     }
-    if (m.isReaction || m.imported) continue;
+    if (m.isReaction || m.imported || m.platformSent) continue;
     if (
       m.senderType === "agent_bot" &&
       m.senderId !== null &&
@@ -166,6 +166,7 @@ async function owedOf(
   conversationId: number,
   managedBotIds: ReadonlySet<number>,
   passed: ReadonlySet<number>,
+  since: Date,
 ): Promise<ChatwootMessageRow | null> {
   const seen = new Set<number>();
   let page = readMessagePage(
@@ -180,7 +181,8 @@ async function owedOf(
     const turn = newestTurn(rows, managedBotIds, passed);
     if (turn === "answered") return null;
     if (turn !== "undecided") return turn;
-    if (cursor === null) return null;
+    // Older pages hold only what came before the window, which owes nothing.
+    if (!cursor?.createdAt || cursor.createdAt < since) return null;
     page = readMessagePage(
       await client.getMessages(conversationId, { before: cursor.id }),
       conversationId,
@@ -539,6 +541,7 @@ async function judgeConversation(
       conversationId,
       inbox.managedBotIds,
       passed,
+      since,
     );
     if (!message?.createdAt || message.createdAt < since) return;
     // A message from before the responder was bound was received for another role (an observer

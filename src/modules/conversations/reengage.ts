@@ -79,6 +79,8 @@ function incomingAfterLastOutgoing(
     if (
       (m.messageType === "outgoing" || m.messageType === "template") &&
       !m.private &&
+      // An automatic message answers nothing, by the platform's mark. Same exclusion there too.
+      !m.platformSent &&
       // NOTE: An operator's reaction is not a reply either: an emoji on an older message would close
       // the request asked after it. Same exclusion as `foreignReplyBoundary`.
       !m.isReaction &&

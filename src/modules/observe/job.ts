@@ -30,6 +30,7 @@ import {
 import {
   buildNativeTools,
   type HandoffTurnState,
+  ownerChangedByTurn,
   sharedWriteKey,
 } from "@/graph/tools/native";
 import { sensitiveToolNames, TurnValueLog } from "@/graph/tools/sensitive";
@@ -2032,9 +2033,12 @@ export async function runObserve(
   let gatedByRule = hasGateRule(loaded.settings);
   // `afterOwnTransfer`: asked by a transfer of this tick right after ITS status change. The
   // conversation it just opened is not somebody reopening it, so that one question is not asked,
-  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is.
+  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is. The
+  // same holds for the calls of the tick's later steps, once it transferred or closed it itself.
   const fence = async (afterOwnTransfer = false): Promise<boolean> => {
     if (refusal !== null) return false;
+    const ownStatus = () =>
+      afterOwnTransfer || ownerChangedByTurn(handoffState);
     const observesNow = await agentObservesNow(tenantId, agentId, base);
     if (observesNow !== "yes") {
       refusal =
@@ -2108,7 +2112,7 @@ export async function runObserve(
     // tick's own transfer, whose status change would otherwise cancel the assignment it is making.
     if (
       reason === "burst" &&
-      !afterOwnTransfer &&
+      !ownStatus() &&
       monNow !== null &&
       monNow.attendedBy !== "any" &&
       !attendanceAllows(
@@ -2164,7 +2168,7 @@ export async function runObserve(
     }
     if (
       reason === "resolved" &&
-      !afterOwnTransfer &&
+      !ownStatus() &&
       convNow !== null &&
       convNow.status !== "resolved"
     ) {

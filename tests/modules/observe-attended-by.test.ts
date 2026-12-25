@@ -696,6 +696,56 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     await setMonitoring({});
   });
 
+  // The bug it catches: the tick goes on after its transfer or its close, and the status it wrote
+  // itself refused the note its prompt asked for next.
+  for (const [reason, call, status] of [
+    ["burst", "handoff_to_human", "pending"],
+    ["burst", "resolve_conversation", "pending"],
+    ["resolved", "handoff_to_human", "resolved"],
+  ] as const) {
+    test(`the fence: a note asked for after the tick's own ${call} is written on a ${reason} tick`, async () => {
+      await setMonitoring({ attendedBy: "ai" });
+      const a = await seedConversation({ ...aiHolds, status });
+      const notes: string[] = [];
+      const model = new ScriptedCaptureModel([
+        { call, args: { reason: "cliente pediu", customerMessage: "" } },
+        { call: "private_note", args: { content: "resumo do caso" } },
+        { reply: "" },
+      ]);
+      await runObserve(
+        tenantId,
+        {
+          instanceId,
+          conversationId: a.convId,
+          agentId: monitorId,
+          reason,
+          atMessageId: reason === "burst" ? a.convId : null,
+        },
+        appDb,
+        {
+          makeClient: async () =>
+            ({
+              ...stubClient([fromCustomer(a.convId, "Pode encerrar.")]),
+              muted: true,
+              toggleStatus: async (_id: number, to: string) => {
+                await heldBy(a.convId, { status: to });
+                return {};
+              },
+              sendPrivateNote: async (_id: number, text: string) => {
+                notes.push(text);
+                return {};
+              },
+            }) as unknown as ChatwootClient,
+          makeModel: () => model as never,
+        },
+      );
+      expect(notes.filter((n) => n.includes("resumo do caso"))).toHaveLength(1);
+      const line = (await observeLines(a.rowId)).at(-1);
+      expect(line?.status).toBe("ok");
+      await setMonitoring({});
+    });
+  }
+
   test("the final pass on resolve runs whoever was attending", async () => {
     const human = { attendedBy: "human" };
     await setMonitoring(human);

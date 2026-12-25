@@ -91,7 +91,7 @@ import {
   writesJson,
 } from "./silence";
 import { inCallScope } from "./tools/call-scope";
-import type { NativeToolName } from "./tools/catalog";
+import type { NativeToolName, RagToolName } from "./tools/catalog";
 import {
   type CallReport,
   fenceReporterOf,
@@ -378,8 +378,12 @@ export function recursionLimitFor(maxToolCalls?: number): number {
   return Math.max(25, 2 * (maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS) + 4);
 }
 
-// The one native that writes a single item per call (`nothingLeft`).
-const SET_CUSTOM_ATTRIBUTE_TOOL: NativeToolName = "set_custom_attribute";
+// The tools that take one target per call (one attribute, one scope of labels, one knowledge entry)
+// and where a repeat writes nothing twice, so an observer may be asked for another (`nothingLeft`).
+// A note is not one: a second one is there for the team to read.
+const ONE_TARGET_PER_CALL: ReadonlySet<string> = new Set<
+  NativeToolName | RagToolName
+>(["set_custom_attribute", "set_labels", "suggest_kb_entry"]);
 
 // Count tool executions since the last customer (Human) message: ToolMessages after the last
 // HumanMessage in the history. One per tool call the model issued and we ran this turn.
@@ -2040,8 +2044,7 @@ export function buildAgentGraph({
   // Whether a step of writes leaves an observation nothing to go on for. A model may call one tool at
   // a time, so a write that was accepted does not say the prompt was done. What does: the budget is
   // spent, the model declared it was done (`skip_reply`), or the step called every tool that can
-  // change something. `set_custom_attribute` takes one attribute per call, so having called it says
-  // nothing about the next one.
+  // change something. A tool of `ONE_TARGET_PER_CALL` says nothing about its next target.
   const canChange = (tools ?? [])
     .map((t) => t.name)
     .filter((name) => name !== SKIP_REPLY_TOOL && isWriteName(name));
@@ -2053,8 +2056,9 @@ export function buildAgentGraph({
     return (
       toolCalls >= max ||
       called.has(SKIP_REPLY_TOOL) ||
-      (!called.has(SET_CUSTOM_ATTRIBUTE_TOOL) &&
-        canChange.every((name) => called.has(name)))
+      canChange.every(
+        (name) => called.has(name) && !ONE_TARGET_PER_CALL.has(name),
+      )
     );
   };
 

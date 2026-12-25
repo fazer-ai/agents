@@ -204,17 +204,16 @@ describe("an observation goes on while the model may still have something to do"
     expect(toolResults(model.seen[1])).toHaveLength(1);
   });
 
-  test("one tool that takes one item per call is asked again", async () => {
-    const { model } = await run(
-      [
-        [{ name: "set_custom_attribute" }],
-        [{ name: "set_custom_attribute" }],
-        [],
-      ],
-      [write("set_custom_attribute")],
-    );
-    expect(ran).toHaveLength(2);
-    expect(model.calls).toBe(3);
+  test("a tool that takes one target per call is asked again, a note is not", async () => {
+    for (const [name, calls] of [
+      ["set_custom_attribute", 3],
+      ["set_labels", 3],
+      ["suggest_kb_entry", 3],
+      ["private_note", 1],
+    ] as const) {
+      const { model } = await run([[{ name }], [{ name }], []], [write(name)]);
+      expect([name, model.calls]).toEqual([name, calls]);
+    }
   });
 
   test("a tool that may write (MCP) left uncalled keeps the next call, a lookup does not", async () => {

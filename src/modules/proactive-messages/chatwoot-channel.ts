@@ -25,6 +25,7 @@ import {
   type ProactiveInbox,
   type ProactiveTapSignal,
   SendNotStartedError,
+  type TextReach,
 } from "./channel";
 import { type CustomerHolds, customerHolds } from "./customer-hold";
 
@@ -61,10 +62,11 @@ export function phoneSpellings(phone: string): string[] {
 }
 
 // Whether a source id on this channel is the customer's address. On any other it is the channel's own
-// id of the person or a random one, and digits in it are no phone.
+// id of the person or a random one, and digits in it are no phone. A session WhatsApp writes to the
+// contact's phone and keys the pairing by WhatsApp's LID, which is digits too.
 function addressedByPhone(inbox: ProactiveInbox): boolean {
   return (
-    inbox.channelType === "Channel::Whatsapp" ||
+    inboxSupportsTemplates(inbox) ||
     inbox.channelType === "Channel::Sms" ||
     inbox.channelType === "Channel::TwilioSms"
   );
@@ -291,82 +293,111 @@ export function chatwootProactiveChannel(p: {
     };
   };
 
-  // The contact of a phone. A session WhatsApp and the bridge behind an API inbox save the number as
-  // WhatsApp writes it, so there the other spelling of it is looked for too.
-  const findContact = async (
-    client: ChatwootClient,
+  // The spellings a phone is looked for by. A session WhatsApp, the bridge behind an API inbox and a
+  // Twilio WhatsApp save the number as WhatsApp writes it. A Twilio inbox that opens conversations is an
+  // SMS one, where the other spelling is another address.
+  const spellingsOn = (
     inbox: ProactiveInbox,
     phone: string,
-  ): Promise<number | null> => {
-    const spellings =
-      inboxTextReach(inbox) === "anyone" &&
-      (inbox.channelType === "Channel::Whatsapp" ||
-        inbox.channelType === "Channel::Api")
-        ? phoneSpellings(phone)
-        : [phone];
+    reach: TextReach,
+  ): string[] => {
+    const asWhatsAppWrites =
+      inbox.channelType === "Channel::Api" ||
+      (inbox.channelType === "Channel::TwilioSms" &&
+        reach === "existing_conversation") ||
+      (inbox.channelType === "Channel::Whatsapp" &&
+        !inboxSupportsTemplates(inbox));
+    return asWhatsAppWrites ? phoneSpellings(phone) : [phone];
+  };
+
+  // The contacts of a phone in those spellings, the one asked for first. One person may be two of them:
+  // one a system imported and one the WhatsApp side saved.
+  const findContacts = async (
+    client: ChatwootClient,
+    spellings: readonly string[],
+  ): Promise<number[]> => {
+    const ids = new Set<number>();
     for (const spelling of spellings) {
       const id = await client.findContactIdByPhone(spelling);
-      if (id !== null) return id;
+      if (id !== null) ids.add(id);
     }
-    return null;
+    return [...ids];
   };
 
-  // The contact of a phone, created in the inbox when there is none. Chatwoot refuses the create with
+  // The contacts of a phone, one created in the inbox when there is none. Chatwoot refuses the create with
   // 422 when the phone was taken since the look (the customer's own first message, another inbox's
   // dispatch, a person), and the contact that took it is the one to use.
-  const contactOf = async (
+  const contactsOf = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
     phone: string,
-  ): Promise<number> => {
-    const known = await findContact(client, inbox, phone);
-    if (known !== null) return known;
+    spellings: readonly string[],
+  ): Promise<[number, ...number[]]> => {
+    const [known, ...others] = await findContacts(client, spellings);
+    if (known !== undefined) return [known, ...others];
     try {
-      return await client.createContactInInbox({
-        inboxId: inbox.chatwootInboxId,
-        phone,
-      });
+      return [
+        await client.createContactInInbox({
+          inboxId: inbox.chatwootInboxId,
+          phone,
+        }),
+      ];
     } catch (err) {
       if (!(err instanceof ChatwootApiError) || err.status !== 422) throw err;
-      const taken = await findContact(client, inbox, phone);
-      if (taken === null) throw err;
-      return taken;
+      const [taken, ...rest] = await findContacts(client, spellings);
+      if (taken === undefined) throw err;
+      return [taken, ...rest];
     }
   };
 
-  // The conversation of the inbox a message to `phone` goes to, null for a new one, and all of the
-  // contact's there.
+  // The conversation of the inbox a message to `phone` goes to, looked for in every contact of the
+  // person, or null for a new one, with the contact a new one is opened for and all it has there: one the
+  // inbox already knows, else the first.
   const conversationOf = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
-    contactId: number,
+    contactIds: readonly [number, ...number[]],
     phone: string,
-    // Where no conversation can be opened, a resolved one is better than none.
-    orResolved = false,
+    reach: TextReach,
   ): Promise<{
+    contactId: number;
     inInbox: ChatwootConversationRef[];
     at: { displayId: number; status: string; canReply: boolean | null } | null;
   }> => {
-    const { inInbox, ofNumber } = await conversationsForNumber(
-      client,
-      contactId,
-      inbox,
-      phone,
-    );
+    const all: Array<{
+      contactId: number;
+      inInbox: ChatwootConversationRef[];
+      ofNumber: ChatwootConversationRef[];
+    }> = [];
+    for (const contactId of contactIds)
+      all.push({
+        contactId,
+        ...(await conversationsForNumber(client, contactId, inbox, phone)),
+      });
     const lock = await client.inboxLocksToSingleConversation(
       inbox.chatwootInboxId,
     );
+    const ofNumber = all.flatMap((c) => c.ofNumber);
     const pick =
       chooseConversation(ofNumber, lock) ??
-      (orResolved ? chooseConversation(ofNumber, true) : null);
-    if (pick === null) return { inInbox, at: null };
+      (reach === "existing_conversation"
+        ? chooseConversation(ofNumber, true)
+        : null);
+    const picked = ofNumber.find((c) => c.id === pick);
+    const { contactId, inInbox } = all.find((c) => c.inInbox.length > 0) ?? {
+      contactId: contactIds[0],
+      inInbox: [],
+    };
     return {
+      contactId,
       inInbox,
-      at: {
-        displayId: pick,
-        status: ofNumber.find((c) => c.id === pick)?.status ?? "open",
-        canReply: ofNumber.find((c) => c.id === pick)?.canReply ?? null,
-      },
+      at: picked
+        ? {
+            displayId: picked.id,
+            status: picked.status ?? "open",
+            canReply: picked.canReply ?? null,
+          }
+        : null,
     };
   };
 
@@ -433,19 +464,20 @@ export function chatwootProactiveChannel(p: {
       return windowed ? "existing_conversation" : reach;
     },
 
-    async locateConversation({ inbox, phone, open, forSend }) {
+    async locateConversation({ inbox, phone, open, reach, forSend }) {
       const client = await admin(inbox.chatwootInstanceId);
-      const known = await findContact(client, inbox, phone);
+      const spellings = spellingsOn(inbox, phone, reach);
+      const [known, ...others] = await findContacts(client, spellings);
       const found =
-        known === null
+        known === undefined
           ? null
           : (
               await conversationOf(
                 client,
                 inbox,
-                known,
+                [known, ...others],
                 phone,
-                !open && forSend === true,
+                reach,
               )
             ).at;
       if (!open) {
@@ -473,17 +505,17 @@ export function chatwootProactiveChannel(p: {
       if (found) return located(client, inbox, { ...found, opened: false });
       // Something is missing: one dispatch at a time per customer, from a new look to the write, so the
       // next one finds what this one opened. The wait for the pairing is outside, since by then there is
-      // nothing left to open.
+      // nothing left to open. Every spelling of a number is the same customer.
+      const customer = [...spellings].sort()[0];
       const at = await (p.deps?.holds ?? customerHolds).run(
-        `${inbox.chatwootInstanceId}:${inbox.chatwootInboxId}:${phone}`,
+        `${inbox.chatwootInstanceId}:${inbox.chatwootInboxId}:${customer}`,
         async () => {
-          const contactId = await contactOf(client, inbox, phone);
-          const { inInbox, at: existing } = await conversationOf(
-            client,
-            inbox,
+          const contacts = await contactsOf(client, inbox, phone, spellings);
+          const {
             contactId,
-            phone,
-          );
+            inInbox,
+            at: existing,
+          } = await conversationOf(client, inbox, contacts, phone, reach);
           if (existing) return { ...existing, opened: false };
           const sourceId = addressedByPhone(inbox)
             ? null

@@ -43,6 +43,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
 import {
@@ -247,19 +248,8 @@ export async function resumeAtOpeningHandler(
   const state = await loadState(base, tenantId, instanceId, conversationId);
   if (!state) return standDown("no agent answers this conversation any more");
   const { conv, inbox, agent, hours } = state;
-  if (agent.id !== payload.agentId)
-    return standDown("another agent answers this inbox now");
-  if (!agent.enabled || isMonitoring(agent.mode))
-    return standDown("the agent is switched off or only watching");
-  if (isTestSilenced(agent.mode, state.testActivatedAt))
-    return standDown("the agent is in test mode and not activated here");
-  if (openForTeam && agent.mode === "test")
-    return standDown("an agent in test mode opens nothing");
-  if (
-    readAvailabilityConfig(agent.settings).outOfHoursAction !==
-    (openForTeam ? "open_for_team" : "answer_at_opening")
-  )
-    return standDown("the agent was set to do something else");
+  const changed = changedSince(state, payload.agentId, openForTeam);
+  if (changed !== null && !openForTeam) return standDown(changed);
 
   const now = deps.now?.() ?? new Date();
   if (
@@ -292,7 +282,6 @@ export async function resumeAtOpeningHandler(
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
-  // With the conversation already open the team has it, so a refused note is logged, not retried.
   const noteOnOpened = async (text: string): Promise<boolean> => {
     try {
       await client.sendPrivateNote(conversationId, text);
@@ -305,26 +294,43 @@ export async function resumeAtOpeningHandler(
       return false;
     }
   };
-  // The operator's note of a conversation this retry opens: once per closed period.
-  const noteForTeam = async (): Promise<void> => {
-    if (!hours) {
-      await noteOnOpened(outOfHoursNote("opened-for-team"));
+  // The operator's note about the opening this retry owed, once per closed period. With the
+  // conversation open the team has it, so a refused note is only logged; still pending, nothing else
+  // tells them, so the run comes back to say it.
+  const noteForTeam = async (
+    fate: "opened-for-team" | "not-opened",
+  ): Promise<void> => {
+    const text = outOfHoursNote(fate);
+    if (fate === "not-opened" && !(await stillWanted({ strict: false })))
       return;
-    }
-    await postOutOfHoursNotice({
-      tenantId,
-      conversationRowId: conv.id,
-      hours,
-      now,
-      fate: "opened-for-team",
-      post: noteOnOpened,
-      base,
-    });
+    let refused: unknown = null;
+    const post = async () => {
+      if (fate === "opened-for-team") return noteOnOpened(text);
+      try {
+        await client.sendPrivateNote(conversationId, text);
+        return true;
+      } catch (err) {
+        refused = err;
+        return false;
+      }
+    };
+    if (hours)
+      await postOutOfHoursNotice({
+        tenantId,
+        conversationRowId: conv.id,
+        hours,
+        now,
+        fate,
+        post,
+        base,
+      });
+    else await post();
+    if (refused !== null) throw refused;
   };
   if (!ownedLive) {
     // An attempt whose answer was lost may have opened it all the same, and the note is still owed.
     if (openForTeam && (await openWithNobody(tenantId, conv.id, base)))
-      await noteForTeam();
+      await noteForTeam("opened-for-team");
     return standDown("a person has it, or it was closed");
   }
   const serves = () =>
@@ -445,8 +451,14 @@ export async function resumeAtOpeningHandler(
   // Any message opens the conversation, one with nothing in it for a model to answer included.
   if (openForTeam) {
     if (tail.settled) return standDown("somebody already answered");
+    // Set to do something else since the message arrived: nothing is opened, and nothing else owes the
+    // message an answer or a word.
+    if (changed !== null) {
+      await noteForTeam("not-opened");
+      return standDown(changed);
+    }
     // The contact gate was asked when the message arrived, with its text, which this run does not have.
-    return openForTheTeam(noteForTeam);
+    return openForTheTeam(() => noteForTeam("opened-for-team"));
   }
   const newest = Math.max(
     sinceMessageId,
@@ -545,15 +557,17 @@ export async function resumeAtOpeningHandler(
       base,
     });
   // Nothing the agent may send reaches the customer any more, so the team gets the conversation, unless
-  // the contact is one this agent does not serve. An agent in test mode opens nothing: its draft stays
+  // the agent does not serve the contact and the hand-off of refused contacts is off. An agent in test mode opens nothing: its draft stays
   // as a note, below.
   if (mode === "note" && agent.mode !== "test") {
-    const verdict = await serves();
-    if (verdict === "unknown")
-      throw new Error("the contact authorization check did not answer");
-    if (verdict === "refused") {
-      await tell(RESUME_NOT_AUTHORIZED_NOTE);
-      return DONE;
+    if (!readContactAuthConfig(agent.settings).handoffEnabled) {
+      const verdict = await serves();
+      if (verdict === "unknown")
+        throw new Error("the contact authorization check did not answer");
+      if (verdict === "refused") {
+        await tell(RESUME_NOT_AUTHORIZED_NOTE);
+        return DONE;
+      }
     }
     return openForTheTeam(() => noteOnOpened(RESUME_WINDOW_OPENED_NOTE));
   }
@@ -753,6 +767,26 @@ async function chatwootSaysOurs(
   );
   if (!live) throw new Error("the live conversation could not be read");
   return shouldBotHandle(live, { ourAgentBotId });
+}
+
+// Why this run no longer applies: the agent or its settings changed since the message arrived.
+function changedSince(
+  state: NonNullable<Awaited<ReturnType<typeof loadState>>>,
+  agentId: bigint,
+  openForTeam: boolean,
+): string | null {
+  const { agent, testActivatedAt } = state;
+  if (agent.id !== agentId) return "another agent answers this inbox now";
+  if (!agent.enabled || isMonitoring(agent.mode))
+    return "the agent is switched off or only watching";
+  if (isTestSilenced(agent.mode, testActivatedAt))
+    return "the agent is in test mode and not activated here";
+  if (openForTeam && agent.mode === "test")
+    return "an agent in test mode opens nothing";
+  return readAvailabilityConfig(agent.settings).outOfHoursAction ===
+    (openForTeam ? "open_for_team" : "answer_at_opening")
+    ? null
+    : "the agent was set to do something else";
 }
 
 // Open with no person assigned, as an opening for the team leaves it.

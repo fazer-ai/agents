@@ -657,6 +657,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
         contactAuth: {
           enabled: true,
           mode: "always",
+          handoffEnabled: false,
           rules: [{ kind: "label", label: "vip", effect: "require" }],
         },
       },
@@ -722,6 +723,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     contactAuth: {
       enabled: true,
       mode: "always",
+      handoffEnabled: false,
       url: outboundUrl("/check"),
     },
   });
@@ -860,16 +862,25 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     });
   });
 
-  test("past the window, a contact the gate refuses is named as that", async () => {
-    await setAgent({ settings: authSettings() });
-    const night = await silenced(undefined, await knownContact());
-    await pastTheWindow(night, async () => {
-      await open(night, undefined, {
-        contactAuthFetch: endpoint(200, { authorized: false }),
+  test("past the window, a refused contact is kept from the team only with the hand-off of refused contacts off", async () => {
+    for (const [handoffEnabled, notes, toggled] of [
+      [false, [RESUME_NOT_AUTHORIZED_NOTE], []],
+      [true, [RESUME_WINDOW_OPENED_NOTE], ["open"]],
+    ] as const) {
+      seq += 1;
+      const { contactAuth } = authSettings();
+      await setAgent({
+        settings: { contactAuth: { ...contactAuth, handoffEnabled } },
       });
-    });
-    expect(night.cw.notes).toEqual([RESUME_NOT_AUTHORIZED_NOTE]);
-    expect(night.cw.toggled).toEqual([]);
+      const night = await silenced(undefined, await knownContact());
+      await pastTheWindow(night, async () => {
+        await open(night, undefined, {
+          contactAuthFetch: endpoint(200, { authorized: false }),
+        });
+      });
+      expect(night.cw.notes).toEqual([...notes]);
+      expect(night.cw.toggled).toEqual([...toggled]);
+    }
   });
 
   test("past the window, a proactive limit already reached is said on the conversation", async () => {
@@ -1429,11 +1440,11 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
   });
 
   const OPENED = outOfHoursNote("opened-for-team");
+  const OPENS = {
+    settings: { availability: { outOfHoursAction: "open_for_team" } },
+  };
   const openForTeam = (over: Parameters<typeof setAgent>[0] = {}) =>
-    setAgent({
-      settings: { availability: { outOfHoursAction: "open_for_team" } },
-      ...over,
-    });
+    setAgent({ ...OPENS, ...over });
 
   test("opening for the team: on arrival, with the note, and nothing is owed at the opening", async () => {
     await setHours(closedNow());
@@ -1495,8 +1506,10 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     const [row] = await jobs();
     expect(row?.status).toBe("PENDING");
     expect(row?.dedupeKey).toBe(openForTeamDedupeKey(night.threadId));
-    // Not an answer owed: a follow-up does not wait for it, and an edited schedule leaves it alone.
-    expect(await owedResumeAt(tenantId, night.threadId, appDb)).toBeNull();
+    // A follow-up waits for it as for an answer, and an edited schedule leaves it alone.
+    expect(await owedResumeAt(tenantId, night.threadId, appDb)).toEqual(
+      row?.runAt as Date,
+    );
     await setHours([]);
     await retimeResumesOfAgents(tenantId, [world.agentId], appDb);
     expect((await jobs())[0]?.runAt).toEqual(row?.runAt as Date);
@@ -1587,13 +1600,31 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     }
   });
 
-  test("an opening whose retry finds the agent set to something else stands down", async () => {
+  test("an opening whose retry finds the agent changed opens nothing and says the conversation is pending", async () => {
     await setHours(closedNow());
-    await setAgent({});
-    const night = await silenced();
-    await open(night, await claimed(night, { payload: { openForTeam: true } }));
-    expect(night.cw.toggled).toEqual([]);
-    expect(night.cw.sent).toEqual([]);
+    for (const over of [
+      {},
+      { settings: { availability: { outOfHoursAction: "note_only" } } },
+      { ...OPENS, enabled: false },
+      { ...OPENS, mode: "monitoring" },
+      { ...OPENS, mode: "test" },
+    ]) {
+      seq += 1;
+      await setAgent(over);
+      const night = await silenced();
+      const retry = async (attempts: number) =>
+        open(
+          night,
+          await claimed(night, { payload: { openForTeam: true }, attempts }),
+        );
+      night.cw.failNotes = true;
+      await expect(retry(1)).rejects.toThrow("note refused");
+      night.cw.failNotes = false;
+      expect(await retry(2)).toEqual({ outcome: "done" });
+      expect(night.cw.toggled).toEqual([]);
+      expect(night.cw.sent).toEqual([]);
+      expect(night.cw.notes).toEqual([outOfHoursNote("not-opened")]);
+    }
   });
 
   test("the note goes out once per closed period, whatever the burst, and again in the next one", async () => {

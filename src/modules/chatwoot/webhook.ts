@@ -66,6 +66,7 @@ import {
   armResumeAtOpening,
   excludeFromResume,
   openForTeamDedupeKey,
+  owedDedupeKeys,
   resumeDedupeKey,
 } from "@/modules/availability/resume";
 import { keptFromTheTeam } from "@/modules/availability/serves";
@@ -4867,7 +4868,7 @@ export async function runResolutionHooks(p: {
   // one owes only itself. A run already going asks Chatwoot who holds the conversation.
   try {
     const thread = chatwootThreadId(p.tenantId, p.instanceId, conversationId);
-    for (const key of [resumeDedupeKey(thread), openForTeamDedupeKey(thread)])
+    for (const key of owedDedupeKeys(thread))
       await cancelPendingJob(p.tenantId, "RESUME_AT_OPENING", key, base);
   } catch (err) {
     logger.warn(

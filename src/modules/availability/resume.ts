@@ -28,9 +28,14 @@ export function resumeDedupeKey(threadId: string): string {
 }
 
 // The row that opens for the team a conversation Chatwoot refused to open when the message arrived. Of
-// the same kind, under a key of its own: it is not an answer owed, and it waits for no opening.
+// the same kind, under a key of its own: no agent answers it, and it waits for no opening.
 export function openForTeamDedupeKey(threadId: string): string {
   return `open:${threadId}`;
+}
+
+// Both rows: while either is on its way the customer is waiting for us.
+export function owedDedupeKeys(threadId: string): string[] {
+  return [resumeDedupeKey(threadId), openForTeamDedupeKey(threadId)];
 }
 
 const OPEN_RETRY_DELAY_MS = 30_000;
@@ -206,8 +211,9 @@ export async function armResumeAtOpening(params: {
   return runAt;
 }
 
-// When the answer this conversation is still waiting for runs, or null when none is owed. A
-// follow-up asks before it nudges: the customer is waiting for us, not silent.
+// When what this conversation is still waiting for runs, the answer or the hand-over to the team, or
+// null when none is owed. A follow-up asks before it nudges: the customer is waiting for us, not
+// silent.
 export async function owedResumeAt(
   tenantId: bigint,
   threadId: string,
@@ -217,9 +223,10 @@ export async function owedResumeAt(
     db.schedulerJob.findFirst({
       where: {
         kind: "RESUME_AT_OPENING",
-        dedupeKey: resumeDedupeKey(threadId),
+        dedupeKey: { in: owedDedupeKeys(threadId) },
         status: { in: ["PENDING", "CLAIMED"] },
       },
+      orderBy: { runAt: "desc" },
       select: { runAt: true },
     }),
   );

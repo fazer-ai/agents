@@ -93,6 +93,7 @@ describe("a fixed action's failure escape with the retry off", () => {
       inboxId: "258",
       description: "",
       template: null,
+      text: null,
       options: [SAVED],
       answerWindowHours: 168,
     });

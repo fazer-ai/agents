@@ -1,4 +1,5 @@
 import config from "@/config";
+import { AVAILABILITY_DEFAULTS } from "@/modules/availability/away";
 import { NEW_AGENT_CONTEXT_MESSAGES } from "@/modules/guardrails/settings";
 
 /**
@@ -49,9 +50,14 @@ export function withNewAgentDefaults<T>(settings: T): T {
             input: { ...input, contextMessages: NEW_AGENT_CONTEXT_MESSAGES },
           },
         }),
-    ...("resumeAtOpening" in availability
+    ...("outOfHoursAction" in availability
       ? {}
-      : { availability: { ...availability, resumeAtOpening: true } }),
+      : {
+          availability: {
+            ...availability,
+            outOfHoursAction: AVAILABILITY_DEFAULTS.outOfHoursAction,
+          },
+        }),
   } as T;
 }
 
@@ -64,14 +70,6 @@ function asBag(v: unknown): Record<string, unknown> {
 // Whether a stored settings block holds nothing but what `withNewAgentDefaults` stamped: nobody
 // configured it, so a write that replaces the bag without naming it keeps it rather than being refused
 // for dropping a block, or quietly turning the default off.
-function isUntouchedAvailability(value: unknown): boolean {
-  const availability = asBag(value);
-  return (
-    Object.keys(availability).length === 1 &&
-    availability.resumeAtOpening === true
-  );
-}
-
 function isUntouchedGuardrails(value: unknown): boolean {
   const guardrails = asBag(value);
   const input = asBag(guardrails.input);
@@ -85,12 +83,7 @@ function isUntouchedGuardrails(value: unknown): boolean {
 export function keepCreationDefaults(next: unknown, before: unknown): void {
   if (!next || typeof next !== "object" || Array.isArray(next)) return;
   const settings = next as Record<string, unknown>;
-  const { guardrails, availability } = asBag(before);
+  const { guardrails } = asBag(before);
   if (settings.guardrails === undefined && isUntouchedGuardrails(guardrails))
     settings.guardrails = structuredClone(guardrails);
-  if (
-    settings.availability === undefined &&
-    isUntouchedAvailability(availability)
-  )
-    settings.availability = structuredClone(availability);
 }

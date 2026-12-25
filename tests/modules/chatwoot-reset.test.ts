@@ -2523,36 +2523,39 @@ describe.skipIf(!dbUp)(
 
     // The answer a closed schedule still owed is to a message of the episode the command closes, and a
     // run already claimed would answer it over the clean slate.
-    test("an answer waiting for the opening is retired, claimed or not", async () => {
-      const dedupeKey = `resume:${tenantId}:${instanceId}:${CONV_ID}`;
-      await suDb.schedulerJob.create({
-        data: {
-          tenantId,
-          kind: "RESUME_AT_OPENING",
-          dedupeKey,
-          runAt: new Date(),
-          status: "CLAIMED",
-          payload: { threadId: `${tenantId}:${instanceId}:${CONV_ID}` },
-        },
-      });
-      const cw = fakeChatwoot();
-      globalThis.fetch = cw.impl as typeof fetch;
-      try {
-        await sendReset();
-
-        const row = await suDb.schedulerJob.findFirstOrThrow({
-          where: { tenantId, kind: "RESUME_AT_OPENING", dedupeKey },
-          select: { payload: true, claimSeq: true },
+    test.each(["resume", "open"])(
+      "an answer waiting for the opening is retired, claimed or not, and so is an opening being retried (%s)",
+      async (prefix) => {
+        const dedupeKey = `${prefix}:${tenantId}:${instanceId}:${CONV_ID}`;
+        await suDb.schedulerJob.create({
+          data: {
+            tenantId,
+            kind: "RESUME_AT_OPENING",
+            dedupeKey,
+            runAt: new Date(),
+            status: "CLAIMED",
+            payload: { threadId: `${tenantId}:${instanceId}:${CONV_ID}` },
+          },
         });
-        expect(
-          (row.payload as { cancelledAt?: string })?.cancelledAt,
-        ).toBeString();
-        expect(row.claimSeq).toBe(1);
-      } finally {
-        globalThis.fetch = originalFetch;
-        await suDb.schedulerJob.deleteMany({ where: { tenantId } });
-      }
-    });
+        const cw = fakeChatwoot();
+        globalThis.fetch = cw.impl as typeof fetch;
+        try {
+          await sendReset();
+
+          const row = await suDb.schedulerJob.findFirstOrThrow({
+            where: { tenantId, kind: "RESUME_AT_OPENING", dedupeKey },
+            select: { payload: true, claimSeq: true },
+          });
+          expect(
+            (row.payload as { cancelledAt?: string })?.cancelledAt,
+          ).toBeString();
+          expect(row.claimSeq).toBe(1);
+        } finally {
+          globalThis.fetch = originalFetch;
+          await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+        }
+      },
+    );
 
     // The one writer this step's lock does not hold back: a turn already inside `graph.invoke`. It
     // saves what it LOADED plus its own messages, so a clear landing mid-invoke is undone the moment

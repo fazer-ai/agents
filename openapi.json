@@ -237,6 +237,7 @@
               "modelNotRunnable",
               "outOfHoursBoth",
               "outOfHoursChatwoot",
+              "outOfHoursUnconfirmed",
               "redirect",
               "stt",
               "suggestionReviewModel",

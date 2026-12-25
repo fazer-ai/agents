@@ -27,7 +27,11 @@ afterEach(() => {
 
 // What the save writes for an agent with no settings at all.
 const DEFAULTS: Record<string, unknown> = {
-  availability: { enabled: false, awayMessage: "", resumeAtOpening: false },
+  availability: {
+    enabled: false,
+    awayMessage: "",
+    outOfHoursAction: "answer_at_opening",
+  },
   debounce: {
     enabled: true,
     windowSeconds: 15,

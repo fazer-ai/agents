@@ -55,14 +55,17 @@ import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import {
   awayMessageDue,
   FATE_BY_SEND_MODE,
+  type OutOfHoursAction,
   type OutOfHoursFate,
-  outOfHoursNote,
   readAvailabilityConfig,
   renderAwayMessage,
 } from "@/modules/availability/away";
+import { postOutOfHoursNotice } from "@/modules/availability/notice";
 import {
+  armOpenForTeam,
   armResumeAtOpening,
   excludeFromResume,
+  openForTeamDedupeKey,
   resumeDedupeKey,
 } from "@/modules/availability/resume";
 import {
@@ -2705,22 +2708,11 @@ async function ingestUnhandledMessage(args: {
   return "failed";
 }
 
-// Reactive availability: outside the "Disponibilidade" schedule the agent stays SILENT and the
-// operator gets a one-shot private note. No schedule or empty windows means always on. Pure (now is
-// injected). The CUSTOMER-facing away message is a separate decision on its own watermark
-// (awayMessageDue, src/modules/availability/away.ts), so an earlier note does not suppress it.
-export function outOfHoursGate(
-  hours: Schedule | null,
-  now: Date,
-  noticeAlreadySent: boolean,
-): { silence: boolean; postNote: boolean } {
-  if (!scheduleCanClose(hours)) {
-    return { silence: false, postNote: false };
-  }
-  if (isOpenAt(hours, now)) {
-    return { silence: false, postNote: false };
-  }
-  return { silence: true, postNote: !noticeAlreadySent };
+// Reactive availability: outside the "Disponibilidade" schedule the agent stays SILENT. No schedule or
+// empty windows means always on. Pure (now is injected). What the customer and the operator are told
+// are separate decisions, each on its own watermark (src/modules/availability/away.ts).
+export function silencedByHours(hours: Schedule | null, now: Date): boolean {
+  return scheduleCanClose(hours) && !isOpenAt(hours, now);
 }
 
 // Claim the day's away message with a CAS on its watermark's exact previous value (null included).
@@ -2935,8 +2927,6 @@ async function maybeConsumeCommandOrGate(params: {
         status: true,
         assigneeType: true,
         assigneeId: true,
-        outOfHoursNoticeSentAt: true,
-        outOfHoursNoticeFate: true,
         awayMessageSentAt: true,
         redirectSentAt: true,
         redirectCount: true,
@@ -3289,6 +3279,91 @@ async function maybeConsumeCommandOrGate(params: {
       teamId,
       teamUsable,
     })) === "opened";
+
+  // What happens to a message the closed schedule silenced, by the agent's choice, and what the
+  // operator's note says of it. Null when there is nothing to say: no new message, or a conversation
+  // that stopped being the bot's before it could be opened.
+  const settleOutOfHours = async (
+    action: OutOfHoursAction,
+    hours: Schedule,
+    now: Date,
+  ): Promise<OutOfHoursFate | null> => {
+    const messageId = isNewIncomingMessage(n) ? (n.message?.id ?? null) : null;
+    const threadId = chatwootThreadId(tenantId, instanceId, conversationId);
+    // NOTE: a message no answer was promised to stays out of an answer already waiting.
+    if (
+      messageId !== null &&
+      (!ctx.agentEnabled || action !== "answer_at_opening")
+    )
+      await excludeFromResume({ tenantId, threadId, messageId, base });
+    if (!ctx.agentEnabled || ctx.agentId === null) return "agent-disabled";
+    if (action === "open_for_team") {
+      if (messageId === null) return null;
+      if (ctx.mode === "test") return "test-mode";
+      const outcome = await openForHumanQueue({
+        gate: "out-of-hours",
+        conversationId,
+        stillOurs,
+        client: personaClient,
+      });
+      if (outcome === "refused") return null;
+      if (outcome === "opened") {
+        await refreshFromLive("the out-of-hours note", null);
+        return "opened-for-team";
+      }
+      try {
+        await armOpenForTeam({
+          tenantId,
+          threadId,
+          agentId: ctx.agentId,
+          messageId,
+          now,
+          base,
+          sleep: deps?.sleep,
+        });
+        // NOTE: the retry posts the note once it knows how it ended.
+        return null;
+      } catch (err) {
+        logger.error(
+          { err, conversationId: String(conversationId) },
+          "chatwoot: the conversation could not be opened for the team, nor the retry armed",
+        );
+        return "not-opened";
+      }
+    }
+    if (nextOpenAt(hours, now) === null) return "never-opens";
+    if (action !== "answer_at_opening" || messageId === null)
+      return "not-answered";
+    try {
+      const at = await armResumeAtOpening({
+        tenantId,
+        threadId,
+        agentId: ctx.agentId,
+        messageId,
+        hours,
+        now,
+        base,
+        sleep: deps?.sleep,
+      });
+      // NOTE: WhatsApp's 24 hours count from this message, so what the opening may send is known now.
+      return at === null
+        ? "never-opens"
+        : FATE_BY_SEND_MODE[
+            proactiveSendMode(
+              readServiceWindowConfig(ctx.agentSettings),
+              now,
+              at,
+              { channelType: ctx.channelType, provider: ctx.provider },
+            )
+          ];
+    } catch (err) {
+      logger.error(
+        { err, conversationId: String(conversationId) },
+        "chatwoot: the answer at the opening could not be armed; this message may not be answered then",
+      );
+      return "not-armed";
+    }
+  };
 
   // A conversation the test-mode silence keeps quiet goes to the team: on a bot inbox Chatwoot starts
   // it `pending`, which the team does not watch, and this agent will not answer it before /teste. The
@@ -3747,6 +3822,19 @@ async function maybeConsumeCommandOrGate(params: {
           tenantId,
           "RESUME_AT_OPENING",
           resumeDedupeKey(
+            chatwootThreadId(tenantId, instanceId, conversationId),
+          ),
+          base,
+        ),
+    );
+    await step(
+      "cancel opening for the team",
+      "abertura da conversa para a equipe",
+      () =>
+        retireJobsByDedupeKey(
+          tenantId,
+          "RESUME_AT_OPENING",
+          openForTeamDedupeKey(
             chatwootThreadId(tenantId, instanceId, conversationId),
           ),
           base,
@@ -4502,16 +4590,12 @@ async function maybeConsumeCommandOrGate(params: {
   }
 
   // ── Availability gate: the agent's business hours (the "Disponibilidade" schedule) gate REACTIVE
-  //    replies. Outside the configured window the agent stays silent, the operator gets a one-shot
-  //    private note (same anti-spam watermark as the test-mode notice), and the CUSTOMER gets the
-  //    agent's away message when one is configured. Empty/no schedule = always on. ──
+  //    replies. Outside the configured window the agent stays silent, the operator gets a private note
+  //    per closed period, and the CUSTOMER gets the agent's away message when one is configured.
+  //    Empty/no schedule = always on. ──
   const now = new Date();
-  const availability = outOfHoursGate(
-    ctx.hours,
-    now,
-    ctx.conv.outOfHoursNoticeSentAt !== null,
-  );
-  if (availability.silence) {
+  const hours = ctx.hours;
+  if (hours !== null && silencedByHours(hours, now)) {
     // The CUSTOMER-facing half, on its own watermark and cadence. A DISABLED agent still tells the
     // operator why it is quiet, but says nothing to the customer (the runtime refuses to run it).
     const awayCfg = readAvailabilityConfig(ctx.agentSettings);
@@ -4559,83 +4643,18 @@ async function maybeConsumeCommandOrGate(params: {
         });
       }
     }
-    // ── The answer owed at the opening, armed before the note that promises it. ──
-    let fate: OutOfHoursFate = ctx.agentEnabled
-      ? "not-answered"
-      : "agent-disabled";
-    if (ctx.agentEnabled && ctx.hours && nextOpenAt(ctx.hours, now) === null) {
-      fate = "never-opens";
-    } else if (
-      ctx.agentEnabled &&
-      ctx.hours &&
-      ctx.agentId !== null &&
-      awayCfg.resumeAtOpening &&
-      isNewIncomingMessage(n) &&
-      n.message?.id != null
-    ) {
-      try {
-        const at = await armResumeAtOpening({
-          tenantId,
-          threadId: chatwootThreadId(tenantId, instanceId, conversationId),
-          agentId: ctx.agentId,
-          messageId: n.message.id,
-          hours: ctx.hours,
-          now,
-          base,
-          sleep: deps?.sleep,
-        });
-        // NOTE: WhatsApp's 24 hours count from this message, so what the opening may send is known now.
-        if (at)
-          fate =
-            FATE_BY_SEND_MODE[
-              proactiveSendMode(
-                readServiceWindowConfig(ctx.agentSettings),
-                now,
-                at,
-                { channelType: ctx.channelType, provider: ctx.provider },
-              )
-            ];
-      } catch (err) {
-        logger.error(
-          { err, conversationId: String(conversationId) },
-          "chatwoot: the answer at the opening could not be armed; this message may not be answered then",
-        );
-        fate = "not-armed";
-      }
-    }
-    // NOTE: a message the agent did not promise to answer stays out of an answer already waiting.
-    if (
-      (!ctx.agentEnabled || !awayCfg.resumeAtOpening) &&
-      isNewIncomingMessage(n) &&
-      n.message?.id != null
-    ) {
-      await excludeFromResume({
+    // ── What happens to the message, done before the note that says it. ──
+    const fate = await settleOutOfHours(awayCfg.outOfHoursAction, hours, now);
+    if (fate !== null) {
+      await postOutOfHoursNotice({
         tenantId,
-        threadId: chatwootThreadId(tenantId, instanceId, conversationId),
-        messageId: n.message.id,
+        conversationRowId: ctx.conv.id,
+        hours,
+        now,
+        fate,
+        post: postPrivateNote,
         base,
       });
-    }
-    // ── The operator note: once per conversation and again when what it says changed, stamped after
-    //    it is posted. ──
-    if (
-      (availability.postNote || ctx.conv.outOfHoursNoticeFate !== fate) &&
-      (await postPrivateNote(outOfHoursNote(fate)))
-    ) {
-      try {
-        await runScopedOn(base, sysCtx(tenantId), (db) =>
-          db.conversation.update({
-            where: { id: ctx.conv.id },
-            data: { outOfHoursNoticeSentAt: now, outOfHoursNoticeFate: fate },
-          }),
-        );
-      } catch (err) {
-        logger.warn(
-          "chatwoot: out-of-hours notice flag write failed (conv=%s): %s",
-          String(conversationId),
-          errMsg(err),
-        );
-      }
     }
     logger.info(
       "chatwoot: out-of-hours silent (conv=%s)",
@@ -4831,14 +4850,9 @@ export async function runResolutionHooks(p: {
   // What the closed schedule left unanswered was closed with the conversation: a message after this
   // one owes only itself. A run already going asks Chatwoot who holds the conversation.
   try {
-    await cancelPendingJob(
-      p.tenantId,
-      "RESUME_AT_OPENING",
-      resumeDedupeKey(
-        chatwootThreadId(p.tenantId, p.instanceId, conversationId),
-      ),
-      base,
-    );
+    const thread = chatwootThreadId(p.tenantId, p.instanceId, conversationId);
+    for (const key of [resumeDedupeKey(thread), openForTeamDedupeKey(thread)])
+      await cancelPendingJob(p.tenantId, "RESUME_AT_OPENING", key, base);
   } catch (err) {
     logger.warn(
       "chatwoot: cancelling the answer at the opening on resolve failed (conv=%s): %s",

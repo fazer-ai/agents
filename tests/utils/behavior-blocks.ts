@@ -10,7 +10,7 @@ export const STORED: Record<string, unknown> = {
   availability: {
     enabled: true,
     awayMessage: "Voltamos às 9h.",
-    resumeAtOpening: true,
+    outOfHoursAction: "note_only",
   },
   debounce: {
     enabled: true,

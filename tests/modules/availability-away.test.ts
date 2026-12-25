@@ -52,7 +52,8 @@ describe("readAvailabilityConfig", () => {
     ).toEqual({
       enabled: false,
       awayMessage: "Voltamos amanha.",
-      resumeAtOpening: false,
+      outOfHoursAction: "answer_at_opening",
+      outOfHoursUnconfirmed: false,
     });
   });
 

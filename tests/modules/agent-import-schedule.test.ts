@@ -14,7 +14,7 @@ import {
   parseSchedule,
   scheduleCanClose,
 } from "@/modules/business-hours/hours";
-import { outOfHoursGate } from "@/modules/chatwoot/webhook";
+import { silencedByHours } from "@/modules/chatwoot/webhook";
 import { dbProbeFailed } from "@/tests/db-gate";
 
 // The import writes the two schedule JSON columns straight through (`exportedBusinessHoursSchema`
@@ -165,10 +165,7 @@ describe.skipIf(!dbUp)("importing a schedule with unreadable entries", () => {
       },
     );
     expect(scheduleCanClose(schedule)).toBe(true);
-    expect(outOfHoursGate(schedule, NIGHT, false)).toEqual({
-      silence: true,
-      postNote: true,
-    });
+    expect(silencedByHours(schedule, NIGHT)).toBe(true);
     expect(linkedTo).toBe(row.id);
     const w = warnings.find((x) => x.code === "hoursWindowsDropped");
     expect(w?.params).toEqual({ name, count: 1 });

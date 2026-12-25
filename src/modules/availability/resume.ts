@@ -13,11 +13,11 @@ import {
 } from "@/modules/business-hours/hours";
 import { upsertJobRow } from "@/modules/scheduler/service";
 
-// The answer a closed schedule still owes (`availability.resumeAtOpening`): the message silenced out
-// of hours arms one RESUME_AT_OPENING row per conversation for the next opening, and
+// The answer a closed schedule still owes (`outOfHoursAction: "answer_at_opening"`): the message
+// silenced out of hours arms one RESUME_AT_OPENING row per conversation for the next opening, and
 // ./resume-job.ts answers it then. This half arms and re-times the rows, so the webhook, the
 // schedule and the agent services can reach it without the turn's modules. docs/chatwoot.md,
-// "Resuming at the opening".
+// "Messages received out of hours".
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -25,6 +25,46 @@ function sysCtx(tenantId: bigint): TenantContext {
 
 export function resumeDedupeKey(threadId: string): string {
   return `resume:${threadId}`;
+}
+
+// The row that opens for the team a conversation Chatwoot refused to open when the message arrived. Of
+// the same kind, under a key of its own: it is not an answer owed, and it waits for no opening.
+export function openForTeamDedupeKey(threadId: string): string {
+  return `open:${threadId}`;
+}
+
+const OPEN_RETRY_DELAY_MS = 30_000;
+
+// Arms the retry of an opening that failed. Throws when it cannot, so the caller says so.
+export async function armOpenForTeam(params: {
+  tenantId: bigint;
+  threadId: string;
+  agentId: bigint;
+  messageId: number;
+  now: Date;
+  base?: PrismaClient;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<void> {
+  const { tenantId, threadId, agentId, messageId, now } = params;
+  await retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), (db) =>
+        upsertJobRow(db, {
+          tenantId,
+          kind: "RESUME_AT_OPENING",
+          dedupeKey: openForTeamDedupeKey(threadId),
+          runAt: new Date(now.getTime() + OPEN_RETRY_DELAY_MS),
+          payload: {
+            threadId,
+            agentId: String(agentId),
+            sinceMessageId: messageId,
+            openForTeam: true,
+          },
+          rearm: "new-work",
+        }),
+      ),
+    { label: `open for team arm (thread=${threadId})`, sleep: params.sleep },
+  );
 }
 
 // A night's conversations are spread over the first minutes of the opening, so their replies do not
@@ -67,6 +107,8 @@ export interface ResumePayload {
   lastSilencedId: number | null;
   // Messages received after it that no answer was promised to: the setting or the agent was off.
   notOwed: number[];
+  // The run opens the conversation for the team instead of answering it.
+  openForTeam: boolean;
 }
 
 export function readResumePayload(
@@ -88,6 +130,7 @@ export function readResumePayload(
         sinceMessageId,
         lastSilencedId: lastSilencedOf(payload),
         notOwed: notOwedOf(payload),
+        openForTeam: payload.openForTeam === true,
       };
 }
 
@@ -246,6 +289,8 @@ export async function retimeResumesOfAgents(
       const rows = await db.schedulerJob.findMany({
         where: {
           kind: "RESUME_AT_OPENING",
+          // NOTE: the rows that wait for an opening; the retry of a failed opening for the team does not.
+          dedupeKey: { startsWith: resumeDedupeKey("") },
           status: "PENDING",
           lastError: null,
           OR: agentIds.map((id) => ({

@@ -50,6 +50,7 @@ import {
   GUARDABLE_TOOL_NAME,
   TOOL_PRECONDITION_CONDITIONS_MAX,
 } from "@/modules/agents/tool-preconditions";
+import { OUT_OF_HOURS_ACTIONS } from "@/modules/availability/away";
 import { REDIRECT_DELAY_UNITS } from "@/modules/channel-redirect/service";
 import { CONTACT_FIELDS } from "@/modules/chatwoot/contact-fields";
 import { CONVERSATION_NOTE_FORMATS } from "@/modules/conversation-notes/settings";
@@ -743,11 +744,17 @@ const availability = z.looseObject({
     .describe(
       "what the CUSTOMER gets outside the schedule, once per local day; {proximo_atendimento}/{next_open} interpolate the next opening",
     ),
-  resumeAtOpening: z
+  outOfHoursAction: z
+    .enum(OUT_OF_HOURS_ACTIONS)
+    .optional()
+    .describe(
+      "what a message received while closed gets: the agent's answer at the opening, the conversation opened for the team on arrival, or only the operator's note; naming it confirms it",
+    ),
+  outOfHoursUnconfirmed: z
     .boolean()
     .optional()
     .describe(
-      "answer at the opening what arrived while closed; absent = off, a new agent is born with it on",
+      "read: the upgrade chose the action and nobody confirmed it; send it back to keep it so",
     ),
 });
 

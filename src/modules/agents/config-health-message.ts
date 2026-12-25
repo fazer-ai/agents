@@ -152,6 +152,12 @@ export function configIssueMessage(
           { inboxes },
         );
   }
+  if (issue.key === "outOfHoursUnconfirmed") {
+    return t(
+      "editor.configIssueOutOfHoursUnconfirmed",
+      "When a customer writes outside the business hours, this agent now opens the conversation for the team. The upgrade chose this for you: confirm it or pick another option.",
+    );
+  }
   if (issue.key === "decisionsRuleNotGranted") {
     return t(
       "editor.configIssueDecisionsRuleNotGranted",

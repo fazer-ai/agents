@@ -22543,7 +22543,7 @@
           "Agents"
         ],
         "summary": "Get agent",
-        "description": "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective.limits`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60 and `maxProactivePerDay` 10. A stored `0` on the last two means no limit.",
+        "description": "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `limits` (`maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60, `maxProactivePerDay` 10) and `availability.outOfHoursAction` (`answer_at_opening`). A `0` on the last two limits means no limit.",
         "parameters": [
           {
             "name": "id",
@@ -22570,11 +22570,28 @@
                     },
                     "effective": {
                       "properties": {
+                        "availability": {
+                          "properties": {
+                            "outOfHoursAction": {
+                              "enum": [
+                                "answer_at_opening",
+                                "note_only",
+                                "open_for_team"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "outOfHoursAction"
+                          ],
+                          "type": "object"
+                        },
                         "limits": {
                           "$ref": "#/components/schemas/LimitsConfig"
                         }
                       },
                       "required": [
+                        "availability",
                         "limits"
                       ],
                       "type": "object"

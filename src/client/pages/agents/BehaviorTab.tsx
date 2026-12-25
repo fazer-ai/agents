@@ -2501,7 +2501,7 @@ export function BehaviorTab({
               group
               help={t(
                 "editor.outOfHoursHelp",
-                "Every option leaves a private note, once per closed period, saying what will happen.\n\nAnswer at the opening: one reply per conversation in the first minutes. When WhatsApp's 24-hour window has closed and there is no template, the conversation is opened for the team instead.\n\nOpen for the team: while the conversation is open the agent does not answer in it, until somebody hands it back. Applies to new messages. An agent in test mode opens nothing.",
+                "Every option leaves a private note, once per closed period, saying what will happen.\n\nAnswer at the opening: one reply per conversation in the first minutes. When WhatsApp's 24-hour window has closed and there is no template, the conversation is opened for the team instead.\n\nOpen for the team: while the conversation is open the agent does not answer in it, until somebody hands it back. Applies to new messages. An agent in test mode does not use this option: it keeps the rules of test mode.",
               )}
             >
               <ChoiceCards<OutOfHoursAction>

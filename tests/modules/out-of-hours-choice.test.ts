@@ -72,6 +72,7 @@ describe("a write that replaces the settings bag", () => {
   test.each<[string, unknown, unknown]>([
     ["no availability block", undefined, UPGRADED],
     ["another field only", { enabled: true }, { enabled: true, ...UPGRADED }],
+    ["the block cleared", null, UPGRADED],
     ["the block as it was read", UPGRADED, UPGRADED],
     ["the same option without the mark", CONFIRMED, CONFIRMED],
     ["the mark cleared by hand", { outOfHoursUnconfirmed: false }, CONFIRMED],
@@ -87,6 +88,7 @@ describe("a write that replaces the settings bag", () => {
   test("a mark nobody stored is not taken", () => {
     expect(written(UPGRADED, CONFIRMED)).toEqual(CONFIRMED);
     expect(written({ outOfHoursUnconfirmed: true }, {})).toEqual({});
+    expect(written(null, {})).toBeNull();
   });
 
   test("a dropped block with more in it is left for the refusal to name, unless the bag is complete", () => {

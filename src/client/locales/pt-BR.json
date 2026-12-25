@@ -3232,7 +3232,7 @@
     "outOfHoursAnswer": "Responder na abertura",
     "outOfHoursAnswerHint": "O agente responde nos primeiros minutos depois que o horário abre. O cliente espera até lá.",
     "outOfHoursConfirm": "Manter esta opção",
-    "outOfHoursHelp": "Todas as opções deixam uma nota privada, uma vez por período fechado, dizendo o que vai acontecer.\n\nResponder na abertura: uma resposta por conversa, nos primeiros minutos. Se a janela de 24 horas do WhatsApp já fechou e não há template, a conversa é aberta para a equipe.\n\nAbrir para a equipe: enquanto a conversa estiver aberta, o agente não responde nela, até alguém devolver. Vale para mensagens novas. Agente em modo de teste não abre nada.",
+    "outOfHoursHelp": "Todas as opções deixam uma nota privada, uma vez por período fechado, dizendo o que vai acontecer.\n\nResponder na abertura: uma resposta por conversa, nos primeiros minutos. Se a janela de 24 horas do WhatsApp já fechou e não há template, a conversa é aberta para a equipe.\n\nAbrir para a equipe: enquanto a conversa estiver aberta, o agente não responde nela, até alguém devolver. Vale para mensagens novas. Agente em modo de teste não usa esta opção: ele segue as regras do modo de teste.",
     "outOfHoursNote": "Só deixar a nota",
     "outOfHoursNoteHint": "A conversa continua pendente, com uma nota privada. Ninguém responde até a equipe agir ou o cliente escrever de novo.",
     "outOfHoursTeam": "Abrir para a equipe",

@@ -36,7 +36,9 @@ export function keepOutOfHoursChoice(
     if (opts.replace || onlyTheChoice) settings.availability = kept;
     return;
   }
-  const availability = asBag(settings.availability);
+  // A null block names no choice either: it clears the rest of the block.
+  const availability =
+    settings.availability === null ? {} : asBag(settings.availability);
   if (!availability) return;
   if (availability.outOfHoursAction === undefined) {
     const {
@@ -45,7 +47,9 @@ export function keepOutOfHoursChoice(
       ...rest
     } = availability;
     if (mark === false) delete kept.outOfHoursUnconfirmed;
-    settings.availability = { ...rest, ...kept };
+    const block = { ...rest, ...kept };
+    if (settings.availability !== null || Object.keys(block).length > 0)
+      settings.availability = block;
     return;
   }
   const stillUnconfirmed =

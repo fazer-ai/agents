@@ -17,6 +17,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { OUTSIDE_WINDOW_NOTE_PREFIX } from "@/graph/nudge";
 import type { TenantContext } from "@/lib/tenancy";
 import { createAgent, getAgent, updateAgent } from "@/modules/agents/service";
+import { outOfHoursNote } from "@/modules/availability/away";
 import {
   armResumeAtOpening,
   RESUME_SPREAD_MS,
@@ -886,6 +887,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     night: Night,
     messageId: number,
     event = "message_created",
+    channel = "Channel::WebWidget",
   ) {
     const n = normalizeChatwootEvent({
       event,
@@ -903,7 +905,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
           assignee: null,
           sender: { id: 701, name: "Cliente", phone_number: "+5511988880000" },
         },
-        channel: "Channel::WebWidget",
+        channel,
         last_activity_at: Math.floor(Date.now() / 1000),
       },
     });
@@ -1004,6 +1006,47 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       select: { messageId: true },
     });
     expect(claims.map((c) => c.messageId).sort()).toEqual([50, 51, 53]);
+  });
+
+  test("a message whose 24 hours end before the opening is not promised an answer", async () => {
+    // Closed for the next four days.
+    await setHours([
+      { date: localDate(0), dateEnd: localDate(3), label: "x", ranges: [] },
+    ]);
+    const said = async (
+      id: number,
+      provider: string,
+      settings: Record<string, unknown> = {},
+    ) => {
+      seq += 1;
+      await setAgent({ settings });
+      const night = await silenced([customer(8, "antes")]);
+      await suDb.inbox.update({
+        where: { id: world.inboxDbId },
+        data: { channelType: "Channel::Whatsapp", provider },
+      });
+      try {
+        await deliver(night, id, "message_created", "Channel::Whatsapp");
+      } finally {
+        await suDb.inbox.update({
+          where: { id: world.inboxDbId },
+          data: { channelType: null, provider: null },
+        });
+      }
+      return night.cw.notes;
+    };
+    expect(await said(60, "whatsapp_cloud")).toEqual([
+      outOfHoursNote("window-closed-at-opening"),
+    ]);
+    expect(
+      await said(61, "whatsapp_cloud", {
+        serviceWindow: { templateName: "retomada" },
+      }),
+    ).toEqual([outOfHoursNote("template-at-opening")]);
+    // An unofficial bridge has no window.
+    expect(await said(62, "baileys")).toEqual([
+      outOfHoursNote("answered-at-opening"),
+    ]);
   });
 
   test("a disabled agent promises nothing", async () => {

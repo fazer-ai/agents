@@ -265,17 +265,22 @@ export function sharedProviderConcurrency(budget: number): number {
   return Math.max(1, Math.min(Math.floor(budget / 4), Math.max(1, budget - 1)));
 }
 
-// How many HELD_CONVERSATIONS jobs run at once, and how many of them one tenant may hold: an agent on
-// many inboxes arms one job for each, and all of them hang together when its provider does. One tenant
-// has as many as the shared lane's provider work (a quarter of the model budget), beside that bound and
-// not inside it, and one more slot is never its own, for the first of somebody else. The model semaphore
-// still caps the calls of the whole process. Never under four slots, for the smallest budget.
-export function heldSlots(providerConcurrency: number): {
+// How many HELD_CONVERSATIONS jobs run at once, out of the model budget, and how many of them one tenant
+// may hold: an agent on many inboxes arms one job for each, and all of them hang together when its
+// provider does. One more than the shared lane's provider work, and four at least, with one never the
+// same tenant's as the rest. A run holds one model call at a time, so on a small budget there are fewer:
+// with the shared lane's, they leave a call for a live reply. Below three there is none to leave, and one
+// runs at a time, as in the shared lane: with none, its customers would never be answered or handed over.
+export function heldSlots(budget: number): {
   slots: number;
   perTenant: number;
 } {
-  const slots = Math.max(4, providerConcurrency + 1);
-  return { slots, perTenant: slots - 1 };
+  const shared = sharedProviderConcurrency(budget);
+  const slots = Math.max(
+    1,
+    Math.min(Math.max(4, shared + 1), budget - 1 - shared),
+  );
+  return { slots, perTenant: Math.max(1, slots - 1) };
 }
 
 // Whether a finished job's row is DELETED rather than marked DONE. Almost nothing wants this: a DONE

@@ -727,9 +727,18 @@ describe.skipIf(!dbUp)("scheduler lanes", () => {
     }
     expect(sharedProviderConcurrency(20)).toBe(5);
     expect(sharedProviderConcurrency(1)).toBe(1);
-    // The held conversations' drain: one tenant never has every slot, on the smallest budget either.
-    expect(heldSlots(5)).toEqual({ slots: 6, perTenant: 5 });
-    expect(heldSlots(1)).toEqual({ slots: 4, perTenant: 3 });
+    // The held conversations' drain: one tenant never has every slot while there are two.
+    expect(heldSlots(20)).toEqual({ slots: 6, perTenant: 5 });
+    expect(heldSlots(8)).toEqual({ slots: 4, perTenant: 3 });
+    expect(heldSlots(4)).toEqual({ slots: 2, perTenant: 1 });
+    // Too small to share or to reserve: one at a time, as the shared lane.
+    expect(heldSlots(2)).toEqual({ slots: 1, perTenant: 1 });
+    expect(heldSlots(1)).toEqual({ slots: 1, perTenant: 1 });
+    // With the shared lane's own work, a call is left for a live reply from three on.
+    for (let budget = 3; budget <= 60; budget++)
+      expect(
+        heldSlots(budget).slots + sharedProviderConcurrency(budget),
+      ).toBeLessThan(budget);
   });
 
   test("the tick claims only its fenced tenant's jobs", async () => {

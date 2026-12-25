@@ -1076,6 +1076,8 @@ export interface StartOptions {
   // NOTE: test-only, as on TickOptions: the fence and the bound a test needs to own.
   tenantId?: TenantFence;
   providerConcurrency?: number;
+  // NOTE: test-only. The model budget the held conversations' drain is sized from (./lanes.ts, heldSlots).
+  modelConcurrency?: number;
   // The traffic drain's bounds; production reads config.schedulerWorker.
   trafficConcurrency?: number;
   trafficPerMinute?: number;
@@ -1214,7 +1216,7 @@ export function startScheduler(opts: StartOptions = {}): () => void {
       h.holding = true;
       h.holdAgain = false;
       void runHeldTick(base, {
-        ...heldSlots(providerConcurrency),
+        ...heldSlots(opts.modelConcurrency ?? config.agent.modelConcurrency),
         staleMs,
         onFreed: drainHeld,
         ...(opts.tenantId === undefined ? {} : { tenantId: opts.tenantId }),

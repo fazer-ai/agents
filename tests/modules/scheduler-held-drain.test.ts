@@ -10,6 +10,7 @@ import {
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { inFlightWork } from "@/lib/shutdown";
+import { sharedProviderConcurrency } from "@/modules/scheduler/lanes";
 import {
   type ClaimedJob,
   enqueueJob,
@@ -104,13 +105,14 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
       where: { tenantId: { in: [one, two] } },
       select: { dedupeKey: true, status: true, attempts: true },
     });
-  const start = () =>
+  const start = (budget = 20) =>
     startScheduler({
       base: appDb,
       intervalMs: 40,
       observeIntervalMs: 60_000,
       tenantId: [one, two],
-      providerConcurrency: 5,
+      providerConcurrency: sharedProviderConcurrency(budget),
+      modelConcurrency: budget,
     });
 
   beforeAll(async () => {
@@ -186,6 +188,26 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
     await until(() => h.started.length > 6, 500);
     expect(h.started).toHaveLength(6);
   });
+
+  // Each pass runs one turn at a time, so its slots are the model calls it can hold.
+  test.each([
+    { budget: 1, slots: 1 },
+    { budget: 2, slots: 1 },
+    { budget: 4, slots: 2 },
+    { budget: 20, slots: 6 },
+  ])(
+    "with $budget model calls in all, passes that hang hold $slots",
+    async ({ budget, slots }) => {
+      for (let i = 0; i < 6; i++) {
+        await arm(one, `stuck-one-${i}`);
+        await arm(two, `stuck-two-${i}`);
+      }
+      start(budget);
+      await until(() => h.started.length === slots);
+      await until(() => h.started.length > slots, 500);
+      expect(h.started).toHaveLength(slots);
+    },
+  );
 
   test("the pass that hangs holds no follow-up, and a follow-up that hangs holds no pass", async () => {
     await arm(one, "stuck");

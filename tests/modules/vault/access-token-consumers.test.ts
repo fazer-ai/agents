@@ -8,7 +8,7 @@ import {
 } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { asSuperAdminOn, type TenantContext } from "@/lib/tenancy";
+import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import { checkContactAuthorization } from "@/modules/contact-auth/check";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
@@ -18,6 +18,7 @@ import { resolveInjectableCredentialEntry } from "@/modules/vault/injectable";
 import {
   createVaultEntry,
   formatVaultRef,
+  resolveVaultEntryForTurn,
   updateVaultEntry,
 } from "@/modules/vault/service";
 import { createWebhookSubscription } from "@/modules/webhooks/outbound/subscriptions";
@@ -206,6 +207,25 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
     );
     await runTool();
     expect(calls[1]?.headers.get("authorization")).toBe("Token issued-token-2");
+  });
+
+  test("the revision an open MCP client is kept by moves on an edit, not on a renewal", async () => {
+    const revision = async () => {
+      const r = await runScopedOn(appDb, ctx(), (db) =>
+        resolveVaultEntryForTurn(db, ref),
+      );
+      return r.state === "ok" ? r.entry.revision : null;
+    };
+    const created = await revision();
+    await resolveInjectableCredentialEntry(appDb, tenantId, ref);
+    expect(await revision()).toBe(created);
+    await updateVaultEntry(
+      ctx(),
+      id,
+      { oauth: { tokenUrl: TOKEN_URL, scope: "write" } },
+      appDb,
+    );
+    expect(await revision()).not.toBe(created);
   });
 
   // The token endpoint stops answering: every sender below holds a token the API has just refused.

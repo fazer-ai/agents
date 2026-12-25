@@ -24,10 +24,12 @@ import { api } from "@/client/lib/api";
 import { canonicalVaultRef, formatVaultRef } from "@/client/lib/credentialRef";
 import {
   isTestableSecretType,
+  secretTypeObtainsToken,
   secretTypeService,
 } from "@/client/lib/secretTypes";
 import { cn } from "@/client/lib/utils";
 import {
+  invalidateVault,
   loadVault,
   refreshVault,
   VAULT_CHANGED_EVENT,
@@ -243,6 +245,8 @@ export function CredentialPicker({
         .vault({ id })
         .test.post({ baseURL: testBaseUrl?.trim() || null });
       setTestResult(credentialTestState(data, err));
+      // The test renewed its token, so every list that shows where the token stands is out of date.
+      if (secretTypeObtainsToken(selected.kind)) invalidateVault();
     } catch {
       setTestResult({ kind: "fail", code: "unreachable" });
     } finally {

@@ -427,6 +427,7 @@ export async function selectionsFromRows(
         let credentialKind: string | null = null;
         let credentialParamName: string | null = null;
         let credentialTokenPrefix: string | null = null;
+        let credentialRevision: string | null = null;
         let credentialUnreadable = false;
         if (conn.credentialRef) {
           const resolved = await resolveVaultEntryForTurn(
@@ -445,6 +446,7 @@ export async function selectionsFromRows(
           credentialKind = entry?.kind ?? null;
           credentialParamName = entry?.paramName ?? null;
           credentialTokenPrefix = entry?.tokenPrefix ?? null;
+          credentialRevision = entry?.revision ?? null;
           credentialBaseUrl = entry?.baseUrl ?? null;
           // A kind that hands out an access token stores a JSON object, not a string; the token is
           // resolved outside the tx in loadMcpToolsForAgent. Other kinds carry a
@@ -466,6 +468,7 @@ export async function selectionsFromRows(
           credentialKind,
           credentialParamName,
           credentialTokenPrefix,
+          credentialRevision,
           credentialRef: conn.credentialRef,
           headers: readMcpHeaders(conn.headers),
           enabledTools: row.enabledTools,

@@ -73,6 +73,8 @@ export interface McpSelection {
   credentialParamName?: string | null;
   // What the credential's own settings write before its token (resolveSecretInjection).
   credentialTokenPrefix?: string | null;
+  // Moves when the credential is edited, and not when its token is renewed.
+  credentialRevision?: string | null;
   // A token other than the one the server just answered 401 to; null when the credential's kind
   // obtains none by itself.
   renewCredential?: (rejected: string) => Promise<string | null>;
@@ -678,8 +680,8 @@ export async function discoverMcpServer(
 
 // Connects (or reuses a cached client) and returns ALL of the server's tools. The cache key is
 // tenant+connection; the hash over the (secret-bearing) config and the header TEMPLATES invalidates
-// on rotation or edit. A token the credential renews by itself is left out of the hash and handed to
-// the open client instead: every conversation shares that client, and closing it at each renewal
+// on rotation or edit. A token the credential renews by itself is left out of the hash, where
+// the entry's revision stands for it, and handed to the open client instead: every conversation shares that client, and closing it at each renewal
 // would cut the calls in flight. The resolved header values never enter it: they differ per conversation and
 // ride on each call instead.
 async function defaultConnect(
@@ -701,7 +703,7 @@ async function defaultConnect(
       connConfig: renewed
         ? text.replaceAll(JSON.stringify(renewed).slice(1, -1), "")
         : text,
-      credentialRef: renewed ? sel.credentialRef : null,
+      credential: renewed ? [sel.credentialRef, sel.credentialRevision] : null,
       headers: declared ? sel.headers : null,
     }),
   );

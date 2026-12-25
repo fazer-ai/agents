@@ -382,7 +382,8 @@ export async function tryResolveVaultEntry(
 // `undecryptable` instead of throwing, so the caller turns only its own feature off. Thrown, it fails
 // the configuration load, and with it every turn of every agent that reads the entry.
 export type TurnVaultEntryResolution =
-  | { state: "ok"; entry: ResolvedVaultEntry }
+  // `revision` moves on every edit of the entry, and not when its token is renewed.
+  | { state: "ok"; entry: ResolvedVaultEntry & { revision: string } }
   | { state: "missing" }
   | { state: "undecryptable"; kind: string };
 
@@ -407,6 +408,7 @@ export async function resolveVaultEntryForTurn(
       paramName: row.paramName,
       tokenPrefix: storedTokenPrefix(row.oauth),
       name: row.name,
+      revision: row.updatedAt.toISOString(),
     },
   };
 }
@@ -423,6 +425,7 @@ async function findFilledVaultRow(db: ScopedDb, ref: string) {
       oauth: true,
       name: true,
       status: true,
+      updatedAt: true,
     },
   });
   if (!entry || entry.status === "pending") return null;

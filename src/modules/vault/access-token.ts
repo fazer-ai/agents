@@ -28,9 +28,9 @@ const RENEWAL_MARGIN_MS = 5 * 60_000;
 // Longer than one renewal can take, so a claim only lapses when its process died.
 const LEASE_SECONDS = 20;
 const WAIT_STEP_MS = 150;
-// How long a call that already holds a working token waits for the renewal it started: less than the
-// budget of the shortest caller (contact authorization). And how long a failed one is not repeated.
-const RENEWAL_PATIENCE_MS = 1_000;
+// How long a call that already holds a working token waits for the renewal it started: half of the
+// shortest budget contact authorization can be given (CONTACT_AUTH_RANGES), which runs over it too. And how long a failed one is not repeated.
+const RENEWAL_PATIENCE_MS = 500;
 const RENEWAL_BACKOFF_MS = 10_000;
 const WAIT_LIMIT_MS = (LEASE_SECONDS + 5) * 1_000;
 

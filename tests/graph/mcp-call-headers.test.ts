@@ -277,6 +277,8 @@ describe("an MCP connection's declared headers", () => {
     expect(inits()).toBe(1);
     await turn({ credentialTokenPrefix: "Token" });
     expect(inits()).toBe(2);
+    await turn({ credentialTokenPrefix: "Token", credentialRevision: "2" });
+    expect(inits()).toBe(3);
   });
 
   test("a dropped session is not reused: the next turn opens a new one", async () => {

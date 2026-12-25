@@ -2444,7 +2444,7 @@ export function BehaviorTab({
             title={t("editor.availability", "Availability")}
             description={t(
               "editor.availabilityHint",
-              "When the agent is active and answering. Outside these hours it stays silent and notifies the operator with a private note. Below, choose whether it also tells the customer and whether it answers what arrived while closed.",
+              "When the agent is active and answering. Outside these hours it stays silent and notifies the operator with a private note. Below, choose what else it does with those messages.",
             )}
           >
             <FormField
@@ -2491,15 +2491,28 @@ export function BehaviorTab({
                 />
               </FormField>
             )}
-            <SwitchField
-              checked={resumeAtOpening}
-              onCheckedChange={setResumeAtOpening}
-              label={t("editor.resumeAtOpening", "Answer at the opening")}
-              help={t(
-                "editor.resumeAtOpeningHelp",
-                "In the first minutes after the business hours open, the agent answers each conversation that got a customer message while they were closed, with one reply per conversation. It leaves alone the ones somebody on the team answered, took over or resolved. On the official WhatsApp API, a message older than 24 hours can only be answered with an approved template: without one, the agent leaves a private note. Applies to messages received from the moment you turn it on.",
-              )}
-            />
+            <div className="flex flex-col gap-1">
+              <SwitchField
+                checked={resumeAtOpening}
+                onCheckedChange={setResumeAtOpening}
+                label={t("editor.resumeAtOpening", "Answer at the opening")}
+                help={t(
+                  "editor.resumeAtOpeningHelp",
+                  "When this is on, in the first minutes after the business hours open the agent answers each conversation that got a customer message while they were closed, with one reply per conversation. It leaves alone the ones somebody on the team answered, took over or resolved.\n\nOn the official WhatsApp API, a message older than 24 hours can only be answered with an approved template: without one, the agent leaves a private note. Applies to messages received from the moment you turn it on.",
+                )}
+              />
+              <p className="text-text-muted text-xs">
+                {resumeAtOpening
+                  ? t(
+                      "editor.resumeAtOpeningOnHint",
+                      "Messages received out of hours are answered when the hours open.",
+                    )
+                  : t(
+                      "editor.resumeAtOpeningOffHint",
+                      "Messages received out of hours are not answered when the hours open: somebody on the team has to reply, or the customer has to write again.",
+                    )}
+              </p>
+            </div>
           </Section>
 
           <Section

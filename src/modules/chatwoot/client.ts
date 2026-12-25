@@ -2529,6 +2529,9 @@ export class ChatwootClient {
   async createConversation(p: {
     inboxId: number;
     contactId: number;
+    // The contact's pairing on the inbox to open it under. Left out, Chatwoot picks one by the channel,
+    // which on an API inbox is a new one each time.
+    sourceId?: string;
     status: "open" | "pending";
     customAttributes: Record<string, unknown>;
     additionalAttributes?: Record<string, unknown>;
@@ -2540,6 +2543,7 @@ export class ChatwootClient {
       {
         inbox_id: p.inboxId,
         contact_id: p.contactId,
+        ...(p.sourceId ? { source_id: p.sourceId } : {}),
         status: p.status,
         custom_attributes: p.customAttributes,
         ...(p.additionalAttributes

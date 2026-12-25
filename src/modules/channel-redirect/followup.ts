@@ -530,8 +530,6 @@ export async function sendWhatsAppFollowUp(
   return outcomeOf(sent);
 }
 
-const OWED_ANSWER_BACKOFF_MS = 5 * 60_000;
-
 export async function redirectFollowUpHandler(
   job: ClaimedJob,
   base: PrismaClient,
@@ -618,14 +616,21 @@ export async function redirectFollowUpHandler(
     return { outcome: "done" };
   }
   // The chat still waits for the answer it is owed at the opening: the lead is not silent, and the
-  // closing would resolve the conversation and cancel that answer. The payload stays as it is, so a
-  // retirement stamped meanwhile survives.
+  // closing would resolve the conversation and cancel that answer. Its silence starts at the answer, so
+  // the stage waits its own delay from there. The payload stays as it is, so a retirement stamped
+  // meanwhile survives.
   const answerAt = await owedResumeAt(tenantId, payload.widgetThreadId, base);
   if (answerAt !== null) {
+    const [value, unit] = {
+      chat: [cfg.chatFollowupDelayValue, cfg.chatFollowupDelayUnit] as const,
+      whatsapp: [cfg.waFollowupDelayValue, cfg.waFollowupDelayUnit] as const,
+      closing: [cfg.closingDelayValue, cfg.closingDelayUnit] as const,
+    }[payload.stage];
     return {
       outcome: "reschedule",
-      runAt: new Date(
-        Math.max(answerAt.getTime(), Date.now()) + OWED_ANSWER_BACKOFF_MS,
+      runAt: minutesFromNow(
+        redirectDelayMinutes(value, unit),
+        new Date(Math.max(answerAt.getTime(), Date.now())),
       ),
     };
   }

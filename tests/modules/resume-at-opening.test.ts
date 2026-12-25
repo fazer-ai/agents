@@ -241,6 +241,7 @@ class FakeChatwoot {
       toggleStatus: async (_c: number, status: string) => {
         if (this.failToggles) throw new Error("toggle refused");
         this.toggled.push(status);
+        this.live = { ...this.live, status };
         return {};
       },
       toggleTyping: async () => ({}),
@@ -941,6 +942,19 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     await open(replied, await claimed(replied, { attempts: 1 }));
     expect(replied.cw.notes).toEqual([]);
     expect(replied.cw.toggled).toEqual([]);
+
+    // A button's fixed answer and a proactive template can leave after the claim, and reply to nothing.
+    for (const sendId of ["proactive-tap:7:x", "proactive:7:x"]) {
+      seq += 1;
+      const unanswered = await silenced();
+      await claim(unanswered, 10);
+      unanswered.cw.messages.push({
+        ...ours(12, 9),
+        content_attributes: { fazer_ai_send_id: sendId },
+      });
+      await open(unanswered, await claimed(unanswered, { attempts: 1 }));
+      expect(unanswered.cw.toggled).toEqual(["open"]);
+    }
   });
 
   test("the claim is dated when the opening takes it, not when the gate silenced the message", async () => {
@@ -988,6 +1002,23 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     await expect(open(refused, await claimed(refused, again))).rejects.toThrow(
       "could not be handed over",
     );
+    // The next tries come past the claim on the status, inside the window of the first one's note, which
+    // does not make them a hand-over.
+    const later = () =>
+      suDb.conversation.update({
+        where: { id: refused.id },
+        data: { statusClaimUntil: new Date(Date.now() - 1_000) },
+      });
+    await later();
+    await expect(open(refused, await claimed(refused, again))).rejects.toThrow(
+      "still the bot's",
+    );
+    refused.cw.failToggles = false;
+    await later();
+    expect(await open(refused, await claimed(refused, again))).toEqual({
+      outcome: "done",
+    });
+    expect(refused.cw.toggled).toEqual(["open"]);
 
     // A turn of the same contact is running: the run comes back, and gives up after a bounded wait.
     seq += 1;

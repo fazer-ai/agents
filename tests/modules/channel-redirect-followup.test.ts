@@ -2062,6 +2062,7 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
       },
     });
     const s = stubClient();
+    const delays = { chat: 15, whatsapp: 45, closing: 60 };
     try {
       for (const stage of ["chat", "whatsapp", "closing"] as const) {
         const held = await redirectFollowUpHandler(
@@ -2070,7 +2071,10 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
           { ...deps(), makeClient: s.makeClient },
         );
         if (held.outcome !== "reschedule") throw new Error("expected a hold");
-        expect(held.runAt.getTime()).toBeGreaterThan(answerAt.getTime());
+        // The stage's own delay, counted from the answer.
+        expect(held.runAt.getTime() - answerAt.getTime()).toBe(
+          delays[stage] * 60_000,
+        );
         expect(held.payload).toBeUndefined();
       }
       expect(s.resolved).toEqual([]);

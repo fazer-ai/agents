@@ -48,6 +48,10 @@ import {
   foreignReplyBoundary,
   readSelectionState,
 } from "@/modules/debounce/watermark";
+import {
+  PROACTIVE_SEND_ID_PREFIX,
+  PROACTIVE_TAP_SEND_ID_PREFIX,
+} from "@/modules/proactive-messages/definition";
 import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
@@ -257,12 +261,13 @@ export async function resumeAtOpeningHandler(
   });
   // A Chatwoot that does not answer throws, and the job's own retries wait for it: answering on the
   // mirror's word could talk over the person who took the conversation during the night.
+  const ourAgentBotId = bot?.chatwootAgentBotId ?? null;
   const ownedLive = await readLiveOwnership({
     client,
     tenantId,
     instanceId,
     conversationId,
-    ourAgentBotId: bot?.chatwootAgentBotId ?? null,
+    ourAgentBotId,
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
@@ -372,6 +377,15 @@ export async function resumeAtOpeningHandler(
       });
       if (handedOver === "failed")
         throw new Error("the unanswered conversation could not be handed over");
+      // Coalesced says an earlier note covers this one, not that the conversation left the bot: when it
+      // is still the bot's the hand-over did not happen, and only another attempt gives it to the team.
+      // Chatwoot's own word, since the mirror says open for as long as the refused hand-over's claim.
+      if (
+        handedOver === "coalesced" &&
+        (await stillWanted({ strict: true })) &&
+        (await chatwootSaysOurs(client, conversationId, ourAgentBotId))
+      )
+        throw new Error("the unanswered conversation is still the bot's");
       // Another turn holds the contact's thread: whether this conversation is still owed is asked again
       // once it ends.
       if (handedOver === "not-lost" && (await stillWanted({ strict: false })))
@@ -519,7 +533,9 @@ export async function resumeAtOpeningHandler(
 // message and a slow tool's acknowledgement are ours too, but they leave before the claim, seconds
 // before in the second case, so there is no margin beyond Chatwoot's whole-second stamps. Clocks
 // further apart than a reply takes to leave cost the team a note, never the customer an answer. An
-// error recorded after the claim is that send failing; an older one says nothing about it.
+// error recorded after the claim is that send failing; an older one says nothing about it. A proactive
+// message and the text a fixed action answers a tap with can leave after the claim, and reply to nothing
+// the customer wrote.
 async function claimWithoutReply(p: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -550,6 +566,8 @@ async function claimWithoutReply(p: {
       !m.private &&
       !m.isReaction &&
       !m.imported &&
+      !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
+      !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
       (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
   );
   if (replied) return "no";
@@ -592,6 +610,18 @@ async function settledSinceOpening(p: {
       ),
     ];
   });
+}
+
+async function chatwootSaysOurs(
+  client: ChatwootClient,
+  conversationId: number,
+  ourAgentBotId: number | null,
+): Promise<boolean> {
+  const live = parseLiveConversation(
+    await client.getConversation(conversationId),
+  );
+  if (!live) throw new Error("the live conversation could not be read");
+  return shouldBotHandle(live, { ourAgentBotId });
 }
 
 async function readLiveOwnership(p: {

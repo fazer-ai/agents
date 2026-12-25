@@ -45,10 +45,7 @@ import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import type { WriteResult } from "@/modules/mcp/write";
 import { agentDelete, agentUpdate } from "@/modules/mcp/write-agents";
 import { inboxBind } from "@/modules/mcp/write-channels";
-import {
-  type ClaimedJob,
-  retireJobsByDedupeKey,
-} from "@/modules/scheduler/service";
+import type { ClaimedJob } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
@@ -2159,6 +2156,28 @@ describe.skipIf(!dbUp)(
       expect(cw.at(id).status).toBe("open");
     });
 
+    test("near a change, the customer writes and then reacts, and the agent chooses not to answer: not asked again, not opened", async () => {
+      await off();
+      await updateAgent(ctx, agentA, { enabled: true }, appDb);
+      const id = await caughtTurn(806);
+      await spokenBefore();
+      cw.messages.get(id)?.push({
+        id: 807,
+        content: "👍",
+        message_type: 0,
+        private: false,
+        content_attributes: { is_reaction: true },
+      });
+      script = [calling("skip_reply", SILENT), new AIMessage("")];
+      await turnOfA(id, 806);
+      expect((await factsOf(id)).settledMessageId).toBe(807);
+      const before = turns;
+      await runPass(inboxId);
+      expect(turns).toBe(before);
+      expect(cw.at(id).status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+    });
+
     test("a turn still running at the ten minutes: it waits ten more, and then the team gets it", async () => {
       const id = await settledInOurMarks(804);
       const thread = resolveGraphThreadId(
@@ -2403,31 +2422,30 @@ describe.skipIf(!dbUp)(
         expect(await t.told()).toBe(0);
       });
 
-    // The three ways a deadline ends a turn without an error.
-    for (const what of [
-      "while a provider that ignores it answers",
-      "with the reply ready and not sent",
-      "with another tool asked for",
-    ])
-      test(`the previous agent acts outside, the inbox changes agents, and the deadline comes ${what}: the retry leaves it to the team, and nobody acts again`, async () => {
+    // The model asks for the tool only while its result is not in what it reads, as a real one does.
+    for (const [what, swaps] of [
+      ["while a provider that ignores it answers", true],
+      ["with the reply ready and not sent", true],
+      ["with another tool asked for", true],
+      ["with another tool asked for", false],
+    ] as const)
+      test(`an agent acts outside${swaps ? ", the inbox changes agents" : ""}, and the deadline comes ${what}: the retry reads the result and answers, once`, async () => {
         const id = await caughtTurn(1901);
-        await spokenBefore();
         const tool = await toolThenFailure(null, {});
         const cut = new AbortController();
         const end = () => cut.abort(new Error("deadline exceeded"));
-        const ignored = what.startsWith("while");
-        let call = 0;
-        duringModel = async () => {
-          call += 1;
+        const first = turns;
+        duringModel = async (n) => {
           const acts =
-            call % 2 === 1 || (call === 2 && what.startsWith("with another"));
+            !prompts.at(-1)?.includes("HTTP 200") ||
+            (n === first + 2 && what === "with another tool asked for");
           script = [
             acts ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
           ];
-          if (call !== 2) return;
-          await bind(agentB);
+          if (n !== first + 2) return;
+          if (swaps) await bind(agentB);
           // Zero milliseconds: after this answer reaches the turn, before the turn's next read ends.
-          if (ignored) end();
+          if (what.startsWith("while")) end();
           else setTimeout(end, 0);
         };
         try {
@@ -2438,44 +2456,17 @@ describe.skipIf(!dbUp)(
             where: { tenantId, kind: "DEBOUNCE" },
           });
           await turnOfA(id, 1901);
-          await runPass(inboxId);
+          if (swaps) await runPass(inboxId);
         } finally {
           await tool.end();
         }
         expect(tool.requests()).toBe(1);
-        expect(sends()).toEqual([]);
-        expect(cw.at(id).status).toBe("open");
-        expect(cw.notes).toEqual([{ id, content: CUT_TURN_NOTE }]);
+        expect(sends().map((w) => [w.id, w.as])).toEqual([
+          [id, `BOT-${swaps ? BOT_B : BOT_A}`],
+        ]);
+        expect(cw.at(id).status).toBe("pending");
+        expect(cw.notes).toEqual([]);
       });
-
-    test("the previous agent acts outside, the inbox changes agents, and /reset withdraws the turn: the team is not told of a cut turn", async () => {
-      const id = await caughtTurn(1902);
-      await spokenBefore();
-      const tool = await toolThenFailure(null, {});
-      let call = 0;
-      duringModel = async () => {
-        call += 1;
-        script = [
-          call === 1 ? calling("reserva_lenta", {}) : new AIMessage("Marcado."),
-        ];
-        if (call !== 2) return;
-        await bind(agentB);
-        await retireJobsByDedupeKey(
-          tenantId,
-          "DEBOUNCE",
-          debounceDedupeKey(`${tenantId}:${instanceId}:${id}`),
-          appDb,
-        );
-      };
-      try {
-        await turnOfA(id, 1902);
-      } finally {
-        await tool.end();
-      }
-      expect(tool.requests()).toBe(1);
-      expect(sends()).toEqual([]);
-      expect((await factsOf(id)).cutAfterAction).toBe(false);
-    });
 
     for (const ending of ["fails", "says nothing"])
       test(`the new agent sends the customer a file from a tool, and then ${ending}: they were answered, so it is not opened`, async () => {

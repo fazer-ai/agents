@@ -3619,12 +3619,10 @@ async function runScopedTurnBody(
       (await settleCutTurn(acted, reached.outcome === "agent-unavailable"))
         ? refused("agent-changed")
         : reached;
-    // One its job's deadline ended with no error thrown is as one that threw at it.
     if (
+      (ended.outcome === "empty" || ended.outcome === "blocked") &&
       acted &&
-      ((ended.outcome === "stale" && pastDeadline()) ||
-        ((ended.outcome === "empty" || ended.outcome === "blocked") &&
-          !silenceWasChosen(result.messages as BaseMessage[])))
+      !silenceWasChosen(result.messages as BaseMessage[])
     )
       await settleCutTurn(true, false, true);
     if (!ended.undo && sentInDraftsPlace !== null)

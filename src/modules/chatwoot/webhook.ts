@@ -4598,8 +4598,9 @@ async function maybeConsumeCommandOrGate(params: {
       } catch (err) {
         logger.error(
           { err, conversationId: String(conversationId) },
-          "chatwoot: the answer at the opening could not be armed; this message will not be answered then",
+          "chatwoot: the answer at the opening could not be armed; this message may not be answered then",
         );
+        fate = "not-armed";
       }
     }
     // NOTE: a message the agent did not promise to answer stays out of an answer already waiting.
@@ -4826,6 +4827,24 @@ export async function runResolutionHooks(p: {
         errMsg(err),
       );
     }
+  }
+  // What the closed schedule left unanswered was closed with the conversation: a message after this
+  // one owes only itself. A run already going asks Chatwoot who holds the conversation.
+  try {
+    await cancelPendingJob(
+      p.tenantId,
+      "RESUME_AT_OPENING",
+      resumeDedupeKey(
+        chatwootThreadId(p.tenantId, p.instanceId, conversationId),
+      ),
+      base,
+    );
+  } catch (err) {
+    logger.warn(
+      "chatwoot: cancelling the answer at the opening on resolve failed (conv=%s): %s",
+      convLabel,
+      errMsg(err),
+    );
   }
   const closingInboxId = p.inboxId ?? storedInboxId;
   const closingContactInboxId = p.contactInboxId ?? storedContactInboxId;

@@ -107,6 +107,7 @@ export type OutOfHoursFate =
   | "template-at-opening"
   | "window-closed-at-opening"
   | "not-answered"
+  | "not-armed"
   | "never-opens"
   | "agent-disabled";
 
@@ -129,6 +130,8 @@ export function outOfHoursNote(fate: OutOfHoursFate): string {
       return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então o cliente não vai receber resposta do agente: ela ficará como nota privada nesta conversa. Para o cliente ser atendido, alguém da equipe precisa responder antes disso.`;
     case "not-answered":
       return `${NOTE_START} O agente não respondeu e não vai responder esta mensagem quando o horário abrir, só as novas que chegarem a partir daí. Para ele responder também as recebidas com o horário fechado, ligue "Responder na abertura" em Disponibilidade, nas configurações do agente.`;
+    case "not-armed":
+      return `${NOTE_START} O agente não respondeu, e uma falha interna impediu de agendar a resposta para quando o horário abrir. Esta mensagem pode ficar sem resposta: alguém da equipe precisa conferir.`;
     case "never-opens":
       return `${NOTE_START} O agente não respondeu, e o horário configurado não tem próxima abertura.`;
     case "agent-disabled":

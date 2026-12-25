@@ -18,7 +18,11 @@ import { isMonitoring } from "@/modules/agents/mode";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import { readAvailabilityConfig } from "@/modules/availability/away";
-import { isOpenAt, parseSchedule } from "@/modules/business-hours/hours";
+import {
+  isOpenAt,
+  parseSchedule,
+  type Schedule,
+} from "@/modules/business-hours/hours";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
@@ -127,6 +131,7 @@ function loadState(
         testActivatedAt: true,
         lastInboundAt: true,
         lastError: true,
+        lastErrorAt: true,
         inbox: {
           select: {
             agentId: true,
@@ -194,7 +199,7 @@ export async function resumeAtOpeningHandler(
     );
     return DONE;
   }
-  const { threadId, sinceMessageId, notOwed } = payload;
+  const { threadId, sinceMessageId, lastSilencedId, notOwed } = payload;
   const { tenantId, instanceId, conversationId } = parsed;
   const standDown = (why: string): JobResult => {
     logger.info(
@@ -262,9 +267,22 @@ export async function resumeAtOpeningHandler(
       messageIds: byNobodyElse.map((m) => m.id),
       base,
     });
-    // A turn that took a later message read the earlier ones in the conversation's memory, so
-    // its claim answers for everything below it.
-    const repliedThrough = Math.max(0, ...marks.claimed);
+    // A turn that took a later message read the earlier ones in the conversation's memory, so its
+    // claim answers for everything below it, and so does the silence a live turn chose.
+    const repliedThrough = Math.max(
+      0,
+      ...marks.claimed,
+      ...(await settledSinceOpening({
+        tenantId,
+        conversationDbId: conv.id,
+        messageIds: byNobodyElse
+          .filter((m) => lastSilencedId !== null && m.id > lastSilencedId)
+          .filter((m) => !m.isReaction)
+          .map((m) => m.id),
+        hours,
+        base,
+      })),
+    );
     return {
       byNobodyElse,
       owed: byNobodyElse.filter(
@@ -285,21 +303,21 @@ export async function resumeAtOpeningHandler(
   if (tail.owed.length === 0) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
     // leaves a claim nobody gives back: no later turn may answer them, so the conversation goes to the
-    // team. With no error recorded, only a reply missing from the thread tells it from an answer.
+    // team. Only an error newer than the claim, or a reply missing from the thread, tells it from an
+    // answer.
     const retried = job.attempts > 0 || job.payload.unsent === true;
     const unsent =
       !retried || tail.byNobodyElse.length === 0
         ? "no"
-        : conv.lastError !== null
-          ? "yes"
-          : await claimWithoutReply({
-              tenantId,
-              conversationDbId: conv.id,
-              messageIds: tail.byNobodyElse.map((m) => m.id),
-              page,
-              now,
-              base,
-            });
+        : await claimWithoutReply({
+            tenantId,
+            conversationDbId: conv.id,
+            messageIds: tail.byNobodyElse.map((m) => m.id),
+            errorAt: conv.lastErrorAt,
+            page,
+            now,
+            base,
+          });
     if (unsent === "too-early")
       return {
         outcome: "reschedule",
@@ -327,16 +345,11 @@ export async function resumeAtOpeningHandler(
 
   const stillWanted = async ({ strict }: { strict: boolean }) =>
     !(await (strict ? jobRetiredStrict(job, base) : jobRetired(job, base)));
-  const note = async (text: string): Promise<void> => {
+  // The one thing that tells the team the promised answer did not go out, so a note Chatwoot refuses
+  // fails the run: its retries post it, and past them the conversation is handed to the team.
+  const tell = async (text: string): Promise<void> => {
     if (!(await stillWanted({ strict: false }))) return;
-    try {
-      await client.sendPrivateNote(conversationId, text);
-    } catch (err) {
-      logger.warn(
-        { err, conversationId: String(conversationId) },
-        "resume: the private note could not be posted",
-      );
-    }
+    await client.sendPrivateNote(conversationId, text);
   };
 
   const mode = proactiveSendMode(
@@ -360,7 +373,7 @@ export async function resumeAtOpeningHandler(
       customerReachable: mode === "freeform",
       client,
       stillWanted: () => stillWanted({ strict: false }),
-      note,
+      tell,
       base,
     });
   if (mode !== "freeform") {
@@ -419,11 +432,11 @@ export async function resumeAtOpeningHandler(
     }
     if (held.why === "authorization-unavailable")
       throw new Error("the contact authorization check did not answer");
-    if (held.why === "not-authorized") await note(RESUME_NOT_AUTHORIZED_NOTE);
+    if (held.why === "not-authorized") await tell(RESUME_NOT_AUTHORIZED_NOTE);
     else if (held.why === "proactive-limit")
-      await note(RESUME_PROACTIVE_LIMIT_NOTE);
+      await tell(RESUME_PROACTIVE_LIMIT_NOTE);
     else if (nudgeReachedConversation(outcome)) run?.commit();
-    else if (outcome === "silent") await note(RESUME_WINDOW_SILENT_NOTE);
+    else if (outcome === "silent") await tell(RESUME_WINDOW_SILENT_NOTE);
     return DONE;
   }
 
@@ -453,7 +466,7 @@ export async function resumeAtOpeningHandler(
         payloadPatch: { waits },
       };
     }
-    if (outcome === "not-authorized") await note(RESUME_NOT_AUTHORIZED_NOTE);
+    if (outcome === "not-authorized") await tell(RESUME_NOT_AUTHORIZED_NOTE);
     logger.info(
       "resume: the opening ran its turn (conv=%s outcome=%s)",
       String(conversationId),
@@ -477,11 +490,13 @@ export async function resumeAtOpeningHandler(
 // Whether the newest claim over these messages has no reply of ours in the thread after it. The away
 // message and a slow tool's acknowledgement are ours too, but they leave before the claim, seconds
 // before in the second case, so there is no margin beyond Chatwoot's whole-second stamps. Clocks
-// further apart than a reply takes to leave cost the team a note, never the customer an answer.
+// further apart than a reply takes to leave cost the team a note, never the customer an answer. An
+// error recorded after the claim is that send failing; an older one says nothing about it.
 async function claimWithoutReply(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: number[];
+  errorAt: Date | null;
   page: readonly ChatwootMessageRow[];
   now: Date;
   base: PrismaClient;
@@ -499,6 +514,7 @@ async function claimWithoutReply(p: {
   );
   if (!claim) return "no";
   const claimedAt = claim.createdAt.getTime();
+  if (p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
   const claimedSecond = Math.floor(claimedAt / 1000) * 1000;
   const replied = p.page.some(
     (m) =>
@@ -510,6 +526,44 @@ async function claimWithoutReply(p: {
   );
   if (replied) return "no";
   return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";
+}
+
+// The messages received after the closed hours that a live turn dispensed without answering. The gate
+// dispenses too, so what it recorded while the schedule was closed does not count.
+async function settledSinceOpening(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  messageIds: number[];
+  hours: Schedule | null;
+  base: PrismaClient;
+}): Promise<number[]> {
+  if (p.messageIds.length === 0) return [];
+  const whileOpen = (r: { createdAt: Date }) =>
+    !p.hours || p.hours.windows.length === 0 || isOpenAt(p.hours, r.createdAt);
+  return runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+    const rows = await db.messageReplyClaim.findMany({
+      where: {
+        conversationId: p.conversationDbId,
+        messageId: { in: p.messageIds },
+        reason: "DISPENSED",
+      },
+      select: { messageId: true, createdAt: true },
+    });
+    const ranges = await db.replyDispensal.findMany({
+      where: {
+        conversationId: p.conversationDbId,
+        toMessageId: { gte: Math.min(...p.messageIds) },
+      },
+      select: { fromMessageId: true, toMessageId: true, createdAt: true },
+    });
+    const open = ranges.filter(whileOpen);
+    return [
+      ...rows.filter(whileOpen).map((r) => r.messageId),
+      ...p.messageIds.filter((id) =>
+        open.some((r) => id <= r.toMessageId && id > (r.fromMessageId ?? 0)),
+      ),
+    ];
+  });
 }
 
 async function readLiveOwnership(p: {
@@ -556,7 +610,7 @@ async function announceOverCeiling(p: {
   customerReachable: boolean;
   client: ChatwootClient;
   stillWanted: () => Promise<boolean>;
-  note: (text: string) => Promise<void>;
+  tell: (text: string) => Promise<void>;
   base: PrismaClient;
 }): Promise<void> {
   const mayAct = async (): Promise<boolean> => {
@@ -586,7 +640,8 @@ async function announceOverCeiling(p: {
       return false;
     }
   };
-  await announceSpendCeilingOnConversation({
+  let untold: unknown = null;
+  const { handedOff } = await announceSpendCeilingOnConversation({
     tenantId: p.tenantId,
     conversationRowId: p.conversationRowId,
     occasion: `burst:${p.lastMessageId}`,
@@ -598,12 +653,19 @@ async function announceOverCeiling(p: {
         p.client.sendMessage(p.conversationId, text),
       )),
     postPrivateNote: async (text) => {
-      await p.note(text);
-      return true;
+      try {
+        await p.tell(text);
+        return true;
+      } catch (err) {
+        untold = err;
+        return false;
+      }
     },
     handoff: () =>
       act("handoff", () => p.client.toggleStatus(p.conversationId, "open")),
   });
+  // NOTE: with the conversation open the team has it; otherwise the run comes back to say it.
+  if (untold !== null && !handedOff) throw untold;
 }
 
 // The answer is definitively not coming: the generic line, then the conversation goes to the team, as

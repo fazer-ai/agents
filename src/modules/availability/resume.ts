@@ -62,6 +62,9 @@ export interface ResumePayload {
   agentId: bigint;
   // The first message silenced since the conversation was last answered: nothing older is owed.
   sinceMessageId: number;
+  // The last message the closed schedule silenced, promised an answer or not: a newer one met the
+  // agent open. Null on a row that does not carry it.
+  lastSilencedId: number | null;
   // Messages received after it that no answer was promised to: the setting or the agent was off.
   notOwed: number[];
 }
@@ -79,7 +82,18 @@ export function readResumePayload(
   const id = parseDbId(agentId);
   return id === null
     ? null
-    : { threadId, agentId: id, sinceMessageId, notOwed: notOwedOf(payload) };
+    : {
+        threadId,
+        agentId: id,
+        sinceMessageId,
+        lastSilencedId: lastSilencedOf(payload),
+        notOwed: notOwedOf(payload),
+      };
+}
+
+function lastSilencedOf(payload: unknown): number | null {
+  const v = (payload as { lastSilencedId?: unknown } | null)?.lastSilencedId;
+  return typeof v === "number" ? v : null;
 }
 
 function notOwedOf(payload: unknown): number[] {
@@ -134,6 +148,10 @@ export async function armResumeAtOpening(params: {
               agentId: String(agentId),
               sinceMessageId:
                 owed === null ? messageId : Math.min(owed, messageId),
+              lastSilencedId: Math.max(
+                messageId,
+                (owed === null ? null : lastSilencedOf(row?.payload)) ?? 0,
+              ),
               ...(owed === null ? {} : { notOwed: notOwedOf(row?.payload) }),
             },
             rearm: "new-work",
@@ -172,6 +190,10 @@ export async function excludeFromResume(params: {
           data: {
             payload: {
               ...(row.payload as Prisma.JsonObject),
+              lastSilencedId: Math.max(
+                messageId,
+                lastSilencedOf(row.payload) ?? 0,
+              ),
               notOwed: [...new Set([...notOwedOf(row.payload), messageId])],
             },
           },
@@ -186,6 +208,8 @@ export async function excludeFromResume(params: {
   }
 }
 
+const RETIME_BATCH = 100;
+
 // Re-times the waiting answers of these agents after their schedule changed. An opening moved later
 // needs nothing (the run finds the schedule closed and waits), but one moved earlier would leave the
 // customer waiting for the old hour. A row in its retry backoff keeps it. Best-effort: the save that
@@ -198,7 +222,7 @@ export async function retimeResumesOfAgents(
 ): Promise<void> {
   if (agentIds.length === 0) return;
   try {
-    await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const moves = await runScopedOn(base, sysCtx(tenantId), async (db) => {
       const rows = await db.schedulerJob.findMany({
         where: {
           kind: "RESUME_AT_OPENING",
@@ -210,7 +234,7 @@ export async function retimeResumesOfAgents(
         },
         select: { id: true, payload: true, runAt: true },
       });
-      if (rows.length === 0) return;
+      if (rows.length === 0) return [];
       const agents = await db.agent.findMany({
         where: { id: { in: [...agentIds] } },
         select: { id: true, businessHoursId: true },
@@ -231,22 +255,31 @@ export async function retimeResumesOfAgents(
           return [a.id, bh ? parseSchedule(bh) : null] as const;
         }),
       );
-      for (const row of rows) {
+      return rows.flatMap((row) => {
         const p = readResumePayload(row.payload as Prisma.JsonObject);
-        if (!p || !hoursOf.has(p.agentId)) continue;
+        if (!p || !hoursOf.has(p.agentId)) return [];
         const runAt = resumeRunAt(
           hoursOf.get(p.agentId) ?? null,
           now,
           p.threadId,
         );
-        if (runAt === null || runAt.getTime() === row.runAt.getTime()) continue;
-        // NOTE: pinned to the row as read, so an arm or a claim that landed meanwhile keeps its own.
-        await db.schedulerJob.updateMany({
-          where: { id: row.id, status: "PENDING", runAt: row.runAt },
-          data: { runAt },
-        });
-      }
+        return runAt === null || runAt.getTime() === row.runAt.getTime()
+          ? []
+          : [{ id: row.id, from: row.runAt, to: runAt }];
+      });
     });
+    // NOTE: a transaction per batch: a busy account has more waiting than one transaction's time.
+    for (let i = 0; i < moves.length; i += RETIME_BATCH) {
+      await runScopedOn(base, sysCtx(tenantId), async (db) => {
+        for (const { id, from, to } of moves.slice(i, i + RETIME_BATCH)) {
+          // NOTE: pinned to the row as read, so an arm or a claim that landed meanwhile keeps its own.
+          await db.schedulerJob.updateMany({
+            where: { id, status: "PENDING", runAt: from },
+            data: { runAt: to },
+          });
+        }
+      });
+    }
   } catch (err) {
     logger.warn(
       { err, tenantId: String(tenantId) },

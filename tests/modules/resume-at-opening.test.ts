@@ -36,7 +36,10 @@ import {
 } from "@/modules/business-hours/service";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import {
+  processChatwootDelivery,
+  runResolutionHooks,
+} from "@/modules/chatwoot/webhook";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { clearSpendCeilingFlights } from "@/modules/spend-ceiling/notice";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -199,6 +202,7 @@ class FakeChatwoot {
   notes: string[] = [];
   toggled: string[] = [];
   failSends = false;
+  failNotes = false;
   constructor(readonly convId: number) {}
   make = async (): Promise<ChatwootClient> =>
     ({
@@ -227,6 +231,7 @@ class FakeChatwoot {
         return { id: 9000 + this.sent.length };
       },
       sendPrivateNote: async (_c: number, content: string) => {
+        if (this.failNotes) throw new Error("note refused");
         this.notes.push(content);
         return { id: 9500 + this.notes.length };
       },
@@ -534,6 +539,60 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(res.runAt.getTime()).toBeGreaterThan(Date.now());
   });
 
+  test("a turn that met the agent open and chose silence settles the night too; the gate's own silence does not", async () => {
+    const heard = async (createdAt: Date) => {
+      seq += 1;
+      const night = await silenced();
+      night.cw.messages.push(customer(20, "obrigado, já resolvi"));
+      await suDb.replyDispensal.create({
+        data: {
+          tenantId,
+          conversationId: night.id,
+          fromMessageId: 19,
+          toMessageId: 20,
+          createdAt,
+        },
+      });
+      await open(
+        night,
+        await claimed(night, { payload: { lastSilencedId: 10 } }),
+      );
+      return night.cw.sent;
+    };
+    expect(await heard(new Date())).toEqual([]);
+    // Dispensed while the schedule was closed.
+    await setHours([{ date: localDate(-1), label: "x", ranges: [] }]);
+    expect(await heard(new Date(`${localDate(-1)}T15:00:00Z`))).toEqual([
+      REPLY,
+    ]);
+  });
+
+  test("a note Chatwoot refuses brings the run back to say it", async () => {
+    await setAgent({
+      settings: {
+        contactAuth: {
+          enabled: true,
+          mode: "always",
+          rules: [{ kind: "label", label: "vip", effect: "require" }],
+        },
+      },
+    });
+    for (const past of [false, true]) {
+      seq += 1;
+      const night = await silenced();
+      const both = async () => {
+        night.cw.failNotes = true;
+        await expect(open(night)).rejects.toThrow("note refused");
+        night.cw.failNotes = false;
+        await open(night, await claimed(night, { attempts: 1 }));
+      };
+      if (past) await pastTheWindow(night, both);
+      else await both();
+      expect(night.cw.notes).toEqual([RESUME_NOT_AUTHORIZED_NOTE]);
+      expect(night.cw.toggled).toEqual([]);
+    }
+  });
+
   test("a job retired by /reset while it runs sends nothing", async () => {
     const night = await silenced();
     const job = await claimed(night);
@@ -778,6 +837,24 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(night.cw.toggled).toEqual(["open"]);
     expect(night.cw.notes[0]).toContain("não conseguiu responder");
 
+    // An error older than the claim is another attempt's, and says nothing about this reply.
+    seq += 1;
+    const delivering = await silenced();
+    await suDb.conversation.update({
+      where: { id: delivering.id },
+      data: {
+        lastError: "x",
+        lastErrorAt: new Date(Date.now() - 5 * 60_000),
+      },
+    });
+    await claim(delivering, 1);
+    const wait = await open(
+      delivering,
+      await claimed(delivering, { attempts: 1 }),
+    );
+    expect(wait.outcome).toBe("reschedule");
+    expect(delivering.cw.notes).toEqual([]);
+
     seq += 1;
     const replied = await silenced();
     await claim(replied, 10);
@@ -990,7 +1067,11 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(night.cw.notes[2]).toContain("vai responder esta conversa");
 
     const [row] = await jobs();
-    expect(row?.payload).toMatchObject({ sinceMessageId: 50, notOwed: [52] });
+    expect(row?.payload).toMatchObject({
+      sinceMessageId: 50,
+      lastSilencedId: 53,
+      notOwed: [52],
+    });
     await setHours([]);
     const model = new ReadingModel();
     await open(
@@ -1047,6 +1128,27 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(await said(62, "baileys")).toEqual([
       outOfHoursNote("answered-at-opening"),
     ]);
+  });
+
+  test("resolving the conversation settles what was waiting; a later message owes only itself", async () => {
+    await setHours(closedNow());
+    const night = await silenced([customer(8, "antes")]);
+    await deliver(night, 70);
+    await runResolutionHooks({
+      tenantId,
+      instanceId: world.instanceId,
+      conversationId: night.convId,
+      inboxId: 7,
+      contactInboxId: null,
+      base: appDb,
+    });
+    await deliver(night, 71);
+    const [row] = await jobs();
+    expect(row?.status).toBe("PENDING");
+    expect(row?.payload).toMatchObject({
+      sinceMessageId: 71,
+      lastSilencedId: 71,
+    });
   });
 
   test("a disabled agent promises nothing", async () => {

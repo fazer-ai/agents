@@ -311,6 +311,7 @@ export async function claimReplyBurst(params: {
         ? // NOTE: the one write that overturns a row: a DISPENSED row becomes CLAIMED because the
           // operator overruled the silence, while a CLAIMED row fails the `WHERE`, is not returned,
           // and the count below refuses the whole claim. The only place `reason` decides anything.
+          // The row takes the claim's date: the silence it overturns can be a night older.
           await db.$queryRaw<Array<{ message_id: number }>>`
           INSERT INTO "message_reply_claims"
                  ("tenant_id", "conversation_id", "message_id", "reason")
@@ -318,7 +319,8 @@ export async function claimReplyBurst(params: {
             FROM unnest(${ids}::int[]) AS m
            ORDER BY m
               ON CONFLICT ("conversation_id", "message_id") DO UPDATE
-                 SET "reason" = 'CLAIMED'::"ReplyClaimReason"
+                 SET "reason" = 'CLAIMED'::"ReplyClaimReason",
+                     "created_at" = EXCLUDED."created_at"
                WHERE "message_reply_claims"."reason" = 'DISPENSED'::"ReplyClaimReason"
            RETURNING "message_id"`
         : await db.$queryRaw<Array<{ message_id: number }>>`

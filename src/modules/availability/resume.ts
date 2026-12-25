@@ -163,6 +163,26 @@ export async function armResumeAtOpening(params: {
   return runAt;
 }
 
+// When the answer this conversation is still waiting for runs, or null when none is owed. A
+// follow-up asks before it nudges: the customer is waiting for us, not silent.
+export async function owedResumeAt(
+  tenantId: bigint,
+  threadId: string,
+  base: PrismaClient = basePrisma,
+): Promise<Date | null> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.schedulerJob.findFirst({
+      where: {
+        kind: "RESUME_AT_OPENING",
+        dedupeKey: resumeDedupeKey(threadId),
+        status: { in: ["PENDING", "CLAIMED"] },
+      },
+      select: { runAt: true },
+    }),
+  );
+  return row?.runAt ?? null;
+}
+
 // Leaves one message out of the answer that is waiting, if any: it arrived with the setting or the
 // agent off, and turning either back on answers only what arrived while it was on. Best-effort, as the
 // note that says so.

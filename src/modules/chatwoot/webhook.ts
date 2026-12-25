@@ -68,7 +68,7 @@ import {
   openForTeamDedupeKey,
   resumeDedupeKey,
 } from "@/modules/availability/resume";
-import { servesContact } from "@/modules/availability/serves";
+import { keptFromTheTeam } from "@/modules/availability/serves";
 import {
   isOpenAt,
   NEXT_OPEN_SCAN_DAYS,
@@ -3301,8 +3301,7 @@ async function maybeConsumeCommandOrGate(params: {
     if (action === "open_for_team") {
       if (messageId === null) return null;
       if (ctx.mode === "test") return "test-mode";
-      // An endpoint that does not answer lets the conversation through: a person decides.
-      const verdict = await servesContact({
+      const kept = await keptFromTheTeam({
         tenantId,
         agentId: ctx.agentId,
         settings: ctx.agentSettings,
@@ -3316,7 +3315,7 @@ async function maybeConsumeCommandOrGate(params: {
         base,
         fetchImpl: deps?.contactAuthFetch,
       });
-      if (verdict === "refused") return "not-served";
+      if (kept) return "not-served";
       const outcome = await openForHumanQueue({
         gate: "out-of-hours",
         conversationId,

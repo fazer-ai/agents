@@ -1564,38 +1564,26 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     }
   });
 
-  test("a contact the endpoint refuses is not opened for the team; an endpoint that does not answer does not hold it", async () => {
+  test("a refused contact is kept from the team only with the hand-off of refused contacts off", async () => {
     await setHours(closedNow());
-    await openForTeam({
-      settings: authSettings({
-        availability: { outOfHoursAction: "open_for_team" },
-      }),
-    });
-    for (const [answer, toggled, note] of [
-      [endpoint(200, { authorized: false }), [], "not-served"],
-      [endpoint(503, {}), ["open"], "opened-for-team"],
+    for (const [handoffEnabled, answer, toggled, note] of [
+      [false, endpoint(200, { authorized: false }), [], "not-served"],
+      [false, endpoint(503, {}), ["open"], "opened-for-team"],
+      [true, endpoint(200, { authorized: false }), ["open"], "opened-for-team"],
     ] as const) {
-      for (const arrival of [true, false]) {
-        seq += 1;
-        const night = await silenced(undefined, await knownContact());
-        if (arrival) await deliver(night, 90, undefined, undefined, answer);
-        else
-          await open(
-            night,
-            await claimed(night, { payload: { openForTeam: true } }),
-            { contactAuthFetch: answer },
-          );
-        expect(night.cw.toggled).toEqual([...toggled]);
-        expect(night.cw.notes).toEqual([outOfHoursNote(note)]);
-        expect(
-          await suDb.schedulerJob.count({
-            where: {
-              dedupeKey: openForTeamDedupeKey(night.threadId),
-              status: "PENDING",
-            },
-          }),
-        ).toBe(0);
-      }
+      seq += 1;
+      const { contactAuth } = authSettings();
+      await openForTeam({
+        settings: {
+          availability: { outOfHoursAction: "open_for_team" },
+          contactAuth: { ...contactAuth, handoffEnabled },
+        },
+      });
+      const night = await silenced(undefined, await knownContact());
+      await deliver(night, 90, undefined, undefined, answer);
+      expect(night.cw.toggled).toEqual([...toggled]);
+      expect(night.cw.notes).toEqual([outOfHoursNote(note)]);
+      expect(await jobs()).toEqual([]);
     }
   });
 

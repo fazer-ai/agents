@@ -178,7 +178,7 @@ export function outOfHoursNote(fate: OutOfHoursFate): string {
     case "opened-for-team":
       return `${NOTE_START} O agente não respondeu e abriu esta conversa para a equipe. ${HOW_TO_GIVE_BACK} ${WHERE_TO_CHANGE}`;
     case "not-served":
-      return `${NOTE_START} O agente não respondeu e não abriu esta conversa para a equipe, porque este contato não está autorizado para ele em "Quem este agente atende".`;
+      return `${NOTE_START} O agente não respondeu e não abriu esta conversa para a equipe, porque este contato não está autorizado para ele e a transferência de contatos recusados está desligada, em "Quem este agente atende".`;
     case "draft-at-opening":
       return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então a resposta dele vai ficar aqui como nota privada. Ele está em modo de teste e não abre a conversa para a equipe.`;
     case "not-opened":

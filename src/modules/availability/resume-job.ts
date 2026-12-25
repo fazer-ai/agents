@@ -305,12 +305,10 @@ export async function resumeAtOpeningHandler(
       return false;
     }
   };
-  // The operator's note of a conversation this retry opens, or leaves alone: once per closed period.
-  const noteForTeam = async (
-    fate: "opened-for-team" | "not-served",
-  ): Promise<void> => {
+  // The operator's note of a conversation this retry opens: once per closed period.
+  const noteForTeam = async (): Promise<void> => {
     if (!hours) {
-      await noteOnOpened(outOfHoursNote(fate));
+      await noteOnOpened(outOfHoursNote("opened-for-team"));
       return;
     }
     await postOutOfHoursNotice({
@@ -318,7 +316,7 @@ export async function resumeAtOpeningHandler(
       conversationRowId: conv.id,
       hours,
       now,
-      fate,
+      fate: "opened-for-team",
       post: noteOnOpened,
       base,
     });
@@ -326,7 +324,7 @@ export async function resumeAtOpeningHandler(
   if (!ownedLive) {
     // An attempt whose answer was lost may have opened it all the same, and the note is still owed.
     if (openForTeam && (await openWithNobody(tenantId, conv.id, base)))
-      await noteForTeam("opened-for-team");
+      await noteForTeam();
     return standDown("a person has it, or it was closed");
   }
   const serves = () =>
@@ -447,11 +445,8 @@ export async function resumeAtOpeningHandler(
   // Any message opens the conversation, one with nothing in it for a model to answer included.
   if (openForTeam) {
     if (tail.settled) return standDown("somebody already answered");
-    if ((await serves()) === "refused") {
-      await noteForTeam("not-served");
-      return DONE;
-    }
-    return openForTheTeam(() => noteForTeam("opened-for-team"));
+    // The contact gate was asked when the message arrived, with its text, which this run does not have.
+    return openForTheTeam(noteForTeam);
   }
   const newest = Math.max(
     sinceMessageId,

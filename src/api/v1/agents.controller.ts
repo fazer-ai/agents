@@ -1009,7 +1009,7 @@ export const agentsController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Release a stopped agent's conversations",
-        "Opens for the team the conversations an agent that is already off is still holding, in the background, and answers how many. Switching an agent off does this by itself.",
+        "Opens for the team the conversations an agent that is already off is still holding, in the background, and answers how many (`held` is null when they could not be counted). Switching an agent off does this by itself.",
       ),
       params: t.Object({
         id: t.String({

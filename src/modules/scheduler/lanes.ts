@@ -102,8 +102,9 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DOCUMENT_APPROVAL_OUTCOME: "shared",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "shared",
-  // Shared: a page of one inbox's conversations, a few Chatwoot calls each, and now and then the turn
-  // that answers a message the change of agent interrupted.
+  // Shared for what the console measures, with a drain of its own (./worker.ts, runHeldTick): the shared
+  // tick claims nothing until its batch ends, and one inbox that hangs would spend the ten minutes the
+  // customers of every other inbox have.
   HELD_CONVERSATIONS: "shared",
 };
 
@@ -262,6 +263,19 @@ export function observeClaimLimit(
 // where the alternative is proactive work that never runs at all.
 export function sharedProviderConcurrency(budget: number): number {
   return Math.max(1, Math.min(Math.floor(budget / 4), Math.max(1, budget - 1)));
+}
+
+// How many HELD_CONVERSATIONS jobs run at once, and how many of them one tenant may hold: an agent on
+// many inboxes arms one job for each, and all of them hang together when its provider does. One tenant
+// has as many as the shared lane's provider work (a quarter of the model budget), beside that bound and
+// not inside it, and one more slot is never its own, for the first of somebody else. The model semaphore
+// still caps the calls of the whole process. Never under four slots, for the smallest budget.
+export function heldSlots(providerConcurrency: number): {
+  slots: number;
+  perTenant: number;
+} {
+  const slots = Math.max(4, providerConcurrency + 1);
+  return { slots, perTenant: slots - 1 };
 }
 
 // Whether a finished job's row is DELETED rather than marked DONE. Almost nothing wants this: a DONE

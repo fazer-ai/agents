@@ -15,6 +15,7 @@ import { runWithWorkLabel } from "@/lib/work-label";
 import { outsideDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import { emitDeadLetter } from "@/modules/flowlog/dead-letter";
 import {
+  heldSlots,
   JOB_DEATH_CONSEQUENCE,
   JOB_DEATH_LEVEL,
   JOB_NEVER_DEAD,
@@ -29,6 +30,7 @@ import {
   adoptClaimed,
   type ClaimedJob,
   claimDeadLetterAnnouncement,
+  claimDueHeldJobs,
   claimDueJobs,
   claimDueObserveJobs,
   claimDueTrafficJobs,
@@ -41,6 +43,7 @@ import {
   reapStaleJobs,
   reclaimAfterDeadline,
   rescheduleJob,
+  type TenantFence,
 } from "./service";
 import { StartWindow } from "./start-window";
 import { recordJobOutcome } from "./throughput";
@@ -629,7 +632,7 @@ export interface TickOptions {
   batchSize: number;
   // NOTE: test-only isolation, the same fence claimDueJobs and reapStaleJobs document: the tick is
   // cross-tenant, so concurrent DB-backed suites claim each other's rows. Unset in production.
-  tenantId?: bigint;
+  tenantId?: TenantFence;
   // NOTE: test-only. Production sizes this from the model budget (sharedProviderConcurrency), which
   // depends on the machine's AGENT_MODEL_CONCURRENCY. Unset in production.
   providerConcurrency?: number;
@@ -759,7 +762,7 @@ export interface ObserveTickOptions {
   gate: Semaphore;
   staleMs: number;
   // NOTE: test-only isolation, as on TickOptions. Unset in production.
-  tenantId?: bigint;
+  tenantId?: TenantFence;
   // Called each time a row finishes, so the caller can fill the freed slot at once.
   onFreed?: () => void;
 }
@@ -843,7 +846,7 @@ export interface TrafficTickOptions {
   gate: Semaphore;
   staleMs: number;
   // NOTE: test-only isolation, as on TickOptions. Unset in production.
-  tenantId?: bigint;
+  tenantId?: TenantFence;
   // Called each time a row finishes, so the caller can fill the freed slot at once.
   onFreed?: () => void;
 }
@@ -950,6 +953,61 @@ async function runTrafficTickUnlabeled(
   return { claimed: jobs.length, waitMs: null, wantsPermit, settled };
 }
 
+// How many passes over held conversations the drain is running RIGHT NOW. Per process, as observeRunning.
+let heldRunning = 0;
+
+export interface HeldTickOptions {
+  // How many may run at once, and how many of them for one tenant (./lanes.ts, heldSlots).
+  slots: number;
+  perTenant: number;
+  staleMs: number;
+  // NOTE: test-only isolation, as on TickOptions. Unset in production.
+  tenantId?: TenantFence;
+  // Called each time a row finishes, so the caller can fill the freed slot at once.
+  onFreed?: () => void;
+}
+
+// The drain of HELD_CONVERSATIONS, in SLOTS as the observe drain: it claims into the free ones and
+// returns once its rows have STARTED, so an inbox whose turn or whose Chatwoot hangs holds its own slot
+// and no other inbox's customer. No permit of the shared bound: these runs answer a customer who has been
+// waiting, and holding those permits would stop the follow-ups. Their model calls queue on the model
+// semaphore like any reply. The reaper stays on the shared tick.
+export function runHeldTick(
+  base: PrismaClient,
+  opts: HeldTickOptions,
+): Promise<{ claimed: number; settled: Promise<void> }> {
+  return runWithWorkLabel("scheduler:held", async () => {
+    const free = opts.slots - heldRunning;
+    if (free <= 0) return { claimed: 0, settled: Promise.resolve() };
+    const jobs = await claimDueHeldJobs(
+      free,
+      opts.perTenant,
+      base,
+      new Date(),
+      opts.tenantId,
+    );
+    heldRunning += jobs.length;
+    const deadlineMs = jobDeadlineMs(opts.staleMs);
+    // allSettled: runClaimed never re-throws, but a stray throw must not strand a slot.
+    const settled = Promise.allSettled(
+      jobs.map((job) =>
+        (async () => runClaimed(job, base, { deadlineMs }))()
+          .catch((err) =>
+            logger.error(
+              { err, kind: job.kind, jobId: String(job.id) },
+              "scheduler: job left unfinished by a failed write",
+            ),
+          )
+          .finally(() => {
+            heldRunning -= 1;
+            opts.onFreed?.();
+          }),
+      ),
+    ).then(() => {});
+    return { claimed: jobs.length, settled };
+  });
+}
+
 interface Holder {
   timer?: ReturnType<typeof setInterval>;
   running: boolean;
@@ -970,6 +1028,10 @@ interface Holder {
   trafficPermitWake?: () => void;
   // The started worker's traffic drain, for `wakeScheduler`.
   wakeTraffic?: () => void;
+  heldTimer?: ReturnType<typeof setInterval>;
+  // As `observing` and `observeAgain`, for the held conversations' drain.
+  holding: boolean;
+  holdAgain: boolean;
   // The wake-ups not fired yet, by the instant they are for, so stopping clears them.
   observeWakes: Map<number, ReturnType<typeof setTimeout>>;
 }
@@ -998,6 +1060,8 @@ function holder(): Holder {
     observeWakes: new Map(),
     draining: false,
     drainAgain: false,
+    holding: false,
+    holdAgain: false,
   };
   return g[KEY];
 }
@@ -1010,7 +1074,7 @@ export interface StartOptions {
   staleMs?: number;
   batchSize?: number;
   // NOTE: test-only, as on TickOptions: the fence and the bound a test needs to own.
-  tenantId?: bigint;
+  tenantId?: TenantFence;
   providerConcurrency?: number;
   // The traffic drain's bounds; production reads config.schedulerWorker.
   trafficConcurrency?: number;
@@ -1043,6 +1107,7 @@ export function startScheduler(opts: StartOptions = {}): () => void {
     const schedulerFailures = tickFailures();
     const observeFailures = tickFailures();
     const trafficFailures = tickFailures();
+    const heldFailures = tickFailures();
     h.timer = setInterval(() => {
       if (h.running) return;
       h.running = true;
@@ -1140,6 +1205,30 @@ export function startScheduler(opts: StartOptions = {}): () => void {
         });
     };
     h.trafficTimer = setInterval(drainTraffic, intervalMs);
+    const drainHeld = () => {
+      if (!h.heldTimer) return;
+      if (h.holding) {
+        h.holdAgain = true;
+        return;
+      }
+      h.holding = true;
+      h.holdAgain = false;
+      void runHeldTick(base, {
+        ...heldSlots(providerConcurrency),
+        staleMs,
+        onFreed: drainHeld,
+        ...(opts.tenantId === undefined ? {} : { tenantId: opts.tenantId }),
+      })
+        .then(
+          () => heldFailures.succeeded(),
+          (err) => heldFailures.failed(err, { err }, "held tick failed"),
+        )
+        .finally(() => {
+          h.holding = false;
+          if (h.holdAgain) drainHeld();
+        });
+    };
+    h.heldTimer = setInterval(drainHeld, intervalMs);
     h.wakeTraffic = drainTraffic;
     h.wakeObserve = (atMs) => {
       const slot =
@@ -1179,6 +1268,10 @@ export function stopScheduler(): void {
   if (h.trafficTimer) {
     clearInterval(h.trafficTimer);
     h.trafficTimer = undefined;
+  }
+  if (h.heldTimer) {
+    clearInterval(h.heldTimer);
+    h.heldTimer = undefined;
   }
   if (h.trafficWake) {
     clearTimeout(h.trafficWake);

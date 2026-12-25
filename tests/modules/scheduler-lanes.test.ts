@@ -3,6 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import {
+  heldSlots,
   JOB_DEATH_LEVEL,
   JOB_DELETE_ON_DONE,
   JOB_LANE,
@@ -15,6 +16,7 @@ import {
 import {
   claimDueCompactionJobs,
   claimDueDebounceJobs,
+  claimDueHeldJobs,
   claimDueJobs,
   claimDueObserveJobs,
   claimDueTrafficJobs,
@@ -378,6 +380,11 @@ describe.skipIf(!dbUp)("scheduler lanes", () => {
       "shared",
       await claimDueTrafficJobs(50, appDb, new Date(), tenantId),
     );
+    // The pass over held conversations is in the shared lane too, claimed by a drain of its own.
+    record(
+      "shared",
+      await claimDueHeldJobs(50, 50, appDb, new Date(), tenantId),
+    );
     record(
       "debounce",
       await claimDueDebounceJobs(50, appDb, new Date(), tenantId),
@@ -720,6 +727,9 @@ describe.skipIf(!dbUp)("scheduler lanes", () => {
     }
     expect(sharedProviderConcurrency(20)).toBe(5);
     expect(sharedProviderConcurrency(1)).toBe(1);
+    // The held conversations' drain: one tenant never has every slot, on the smallest budget either.
+    expect(heldSlots(5)).toEqual({ slots: 6, perTenant: 5 });
+    expect(heldSlots(1)).toEqual({ slots: 4, perTenant: 3 });
   });
 
   test("the tick claims only its fenced tenant's jobs", async () => {

@@ -4998,7 +4998,7 @@ function AgentEditor() {
         ["held-conversations"].release.post();
       if (err) throw err;
       // Somebody moved them since the number was read: nothing is left to say.
-      if (data?.held.count === 0) setStopPreview(data.held);
+      if (data?.held?.count === 0) setStopPreview(data.held);
       else setReleased(held);
     } catch (e) {
       showToast(

@@ -17,6 +17,7 @@ import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { resolveGraphThreadId } from "@/graph/checkpointer";
 import { clearFlushHold, markFlushHold } from "@/graph/inflight";
+import { inFlightWork } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
@@ -50,6 +51,13 @@ import {
   type ClaimedJob,
   retireJobsByDedupeKey,
 } from "@/modules/scheduler/service";
+import {
+  getJobHandler,
+  registerJobHandler,
+  startScheduler,
+  stopScheduler,
+  unregisterJobHandler,
+} from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
@@ -1377,6 +1385,97 @@ describe.skipIf(!dbUp)(
       });
       await runPass(inboxId);
       expect(cw.at(mine).status).toBe("open");
+    });
+
+    // A count that fails, by a table the pass itself does not need.
+    test("an agent already off: what it kept is opened though it cannot be counted", async () => {
+      const mine = await held(bot(BOT_A));
+      await suDb.agent.update({
+        where: { id: agentA },
+        data: { enabled: false },
+      });
+      const broken = appDb.$extends({
+        query: {
+          conversation: {
+            count: () => Promise.reject(new Error("the count timed out")),
+          },
+        },
+      }) as unknown as PrismaClient;
+      expect(await releaseStoppedAgent(ctx, agentA, broken)).toBeNull();
+      await runPass(inboxId);
+      expect(cw.at(mine).status).toBe("open");
+    });
+
+    test("an inbox whose turn hangs: the other inbox's customer is answered meanwhile", async () => {
+      const wrote = (messageId: number) => ({
+        lastInboundMessageId: messageId,
+        lastInboundAt: new Date(Date.now() - 60_000),
+      });
+      const slow = await held(bot(BOT_B), { extra: wrote(711) });
+      const other = await held(bot(BOT_A), {
+        inbox: otherInboxId,
+        extra: wrote(712),
+      });
+      customerWrote(slow, 711);
+      customerWrote(other, 712);
+      await suDb.inbox.update({
+        where: { id: inboxId },
+        data: { agentId: agentB },
+      });
+      let freeTurn!: () => void;
+      const hung = new Promise<void>((r) => {
+        freeTurn = r;
+      });
+      duringModel = (call) => (call === 1 ? hung : Promise.resolve());
+      // Straight to the look, in the arming's own transaction: a drain that saw the row between the two
+      // would run the release and put the look thirty seconds away.
+      const due = (id: bigint) =>
+        runScopedOn(appDb, ctx, async (db) => {
+          await armHeldConversations(db, { tenantId, inboxId: id });
+          const job = await db.schedulerJob.findFirstOrThrow({
+            where: { dedupeKey: heldConversationsKey(id) },
+          });
+          await db.schedulerJob.update({
+            where: { id: job.id },
+            data: { payload: { ...(job.payload as object), phase: "look" } },
+          });
+        });
+      const until = async (holds: () => boolean, ms = 15_000) => {
+        const end = Date.now() + ms;
+        while (!holds() && Date.now() < end) await Bun.sleep(20);
+      };
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: other },
+        data: { assigneeId: BOT_B },
+      });
+      cw.move(other, { assigneeType: "AgentBot", assigneeId: BOT_B });
+      const was = getJobHandler("HELD_CONVERSATIONS");
+      registerJobHandler("HELD_CONVERSATIONS", (job, base) =>
+        heldConversationsHandler(job, base, deps()),
+      );
+      const runs = () => inFlightWork().byKind.HELD_CONVERSATIONS ?? 0;
+      try {
+        await due(inboxId);
+        startScheduler({
+          base: appDb,
+          intervalMs: 50,
+          observeIntervalMs: 60_000,
+          tenantId,
+        });
+        await until(() => turns === 1);
+        await due(otherInboxId);
+        await until(() => sends().length === 1);
+        expect(sends().map((w) => w.id)).toEqual([other]);
+        freeTurn();
+        await until(() => sends().length === 2);
+        expect(sends().map((w) => w.id)).toEqual([other, slow]);
+      } finally {
+        freeTurn();
+        stopScheduler();
+        await until(() => runs() === 0);
+        if (was) registerJobHandler("HELD_CONVERSATIONS", was);
+        else unregisterJobHandler("HELD_CONVERSATIONS");
+      }
     });
 
     test("the inbox left with no agent: they are opened", async () => {

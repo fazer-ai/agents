@@ -9,6 +9,7 @@ import {
   NEVER_DEAD_MAX_BACKOFF_MS,
 } from "@/modules/scheduler/lanes";
 import {
+  claimDueHeldJobs,
   claimDueJobs,
   enqueueJob,
   reapStaleJobs,
@@ -66,7 +67,10 @@ async function runOnce(
     where: { tenantId, kind, dedupeKey },
     data: { runAt: new Date(Date.now() - 1_000) },
   });
-  const [job] = await claimDueJobs(1, appDb, new Date(), tenantId);
+  const [job] =
+    kind === "HELD_CONVERSATIONS"
+      ? await claimDueHeldJobs(1, 1, appDb, new Date(), tenantId)
+      : await claimDueJobs(1, appDb, new Date(), tenantId);
   if (!job || job.kind !== kind) throw new Error(`nothing claimed for ${kind}`);
   const previous = getJobHandler(kind);
   registerJobHandler(kind, handler);

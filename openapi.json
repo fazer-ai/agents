@@ -24616,7 +24616,7 @@
           "Agents"
         ],
         "summary": "Release a stopped agent's conversations",
-        "description": "Opens for the team the conversations an agent that is already off is still holding, in the background, and answers how many. Switching an agent off does this by itself.",
+        "description": "Opens for the team the conversations an agent that is already off is still holding, in the background, and answers how many (`held` is null when they could not be counted). Switching an agent off does this by itself.",
         "parameters": [
           {
             "name": "id",
@@ -24639,7 +24639,14 @@
                 "schema": {
                   "properties": {
                     "held": {
-                      "$ref": "#/components/schemas/HeldPreview"
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/HeldPreview"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "instance": {
                       "properties": {

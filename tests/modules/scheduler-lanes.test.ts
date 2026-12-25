@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
+import { defaultBatchSize } from "@/modules/memory/worker";
 import {
   heldSlots,
   JOB_DEATH_LEVEL,
@@ -729,15 +730,21 @@ describe.skipIf(!dbUp)("scheduler lanes", () => {
     expect(sharedProviderConcurrency(1)).toBe(1);
     // The held conversations' drain: one tenant never has every slot while there are two.
     expect(heldSlots(20)).toEqual({ slots: 6, perTenant: 5 });
-    expect(heldSlots(8)).toEqual({ slots: 4, perTenant: 3 });
+    expect(heldSlots(8)).toEqual({ slots: 3, perTenant: 2 });
+    expect(heldSlots(6)).toEqual({ slots: 3, perTenant: 2 });
+    expect(heldSlots(5)).toEqual({ slots: 2, perTenant: 1 });
+    // Two, though no call is left then: with one, a tenant that hangs holds every other's.
     expect(heldSlots(4)).toEqual({ slots: 2, perTenant: 1 });
+    expect(heldSlots(3)).toEqual({ slots: 1, perTenant: 1 });
     // Too small to share or to reserve: one at a time, as the shared lane.
     expect(heldSlots(2)).toEqual({ slots: 1, perTenant: 1 });
     expect(heldSlots(1)).toEqual({ slots: 1, perTenant: 1 });
-    // With the shared lane's own work, a call is left for a live reply from three on.
-    for (let budget = 3; budget <= 60; budget++)
+    // With the shared lane's work and the compaction's, a call is left for a live reply from five on.
+    for (let budget = 5; budget <= 60; budget++)
       expect(
-        heldSlots(budget).slots + sharedProviderConcurrency(budget),
+        heldSlots(budget).slots +
+          sharedProviderConcurrency(budget) +
+          defaultBatchSize(budget),
       ).toBeLessThan(budget);
   });
 

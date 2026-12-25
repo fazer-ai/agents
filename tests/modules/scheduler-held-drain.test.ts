@@ -199,7 +199,11 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
   test.each([
     { budget: 1, slots: 1 },
     { budget: 2, slots: 1 },
+    { budget: 3, slots: 1 },
     { budget: 4, slots: 2 },
+    { budget: 5, slots: 2 },
+    { budget: 6, slots: 3 },
+    { budget: 8, slots: 3 },
     { budget: 20, slots: 6 },
   ])(
     "with $budget model calls in all, passes that hang hold $slots",

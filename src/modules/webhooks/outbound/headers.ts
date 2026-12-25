@@ -9,7 +9,10 @@ import {
 import { TokenRequestError } from "@/modules/vault/access-token";
 import { resolveInjectableCredentialEntry } from "@/modules/vault/injectable";
 import type { RenewableToken } from "@/modules/vault/renewing-fetch";
-import { resolveSecretInjection } from "@/modules/vault/secret-types";
+import {
+  resolveSecretInjection,
+  secretTypeGrant,
+} from "@/modules/vault/secret-types";
 import { readableVaultRef } from "@/modules/vault/service";
 
 // The extra request headers an outbound subscription sends on every delivery (an access gateway's
@@ -226,10 +229,11 @@ export async function resolveWebhookHeaders(
       };
     // The value the credential's own type sends in a header: a bearer token as `Bearer <token>`,
     // a Basic pair as `Basic <pair>`, anything else as stored.
+    // A token's default prefix depends on the header it goes in, which here is the subscription's.
     const inj = resolveSecretInjection(
       entry.kind,
       entry.value,
-      entry.paramName,
+      secretTypeGrant(entry.kind) ? h.name : entry.paramName,
       entry.tokenPrefix,
     );
     const value = inj?.target === "header" ? inj.value : entry.value;

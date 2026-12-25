@@ -15881,6 +15881,16 @@
                   "credentials": {
                     "items": {
                       "properties": {
+                        "baseUrl": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "kind": {
                           "type": "string"
                         },

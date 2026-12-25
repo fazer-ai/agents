@@ -11,6 +11,8 @@ export interface RenewableToken {
   token: string;
   // A token other than `rejected`, or null when there is none to be had.
   renew: (rejected: string) => Promise<string | null>;
+  // Where a caller that keeps the fetch for long (an MCP client) puts a token it learned elsewhere.
+  live?: { token: string };
 }
 
 export interface RenewingFetchOptions {
@@ -61,7 +63,7 @@ export function renewingFetch(
   if (tokens.length === 0) return fetchImpl as typeof fetch;
   // What each token is now. A long-lived caller (an MCP client) goes on building requests with the
   // one it was opened with.
-  const current = tokens.map((t) => t.token);
+  const current = tokens.map((t) => t.live ?? { token: t.token });
   const withCurrent = (
     url: string,
     init: RequestInit | undefined,
@@ -114,7 +116,7 @@ export function renewingFetch(
   return (async (input: string | URL | Request, init?: RequestInit) => {
     // A Request carries a body that can be read once, so it is never sent twice.
     if (input instanceof Request) return fetchImpl(input, init);
-    const used = [...current];
+    const used = current.map((c) => c.token);
     const [url, sent] = withCurrent(String(input), init, original, used);
     const res = await fetchImpl(url, sent);
     const replayable = init?.body == null || typeof init.body === "string";
@@ -129,7 +131,7 @@ export function renewingFetch(
       init?.signal,
     );
     if (fresh.every((f, i) => f === used[i])) return res;
-    for (const [i, f] of fresh.entries()) current[i] = f;
+    for (const [i, c] of current.entries()) c.token = fresh[i] as string;
     const [againUrl, again] = withCurrent(String(input), init, original, fresh);
     if (opts.beforeResend && !(await opts.beforeResend(againUrl))) return res;
     await res.body?.cancel().catch(() => undefined);

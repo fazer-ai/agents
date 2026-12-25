@@ -341,6 +341,8 @@ export function buildMcpContextSection(
 
 interface ClientEntry {
   hash: string;
+  // What the client sends now in place of a token its credential renews.
+  live: { token: string };
   // The server's tools (a warm client answers from its cached list), and the teardown.
   tools: () => Promise<StructuredToolInterface[]>;
   close: () => Promise<void>;
@@ -561,6 +563,7 @@ async function connectClient(
   connConfig: Connection,
   key: string,
   allowHttp?: boolean,
+  live?: { token: string },
 ): Promise<{ client: Client; tools: StructuredToolInterface[] }> {
   const open = async (
     transport:
@@ -607,7 +610,7 @@ async function connectClient(
       secret && renewCredential
         ? renewingFetch(
             (input, init) => fetch(input, init),
-            [{ token: secret, renew: renewCredential }],
+            [{ token: secret, renew: renewCredential, live }],
             {
               beforeResend: async (target) => {
                 await assertSafeOutboundUrl(target, { allowHttp });
@@ -675,7 +678,9 @@ export async function discoverMcpServer(
 
 // Connects (or reuses a cached client) and returns ALL of the server's tools. The cache key is
 // tenant+connection; the hash over the (secret-bearing) config and the header TEMPLATES invalidates
-// on rotation or edit. The resolved header values never enter it: they differ per conversation and
+// on rotation or edit. A token the credential renews by itself is left out of the hash and handed to
+// the open client instead: every conversation shares that client, and closing it at each renewal
+// would cut the calls in flight. The resolved header values never enter it: they differ per conversation and
 // ride on each call instead.
 async function defaultConnect(
   sel: McpSelection,
@@ -689,16 +694,25 @@ async function defaultConnect(
   const declared =
     connConfig.transport !== "stdio" &&
     Object.keys(sel.headers ?? {}).length > 0;
+  const renewed = sel.renewCredential && sel.secret ? sel.secret : null;
+  const text = JSON.stringify(connConfig);
   const hash = djb2(
-    JSON.stringify({ connConfig, headers: declared ? sel.headers : null }),
+    JSON.stringify({
+      connConfig: renewed
+        ? text.replaceAll(JSON.stringify(renewed).slice(1, -1), "")
+        : text,
+      credentialRef: renewed ? sel.credentialRef : null,
+      headers: declared ? sel.headers : null,
+    }),
   );
   const cache = clientCache();
   let entry = cache.get(key);
+  if (entry && entry.hash === hash && renewed) entry.live.token = renewed;
   if (!entry || entry.hash !== hash) {
     // Credential/config changed (or first use) → drop any stale client (closes its transport/process).
     if (entry) void entry.close().catch(() => {});
     // The fields are assigned below, synchronously, before any caller can read the entry.
-    const created = { hash } as ClientEntry;
+    const created = { hash, live: { token: renewed ?? "" } } as ClientEntry;
     const evict = () => {
       if (cache.get(key) === created) cache.delete(key);
     };
@@ -710,7 +724,13 @@ async function defaultConnect(
     // Run exactly once; concurrent cold-start callers await this promise and share one transport.
     created.connecting = (async () => {
       try {
-        own = await connectClient(sel, connConfig, key, opts.allowHttp);
+        own = await connectClient(
+          sel,
+          connConfig,
+          key,
+          opts.allowHttp,
+          created.live,
+        );
         // NOTE: a dropped session or exited process is not reused: the next turn opens a new one.
         own.client.onclose = evict;
         const raw = own.client.getInstructions();

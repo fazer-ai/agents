@@ -101,6 +101,9 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
           expires_in: 3600,
         });
       }
+      // A client another file of the same process left open.
+      if (!String(input).startsWith(API))
+        return realFetch(input as string, init);
       const headers = new Headers(init?.headers);
       const sent = JSON.stringify([...headers.entries()]);
       const status =
@@ -327,7 +330,11 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
       {
         url: API,
         events: ["conversation.created"],
-        headers: [{ name: "Authorization", secretRef: ref }],
+        headers: [
+          { name: "Authorization", secretRef: ref },
+          // The default prefix follows the header it is sent in, not the credential's own.
+          { name: "X-Access-Token", secretRef: ref },
+        ],
       } as unknown as Parameters<typeof createWebhookSubscription>[1],
       appDb,
     );
@@ -338,6 +345,7 @@ describe.if(dbUp)("senders of a token the credential obtains", () => {
     expect(calls[1]?.headers.get("authorization")).toBe(
       "Bearer issued-token-2",
     );
+    expect(calls[1]?.headers.get("x-access-token")).toBe("issued-token-2");
   });
 
   test("credential_create makes a pending entry that only the client is missing from", async () => {

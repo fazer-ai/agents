@@ -243,6 +243,42 @@ describe("an MCP connection's declared headers", () => {
     expect(rejected).toEqual(["tok-revoked"]);
   });
 
+  test("a renewed token goes to the client that is open, an edited credential opens another", async () => {
+    let token = "tok-one";
+    const turn = async (over: Partial<McpSelection> = {}) => {
+      const t = await loadMcpToolsForAgent(
+        1n,
+        [
+          sel(509n, {
+            secret: null,
+            credentialRef: "vault:1",
+            credentialKind: "oauth_client_credentials",
+            ...over,
+          }),
+        ],
+        {
+          allowHttp: true,
+          context: {},
+          refreshCredential: async () => token,
+          renewCredential: async () => null,
+        },
+      );
+      return t[0] as StructuredToolInterface;
+    };
+    const from = seen.length;
+    const inits = () =>
+      seen.slice(from).filter((l) => l.method === "initialize").length;
+    const first = await turn();
+    token = "tok-two";
+    const second = await turn();
+    expect((await whoami(second)).auth).toBe("Bearer tok-two");
+    // The tool of the turn that started before the renewal still works, on the same client.
+    expect((await whoami(first)).auth).toBe("Bearer tok-two");
+    expect(inits()).toBe(1);
+    await turn({ credentialTokenPrefix: "Token" });
+    expect(inits()).toBe(2);
+  });
+
   test("a dropped session is not reused: the next turn opens a new one", async () => {
     const t1 = await toolFor(sel(506n), { contact_phone: "1" });
     await whoami(t1);

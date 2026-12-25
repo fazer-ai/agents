@@ -62,7 +62,12 @@ import {
   type McpServerMeta,
 } from "@/graph/tools/mcp";
 import { loadToolIdentities } from "@/graph/tools/name-owners";
-import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
+import {
+  isReadOnlyTool,
+  isReadTool,
+  markRead,
+  markReadOnly,
+} from "@/graph/tools/reads";
 import type { ReplyChoice } from "@/graph/tools/reply-as-text";
 import {
   isSensitiveTool,
@@ -406,6 +411,8 @@ export function applyToolMocks(
     // A mocked source keeps whether the factual-grounding rewrite may call it, as it would in
     // production; the mock never makes a tool that writes read-only.
     const kept = isReadOnlyTool(tl) ? markReadOnly(mocked) : mocked;
+    // And whether an observation has to read its result before it can end.
+    if (isReadTool(tl)) markRead(kept);
     // And whether it is recorded: the arguments the model hands a mock are as real as production's.
     return isSensitiveTool(tl) ? markSensitiveTool(kept) : kept;
   });
@@ -545,6 +552,9 @@ async function buildPlaygroundGraph(params: {
       base,
       overrides: params.overrides,
     }));
+  // An agent that monitors is built as its observation is (observe/job.ts), so the operator sees the
+  // turn end where the inbox ends it. The simulated follow-up is a turn no observer has.
+  const observing = loaded.monitoring && !params.silenceProtocol;
   // A mock saved under a name the tool has since been renamed off keeps standing in for that tool:
   // the browser keeps mocks by name, and a mock that stopped matching would let the real call out.
   // Whether the old name is still answered is asked of this turn's toolset, once it is assembled.
@@ -584,7 +594,8 @@ async function buildPlaygroundGraph(params: {
           : savedMocks;
       return applyToolMocks(assembled, toolMocks, protocol);
     },
-    replyChoice: params.replyChoice,
+    replyChoice: observing ? undefined : params.replyChoice,
+    muted: observing,
     natives: PLAYGROUND_NATIVES,
     // NOTE: simulated, so the operator sees the agent choose a document, which is what they came to see.
     documents: "simulated",
@@ -617,7 +628,8 @@ async function buildPlaygroundGraph(params: {
   const graph = await buildModelAndGraph(loaded, tools, {
     makeModel: params.deps?.makeModel,
     checkpointer: params.deps?.checkpointer,
-    spokenNotice: params.spokenNotice,
+    noReplyChannel: observing,
+    spokenNotice: observing ? undefined : params.spokenNotice,
     onModelRetry: params.onModelRetry,
     onJsonHeldBack: params.onJsonHeldBack,
     onModelFallback: params.onModelFallback,
@@ -697,7 +709,8 @@ export async function listPlaygroundTools(params: {
     // write and no FlowContext to write it to. Spelled out rather than omitted because the field is
     // required — the next caller has to answer the same question instead of inheriting a default.
     flow: undefined,
-    replyChoice: { textChosen: false },
+    replyChoice: loaded.monitoring ? undefined : { textChosen: false },
+    muted: loaded.monitoring,
     natives: PLAYGROUND_NATIVES,
     documents: "simulated",
   });
@@ -872,7 +885,7 @@ export async function estimateCallFloor(params: {
   if (!loaded)
     throw new NotFoundError("agent not found", "errors.agentNotFound");
   // An LLM observer is offered what an observation offers (observe/job.ts): a muted client and no
-  // `reply_as_text`, since it never speaks. Its playground turn is not what it sends in production.
+  // `reply_as_text`, since it never speaks.
   const observing = isMonitoring(mode);
   const tools = await buildPlaygroundToolset(loaded, {
     ctx: params.ctx,

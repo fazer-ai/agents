@@ -303,6 +303,8 @@ function readMaxDistance(settings: unknown): number | null {
 
 export interface AgentConfig {
   agentId: bigint;
+  // Whether the agent observes instead of answering (`isMonitoring`).
+  monitoring: boolean;
   // The persona's Chatwoot Agent Bot: numeric id (gate "our bot") + decrypted access token (used to
   // post AS this persona). null when the persona has no bot on this instance yet (e.g. playground).
   agentBotId: number | null;
@@ -1236,6 +1238,7 @@ export async function loadAgentConfig(
   const limits = readLimitsConfig(effSettings);
   return {
     agentId: agent.id,
+    monitoring: isMonitoring(opts.mode ?? agent.mode),
     agentBotId: bot?.chatwootAgentBotId ?? null,
     agentBotToken: bot ? decryptJson<string>(bot.accessToken) : null,
     conversationDbId: conv?.id ?? null,

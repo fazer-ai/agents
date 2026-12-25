@@ -237,6 +237,31 @@ describe("applyTurnNotes", () => {
     ).toEqual(["user:oi", "user:outra", "assistant:X"]);
   });
 
+  // The bug it catches: an observer's turn ends without text, so a reopened session showed the
+  // operator's message and no sign of the tools that ran.
+  test("an empty reply that called a tool keeps its trace, a silent follow-up does not", () => {
+    const acted = {
+      ...turn("assistant", "", "a1"),
+      emptyReply: true as const,
+      trace: [
+        {
+          type: "tool_call" as const,
+          id: "c1",
+          name: "private_note",
+          args: {},
+        },
+      ],
+    };
+    for (const notes of [[], [note({ messageId: "zz", reply: "X" })]]) {
+      const out = applyTurnNotes([turn("user", "oi"), acted], notes);
+      expect(out[1]).toMatchObject({ text: "", trace: acted.trace });
+      expect(out[1]).not.toHaveProperty("emptyReply");
+      expect(
+        applyTurnNotes([{ ...acted, followup: true }], notes),
+      ).toHaveLength(notes.length);
+    }
+  });
+
   test("a note on an empty reply annotates it in place, keeping its trace", () => {
     const empty = {
       ...turn("assistant", "", "a1"),

@@ -73,7 +73,7 @@ describe("the proactive message form", () => {
     };
     const body = proactiveFormBody(f);
     expect(body.key).toBe("lembrete");
-    expect(body.template.name).toBe("lembrete");
+    expect(body.template?.name).toBe("lembrete");
     expect(body.answerWindowHours).toBe(48);
     expect(
       proactiveFormBody({ ...f, answerWindowHours: "" }).answerWindowHours,
@@ -82,9 +82,15 @@ describe("the proactive message form", () => {
 
   test("the example payload names every field the template needs, once", () => {
     const p = examplePayload("lembrete", {
-      bodyFields: ["data", "nome"],
-      headerFields: ["nome"],
-      buttonFields: ["", "link_2"],
+      kind: "template",
+      template: {
+        name: "lembrete",
+        language: "pt_BR",
+        category: "UTILITY",
+        bodyFields: ["data", "nome"],
+        headerFields: ["nome"],
+        buttonFields: ["", "link_2"],
+      },
     });
     expect(p.kind).toBe("proactive_message");
     expect(p.message).toBe("lembrete");
@@ -103,7 +109,7 @@ describe("the picker never saves what it no longer shows", () => {
     name: "Lembrete",
     inboxId: "5",
   };
-  const sends = { supportsTemplates: true };
+  const sends = { content: "template" as const };
 
   test("clearing the template clears everything it brought, and the form cannot be saved", () => {
     const cleared = withoutTemplate(picked);
@@ -115,16 +121,35 @@ describe("the picker never saves what it no longer shows", () => {
       bodyFields: [],
       options: [],
     });
-    expect(proactiveFormBody(cleared).template.name).toBe("");
+    expect(proactiveFormBody(cleared).template?.name).toBe("");
     expect(proactiveFormReady(cleared, sends)).toBe(false);
     expect(proactiveFormReady(picked, sends)).toBe(true);
   });
 
-  test("an inbox that cannot send templates does not save", () => {
+  test("an inbox that sends texts saves the text and nothing of the template picked before", () => {
+    const text = { content: "text" as const };
+    expect(proactiveFormReady({ ...picked, text: " " }, text)).toBe(false);
+    expect(proactiveFormReady({ ...picked, text: "Oi {{nome}}" }, text)).toBe(
+      false,
+    );
+    const form = { ...picked, text: " Oi {{data.nome}} " };
+    expect(proactiveFormReady(form, text)).toBe(true);
+    expect(proactiveFormBody(form, "text")).toMatchObject({
+      text: "Oi {{data.nome}}",
+      template: null,
+      options: [],
+    });
+    expect(proactiveFormBody(form, "template")).toMatchObject({
+      text: null,
+      template: { name: "lembrete" },
+    });
+  });
+
+  test("an inbox that sends nothing does not save", () => {
     expect(
       proactiveFormReady(
         { ...withoutTemplate(picked), inboxId: "6" },
-        { supportsTemplates: false },
+        { content: null },
       ),
     ).toBe(false);
   });
@@ -147,7 +172,7 @@ describe("what a tap on an option does, in the form", () => {
   };
 
   test("a fixed action starts with no tool, and the form waits for a tool and both texts", () => {
-    const inbox = { supportsTemplates: true };
+    const inbox = { content: "template" as const };
     const base = {
       ...formFromTemplate(emptyProactiveForm([]), named),
       key: "lembrete",
@@ -289,6 +314,7 @@ describe("what a tap on an option does, in the form", () => {
       inboxId: "1",
       description: "",
       template: null,
+      text: null,
       options: [{ index: 0, text: "Confirmar", behavior }],
       answerWindowHours: 24,
     });
@@ -318,6 +344,7 @@ describe("what a tap on an option does, in the form", () => {
       inboxId: "1",
       description: "",
       template: null,
+      text: null,
       options: [
         {
           index: 0,

@@ -15,6 +15,7 @@ import {
   ANSWER_WINDOW_HOURS_MAX,
   ANSWER_WINDOW_HOURS_MIN,
   PROACTIVE_OPTIONS_MAX,
+  PROACTIVE_TEXT_MAX,
   type ProactiveDefinitionPatch,
   type ProactiveDefinitionWrite,
 } from "@/modules/proactive-messages/definition";
@@ -41,6 +42,12 @@ import {
 // translate('errors.proactiveOptionTextMismatch', 'Option {{index}} reads "{{text}}", but that button of the template reads "{{button}}".')
 // translate('errors.proactiveOptionTextRepeated', 'Two options read "{{text}}".')
 // translate('errors.proactiveOptionTeamOtherAccount', 'Option {{index}} hands over to a team of another Chatwoot account. Send the options again with a team of this inbox\'s account, or without one.')
+
+// translate('errors.proactiveContentOne', 'A proactive message sends either an approved template or a text. Send exactly one of the two.')
+// translate('errors.proactiveTextOptions', 'A text has no buttons, so it takes no options.')
+// translate('errors.proactiveTextPlaceholder', 'The text has "{{placeholder}}", which is not a field of the data. Write a field as in the example of the text field.')
+// translate('errors.proactiveTextNeedsTemplate', 'An official WhatsApp API inbox writes first only with an approved template. Send a template instead of a text.')
+// translate('errors.proactiveInboxCannotSend', 'This inbox sends no proactive messages.')
 
 // Proactive message definitions (docs/proactive-messages.md): what an external system fires by key
 // through the GENERIC receptor, per agent. TENANT_ADMIN.
@@ -230,7 +237,7 @@ const writeBody = t.Object({
   inboxId: t.Optional(
     t.String({
       description:
-        "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+        "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
     }),
   ),
   description: t.Optional(
@@ -239,10 +246,21 @@ const writeBody = t.Object({
         "What this message is and how to act on replies. The agent reads it in the send record.",
     }),
   ),
-  template: t.Optional(templateSchema),
+  template: t.Optional(
+    t.Union([templateSchema, t.Null()], {
+      description:
+        "The approved template, for an inbox that sends one. Sending it clears `text`.",
+    }),
+  ),
+  text: t.Optional(
+    t.Union([t.String({ maxLength: PROACTIVE_TEXT_MAX }), t.Null()], {
+      description:
+        "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+    }),
+  ),
   options: t.Optional(
     t.Array(optionSchema, {
-      description: "One per template quick-reply button.",
+      description: "One per template quick-reply button. None for a text.",
     }),
   ),
   answerWindowHours: t.Optional(
@@ -268,7 +286,7 @@ const updateBody = t.Composite([
   }),
 ]);
 
-const CREATE_REQUIRED = ["key", "name", "inboxId", "template"] as const;
+const CREATE_REQUIRED = ["key", "name", "inboxId"] as const;
 const createBody = t.Composite([
   t.Omit(writeBody, CREATE_REQUIRED),
   t.Required(t.Pick(writeBody, CREATE_REQUIRED)),
@@ -323,7 +341,7 @@ export const proactiveMessagesController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "List proactive message inboxes",
-        "List an agent's inboxes with whether each can send an approved template, and its templates.",
+        "List an agent's inboxes with what each sends (`content`: an approved template, a text, or null for none), who a text reaches (`textReach`), whether writing first risks a ban (`banRisk`), and its templates.",
       ),
       query: agentQuery,
       response: errors(400, 401, 403, 404, 422),
@@ -380,7 +398,7 @@ export const proactiveMessagesController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Create proactive message",
-        "Register a proactive message on an agent. The key must be unique in the workspace.",
+        "Register a proactive message on an agent, with either a `template` or a `text`. The key must be unique in the workspace.",
       ),
       body: createBody,
       response: errors(400, 401, 403, 404, 409, 422),

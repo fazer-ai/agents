@@ -1,6 +1,7 @@
-import type {
-  TemplateDefinition,
-  TemplatePayload,
+import {
+  channelHasServiceWindow,
+  type TemplateDefinition,
+  type TemplatePayload,
 } from "@/modules/service-window/service";
 
 // The three things a proactive message needs from the channel it goes out on, so the core (the
@@ -27,6 +28,9 @@ export interface LocatedConversation {
   // Activation of a test agent in this conversation (/teste), as the mirror holds it.
   testActivatedAt: Date | null;
   opened: boolean;
+  // Whether the channel takes a text here now, as it answered on the look: false with its reply window
+  // closed, null when it did not say.
+  canReply: boolean | null;
 }
 
 // A send that failed before any request went out: nothing can reach the customer from it.
@@ -40,14 +44,19 @@ export class SendNotStartedError extends Error {
 export interface ProactiveChannel {
   // Whether this inbox can send an approved template. Asked with no network.
   supportsTemplates(inbox: ProactiveInbox): boolean;
+  // Who a text on this inbox reaches (`inboxTextReach`), with the reply window an inbox may have set on
+  // it read from the channel. Throws when that cannot be read.
+  textReach(inbox: ProactiveInbox): Promise<TextReach | null>;
   // The conversation a message to `phone` on this inbox goes to, by the rule the channel applies to
   // the customer's next incoming message there, so a reply lands in it. With `open: false` nothing
   // is created and null means there is no such conversation (or no such contact) yet. Otherwise null
-  // means the channel would put the message in a conversation of another number.
+  // means the channel would put the message in a conversation of another number. `forSend`, with `open:
+  // false`, asks of the conversation found everything a send needs, its pairing included.
   locateConversation(p: {
     inbox: ProactiveInbox;
     phone: string;
     open: boolean;
+    forSend?: boolean;
   }): Promise<LocatedConversation | null>;
   // The inbox's approved templates. Throws when the channel cannot be read.
   templates(inbox: ProactiveInbox): Promise<TemplateDefinition[]>;
@@ -59,6 +68,15 @@ export interface ProactiveChannel {
     payload: TemplatePayload,
     sendId: string,
   ): Promise<{ messageId: number | null }>;
+  // Sends the text as written, under the same rules as `sendTemplate`.
+  sendText(
+    conversation: LocatedConversation,
+    text: string,
+    sendId: string,
+  ): Promise<{ messageId: number | null }>;
+  // Whether the conversation takes a text right now, null when the channel does not say. Throws when it
+  // cannot be read.
+  canReply(conversation: LocatedConversation): Promise<boolean | null>;
   // Whether a send whose answer was lost landed: read back by its send id. `known: false` when the
   // conversation could not be read far enough to tell.
   findSent(
@@ -105,13 +123,67 @@ export interface ProactiveConversationActions {
   heldByPerson(conversation: TapConversation): Promise<boolean>;
 }
 
+type InboxKind = Pick<ProactiveInbox, "channelType" | "provider">;
+
+// What a proactive message carries on an inbox: an approved template where the channel asks for one to
+// write first, a text everywhere else.
+export type ProactiveContentKind = "template" | "text";
+
+// Who a text reaches. `anyone`: any phone, opening the conversation when there is none.
+// `existing_conversation`: only a customer who already has a conversation on the inbox, resolved or not, and where the channel
+// has a reply window, only inside it.
+export type TextReach = "anyone" | "existing_conversation";
+
 // The only provider with approved templates and buttons today: WhatsApp's official API.
-export function inboxSupportsTemplates(inbox: {
-  channelType: string | null;
-  provider: string | null;
-}): boolean {
+export function inboxSupportsTemplates(inbox: InboxKind): boolean {
   return (
     inbox.channelType === "Channel::Whatsapp" &&
     inbox.provider === "whatsapp_cloud"
   );
+}
+
+// WhatsApp through a session (Baileys, Z-API and the like): no template and no reply window. A provider
+// the mirror has not learned yet is not taken for one, since it may be the official API.
+function isSessionWhatsApp(inbox: InboxKind): boolean {
+  return (
+    inbox.channelType === "Channel::Whatsapp" &&
+    inbox.provider !== null &&
+    !channelHasServiceWindow(inbox)
+  );
+}
+
+// Whether writing first to people who never wrote to the number can get it banned.
+export function inboxRisksBan(inbox: InboxKind): boolean {
+  return isSessionWhatsApp(inbox);
+}
+
+// Who a text on this inbox reaches, by its channel alone, or null for an inbox that sends no text. An API
+// inbox and a Twilio one may still have a reply window, which only the channel says (`textReach`).
+export function inboxTextReach(inbox: InboxKind): TextReach | null {
+  switch (inbox.channelType) {
+    case "Channel::Whatsapp":
+      return isSessionWhatsApp(inbox) ? "anyone" : null;
+    case "Channel::Api":
+    case "Channel::Sms":
+    case "Channel::TwilioSms":
+      return "anyone";
+    case "Channel::Email":
+    case "Channel::WebWidget":
+    case "Channel::FacebookPage":
+    case "Channel::Instagram":
+    case "Channel::Tiktok":
+    case "Channel::Telegram":
+    case "Channel::Line":
+      return "existing_conversation";
+    default:
+      return null;
+  }
+}
+
+// What the inbox sends, or null for one that sends no proactive message.
+export function inboxContentKind(
+  inbox: InboxKind,
+): ProactiveContentKind | null {
+  if (inboxSupportsTemplates(inbox)) return "template";
+  return inboxTextReach(inbox) === null ? null : "text";
 }

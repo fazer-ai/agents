@@ -2541,6 +2541,7 @@ model ProactiveMessageDefinition {
   inboxId           BigInt?  @map("inbox_id")
   description       String   @default("")
   template          Json?
+  text              String?
   options           Json     @default("[]")
   answerWindowHours Int      @default(168) @map("answer_window_hours")
   createdAt         DateTime @default(now()) @map("created_at")

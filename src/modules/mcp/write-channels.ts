@@ -33,6 +33,10 @@ import {
   updateChatwootDeployment,
 } from "@/modules/chatwoot/management";
 import {
+  heldForApply,
+  previewInboxChange,
+} from "@/modules/conversations/held-preview";
+import {
   bindInboxVoiceAgent,
   checkVoiceBinding,
 } from "@/modules/voice-call/inboxes";
@@ -438,9 +442,21 @@ export async function inboxBind(
         newAgentId: agentId === null ? null : String(agentId),
         ...(replaces ? { currentAgentBot: replaces } : {}),
         ...replacementWarning(replaces),
-        note: "Binding provisions/connects the agent's bot on the inbox (calls Chatwoot).",
+        heldConversations: await previewInboxChange(
+          ctx,
+          inboxId,
+          agentId,
+          base,
+        ),
+        note: "Binding provisions/connects the agent's bot on the inbox (calls Chatwoot). heldConversations is how many conversations in progress move, and where: to the new agent, or opened for the team.",
       });
     }
+    // The bind's own refusals first, so none of them is reported as the count's; and the count before
+    // the bind, which is what starts moving them.
+    await assertInboxBindable(ctx, inboxId, agentId, base);
+    const held = await heldForApply(
+      previewInboxChange(ctx, inboxId, agentId, base),
+    );
     const updated = await bindInbox(
       ctx,
       inboxId,
@@ -449,7 +465,13 @@ export async function inboxBind(
       base,
       { replaceForeignBot: args.replace_foreign_bot === true },
     );
-    return ok({ dryRun: false, applied: true, target, inbox: updated });
+    return ok({
+      dryRun: false,
+      applied: true,
+      target,
+      inbox: updated,
+      ...held,
+    });
   } catch (e) {
     return failOf(e);
   }

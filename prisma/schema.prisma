@@ -89,6 +89,7 @@ enum SchedulerJobKind {
   OCCURRENCE_SWEEP
   DASHBOARD_LOG_FACTS_BACKFILL
   LEDGER_SUMS
+  HELD_CONVERSATIONS
 }
 
 enum SchedulerJobStatus {
@@ -491,6 +492,10 @@ model ChatwootInstance {
   // finished. The next pass reads from here (minus a margin), so an outage of any length is read on
   // the way back. Null until the first pass, which then reads one recovery ceiling back.
   reconciledUntil  DateTime? @map("reconciled_until")
+  // The Agent Bots of agents deleted since, and the ones deleted in Chatwoot and made again, still named in Chatwoot as the holder of conversations. Their
+  // `ChatwootAgentBot` row is gone or names the new bot, and without this a conversation one of them holds reads
+  // as another vendor's bot, which nobody of ours may touch (src/modules/conversations/held.ts).
+  retiredBotIds    Int[]     @default([]) @map("retired_bot_ids")
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
@@ -1224,6 +1229,17 @@ model Conversation {
   // (src/modules/conversations/failure-note.ts), so a message mirrored after its last ask makes the
   // claim lose. NULL = none mirrored since the column existed.
   lastInboundMessageId            Int?      @map("last_inbound_message_id")
+  // The three facts the pass over a held conversation reads (src/modules/conversations/held-job.ts).
+  // The customer message a turn settled, that one and no other. Only a silence the agent chose
+  // (`skip_reply`) writes it: a reply that was sent is read in Chatwoot.
+  settledMessageId                Int?      @map("settled_message_id")
+  // The customer message the conversation was last opened for the team on, so the same one never opens it,
+  // or leaves a note, twice.
+  openedForTeamMessageId          Int?      @map("opened_for_team_message_id")
+  // Around a change of agent, a turn stopped or failed after a tool had written outside, or after the
+  // customer was told to wait: the team is owed it, and no agent may answer the message again. Cleared
+  // when it is opened, or is no longer a bot's.
+  cutAfterAction                  Boolean   @default(false) @map("cut_after_action")
   // A row the occurrences sweep inserted for an inbox no agent receives (src/modules/occurrences/sweep.ts):
   // written once, with the inbox, and never touched by the sweep again. The conversation list and the
   // dashboards count what the agents received and leave it out; the first webhook that mirrors the

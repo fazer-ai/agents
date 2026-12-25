@@ -105,7 +105,9 @@ async function deadLetterLines(kind: SchedulerJobKind) {
 
 test("a never-dead kind never spends a provider per run (catches a billing sweep retried every few minutes forever)", () => {
   for (const [kind, never] of Object.entries(JOB_NEVER_DEAD)) {
-    if (never)
+    // The exception runs no turn past its budget (tests/modules/held-conversations.test.ts, "a queue that
+    // takes longer than the ten minutes").
+    if (never && kind !== "HELD_CONVERSATIONS")
       expect(JOB_SPENDS_PROVIDER[kind as SchedulerJobKind]).toBe(false);
   }
   expect(JOB_NEVER_DEAD.FOLLOWUP_SWEEP).toBe(true);
@@ -126,6 +128,22 @@ describe.skipIf(!dbUp)("a never-dead sweep", () => {
     await suDb.tenant.delete({ where: { id: tenantId } });
     await suDb.$disconnect();
     await appDb.$disconnect();
+  });
+
+  test("HELD_CONVERSATIONS that keeps failing is announced once", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await enqueueJob({
+      tenantId,
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: "held",
+      runAt: new Date(),
+      rearm: "same-work",
+      base: appDb,
+    });
+    for (let i = 1; i <= 8; i++)
+      await runOnce("HELD_CONVERSATIONS", "held", failing);
+    expect((await rowOf("HELD_CONVERSATIONS", "held")).status).toBe("PENDING");
+    expect((await deadLetterLines("HELD_CONVERSATIONS")).length).toBe(1);
   });
 
   test("keeps backing off and announcing past the budget, then runs again once the cause goes", async () => {

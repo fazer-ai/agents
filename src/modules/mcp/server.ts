@@ -2071,7 +2071,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "agent_update",
       {
         description:
-          "Update an agent's name/enabled/mode/transfer_with_summary/model_config/business_hours_id/follow_up_hours_id. mode is 'test' (silent until /teste or /test), 'production' (answers) or 'monitoring' (only reads). Previews a diff and applies NOTHING unless dry_run is false. (System prompt → prompt_set; behavior → agent_settings_set.) model_config credentialRef accepts a vault NAME.",
+          "Update an agent's name/enabled/mode/transfer_with_summary/model_config/business_hours_id/follow_up_hours_id. mode is 'test' (silent until /teste or /test), 'production' (answers) or 'monitoring' (only reads). enabled:false hands its conversations to the team. Previews a diff and applies NOTHING unless dry_run is false. (System prompt → prompt_set; behavior → agent_settings_set.) model_config credentialRef accepts a vault NAME.",
         inputSchema: {
           agent_id: z.string(),
           name: z.string().optional(),
@@ -2143,7 +2143,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "agent_delete",
       {
         description:
-          "Delete an agent. Previews the target and deletes NOTHING unless dry_run is false.",
+          "Delete an agent. Its conversations go to the team. Previews the target and deletes NOTHING unless dry_run is false.",
         inputSchema: {
           agent_id: z.string(),
           dry_run: z.boolean().optional(),
@@ -2941,7 +2941,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "inbox_bind",
       {
         description:
-          "Bind an inbox to an agent (agent_id) or unbind it (agent_id null). Binding provisions/connects the agent's bot on Chatwoot. Previews current vs new; replacing a bot we do not own needs replace_foreign_bot. Applies NOTHING unless dry_run is false.",
+          "Bind an inbox to an agent (agent_id) or unbind it (agent_id null). Binding provisions/connects the agent's bot on Chatwoot. Conversations in progress move too; the preview counts them. Previews current vs new; replacing a bot we do not own needs replace_foreign_bot. Applies NOTHING unless dry_run is false.",
         inputSchema: {
           inbox_id: z.string(),
           agent_id: z.string().nullable().optional(),

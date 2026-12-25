@@ -182,6 +182,22 @@ function fakeChatwoot(
         }
         return jsonResponse({ payload: { success: true } });
       }
+      if (method === "POST" && action === "/agent_bot_transfer") {
+        if (
+          conv.status !== body?.expected_status ||
+          conv.assigneeType !== body.expected_assignee_type ||
+          conv.assigneeId !== body.expected_assignee_id
+        )
+          return jsonResponse({ error: "conversation changed" }, 409);
+        conv.status = "pending";
+        conv.assigneeType = "AgentBot";
+        conv.assigneeId = Number(body.agent_bot_id);
+        return jsonResponse({
+          current_status: conv.status,
+          current_assignee_type: conv.assigneeType,
+          current_assignee_id: conv.assigneeId,
+        });
+      }
       if (method === "POST" && action === "/assignments") {
         if (body?.assignee_type === "AgentBot") {
           conv.status = "pending";
@@ -360,7 +376,8 @@ const handBacks = (calls: CwCall[], convId: number) =>
   calls.filter(
     (c) =>
       c.method === "POST" &&
-      c.path.endsWith(`/conversations/${convId}/assignments`),
+      (c.path.endsWith(`/conversations/${convId}/assignments`) ||
+        c.path.endsWith(`/conversations/${convId}/agent_bot_transfer`)),
   );
 const posts = (calls: CwCall[], convId: number) =>
   calls.filter(
@@ -493,7 +510,7 @@ describe.skipIf(!dbUp)(
     test("a production agent leaves its conversations pending, for itself", async () => {
       await suDb.agent.update({
         where: { id: agentId },
-        data: { mode: "production", enabled: false },
+        data: { mode: "production" },
       });
       const convId = await seedConversation();
       const live = new Map<number, LiveConv>([
@@ -511,10 +528,6 @@ describe.skipIf(!dbUp)(
     });
 
     test("an activated test conversation stays with the agent", async () => {
-      await suDb.agent.update({
-        where: { id: agentId },
-        data: { enabled: false },
-      });
       const convId = await seedConversation({ testActivatedAt: new Date() });
       const live = new Map<number, LiveConv>([
         [convId, { status: "pending", assigneeType: null, assigneeId: null }],
@@ -573,7 +586,12 @@ describe.skipIf(!dbUp)(
 
       // Back to `pending` and the bot, in Chatwoot and in the mirror.
       expect(handBacks(cw.calls, convId).map((c) => c.body)).toEqual([
-        { assignee_id: BOT_ID, assignee_type: "AgentBot" },
+        {
+          agent_bot_id: BOT_ID,
+          expected_status: "open",
+          expected_assignee_type: "User",
+          expected_assignee_id: AUTO_AGENT,
+        },
       ]);
       expect(live.get(convId)).toEqual({
         status: "pending",

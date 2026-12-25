@@ -33,6 +33,11 @@ import {
 } from "@/modules/agents/service";
 import { agentExportSchema, importAgent } from "@/modules/agents/transfer";
 import {
+  heldForApply,
+  previewAgentStop,
+  releaseStoppedAgent,
+} from "@/modules/conversations/held-preview";
+import {
   assertMcpConnectionCreatable,
   assertMcpConnectionHeadersFit,
   assertMcpConnectionNameAvailable,
@@ -260,7 +265,12 @@ export async function agentUpdate(
       afterProj[k] = patch[k];
     }
     const target = `agent:${id}`;
+    // What switching it off does to the conversations in progress, on the preview and on the apply.
+    // Counted before the write, which is what starts moving them.
+    const count = () => previewAgentStop(ctx, id, base);
+    const stopping = patch.enabled === false;
     if (args.dry_run !== false) {
+      const held = stopping ? { heldConversations: await count() } : {};
       // The rules `updateAgent` applies past the not-found path, so the preview refuses what
       // the apply refuses.
       const { rest, businessHoursId, followUpHoursId } =
@@ -286,9 +296,14 @@ export async function agentUpdate(
         dryRun: true,
         target,
         diff: diffFields(beforeProj, afterProj),
+        ...held,
       });
     }
+    const held = stopping ? await heldForApply(count()) : {};
     const updated = await updateAgent(ctx, id, patch, base);
+    // Said of an agent that is already off, it releases what the agent kept from before.
+    if (patch.enabled === false && !current.enabled)
+      await releaseStoppedAgent(ctx, id, base);
     const appliedProj: Record<string, unknown> = {};
     for (const k of keys)
       appliedProj[k] = (updated as unknown as Record<string, unknown>)[k];
@@ -297,6 +312,7 @@ export async function agentUpdate(
       applied: true,
       target,
       diff: diffFields(beforeProj, appliedProj),
+      ...held,
       ...(await configHealthAfterWrite(ctx, id, base)),
     });
   } catch (e) {
@@ -434,6 +450,7 @@ export async function agentDelete(
     const current = await getAgent(ctx, id, base);
     const target = `agent:${id}`;
     const beforeProj = { id: current.id, name: current.name };
+    const count = () => previewAgentStop(ctx, id, base);
     if (args.dry_run !== false) {
       // NOTE: the apply refuses to delete an agent that observes an inbox: the cascade would retire
       // the row and the route token while the fork kept delivering to a bot that is gone, and the
@@ -446,10 +463,12 @@ export async function agentDelete(
         action: "delete",
         target,
         current: beforeProj,
+        heldConversations: await count(),
       });
     }
+    const held = await heldForApply(count());
     await deleteAgent(ctx, id, base);
-    return ok({ dryRun: false, applied: true, target });
+    return ok({ dryRun: false, applied: true, target, ...held });
   } catch (e) {
     return failOf(e);
   }

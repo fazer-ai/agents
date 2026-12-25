@@ -943,8 +943,25 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(replied.cw.notes).toEqual([]);
     expect(replied.cw.toggled).toEqual([]);
 
-    // A button's fixed answer and a proactive template can leave after the claim, and reply to nothing.
-    for (const sendId of ["proactive-tap:7:x", "proactive:7:x"]) {
+    // A reply the channel refused is still the reply, whatever became of its resend.
+    seq += 1;
+    const refused = await silenced();
+    await claim(refused, 10);
+    refused.cw.messages.push(ours(12, 9), {
+      ...ours(13, 8),
+      content_attributes: { fazer_ai_send_id: "channel-resend:12" },
+    });
+    await open(refused, await claimed(refused, { attempts: 1 }));
+    expect(refused.cw.toggled).toEqual([]);
+
+    // A button's fixed answer, a proactive template and the resend of an older message can leave after
+    // the claim, and reply to nothing.
+    for (const sendId of [
+      "proactive-tap:7:x",
+      "proactive:7:x",
+      "channel-resend:9",
+      "reply:k:media-fallback:9",
+    ]) {
       seq += 1;
       const unanswered = await silenced();
       await claim(unanswered, 10);

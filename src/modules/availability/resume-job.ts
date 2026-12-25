@@ -25,6 +25,7 @@ import {
 } from "@/modules/business-hours/hours";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
@@ -535,7 +536,8 @@ export async function resumeAtOpeningHandler(
 // further apart than a reply takes to leave cost the team a note, never the customer an answer. An
 // error recorded after the claim is that send failing; an older one says nothing about it. A proactive
 // message and the text a fixed action answers a tap with can leave after the claim, and reply to nothing
-// the customer wrote.
+// the customer wrote. Neither does the resend of a message the channel refused, whatever that message
+// was: a reply to these messages is in the thread itself, and counts there.
 async function claimWithoutReply(p: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -568,6 +570,7 @@ async function claimWithoutReply(p: {
       !m.imported &&
       !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
       !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
+      replacedMessageId(m.sendId) === null &&
       (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
   );
   if (replied) return "no";

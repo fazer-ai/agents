@@ -110,6 +110,15 @@ function toMinutes(hhmm: string): number {
   return Number(h) * 60 + Number(m);
 }
 
+const DAY_MINUTES = 24 * 60;
+
+// The minute a range closes at, exclusive. "23:59" is the latest end a range can state, so it means
+// the end of the day: read literally, a schedule open around the clock would close for a minute.
+function endMinutes(w: TimeRange): number {
+  const end = toMinutes(w.end);
+  return end === DAY_MINUTES - 1 ? DAY_MINUTES : end;
+}
+
 // A range is well-formed only when its end is strictly after its start. The
 // implementation does not model overnight ranges (end < start crossing
 // midnight): express those as two, e.g. Tue 08:00–23:59 + Wed 00:00–02:00.
@@ -253,8 +262,7 @@ export function effectiveRangesAt(schedule: Schedule, at: Date): TimeRange[] {
 export function isOpenAt(schedule: Schedule, at: Date): boolean {
   const parts = zonedParts(at, schedule.timezone);
   return rangesForLocalDate(schedule, parts).some(
-    (w) =>
-      parts.minutes >= toMinutes(w.start) && parts.minutes < toMinutes(w.end),
+    (w) => parts.minutes >= toMinutes(w.start) && parts.minutes < endMinutes(w),
   );
 }
 
@@ -279,8 +287,8 @@ export function isOutOfHoursNow(schedule: Schedule, at: Date): boolean {
 }
 
 // Does the interval [start, end] fit ENTIRELY inside one of the ranges in force? True only when start
-// and end fall on the same local date (no midnight crossing) and both land within a single range
-// (start inclusive, end inclusive at its close). This is the slot-fit test the appointment-
+// and end fall on the same local date (an end at midnight closes the day it ends, not the next) and
+// both land within a single range (start inclusive, end inclusive at its close). This is the slot-fit test the appointment-
 // availability tool uses to keep candidate slots inside the service hours.
 export function fitsWithinWindows(
   schedule: Schedule,
@@ -289,10 +297,18 @@ export function fitsWithinWindows(
 ): boolean {
   const s = zonedParts(start, schedule.timezone);
   const e = zonedParts(end, schedule.timezone);
-  if (s.weekday !== e.weekday) return false;
-  if (e.minutes <= s.minutes) return false;
+  let closing = e.minutes;
+  if (s.weekday !== e.weekday) {
+    const minuteBefore = zonedParts(
+      new Date(end.getTime() - 60_000),
+      schedule.timezone,
+    );
+    if (ymdKey(minuteBefore) !== ymdKey(s)) return false;
+    closing = DAY_MINUTES;
+  }
+  if (closing <= s.minutes) return false;
   return rangesForLocalDate(schedule, s).some(
-    (w) => s.minutes >= toMinutes(w.start) && e.minutes <= toMinutes(w.end),
+    (w) => s.minutes >= toMinutes(w.start) && closing <= endMinutes(w),
   );
 }
 

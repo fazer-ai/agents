@@ -707,6 +707,8 @@ const FENCED: {
         await updateVaultEntry(ctx(), id, { value: "filled" }, appDb);
       },
       kind: "fixed at creation: the update path refuses to change it, and the row names the kind it was created as",
+      oauth:
+        "refused on every kind but the one that obtains its own token; tests/modules/vault/access-token.test.ts moves it there",
     },
   },
 ];

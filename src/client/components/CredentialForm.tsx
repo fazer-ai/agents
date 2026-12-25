@@ -12,7 +12,9 @@ import { Button } from "@/client/components/Button";
 import {
   CredentialTestResult,
   type CredentialTestState,
+  credentialTestState,
 } from "@/client/components/CredentialTestResult";
+import { CredentialTokenState } from "@/client/components/CredentialTokenState";
 import { FormField } from "@/client/components/FormField";
 import {
   GoogleOAuthSection,
@@ -24,6 +26,13 @@ import { McpOAuthSection } from "@/client/components/McpOAuthSection";
 import { useUnsavedChanges } from "@/client/components/Modal";
 import { Textarea } from "@/client/components/Textarea";
 import { useToast } from "@/client/components/Toast";
+import {
+  type StoredTokenSettings,
+  TOKEN_SETTING_FIELDS,
+  TokenRequestFields,
+  TokenUrlField,
+  useTokenSettings,
+} from "@/client/components/TokenSettings";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { providerLink } from "@/client/lib/affiliateLinks";
 import { api } from "@/client/lib/api";
@@ -35,12 +44,14 @@ import {
   secretTypeIsManagedBlob,
   secretTypeNeedsBase,
   secretTypeNeedsParamName,
+  secretTypeObtainsToken,
   secretTypeRequiresBaseUrl,
   secretTypeService,
   secretTypeSupportsBaseUrl,
 } from "@/client/lib/secretTypes";
 import { cn } from "@/client/lib/utils";
 import { isValidHttpUrl } from "@/client/lib/validation";
+import { invalidateVault, type VaultEntry } from "@/client/lib/vaultCache";
 import {
   SECRET_FIELD_NAME_RE,
   secretFieldToken,
@@ -78,6 +89,7 @@ const NAME_RE = /^[^\x00-\x1f\x7f]{1,128}$/;
 // t('vault.secretType.chatwoot_api_token', 'Chatwoot')
 // t('vault.secretType.header', 'Header')
 // t('vault.secretType.basic_auth', 'Basic auth')
+// t('vault.secretType.oauth_client_credentials', 'OAuth 2.0 client credentials')
 // t('vault.secretType.query', 'Query')
 // t('vault.secretType.openai', 'OpenAI')
 // t('vault.secretType.anthropic', 'Anthropic')
@@ -100,6 +112,7 @@ const NAME_RE = /^[^\x00-\x1f\x7f]{1,128}$/;
 // t('vault.secretTypeHint.bearer_token', 'Sent on every request as the Authorization: Bearer header.')
 // t('vault.secretTypeHint.header', 'Sent on every request as the header whose name you define.')
 // t('vault.secretTypeHint.basic_auth', 'Sent as the Authorization: Basic header. The value must be user:password already base64-encoded.')
+// t('vault.secretTypeHint.oauth_client_credentials', 'Exchanges a client ID and client secret for a token that expires, sends the token on every request and renews it by itself.')
 // t('vault.secretTypeHint.query', 'Sent as the query parameter whose name you define on the request URL.')
 // t('vault.secretTypeHint.multi_field', 'Several secrets in one credential, each with a name you choose. A tool reads each one where it is needed.')
 // t('vault.secretTypeHint.mcp_env', 'Injected as an environment variable into a stdio MCP process. Name it after the variable the process reads (e.g. API_TOKEN).')
@@ -108,6 +121,7 @@ const KIND_HINT_KEYS: Record<string, string> = {
   bearer_token: "vault.secretTypeHint.bearer_token",
   header: "vault.secretTypeHint.header",
   basic_auth: "vault.secretTypeHint.basic_auth",
+  oauth_client_credentials: "vault.secretTypeHint.oauth_client_credentials",
   query: "vault.secretTypeHint.query",
   mcp_env: "vault.secretTypeHint.mcp_env",
   multi_field: "vault.secretTypeHint.multi_field",
@@ -122,6 +136,7 @@ const GENERIC_TYPE_ORDER: readonly string[] = [
   "header",
   "query",
   "basic_auth",
+  "oauth_client_credentials",
   "multi_field",
   "generic",
 ];
@@ -167,6 +182,9 @@ interface CredentialFormProps {
   initialParamName?: string;
   // The field names of a saved `multi_field` entry (names only: values are write-only).
   initialFieldNames?: string[] | null;
+  // The token settings of a saved entry that obtains its own token, and where that token stands.
+  initialOauth?: StoredTokenSettings | null;
+  initialToken?: VaultEntry["token"];
   // ref is the stable `vault:<id>` reference of the saved entry (so the picker can select it).
   onSaved: (ref: string, name: string, kind: string | null) => void;
   onCancel: () => void;
@@ -184,6 +202,8 @@ export function CredentialForm({
   initialBaseUrl,
   initialParamName,
   initialFieldNames,
+  initialOauth,
+  initialToken,
   onSaved,
   onCancel,
 }: CredentialFormProps) {
@@ -217,6 +237,7 @@ export function CredentialForm({
   // pre-seeded, so it can't double as the "form started" signal). Reset whenever the type changes.
   const [baseUrlTouched, setBaseUrlTouched] = useState(false);
   const [paramNameTouched, setParamNameTouched] = useState(false);
+  const token = useTokenSettings(initialOauth, initialParamName ?? "");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<CredentialTestState>(null);
   const [saving, setSaving] = useState(false);
@@ -251,6 +272,7 @@ export function CredentialForm({
   const fields = secretTypeFields(kind);
   const hasFields = !!fields && fields.length > 0;
   const needsParamName = secretTypeNeedsParamName(kind);
+  const obtainsToken = secretTypeObtainsToken(kind);
   const supportsBaseUrl = secretTypeSupportsBaseUrl(kind);
   const requiresBaseUrl = secretTypeRequiresBaseUrl(kind);
   // Managed-blob kinds (mcp_oauth) carry no value/field inputs: the secret is a server-managed JSON
@@ -306,6 +328,7 @@ export function CredentialForm({
     "name",
     ...(supportsBaseUrl && !langfusePaste ? ["baseUrl"] : []),
     ...(needsParamName ? ["paramName"] : []),
+    ...(obtainsToken ? TOKEN_SETTING_FIELDS : []),
     ...(isManagedBlob || langfusePaste
       ? []
       : isOperator
@@ -338,6 +361,9 @@ export function CredentialForm({
     : hasFields && anyFieldFilled && !allFieldsFilled;
   const paramNameChanged =
     isUpdate && paramName.trim() !== (initialParamName ?? "");
+  const tokenUrlInvalid = obtainsToken && !isValidHttpUrl(token.tokenUrl);
+  const tokenSettingsChanged = isUpdate && obtainsToken && token.changed;
+  const tokenHeaderChanged = isUpdate && obtainsToken && token.headerChanged;
   const baseUrlChanged = isUpdate && baseUrl.trim() !== (initialBaseUrl ?? "");
   // Filling a pending entry forces a real new secret (a rename-only save would leave it unfilled).
   // Managed-blob/OAuth kinds are exempt: their secret comes from the connect flow, not a typed value.
@@ -348,13 +374,22 @@ export function CredentialForm({
     !baseUrlMissing &&
     !baseUrlInvalid &&
     !partialFields &&
+    (!obtainsToken ||
+      (token.tokenUrl.trim() !== "" &&
+        !tokenUrlInvalid &&
+        token.paramsValid)) &&
     (!isOperator ||
       (opNamesValid &&
         opRows.every((_, i) => opValueError(i) === undefined))) &&
     (mustProvideValue
       ? hasNewValue
       : isUpdate
-        ? renaming || hasNewValue || paramNameChanged || baseUrlChanged
+        ? renaming ||
+          hasNewValue ||
+          paramNameChanged ||
+          baseUrlChanged ||
+          tokenSettingsChanged ||
+          tokenHeaderChanged
         : isManagedBlob || hasNewValue);
 
   // google_oauth: whether the connect button may fire. Ready when the credential has a usable Client
@@ -378,6 +413,7 @@ export function CredentialForm({
           (opAnyFilled || (opNamesChanged && opNames.some(Boolean)))) ||
         kind !== (initialKind ?? "generic") ||
         baseUrl !== (initialBaseUrl ?? "") ||
+        (obtainsToken && (token.changed || token.headerChanged)) ||
         paramName !== (initialParamName ?? "")),
   );
 
@@ -420,23 +456,15 @@ export function CredentialForm({
     try {
       const { data, error: err } = await api.api.v1.vault.test.post({
         kind,
-        value,
+        value: obtainsToken ? buildMultiFieldValue() : value,
+        ...(obtainsToken ? { oauth: token.body } : {}),
         // Every kind that takes a base URL probes it, the optional ones too: the requests of a
         // typesafe key go to its base URL when it has one, so a test against the public host would
         // judge a server the key is not used with. Kinds without one keep their fixed host.
         baseURL: secretTypeSupportsBaseUrl(kind) ? effectiveBaseUrl : null,
         paramName: needsParamName ? paramName.trim() || null : null,
       });
-      const r = data as
-        | { testable?: boolean; ok?: boolean; code?: string; status?: number }
-        | null
-        | undefined;
-      if (err || !r || r.testable === false) {
-        return { kind: "fail", code: "unreachable" };
-      }
-      return r.ok
-        ? { kind: "ok" }
-        : { kind: "fail", code: r.code ?? "unreachable", status: r.status };
+      return credentialTestState(data, !!err);
     } catch {
       return { kind: "fail", code: "unreachable" };
     }
@@ -453,16 +481,7 @@ export function CredentialForm({
           // only for a null, so an emptied optional field is sent as "" and probes the public host.
           baseURL: secretTypeSupportsBaseUrl(kind) ? baseUrl.trim() : null,
         });
-      const r = data as
-        | { testable?: boolean; ok?: boolean; code?: string; status?: number }
-        | null
-        | undefined;
-      if (err || !r || r.testable === false) {
-        return { kind: "fail", code: "unreachable" };
-      }
-      return r.ok
-        ? { kind: "ok" }
-        : { kind: "fail", code: r.code ?? "unreachable", status: r.status };
+      return credentialTestState(data, !!err);
     } catch {
       return { kind: "fail", code: "unreachable" };
     }
@@ -473,11 +492,14 @@ export function CredentialForm({
     setTestResult(null);
     try {
       // In update mode without a new value, test the stored credential.
-      const result =
-        isUpdate && !value
-          ? await probeStoredCredential()
-          : await probeTypedValue();
+      const stored = obtainsToken ? !allFieldsFilled : isUpdate && !value;
+      const result = stored
+        ? await probeStoredCredential()
+        : await probeTypedValue();
       setTestResult(result);
+      // Testing a stored credential of this kind renews its token, so every list that shows where the
+      // token stands is out of date.
+      if (stored && obtainsToken) invalidateVault();
     } finally {
       setTesting(false);
     }
@@ -487,7 +509,21 @@ export function CredentialForm({
   const baseUrlSatisfied = !secretTypeNeedsBase(kind) || !!effectiveBaseUrl;
   const canTestTyped = !!value && baseUrlSatisfied;
   const canTestStored = isUpdate && !value && !!initialId && baseUrlSatisfied;
-  const testEnabled = canTestTyped || canTestStored;
+  // A credential that obtains its own token is tested with what is on screen, or as it was saved when
+  // nothing on screen changes what it asks for.
+  const canTestToken =
+    token.tokenUrl.trim() !== "" &&
+    !tokenUrlInvalid &&
+    token.paramsValid &&
+    (allFieldsFilled ||
+      (isUpdate &&
+        !!initialId &&
+        !requireValue &&
+        !anyFieldFilled &&
+        !token.changed));
+  const testEnabled = obtainsToken
+    ? canTestToken
+    : canTestTyped || canTestStored;
 
   // Apply a pasted .env to the langfuse fields (publicKey/secretKey → fieldValues, baseUrl → state).
   function onEnvChange(text: string) {
@@ -568,7 +604,8 @@ export function CredentialForm({
     name: name.trim(),
     value,
     baseUrl: baseUrl.trim() || null,
-    paramName: paramName.trim() || undefined,
+    paramName: (obtainsToken ? token.header : paramName).trim() || undefined,
+    ...(obtainsToken ? token.snapshot : {}),
     ...(isOperator
       ? operatorSnapshot()
       : Object.fromEntries(
@@ -589,7 +626,16 @@ export function CredentialForm({
       // `placeRefusal` to compare against. Without them the staleness check has nothing to check,
       // and a value the operator replaced while the request was out gets marked as the one the
       // server refused.
-      { ...sent, ...fieldSnapshot() },
+      {
+        ...sent,
+        ...fieldSnapshot(),
+        ...(obtainsToken
+          ? {
+              ...token.snapshot,
+              paramName: token.header.trim() || undefined,
+            }
+          : {}),
+      },
       currentRef.current,
     );
 
@@ -600,8 +646,7 @@ export function CredentialForm({
     // probe; multi-field types are not testable).
     const needsProbe =
       !skipTest &&
-      !hasFields &&
-      !!value &&
+      (obtainsToken ? allFieldsFilled : !hasFields && !!value) &&
       isTestableSecretType(kind) &&
       (!secretTypeNeedsBase(kind) || !!effectiveBaseUrl);
 
@@ -639,7 +684,13 @@ export function CredentialForm({
           value: newValue,
           // PUT schema: baseUrl is Optional(Nullable(String)); paramName is Optional(String).
           baseUrl: supportsBaseUrl ? baseUrl.trim() || null : undefined,
-          paramName: needsParamName ? paramName.trim() || undefined : undefined,
+          // An emptied header goes back to Authorization, which "" stands for.
+          paramName: obtainsToken
+            ? token.header.trim()
+            : needsParamName
+              ? paramName.trim() || undefined
+              : undefined,
+          ...(tokenSettingsChanged ? { oauth: token.body } : {}),
         };
         const { data, error: err } = await api.api.v1
           .vault({ id: initialId })
@@ -666,7 +717,12 @@ export function CredentialForm({
           kind: kind === "generic" ? null : kind,
           // POST schema: baseUrl/paramName are Optional(String) — no null allowed; omit when empty.
           baseUrl: supportsBaseUrl ? baseUrl.trim() || undefined : undefined,
-          paramName: needsParamName ? paramName.trim() || undefined : undefined,
+          paramName: obtainsToken
+            ? token.header.trim() || undefined
+            : needsParamName
+              ? paramName.trim() || undefined
+              : undefined,
+          ...(obtainsToken ? { oauth: token.body } : {}),
         };
         const { data, error: err } = await api.api.v1.vault.post(sent);
         if (err || !data) {
@@ -1019,6 +1075,18 @@ export function CredentialForm({
         </FormField>
       )}
 
+      {obtainsToken && (
+        <TokenUrlField
+          settings={token}
+          onEdit={() => setTestResult(null)}
+          error={
+            tokenUrlInvalid && token.tokenUrl.trim()
+              ? t("common.invalidUrl", "Must be a valid http(s) URL.")
+              : refusal.at("oauth.tokenUrl", token.tokenUrl.trim())
+          }
+        />
+      )}
+
       {kind === "langfuse" && (
         <div className="flex items-center justify-between gap-2">
           <span className="text-text-muted text-xs">
@@ -1058,10 +1126,15 @@ export function CredentialForm({
                   )
                 : requiresBaseUrl
                   ? undefined
-                  : t(
-                      "vault.baseUrlHint",
-                      "Used as the base for requests and connection tests. Optional.",
-                    )
+                  : obtainsToken
+                    ? t(
+                        "vault.baseUrlHintToken",
+                        "Base of the API the token is for. A tool whose URL starts with / is called on it. Optional.",
+                      )
+                    : t(
+                        "vault.baseUrlHint",
+                        "Used as the base for requests and connection tests. Optional.",
+                      )
           }
           error={
             baseUrlMissing && baseUrlTouched
@@ -1329,6 +1402,14 @@ export function CredentialForm({
           </FormField>
         ))}
 
+      {obtainsToken && (
+        <TokenRequestFields
+          settings={token}
+          onEdit={() => setTestResult(null)}
+          refusalAt={refusal.at}
+        />
+      )}
+
       {provLink &&
         (provLink.kind === "affiliate" ? (
           <p className="text-text-muted text-xs">
@@ -1371,8 +1452,11 @@ export function CredentialForm({
 
       {/* Test block: only for testable plain-string types (multi-field types like langfuse are not
           testable). The base URL field for needsBase types is now the persistent baseUrl above. */}
-      {!hasFields && isTestableSecretType(kind) && (
+      {(obtainsToken || !hasFields) && isTestableSecretType(kind) && (
         <div className="flex flex-col gap-2">
+          {initialToken && !requireValue && !testResult && (
+            <CredentialTokenState token={initialToken} />
+          )}
           <div className="flex items-center gap-3">
             <Button
               type="button"
@@ -1387,6 +1471,18 @@ export function CredentialForm({
             </Button>
             <CredentialTestResult result={testResult} />
           </div>
+          {obtainsToken &&
+            isUpdate &&
+            !requireValue &&
+            !hasNewValue &&
+            token.changed && (
+              <p className="text-text-muted text-xs">
+                {t(
+                  "vault.token.testUnsaved",
+                  "Save the changes to test them, or type the client ID and client secret again.",
+                )}
+              </p>
+            )}
         </div>
       )}
 

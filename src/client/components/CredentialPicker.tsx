@@ -16,6 +16,7 @@ import { CredentialForm } from "@/client/components/CredentialForm";
 import {
   CredentialTestResult,
   type CredentialTestState,
+  credentialTestState,
 } from "@/client/components/CredentialTestResult";
 import { ServiceLogo } from "@/client/components/icons/ServiceLogo";
 import { Modal, useModalController } from "@/client/components/Modal";
@@ -241,19 +242,7 @@ export function CredentialPicker({
       const { data, error: err } = await api.api.v1
         .vault({ id })
         .test.post({ baseURL: testBaseUrl?.trim() || null });
-      const r = data as
-        | { testable?: boolean; ok?: boolean; code?: string; status?: number }
-        | null
-        | undefined;
-      if (err || !r || r.testable === false) {
-        setTestResult({ kind: "fail", code: "unreachable" });
-        return;
-      }
-      setTestResult(
-        r.ok
-          ? { kind: "ok" }
-          : { kind: "fail", code: r.code ?? "unreachable", status: r.status },
-      );
+      setTestResult(credentialTestState(data, !!err));
     } catch {
       setTestResult({ kind: "fail", code: "unreachable" });
     } finally {
@@ -596,6 +585,8 @@ export function CredentialPicker({
           initialBaseUrl={selected?.baseUrl ?? undefined}
           initialParamName={selected?.paramName ?? undefined}
           initialFieldNames={selected?.fieldNames}
+          initialOauth={selected?.oauth}
+          initialToken={selected?.token}
           onSaved={(_ref, _name, _kind) => {
             editModal.close();
             // Clear the notify guard so onEntryChange re-fires with the updated entry once the

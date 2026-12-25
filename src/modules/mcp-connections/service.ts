@@ -37,9 +37,13 @@ import {
   mcpHeadersProblem,
   readMcpHeaders,
 } from "@/modules/mcp-connections/headers";
+import { ensureAccessToken } from "@/modules/vault/access-token";
 import { ensureFreshGoogleAccessToken } from "@/modules/vault/google-oauth";
 import { ensureFreshMcpAccessToken } from "@/modules/vault/mcp-oauth";
-import { isManagedOAuthKind } from "@/modules/vault/secret-types";
+import {
+  handsOutAccessToken,
+  secretTypeGrant,
+} from "@/modules/vault/secret-types";
 import {
   readableVaultRef,
   readVaultRefFacts,
@@ -729,26 +733,36 @@ export async function discoverMcpTools(
       ...conn,
       kind: entry?.kind ?? null,
       paramName: entry?.paramName ?? null,
+      tokenPrefix: entry?.tokenPrefix ?? null,
       credentialBaseUrl: entry?.baseUrl ?? null,
-      // Managed-OAuth kinds (google_oauth/mcp_oauth) carry a JSON blob, not a string; their access
-      // token is refreshed below (outside the tx). Other kinds carry a plain string secret.
+      // A kind that hands out an access token carries a JSON blob, not a string; the token is
+      // resolved below (outside the tx). Other kinds carry a plain string secret.
       secret:
-        !isManagedOAuthKind(entry?.kind) && typeof entry?.secret === "string"
+        !handsOutAccessToken(entry?.kind) && typeof entry?.secret === "string"
           ? entry.secret
           : null,
     };
   });
 
-  // Managed OAuth (google_oauth/mcp_oauth): refresh the access token outside the tx (network) before
-  // connecting, so Discover authenticates the same way a live agent turn does.
+  // Resolved outside the tx (network) before connecting, so Discover authenticates the same way a
+  // live agent turn does.
   let secret = sel.secret;
-  if (isManagedOAuthKind(sel.kind) && sel.credentialRef) {
+  let renewCredential:
+    | ((rejected: string) => Promise<string | null>)
+    | undefined;
+  if (handsOutAccessToken(sel.kind) && sel.credentialRef) {
     const id2 = readVaultRefId(sel.credentialRef);
     if (id2 !== null) {
-      secret =
-        sel.kind === "mcp_oauth"
-          ? await ensureFreshMcpAccessToken(ctx, id2, base)
-          : await ensureFreshGoogleAccessToken(ctx, id2, base);
+      if (secretTypeGrant(sel.kind)) {
+        secret = await ensureAccessToken(ctx, id2, base);
+        renewCredential = (rejected) =>
+          ensureAccessToken(ctx, id2, base, { rejected });
+      } else {
+        secret =
+          sel.kind === "mcp_oauth"
+            ? await ensureFreshMcpAccessToken(ctx, id2, base)
+            : await ensureFreshGoogleAccessToken(ctx, id2, base);
+      }
     }
   }
 
@@ -762,6 +776,8 @@ export async function discoverMcpTools(
     credentialBaseUrl: sel.credentialBaseUrl,
     credentialKind: sel.kind,
     credentialParamName: sel.paramName,
+    credentialTokenPrefix: sel.tokenPrefix,
+    renewCredential,
     enabledTools: [],
   };
   const connConfig = await buildConnConfig(target, {

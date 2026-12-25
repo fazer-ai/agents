@@ -47,6 +47,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "KnowledgeSource",
   "ApprovalQueueItem",
   "VaultEntry",
+  "VaultAccessToken",
   "ToolDefinition",
   "CodeToolDefinition",
   "ToolRename",

@@ -4,6 +4,7 @@ import { assertSafeOutboundUrl, SsrfError } from "@/lib/ssrf";
 import { clipText, OVERFLOW_PROBE_MARGIN } from "@/lib/text";
 
 import type { InjectableCredential } from "@/modules/vault/injectable";
+import { renewingFetch } from "@/modules/vault/renewing-fetch";
 import { resolveSecretInjection } from "@/modules/vault/secret-types";
 import type { ContactAuthConfig } from "./settings";
 
@@ -283,6 +284,7 @@ export function buildAuthorizationRequest(
       credential.kind,
       credential.value,
       credential.paramName,
+      credential.tokenPrefix,
     );
     if (inj?.target === "header") headers[inj.name] = inj.value;
     else if (inj?.target === "query") url.searchParams.set(inj.name, inj.value);
@@ -382,7 +384,21 @@ export async function checkContactAuthorization(
         reason: err instanceof SsrfError ? "unsafe_url" : "invalid_url",
       };
     }
-    const res = await doFetch(url.toString(), {
+    // A 401 here reads as "this customer is not allowed", so a token the endpoint revoked is renewed
+    // before its answer counts.
+    const send = credential?.renew
+      ? renewingFetch(
+          doFetch,
+          [{ token: credential.value, renew: credential.renew }],
+          {
+            beforeResend: async (target) => {
+              await assertSafe(target);
+              return true;
+            },
+          },
+        )
+      : doFetch;
+    const res = await send(url.toString(), {
       ...init,
       redirect: "error",
       signal,

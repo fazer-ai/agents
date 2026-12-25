@@ -77,6 +77,7 @@ import {
   tryResolveVaultSecret,
   vaultNameByRef,
 } from "@/modules/vault/service";
+import type { TokenConfigInput } from "@/modules/vault/token-config";
 import { keepCallsSystemFields } from "@/modules/voice-call/settings";
 import { vaultCreateUrl, vaultFillUrl } from "./console-links";
 import { hasScope, type VerifiedToken } from "./oauth/tokens";
@@ -329,6 +330,13 @@ export interface CredentialCreateArgs {
   kind?: string;
   base_url?: string | null;
   param_name?: string | null;
+  oauth?: {
+    token_url: string;
+    scope?: string | null;
+    params?: Record<string, unknown> | null;
+    client_auth?: string | null;
+    token_prefix?: string | null;
+  } | null;
   dry_run?: boolean;
 }
 
@@ -348,12 +356,22 @@ export async function credentialCreate(
 
   const kind = args.kind ?? "generic";
   const fillHint = getSecretType(kind)?.fillHint;
+  const oauth: TokenConfigInput | null = args.oauth
+    ? {
+        tokenUrl: args.oauth.token_url,
+        scope: args.oauth.scope,
+        params: args.oauth.params,
+        clientAuth: args.oauth.client_auth,
+        tokenPrefix: args.oauth.token_prefix,
+      }
+    : null;
   const preview = {
     name: args.name,
     kind,
     status: "pending",
     baseUrl: args.base_url ?? null,
     paramName: args.param_name ?? null,
+    ...(oauth ? { oauth } : {}),
     ...(fillHint ? { fillHint } : {}),
   };
 
@@ -369,6 +387,7 @@ export async function credentialCreate(
         kind: args.kind ?? null,
         baseUrl: args.base_url ?? null,
         paramName: args.param_name ?? null,
+        oauth,
       });
       // ADVISORY, and the only preflight here that is. See `assertVaultNameAvailable`: it reads
       // outside the write's transaction, so it answers the collision the operator already made,
@@ -391,6 +410,7 @@ export async function credentialCreate(
         kind: args.kind ?? null,
         baseUrl: args.base_url ?? null,
         paramName: args.param_name ?? null,
+        oauth,
       },
       base,
     );

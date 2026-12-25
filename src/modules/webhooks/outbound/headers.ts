@@ -7,6 +7,7 @@ import {
   type TranslatedParam,
 } from "@/lib/errors";
 import { resolveInjectableCredentialEntry } from "@/modules/vault/injectable";
+import type { RenewableToken } from "@/modules/vault/renewing-fetch";
 import { resolveSecretInjection } from "@/modules/vault/secret-types";
 import { readableVaultRef } from "@/modules/vault/service";
 
@@ -183,7 +184,12 @@ export function webhookHeadersForAudit(
 }
 
 export type ExtraHeadersResult =
-  | { ok: true; headers: Record<string, string> }
+  | {
+      ok: true;
+      headers: Record<string, string>;
+      // The tokens among them that their credential can renew when the receiver answers 401.
+      renewable?: RenewableToken[];
+    }
   | { ok: false; error: string };
 
 // The headers one delivery adds, with every secret read from the vault now. A secret that does not
@@ -196,6 +202,7 @@ export async function resolveWebhookHeaders(
   raw: unknown,
 ): Promise<ExtraHeadersResult> {
   const headers: Record<string, string> = {};
+  const renewable: RenewableToken[] = [];
   for (const h of readWebhookHeaders(raw)) {
     // A row that reached the table another way still never overrides the delivery's own headers.
     if (isReservedWebhookHeader(h.name) || !HEADER_NAME.test(h.name)) continue;
@@ -219,6 +226,7 @@ export async function resolveWebhookHeaders(
       entry.kind,
       entry.value,
       entry.paramName,
+      entry.tokenPrefix,
     );
     const value = inj?.target === "header" ? inj.value : entry.value;
     if (!HEADER_TEXT.test(value))
@@ -227,6 +235,7 @@ export async function resolveWebhookHeaders(
         error: `header "${h.name}": its vault credential holds a character a header cannot carry`,
       };
     headers[h.name] = value;
+    if (entry.renew) renewable.push({ token: entry.value, renew: entry.renew });
   }
-  return { ok: true, headers };
+  return { ok: true, headers, renewable };
 }

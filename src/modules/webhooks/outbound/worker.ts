@@ -14,6 +14,7 @@ import {
   emitDeliveryDead,
   emitSubscriptionPaused,
 } from "@/modules/flowlog/webhook";
+import { renewingFetch } from "@/modules/vault/renewing-fetch";
 import { resolveSigningSecret } from "@/modules/vault/service";
 import { type ExtraHeadersResult, resolveWebhookHeaders } from "./headers";
 import { AUTH_PAUSE_MS, AUTH_REFUSALS_TO_PAUSE, isAuthRefusal } from "./pause";
@@ -361,7 +362,13 @@ async function deliverClaimed(
   let status: number;
   let retryAfter: string | null;
   try {
-    const res = await fetchImpl(d.url, {
+    const send = renewingFetch(fetchImpl, extra.renewable ?? [], {
+      beforeResend: async (target) => {
+        await assertSafe(target);
+        return true;
+      },
+    });
+    const res = await send(d.url, {
       method: "POST",
       headers,
       body: rawBody,

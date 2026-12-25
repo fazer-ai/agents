@@ -13,6 +13,7 @@ import {
   useModalController,
   useToast,
 } from "@/client/components";
+import { CredentialTokenState } from "@/client/components/CredentialTokenState";
 import { ServiceLogo } from "@/client/components/icons/ServiceLogo";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
@@ -38,6 +39,7 @@ type VaultEntry = NonNullable<
 // t('vault.secretType.chatwoot_api_token', 'Chatwoot')
 // t('vault.secretType.header', 'Header')
 // t('vault.secretType.basic_auth', 'Basic auth')
+// t('vault.secretType.oauth_client_credentials', 'OAuth 2.0 client credentials')
 // t('vault.secretType.query', 'Query')
 // t('vault.secretType.openai', 'OpenAI')
 // t('vault.secretType.anthropic', 'Anthropic')
@@ -71,6 +73,8 @@ export function VaultPanel() {
     baseUrl?: string | null;
     paramName?: string | null;
     fieldNames?: string[] | null;
+    oauth?: VaultEntry["oauth"];
+    token?: VaultEntry["token"];
     // "fill" mode: completing a PENDING entry (reference created without a secret). Opened via the
     // ?fill=<id> deeplink; behaves like update but the secret value becomes mandatory.
     fill?: boolean;
@@ -151,6 +155,7 @@ export function VaultPanel() {
       baseUrl: entry.baseUrl,
       paramName: entry.paramName,
       fieldNames: entry.fieldNames,
+      oauth: entry.oauth,
       fill: true,
       reenter: entry.readable === false,
     });
@@ -175,6 +180,8 @@ export function VaultPanel() {
       baseUrl: e.baseUrl,
       paramName: e.paramName,
       fieldNames: e.fieldNames,
+      oauth: e.oauth,
+      token: e.token,
       // A pending entry opens straight into "fill" mode (the secret becomes mandatory).
       fill: e.status === "pending",
     });
@@ -325,31 +332,39 @@ export function VaultPanel() {
                     key={e.id}
                     className="border-border flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <ServiceLogo
-                        service={secretTypeService(e.kind)}
-                        className="text-text-muted h-4 w-4 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <span className="text-text-primary truncate font-mono text-sm">
-                          {e.name}
-                        </span>
-                        {e.baseUrl && (
-                          <p className="text-text-muted truncate text-xs">
-                            {e.baseUrl}
-                          </p>
+                    <div className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <ServiceLogo
+                          service={secretTypeService(e.kind)}
+                          className="text-text-muted h-4 w-4 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <span className="text-text-primary truncate font-mono text-sm">
+                            {e.name}
+                          </span>
+                          {e.baseUrl && (
+                            <p className="text-text-muted truncate text-xs">
+                              {e.baseUrl}
+                            </p>
+                          )}
+                        </div>
+                        {e.kind && e.kind !== "generic" && (
+                          <Badge variant="info">
+                            {/* biome-ignore lint/plugin/no-dynamic-i18n-key: secret-type keys registered via magic comments */}
+                            {t(`vault.secretType.${e.kind}`, e.kind)}
+                          </Badge>
+                        )}
+                        {e.status === "pending" && (
+                          <Badge variant="warning">
+                            {t("vault.statusPending", "Pending")}
+                          </Badge>
                         )}
                       </div>
-                      {e.kind && e.kind !== "generic" && (
-                        <Badge variant="info">
-                          {/* biome-ignore lint/plugin/no-dynamic-i18n-key: secret-type keys registered via magic comments */}
-                          {t(`vault.secretType.${e.kind}`, e.kind)}
-                        </Badge>
-                      )}
-                      {e.status === "pending" && (
-                        <Badge variant="warning">
-                          {t("vault.statusPending", "Pending")}
-                        </Badge>
+                      {e.token && e.status !== "pending" && (
+                        <CredentialTokenState
+                          token={e.token}
+                          className="mt-0.5 pl-6"
+                        />
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
@@ -408,6 +423,8 @@ export function VaultPanel() {
           initialBaseUrl={editModal.payload?.baseUrl ?? undefined}
           initialParamName={editModal.payload?.paramName ?? undefined}
           initialFieldNames={editModal.payload?.fieldNames}
+          initialOauth={editModal.payload?.oauth}
+          initialToken={editModal.payload?.token}
           onSaved={() => {
             editModal.close();
             invalidateVault();

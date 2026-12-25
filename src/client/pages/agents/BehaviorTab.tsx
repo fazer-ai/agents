@@ -4191,6 +4191,7 @@ export function BehaviorTab({
                           "header",
                           "query",
                           "basic_auth",
+                          "oauth_client_credentials",
                         ]}
                         defaultCreateType="bearer_token"
                         ariaLabel={t(

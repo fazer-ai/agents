@@ -13,6 +13,7 @@ import {
   getSecretType,
   getSecretTypeFields,
   SECRET_TYPE_IDS,
+  secretTypeGrant,
   secretTypeHasOperatorFields,
   secretTypeIsManagedBlob,
   secretTypeNeedsParamName,
@@ -138,6 +139,8 @@ describe("nothing reads a base URL past the gate", () => {
     string,
     "gated" | "via the hook" | "raw by design"
   > = {
+    // Edits the row itself, and compares what is on screen with what is stored.
+    "src/client/components/CredentialForm.tsx": "raw by design",
     // Displays what the picker holds, and hands the raw value to the credential form, which edits
     // the row itself.
     "src/client/components/CredentialPicker.tsx": "raw by design",
@@ -174,6 +177,7 @@ describe("the catalog is the rule", () => {
       "bearer_token",
       "header",
       "basic_auth",
+      "oauth_client_credentials",
       "query",
       "openai_compatible",
       "typesafe",
@@ -244,6 +248,9 @@ describe.skipIf(!dbUp)("vault: a base URL the kind cannot use", () => {
         kind,
         baseUrl: ELSEWHERE,
         paramName: validParamName(kind),
+        oauth: secretTypeGrant(kind)
+          ? { tokenUrl: "https://203.0.113.20/token" }
+          : undefined,
       };
       if (!takes) {
         const e = await refusal(() =>

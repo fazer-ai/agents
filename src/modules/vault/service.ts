@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
@@ -17,6 +17,15 @@ import { hasProactiveToken } from "@/modules/tool-definitions/proactive-placehol
 import { SECRET_FIELD_NAME_RE } from "@/modules/tool-definitions/secret-placeholder";
 import { resumeSubscriptionsUsing } from "@/modules/webhooks/outbound/pause";
 import {
+  type ClientSecretPair,
+  ensureAccessToken,
+  requestAccessToken,
+  TOKEN_STATE_SELECT,
+  TokenRequestError,
+  type TokenState,
+  tokenStateOf,
+} from "./access-token";
+import {
   runSecretTest,
   type SecretTestDeps,
   type SecretTestResult,
@@ -33,6 +42,7 @@ import {
   PARAM_NAME_KIND_IDS,
   readsPlainKey,
   secretTypeFits,
+  secretTypeGrant,
   secretTypeHasOperatorFields,
   secretTypeIsManagedBlob,
   secretTypeNeedsParamName,
@@ -41,6 +51,14 @@ import {
   secretTypeRequiresBaseUrl,
   secretValueFitsKind,
 } from "./secret-types";
+import {
+  normalizeTokenConfig,
+  readTokenConfig,
+  storedTokenPrefix,
+  type TokenConfig,
+  type TokenConfigInput,
+  tokenUrlRequired,
+} from "./token-config";
 
 // Tenant-scoped secret vault. Secrets are encryptJson() base64 blobs in a String column
 // (never Json, never logged). Reads/writes go through a ScopedDb so RLS scopes them to the
@@ -257,6 +275,8 @@ export interface ResolvedVaultEntry<T = unknown> {
   kind: string;
   baseUrl: string | null;
   paramName: string | null;
+  // What the entry's token settings write before its token (resolveSecretInjection).
+  tokenPrefix: string | null;
   name: string;
 }
 
@@ -290,6 +310,7 @@ export async function resolveVaultEntryState<T = unknown>(
       kind: true,
       baseUrl: true,
       paramName: true,
+      oauth: true,
       name: true,
       status: true,
     },
@@ -303,6 +324,7 @@ export async function resolveVaultEntryState<T = unknown>(
       kind: entry.kind,
       baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
       paramName: entry.paramName,
+      tokenPrefix: storedTokenPrefix(entry.oauth),
       name: entry.name,
     },
   };
@@ -319,6 +341,7 @@ export async function resolveVaultEntry<T = unknown>(
       kind: true,
       baseUrl: true,
       paramName: true,
+      oauth: true,
       name: true,
       status: true,
     },
@@ -330,6 +353,7 @@ export async function resolveVaultEntry<T = unknown>(
     kind: entry.kind,
     baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
     paramName: entry.paramName,
+    tokenPrefix: storedTokenPrefix(entry.oauth),
     name: entry.name,
   };
 }
@@ -348,6 +372,7 @@ export async function tryResolveVaultEntry(
     kind: entry.kind,
     baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
     paramName: entry.paramName,
+    tokenPrefix: storedTokenPrefix(entry.oauth),
     name: entry.name,
   };
 }
@@ -380,6 +405,7 @@ export async function resolveVaultEntryForTurn(
       kind: row.kind,
       baseUrl: dialableBaseUrl(row.kind, row.baseUrl),
       paramName: row.paramName,
+      tokenPrefix: storedTokenPrefix(row.oauth),
       name: row.name,
     },
   };
@@ -394,6 +420,7 @@ async function findFilledVaultRow(db: ScopedDb, ref: string) {
       kind: true,
       baseUrl: true,
       paramName: true,
+      oauth: true,
       name: true,
       status: true,
     },
@@ -1026,6 +1053,11 @@ export interface VaultEntryInfo {
   // The field names of a `multi_field` entry, which tools read as `{{secret.<field>}}`; null for any
   // other kind. Names only: the values stay write-only like every other secret.
   fieldNames: string[] | null;
+  // The readable settings of a kind that obtains its own token, null for any other kind and for a
+  // pending entry that has none yet.
+  oauth: TokenConfig | null;
+  // Where that token stands, never the token; null for a kind that obtains none.
+  token: TokenState | null;
 }
 
 export async function listVaultInfos(db: ScopedDb): Promise<VaultEntryInfo[]> {
@@ -1038,6 +1070,8 @@ export async function listVaultInfos(db: ScopedDb): Promise<VaultEntryInfo[]> {
       paramName: true,
       status: true,
       secret: true,
+      oauth: true,
+      accessToken: { select: TOKEN_STATE_SELECT },
     },
     orderBy: { name: "asc" },
   });
@@ -1054,6 +1088,8 @@ export async function listVaultInfos(db: ScopedDb): Promise<VaultEntryInfo[]> {
       valueFitsKind: verdict !== "unfit",
       readable: verdict !== "unreadable",
       fieldNames: operatorFieldNames(r.kind, r.status, r.secret),
+      oauth: readTokenConfig(r.oauth),
+      token: secretTypeGrant(r.kind) ? tokenStateOf(r.accessToken) : null,
     };
   });
 }
@@ -1110,6 +1146,7 @@ export interface CreateVaultEntryInput {
   kind?: string | null;
   baseUrl?: string | null;
   paramName?: string | null;
+  oauth?: TokenConfigInput | null;
 }
 
 // The base URL a write would STORE, refusing both ways the kind can disagree with it: required and
@@ -1154,6 +1191,7 @@ export function assertVaultEntryCreatable(input: CreateVaultEntryInput): {
   kind: string;
   baseUrl: string | null;
   paramName: string | null;
+  oauth: TokenConfig | null;
 } {
   const name = validateVaultName(input.name);
   if (input.kind != null && !isSecretTypeId(input.kind)) {
@@ -1177,13 +1215,17 @@ export function assertVaultEntryCreatable(input: CreateVaultEntryInput): {
           })()
         : null;
 
-  return { name, kind, baseUrl, paramName };
+  const oauth = normalizeTokenConfig(kind, input.oauth);
+  if (oauth === null && secretTypeGrant(kind)) throw tokenUrlRequired();
+
+  return { name, kind, baseUrl, paramName, oauth };
 }
 
 // What a credential's audit row carries, and what it only compares. PROJECTED: `id`, `name`, the
 // type, the lifecycle and how it is used; `baseUrl` only as its ORIGIN (`redactEndpoint`), since a
-// self-hosted root can carry a token in its path and this row is append-only. UNDISCLOSED, compared
-// and never carried: the `secret`, and the whole `baseUrl`, so a path change still counts.
+// self-hosted root can carry a token in its path and this row is append-only, and the token URL of
+// `oauth` the same way, with the NAMES of its extra parameters. UNDISCLOSED, compared and never
+// carried: the `secret`, and the whole `baseUrl` and `oauth`, so a path change still counts.
 type VaultAuditRow = {
   id: bigint;
   name: string;
@@ -1191,10 +1233,12 @@ type VaultAuditRow = {
   status: string;
   baseUrl: string | null;
   paramName: string | null;
+  oauth: unknown;
   secret: string;
 };
 
 function auditProjection(r: VaultAuditRow) {
+  const oauth = readTokenConfig(r.oauth);
   return {
     id: String(r.id),
     name: r.name,
@@ -1202,6 +1246,17 @@ function auditProjection(r: VaultAuditRow) {
     status: r.status,
     baseUrl: r.baseUrl === null ? null : redactEndpoint(r.baseUrl),
     paramName: r.paramName,
+    ...(oauth
+      ? {
+          oauth: {
+            tokenUrl: redactEndpoint(oauth.tokenUrl),
+            scope: oauth.scope,
+            params: Object.keys(oauth.params),
+            clientAuth: oauth.clientAuth,
+            tokenPrefix: oauth.tokenPrefix,
+          },
+        }
+      : {}),
   };
 }
 
@@ -1212,10 +1267,11 @@ const VAULT_AUDIT_SELECT = {
   status: true,
   baseUrl: true,
   paramName: true,
+  oauth: true,
   secret: true,
 } as const;
 
-const UNDISCLOSED = ["secret", "baseUrl"] as const;
+const UNDISCLOSED = ["secret", "baseUrl", "oauth"] as const;
 
 // Whether the credential BEHIND the reference moved, asked of the plaintext.
 //
@@ -1258,6 +1314,13 @@ function stableJson(v: unknown): string {
   );
 }
 
+// The `oauth` column of a write, left out when there are no settings: SQL NULL, not JSON null.
+function oauthColumn(oauth: TokenConfig | null): {
+  oauth?: Prisma.InputJsonObject;
+} {
+  return oauth ? { oauth: { ...oauth } } : {};
+}
+
 // INSERT-only create: 409 if both name and kind already exist in the tenant.
 export async function createVaultEntry(
   ctx: TenantContext,
@@ -1274,6 +1337,7 @@ export async function createVaultEntry(
   let rawKind: string | null | undefined;
   let rawBaseUrl: string | null | undefined;
   let rawParamName: string | null | undefined;
+  let rawOauth: TokenConfigInput | null | undefined;
 
   if (typeof nameOrInput === "object") {
     rawName = nameOrInput.name;
@@ -1281,6 +1345,7 @@ export async function createVaultEntry(
     rawKind = nameOrInput.kind;
     rawBaseUrl = nameOrInput.baseUrl;
     rawParamName = nameOrInput.paramName;
+    rawOauth = nameOrInput.oauth;
   } else {
     rawName = nameOrInput;
     rawValue = value as string | Record<string, string>;
@@ -1294,12 +1359,14 @@ export async function createVaultEntry(
     kind: normalizedKind,
     baseUrl: normalizedBaseUrl,
     paramName: normalizedParamName,
+    oauth,
   } = assertVaultEntryCreatable({
     name: rawName,
     value: rawValue,
     kind: rawKind,
     baseUrl: rawBaseUrl,
     paramName: rawParamName,
+    oauth: rawOauth,
   });
 
   return runScopedOn(base, ctx, async (db) => {
@@ -1324,6 +1391,7 @@ export async function createVaultEntry(
           kind: normalizedKind,
           baseUrl: normalizedBaseUrl,
           paramName: normalizedParamName || null,
+          ...oauthColumn(oauth),
         },
         select: VAULT_AUDIT_SELECT,
       });
@@ -1351,6 +1419,8 @@ export interface CreatePendingVaultEntryInput {
   kind?: string | null;
   baseUrl?: string | null;
   paramName?: string | null;
+  // May be absent even on a kind that needs it: whoever fills the entry in supplies it then.
+  oauth?: TokenConfigInput | null;
 }
 
 // The database half of `createPendingVaultEntry`'s verdict, ADVISORY: it reads outside the write's
@@ -1384,6 +1454,7 @@ export function assertPendingVaultEntryCreatable(
   kind: string;
   baseUrl: string | null;
   paramName: string | null;
+  oauth: TokenConfig | null;
 } {
   const validName = validateVaultName(input.name);
   if (input.kind != null && !isSecretTypeId(input.kind)) {
@@ -1428,6 +1499,7 @@ export function assertPendingVaultEntryCreatable(
     kind: normalizedKind,
     baseUrl: normalizedBaseUrl,
     paramName: normalizedParamName || null,
+    oauth: normalizeTokenConfig(normalizedKind, input.oauth),
   };
 }
 
@@ -1474,6 +1546,7 @@ export async function ensurePendingVaultEntryOn(
     kind: normalizedKind,
     baseUrl: normalizedBaseUrl,
     paramName: normalizedParamName,
+    oauth,
   } = assertPendingVaultEntryCreatable(input);
 
   // Placeholder blob: an empty object, never a real secret. `status` discriminates it from active.
@@ -1487,6 +1560,7 @@ export async function ensurePendingVaultEntryOn(
         kind: normalizedKind,
         baseUrl: normalizedBaseUrl,
         paramName: normalizedParamName || null,
+        ...oauthColumn(oauth),
         status: "pending",
       },
     ],
@@ -1519,13 +1593,15 @@ export interface UpdateVaultEntryPatch {
   value?: string | Record<string, string>;
   baseUrl?: string | null;
   paramName?: string;
+  oauth?: TokenConfigInput;
 }
 
 // Patch by id: name, value, baseUrl, paramName may be updated; kind is immutable.
 // 404 if id not in tenant (RLS). A rename only conflicts when another entry with the SAME kind
 // uses the target name. baseUrl: undefined = keep, null/"" = clear, string = validate+set.
 // paramName: undefined = keep; string = validate (kind stays immutable, needsParamName is
-// evaluated against the stored kind).
+// evaluated against the stored kind). oauth: undefined = keep, an object = replaces the settings
+// whole. A new value or new settings discard the token the old ones obtained.
 export async function updateVaultEntry(
   ctx: TenantContext,
   id: bigint,
@@ -1550,6 +1626,7 @@ export async function updateVaultEntry(
       secret?: string;
       baseUrl?: string | null;
       paramName?: string | null;
+      oauth?: Prisma.InputJsonObject;
       status?: string;
     } = {};
 
@@ -1588,6 +1665,19 @@ export async function updateVaultEntry(
       data.paramName = validated || null;
     }
 
+    if (patch.oauth !== undefined) {
+      const oauth = normalizeTokenConfig(entry.kind, patch.oauth);
+      if (oauth) Object.assign(data, oauthColumn(oauth));
+    }
+
+    // A client with no token URL can obtain nothing, so filling the entry in needs both.
+    if (
+      data.secret !== undefined &&
+      secretTypeGrant(entry.kind) &&
+      !readTokenConfig(data.oauth ?? entry.oauth)
+    )
+      throw tokenUrlRequired();
+
     if (Object.keys(data).length === 0) return entry.id;
 
     try {
@@ -1615,9 +1705,17 @@ export async function updateVaultEntry(
         ? secretMoved(entry.secret, after.secret)
         : undisclosedMoved(entry, after, [c]),
     );
-    // A webhook paused because its receiver refused this credential tries again with the new one.
-    if (secretMoved(entry.secret, after.secret))
+    if (
+      secretMoved(entry.secret, after.secret) ||
+      undisclosedMoved(entry, after, ["oauth"])
+    ) {
+      // The token the old client or settings obtained, with any renewal in flight for it.
+      await db.vaultAccessToken.deleteMany({
+        where: { vaultEntryId: entry.id },
+      });
+      // A webhook paused because its receiver refused this credential tries again with the new one.
       await resumeSubscriptionsUsing(db, formatVaultRef(entry.id));
+    }
     // NOTE: replacing the value behind a live reference changes what every consumer authenticates
     // with, so it is recorded (as the marker, not the value). Gated on `undisclosedMoved`, not only
     // on `projectionMoved`: identical markers would drop the save whose ONLY change was the secret.
@@ -1752,14 +1850,32 @@ export async function deleteVaultEntry(
 // the kind, then delegates to the SSRF-guarded runner. The value never lands in a log.
 export async function testVaultValue(
   kind: string,
-  value: string,
+  value: string | Record<string, string>,
   baseURL: string | null | undefined,
   deps: SecretTestDeps = {},
   paramName?: string | null,
+  oauth?: TokenConfigInput | null,
 ): Promise<SecretTestResult> {
   if (kind && !isSecretTypeId(kind)) {
     throw new AppError("invalid secret type", 400, "errors.invalidSecretType");
   }
+  const grant = secretTypeGrant(kind);
+  if (grant) {
+    validateVaultValue(kind, value);
+    const cfg = normalizeTokenConfig(kind, oauth);
+    if (!cfg) throw tokenUrlRequired();
+    return runTokenTest(async () => {
+      const { expiresIn } = await requestAccessToken(
+        grant,
+        cfg,
+        value as unknown as ClientSecretPair,
+        deps,
+      );
+      return new Date(Date.now() + expiresIn * 1_000);
+    });
+  }
+  // Every other testable kind holds a plain string.
+  if (typeof value !== "string") return { testable: false };
   // A value the write would refuse is not a connectivity question, and probing it answers the wrong
   // one: fetch strips the padding out of a header, so a fixed-header kind reports "Connection OK"
   // and the save then refuses the same bytes.
@@ -1767,6 +1883,31 @@ export async function testVaultValue(
     return { testable: true, ok: false, code: "surrounding_whitespace" };
   }
   return runSecretTest({ kind, value, baseURL, paramName }, deps);
+}
+
+async function runTokenTest(
+  obtain: () => Promise<Date | "missing_secret" | null>,
+): Promise<SecretTestResult> {
+  try {
+    const expiresAt = await obtain();
+    if (expiresAt === "missing_secret")
+      return { testable: true, ok: false, code: expiresAt };
+    return {
+      testable: true,
+      ok: true,
+      ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
+    };
+  } catch (err) {
+    if (!(err instanceof TokenRequestError)) throw err;
+    const { code, status, oauthError } = err.failure;
+    return {
+      testable: true,
+      ok: false,
+      code,
+      ...(status !== null ? { status } : {}),
+      ...(oauthError ? { oauthError } : {}),
+    };
+  }
 }
 
 // Tests an ALREADY-stored credential by its `vault:<id>` ref (decrypts server-side; the value is
@@ -1781,10 +1922,38 @@ export async function testStoredVaultEntry(
   const row = await runScopedOn(base, ctx, (db) =>
     db.vaultEntry.findFirst({
       where: vaultRefWhere(ref),
-      select: { secret: true, kind: true, baseUrl: true, paramName: true },
+      select: {
+        secret: true,
+        kind: true,
+        baseUrl: true,
+        paramName: true,
+        status: true,
+      },
     }),
   );
   if (!row) throw new NotFoundError(`vault secret "${ref}" not found`);
+
+  // The token it obtains is kept: the test is also how an operator renews one by hand.
+  if (secretTypeGrant(row.kind)) {
+    if (row.status === "pending")
+      return { testable: true, ok: false, code: "missing_secret" };
+    return runTokenTest(async () => {
+      const id = readVaultRefId(ref) as bigint;
+      const token = await ensureAccessToken(ctx, id, base, {
+        ...deps,
+        force: true,
+      });
+      // Filled in once, and no longer holding a client or settings that can be read.
+      if (token === null) return "missing_secret";
+      const stored = await runScopedOn(base, ctx, (db) =>
+        db.vaultAccessToken.findFirst({
+          where: { vaultEntryId: id },
+          select: { expiresAt: true },
+        }),
+      );
+      return stored?.expiresAt ?? null;
+    });
+  }
 
   // Multi-field types (e.g. langfuse) are not testable; behave as not-testable.
   const fields = getSecretTypeFields(row.kind);

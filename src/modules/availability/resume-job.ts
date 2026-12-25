@@ -94,8 +94,6 @@ export const RESUME_PROACTIVE_LIMIT_NOTE =
 // How long a claimed message may go without a visible reply before it counts as one that was never
 // sent: past the slowest delivery of a reply in balloons.
 const CLAIM_SETTLE_MS = 5 * 60_000;
-// Chatwoot stamps its messages on its own clock.
-const CLOCK_SKEW_MS = 60_000;
 
 const DONE: JobResult = { outcome: "done" };
 
@@ -477,7 +475,9 @@ export async function resumeAtOpeningHandler(
 }
 
 // Whether the newest claim over these messages has no reply of ours in the thread after it. The away
-// message is ours too, but it left while the schedule was closed, before any claim.
+// message and a slow tool's acknowledgement are ours too, but they leave before the claim, seconds
+// before in the second case, so there is no margin beyond Chatwoot's whole-second stamps. Clocks
+// further apart than a reply takes to leave cost the team a note, never the customer an answer.
 async function claimWithoutReply(p: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -499,13 +499,14 @@ async function claimWithoutReply(p: {
   );
   if (!claim) return "no";
   const claimedAt = claim.createdAt.getTime();
+  const claimedSecond = Math.floor(claimedAt / 1000) * 1000;
   const replied = p.page.some(
     (m) =>
       (m.messageType === "outgoing" || m.messageType === "template") &&
       !m.private &&
       !m.isReaction &&
       !m.imported &&
-      (!m.createdAt || m.createdAt.getTime() >= claimedAt - CLOCK_SKEW_MS),
+      (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
   );
   if (replied) return "no";
   return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";

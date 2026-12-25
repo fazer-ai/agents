@@ -755,13 +755,13 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       content: "Estamos fechados.",
       message_type: 1,
       private: false,
-      created_at: Math.floor(Date.now() / 1000) - minutesAgo * 60,
+      created_at: Math.floor(Date.now() / 1000 - minutesAgo * 60),
       sender: { id: 9, type: "agent_bot" },
     });
 
     const night = await silenced();
-    // The night's away message is ours and is not the reply.
-    night.cw.messages.push(ours(11, 600));
+    // The night's away message and a tool's acknowledgement are ours, and neither is the reply.
+    night.cw.messages.push(ours(11, 600), ours(12, 10.2));
     await claim(night, 1);
     const early = await open(night, await claimed(night, { attempts: 1 }));
     if (early.outcome !== "reschedule")

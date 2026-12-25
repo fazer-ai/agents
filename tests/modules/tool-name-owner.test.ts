@@ -566,6 +566,7 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
   // that name is not what a rule on it reaches.
   test("a custom tool under reply_as_text is not granted while text choice answers to it", () => {
     const sel = {
+      dataTableSelections: [],
       documentSelections: [],
       httpToolDefs: [{ id: 1n, name: "reply_as_text" }],
       codeToolDefs: [],
@@ -583,6 +584,7 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
   // A native the agent's allowlist leaves out is not granted, so a rule on it is reported.
   test("the granted names follow the native allowlist", () => {
     const sel = {
+      dataTableSelections: [],
       documentSelections: [],
       httpToolDefs: [{ id: 1n, name: "consultar" }],
       codeToolDefs: [],
@@ -606,6 +608,7 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
   // not offer: they are not granted, so the server-side health check reports a rule on one.
   test("an MCP name two servers may answer to is not granted", () => {
     const sel = {
+      dataTableSelections: [],
       documentSelections: [],
       httpToolDefs: [],
       codeToolDefs: [],

@@ -25,20 +25,25 @@ export function ExportAgentModal({
   onExport: (opts: {
     includeComponents: boolean;
     includeDocuments: boolean;
+    includeTableRows: boolean;
     saveFirst: boolean;
   }) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const switchId = useId();
   const documentsSwitchId = useId();
+  const rowsSwitchId = useId();
   const [includeComponents, setIncludeComponents] = useState(true);
   // Off by default: bundling document text makes the file data-bearing (tenant content).
   const [includeDocuments, setIncludeDocuments] = useState(false);
+  // Off by default, for the same reason.
+  const [includeTableRows, setIncludeTableRows] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useOnModalOpen(modal, () => {
     setIncludeComponents(true);
     setIncludeDocuments(false);
+    setIncludeTableRows(false);
     setBusy(false);
   });
 
@@ -49,6 +54,7 @@ export function ExportAgentModal({
         includeComponents,
         // Documents ride under components; never send docs without them.
         includeDocuments: includeComponents && includeDocuments,
+        includeTableRows: includeComponents && includeTableRows,
         saveFirst,
       });
       modal.close();
@@ -111,7 +117,7 @@ export function ExportAgentModal({
             <HelpPopover
               content={t(
                 "editor.exportIncludeComponentsHelp",
-                "This option controls whether the file contains copies of the components used by the agent.\n\nWhen on, it includes HTTP tools, MCP servers, integrations, and knowledge base settings. When off, it stores only their names.\n\nAPI keys are never included, and documents depend on the next option.",
+                "This option controls whether the file contains copies of the components used by the agent.\n\nWhen on, it includes HTTP tools, MCP servers, integrations, the columns of the tables, and knowledge base settings. When off, it stores only their names.\n\nAPI keys are never included. Documents and the rows of the tables depend on the next options.",
               )}
               label={t(
                 "editor.exportIncludeComponents",
@@ -124,7 +130,10 @@ export function ExportAgentModal({
             checked={includeComponents}
             onCheckedChange={(v) => {
               setIncludeComponents(v);
-              if (!v) setIncludeDocuments(false);
+              if (!v) {
+                setIncludeDocuments(false);
+                setIncludeTableRows(false);
+              }
             }}
           />
         </div>
@@ -156,6 +165,33 @@ export function ExportAgentModal({
             checked={includeDocuments}
             disabled={!includeComponents}
             onCheckedChange={setIncludeDocuments}
+          />
+        </div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor={rowsSwitchId}
+              data-clickable="true"
+              className="text-text-primary text-sm font-medium"
+            >
+              {t("editor.exportIncludeTableRows", "Include the rows of tables")}
+            </label>
+            <HelpPopover
+              content={t(
+                "editor.exportIncludeTableRowsHelp",
+                "This option adds every row of the tables the agent looks up to the file, including the columns hidden from agents.\n\nWithout it, the import creates the tables empty.\n\nThe file will contain that information and must be treated as sensitive. This option is off by default and requires the components option.",
+              )}
+              label={t(
+                "editor.exportIncludeTableRows",
+                "Include the rows of tables",
+              )}
+            />
+          </div>
+          <Switch
+            id={rowsSwitchId}
+            checked={includeTableRows}
+            disabled={!includeComponents}
+            onCheckedChange={setIncludeTableRows}
           />
         </div>
         {anyDirty && (

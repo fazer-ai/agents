@@ -10,6 +10,7 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  Table2,
   Webhook,
   Wrench,
 } from "lucide-react";
@@ -48,6 +49,10 @@ import {
 } from "@/client/lib/toolpackTools";
 import { cn } from "@/client/lib/utils";
 import { CodeToolEditModal } from "@/client/pages/resources/CodeToolEditModal";
+import {
+  TableModal,
+  type TableModalPayload,
+} from "@/client/pages/resources/data-tables/TableModal";
 import {
   DocumentStarterModal,
   type Starter,
@@ -150,6 +155,9 @@ const SEND_IMAGE_TOOL = "send_image";
 const RESOLVE_TOOL = "resolve_conversation";
 // set_conversation_priority takes a note and a list of the priorities it may set.
 const PRIORITY_TOOL = "set_conversation_priority";
+
+// Past this many tables the choice between them starts to go wrong.
+const MANY_TABLES = 5;
 
 interface Props {
   // The agent being edited: scopes the handoff target picker to the accounts it serves.
@@ -642,6 +650,10 @@ export function ToolGrantsEditor({
   const codeToolModal = useModalController<{ id?: string }>();
   const mcpModal = useModalController<{ id?: string }>();
   const integrationModal = useModalController<{ id?: string }>();
+  const tableModal = useModalController<TableModalPayload>();
+  const [openingTable, setOpeningTable] = useState<string | null>(null);
+  const tableSession = useRef(0);
+  const grantedTables = grants.filter((g) => g.source === "DATA_TABLE").length;
   // Documents are the one grant whose target has a PICTURE, and the row alone (name, tool name, one
   // line of description) does not answer the question the operator is actually asking here: what
   // does this print? The same modal Components uses, so the preview and the wording are editable
@@ -1167,6 +1179,39 @@ export function ToolGrantsEditor({
     addGrant({ source: "DOCUMENT", documentTemplateId: id });
   }
 
+  function toggleTable(id: string) {
+    const on = (g: GrantState) =>
+      g.source === "DATA_TABLE" && g.dataTableId === id;
+    emit(
+      nonRag.some(on)
+        ? nonRag.filter((g) => !on(g))
+        : [...nonRag, { source: "DATA_TABLE", dataTableId: id }],
+    );
+  }
+
+  async function openTable(id: string) {
+    // The last click wins: a slower answer to an earlier one opens nothing.
+    const session = ++tableSession.current;
+    setOpeningTable(id);
+    try {
+      const { data, error: err } = await api.api.v1["data-tables"]({
+        id,
+      }).get();
+      if (session !== tableSession.current) return;
+      if (err || !data) throw err;
+      tableModal.open({ table: data.table });
+    } catch (e) {
+      if (session !== tableSession.current) return;
+      showToast(
+        apiErrorMessage(e) ||
+          t("editor.tools.tableOpenError", "Could not open this table."),
+        "error",
+      );
+    } finally {
+      if (session === tableSession.current) setOpeningTable(null);
+    }
+  }
+
   const loadStarters = useCallback(async (locale: string) => {
     const session = ++startersSession.current;
     startersAsked.current = locale;
@@ -1685,6 +1730,99 @@ export function ToolGrantsEditor({
                 </div>
               );
             })
+          )}
+        </Section>
+      )}
+
+      {!decides && (
+        <Section
+          id="tools-tables"
+          icon={Table2}
+          title={t("editor.tools.tables", "Tables")}
+          description={t(
+            "editor.tools.tablesDesc",
+            "Tables this agent looks up to answer with the exact value. What it reads can be said to the customer.",
+          )}
+          action={
+            <CreateButton
+              label={t("editor.tools.createNew", "New")}
+              onClick={() => {
+                // An edit still being fetched must not open over the new table.
+                tableSession.current++;
+                setOpeningTable(null);
+                tableModal.open({});
+              }}
+            />
+          }
+        >
+          {grantedTables > MANY_TABLES && (
+            <p className="border-warning bg-warning-soft text-text-primary rounded-lg border px-3 py-2 text-xs">
+              {t(
+                "editor.tools.manyTables",
+                "{{n}} tables are on. Each one adds to every call, and with many of them the agent can look in the wrong one. Keep only the ones it needs.",
+                { n: grantedTables },
+              )}
+            </p>
+          )}
+          {catalog.dataTables.length === 0 ? (
+            <p className="text-text-muted text-xs">
+              {t(
+                "editor.tools.noTables",
+                "No tables yet. Create one with New, or from a CSV in Components.",
+              )}
+            </p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {catalog.dataTables.map((table) => (
+                <EditableCard
+                  key={table.id}
+                  editLabel={t("common.edit", "Edit")}
+                  onEdit={() => void openTable(table.id)}
+                  busy={openingTable === table.id}
+                >
+                  <SelectableCard
+                    selected={nonRag.some(
+                      (g) =>
+                        g.source === "DATA_TABLE" && g.dataTableId === table.id,
+                    )}
+                    onToggle={() => toggleTable(table.id)}
+                    icon={Table2}
+                    title={table.name}
+                    meta={
+                      <ToolTokens
+                        tool={{ name: table.toolName, kind: "table" }}
+                      />
+                    }
+                    badge={
+                      <Badge
+                        variant={table.rowCount === 0 ? "warning" : "secondary"}
+                      >
+                        {table.rowCount === 0
+                          ? t("editor.tools.tableEmpty", "No rows")
+                          : t("editor.tools.tableRows", "Rows: {{rows}}", {
+                              rows: table.rowCount.toLocaleString(
+                                i18n.language,
+                              ),
+                            })}
+                      </Badge>
+                    }
+                    description={
+                      table.available
+                        ? (table.description ?? undefined)
+                        : table.enabled
+                          ? t(
+                              "editor.tools.tableHidden",
+                              "Every column is hidden from agents, so the agent will not see this table.",
+                            )
+                          : t(
+                              "editor.tools.tableDisabled",
+                              "Off: the agent will not see this table.",
+                            )
+                    }
+                  />
+                </EditableCard>
+              ))}
+            </div>
           )}
         </Section>
       )}
@@ -2516,6 +2654,21 @@ export function ToolGrantsEditor({
         modal={integrationModal}
         sharedNotice
         onSaved={onIntegrationSaved}
+      />
+      <TableModal
+        modal={tableModal}
+        onSaved={(table) => {
+          // NOTE: granted first, then refreshed; the reason is on `onToolSaved` above.
+          if (
+            !tableModal.payload?.table &&
+            !hasGrant(
+              (g) => g.source === "DATA_TABLE" && g.dataTableId === table.id,
+            )
+          ) {
+            addGrant({ source: "DATA_TABLE", dataTableId: table.id });
+          }
+          void onCatalogChange();
+        }}
       />
       {/* A save here changes the tool the agent sees (its name, its wording, whether it is
           available at all), so the catalog has to be refetched, exactly like the other three. */}

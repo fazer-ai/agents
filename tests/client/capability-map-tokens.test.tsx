@@ -41,6 +41,7 @@ const catalog = {
     { id: "9", name: "Estoque" },
   ],
   codeTools: [{ id: "8", name: "somar", label: "Somar", enabled: true }],
+  dataTables: [],
   integrationInstances: [
     {
       id: "4",

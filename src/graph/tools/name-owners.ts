@@ -7,8 +7,10 @@
 // Disabled tools, connections and instances are already out of the selections (`selectionsFromRows`).
 
 import type { ScopedDb } from "@/lib/tenancy";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import { documentToolName } from "@/modules/documents/slug";
 import { getToolpackToolNames } from "@/modules/integrations/toolpacks/types";
+import { decidesByRules } from "@/modules/observe/settings";
 import { readTtsConfig } from "@/modules/tts/settings";
 import type { TtsConfig } from "@/modules/tts/settings-shared";
 import { type AgentToolSelections, loadToolSelections } from "./assemble";
@@ -23,6 +25,7 @@ export const TOOL_SOURCE_PRECEDENCE = [
   "document",
   "http",
   "code",
+  "table",
   "mcp",
   "toolpack",
   "rag",
@@ -34,6 +37,16 @@ export function inPrecedence<T>(
   bySource: Partial<Record<ToolSource, readonly T[]>>,
 ): T[] {
   return TOOL_SOURCE_PRECEDENCE.flatMap((s) => [...(bySource[s] ?? [])]);
+}
+
+// The grants an agent uses the way it decides. A rule runs with fixed arguments and a table is asked
+// with what the customer said, so an agent on questions and rules has no table. Its grants stay stored
+// for when a model takes over.
+export function selectionsFor(
+  agent: { mode: string; settings: unknown },
+  sel: AgentToolSelections,
+): AgentToolSelections {
+  return decidesByRules(agent) ? { ...sel, dataTableSelections: [] } : sel;
 }
 
 // THE rule for which claim keeps a name: the assembly runs its built tools through it and
@@ -60,6 +73,7 @@ export type ToolOwner =
   | { source: "document"; templateId: bigint }
   | { source: "http"; id: bigint }
   | { source: "code"; id: bigint }
+  | { source: "table"; tableId: bigint }
   | { source: "mcp"; connId: bigint }
   | { source: "toolpack"; instanceId: bigint }
   | { source: "rag" };
@@ -88,6 +102,10 @@ export function toolNameOwners(
       code: sel.codeToolDefs.map((d) => [
         normalizeToolName(d.name),
         { source: "code", id: d.id },
+      ]),
+      table: sel.dataTableSelections.map((d) => [
+        dataTableQueryToolName(d.slug),
+        { source: "table", tableId: d.tableId },
       ]),
       mcp: sel.mcpSelections.flatMap((m) =>
         m.enabledTools.map((t): [string, ToolOwner] => [
@@ -275,7 +293,8 @@ export async function loadTenantTools(db: ScopedDb): Promise<TenantTools> {
 }
 
 // Reads what `customToolFor` needs for one agent. `sel` is the agent's loaded grants when the caller
-// already has them (a turn's AgentConfig carries them, with its TTS configuration), `natives` is as in
+// already has them as `selectionsFor` leaves them (a turn's AgentConfig carries them, with its TTS
+// configuration), `natives` is as in
 // `toolNameOwners`, and `tenant` the tenant-wide half when the caller already read it.
 export async function loadToolIdentities(
   db: ScopedDb,
@@ -284,17 +303,15 @@ export async function loadToolIdentities(
   natives: readonly string[] = NATIVE_TOOL_NAMES,
   tenant?: TenantTools,
 ): Promise<ToolIdentities> {
-  const selections = sel ?? (await loadToolSelections(db, agentId));
-  const tts =
-    sel?.ttsConfig ??
-    readTtsConfig(
-      (
-        await db.agent.findUnique({
-          where: { id: agentId },
-          select: { settings: true },
-        })
-      )?.settings,
-    );
+  const agent = sel?.ttsConfig
+    ? null
+    : await db.agent.findUnique({
+        where: { id: agentId },
+        select: { mode: true, settings: true },
+      });
+  const loaded = sel ?? (await loadToolSelections(db, agentId));
+  const selections = agent ? selectionsFor(agent, loaded) : loaded;
+  const tts = sel?.ttsConfig ?? readTtsConfig(agent?.settings);
   const configNatives = configNativeNames(tts);
   const shared = tenant ?? (await loadTenantTools(db));
   const grants = await db.agentToolSelection.findMany({

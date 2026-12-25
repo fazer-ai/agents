@@ -247,6 +247,33 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
     expect((await rows())[0]?.status).toBe("DONE");
   });
 
+  // The shared tick reaps too, but only between its batches.
+  test("what a process that died had claimed runs again though follow-ups hang", async () => {
+    await arm(one, "stuck-followup", "FOLLOWUP");
+    start();
+    await until(() => h.started.length === 1);
+    // Only this kind: a follow-up's row is the shared tick's to take back.
+    await arm(two, "healthy-followup", "FOLLOWUP", -60_000);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId: two, kind: "FOLLOWUP" },
+      data: { status: "CLAIMED", claimedAt: new Date(Date.now() - 600_000) },
+    });
+    // Due only in the write that claims it, or the running worker would get in between.
+    await arm(one, "healthy", HELD, -60_000);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId: one, kind: HELD },
+      data: {
+        status: "CLAIMED",
+        claimedAt: new Date(Date.now() - 600_000),
+        runAt: new Date(Date.now() - 60_000),
+      },
+    });
+    await until(() => h.started.includes("healthy"), 3_000);
+    expect(h.started).toEqual(["stuck-followup", "healthy"]);
+    const left = (await rows()).find((r) => r.dedupeKey === "healthy-followup");
+    expect(left?.status).toBe("CLAIMED");
+  });
+
   test("a stopped worker claims no more", async () => {
     await arm(one, "stuck");
     start();

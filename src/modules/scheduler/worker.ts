@@ -971,7 +971,8 @@ export interface HeldTickOptions {
 // returns once its rows have STARTED, so an inbox whose turn or whose Chatwoot hangs holds its own slot
 // and no other inbox's customer. No permit of the shared bound: these runs answer a customer who has been
 // waiting, and holding those permits would stop the follow-ups. Their model calls queue on the model
-// semaphore like any reply. The reaper stays on the shared tick.
+// semaphore like any reply. It takes back its own stale claims: the shared tick reaps only between its
+// batches, so a pass whose process died would wait for every follow-up that hangs.
 export function runHeldTick(
   base: PrismaClient,
   opts: HeldTickOptions,
@@ -1004,6 +1005,16 @@ export function runHeldTick(
           }),
       ),
     ).then(() => {});
+    // After the claim, so a worker stopped meanwhile does not claim what was armed since. The next tick
+    // claims what this takes back.
+    const reaped = await reapStaleJobs(
+      opts.staleMs,
+      base,
+      new Date(),
+      opts.tenantId,
+      "HELD_CONVERSATIONS",
+    );
+    await announceReaped(reaped, base);
     return { claimed: jobs.length, settled };
   });
 }

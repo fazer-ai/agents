@@ -43,8 +43,6 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
-import { authorizeContact } from "@/modules/contact-auth/service";
-import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
 import {
@@ -85,6 +83,7 @@ import {
 } from "@/modules/spend-ceiling/service";
 import { postOutOfHoursNotice } from "./notice";
 import { readResumePayload, resumeRunAt } from "./resume";
+import { servesContact } from "./serves";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
 // is answered if nobody did it first. Everything decided at the arm is asked again here, hours later,
@@ -293,7 +292,58 @@ export async function resumeAtOpeningHandler(
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
-  if (!ownedLive) return standDown("a person has it, or it was closed");
+  // With the conversation already open the team has it, so a refused note is logged, not retried.
+  const noteOnOpened = async (text: string): Promise<boolean> => {
+    try {
+      await client.sendPrivateNote(conversationId, text);
+      return true;
+    } catch (err) {
+      logger.error(
+        { err, conversationId: String(conversationId) },
+        "resume: the conversation was opened for the team without the note that says why",
+      );
+      return false;
+    }
+  };
+  // The operator's note of a conversation this retry opens, or leaves alone: once per closed period.
+  const noteForTeam = async (
+    fate: "opened-for-team" | "not-served",
+  ): Promise<void> => {
+    if (!hours) {
+      await noteOnOpened(outOfHoursNote(fate));
+      return;
+    }
+    await postOutOfHoursNotice({
+      tenantId,
+      conversationRowId: conv.id,
+      hours,
+      now,
+      fate,
+      post: noteOnOpened,
+      base,
+    });
+  };
+  if (!ownedLive) {
+    // An attempt whose answer was lost may have opened it all the same, and the note is still owed.
+    if (openForTeam && (await openWithNobody(tenantId, conv.id, base)))
+      await noteForTeam("opened-for-team");
+    return standDown("a person has it, or it was closed");
+  }
+  const serves = () =>
+    servesContact({
+      tenantId,
+      agentId: agent.id,
+      settings: agent.settings,
+      contactDbId: conv.contactId,
+      conversationDbId: conv.id,
+      conversationId,
+      inboxId: inbox.chatwootInboxId,
+      channelType: inbox.channelType,
+      messageText: null,
+      requestKey: `job:${job.id}`,
+      base,
+      fetchImpl: deps.contactAuthFetch,
+    });
 
   const selectTail = async (page: ChatwootMessageRow[]) =>
     (await splitTail(page)).owed;
@@ -344,6 +394,8 @@ export async function resumeAtOpeningHandler(
     );
     return {
       byNobodyElse,
+      // Somebody spoke after the message, or a turn took it or a later one.
+      settled: Math.max(answeredThrough, repliedThrough) >= sinceMessageId,
       owed: byNobodyElse.filter(
         (m) => m.id > repliedThrough && !resetLandedAfter(m.id, marks.resetAt),
       ),
@@ -355,6 +407,52 @@ export async function resumeAtOpeningHandler(
     reactionArmed: true,
   });
   const tail = await splitTail(page);
+  // Opens the conversation for the team, on Chatwoot's word that it is still the bot's. A refusal means
+  // somebody has it already. A failure fails the run: its retries open it, and past them the hand-over
+  // of any failed turn tells the team.
+  const openForTheTeam = async (
+    note: () => Promise<unknown>,
+  ): Promise<JobResult> => {
+    const live = () =>
+      readLiveOwnership({
+        client,
+        tenantId,
+        instanceId,
+        conversationId,
+        ourAgentBotId,
+        base,
+      });
+    const outcome = await openForHumanQueue({
+      gate: "out-of-hours",
+      conversationId,
+      stillOurs: async () =>
+        (await stillWanted({ strict: true })) && (await live()) === true,
+      client: async () => client,
+    });
+    if (outcome === "failed")
+      throw new Error("the conversation could not be opened for the team");
+    if (outcome === "refused") return standDown("somebody has it already");
+    run?.commit();
+    // The mirror learns it now rather than from Chatwoot's event, so a message on its way does not
+    // find the conversation still the bot's. The conversation is open either way.
+    await live().catch((err: unknown) => {
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "resume: the mirror was not refreshed after opening the conversation for the team",
+      );
+    });
+    await note();
+    return DONE;
+  };
+  // Any message opens the conversation, one with nothing in it for a model to answer included.
+  if (openForTeam) {
+    if (tail.settled) return standDown("somebody already answered");
+    if ((await serves()) === "refused") {
+      await noteForTeam("not-served");
+      return DONE;
+    }
+    return openForTheTeam(() => noteForTeam("opened-for-team"));
+  }
   const newest = Math.max(
     sinceMessageId,
     ...tail.byNobodyElse.map((m) => m.id),
@@ -451,104 +549,18 @@ export async function resumeAtOpeningHandler(
       tell,
       base,
     });
-  // Opens the conversation for the team, on Chatwoot's word that it is still the bot's. A refusal means
-  // somebody has it already. A failure fails the run: its retries open it, and past them the hand-over
-  // of any failed turn tells the team.
-  const openForTheTeam = async (
-    note: (text: string) => Promise<boolean>,
-  ): Promise<JobResult> => {
-    const live = () =>
-      readLiveOwnership({
-        client,
-        tenantId,
-        instanceId,
-        conversationId,
-        ourAgentBotId: bot?.chatwootAgentBotId ?? null,
-        base,
-      });
-    const outcome = await openForHumanQueue({
-      gate: "out-of-hours",
-      conversationId,
-      stillOurs: async () =>
-        (await stillWanted({ strict: true })) && (await live()) === true,
-      client: async () => client,
-    });
-    if (outcome === "failed")
-      throw new Error("the conversation could not be opened for the team");
-    if (outcome === "refused") return standDown("somebody has it already");
-    run?.commit();
-    // The mirror learns it now rather than from Chatwoot's event, so a message on its way does not
-    // find the conversation still the bot's. The conversation is open either way.
-    await live().catch((err: unknown) => {
-      logger.warn(
-        { err, conversationId: String(conversationId) },
-        "resume: the mirror was not refreshed after opening the conversation for the team",
-      );
-    });
-    await note(
-      openForTeam
-        ? outOfHoursNote("opened-for-team")
-        : RESUME_WINDOW_OPENED_NOTE,
-    );
-    return DONE;
-  };
-  // With the conversation already open the team has it, so a refused note is logged, not retried.
-  const noteOnOpened = async (text: string): Promise<boolean> => {
-    try {
-      await client.sendPrivateNote(conversationId, text);
-      return true;
-    } catch (err) {
-      logger.error(
-        { err, conversationId: String(conversationId) },
-        "resume: the conversation was opened for the team without the note that says why",
-      );
-      return false;
-    }
-  };
-  if (openForTeam) {
-    return openForTheTeam(async (text) => {
-      if (!hours) return noteOnOpened(text);
-      await postOutOfHoursNotice({
-        tenantId,
-        conversationRowId: conv.id,
-        hours,
-        now,
-        fate: "opened-for-team",
-        post: noteOnOpened,
-        base,
-      });
-      return true;
-    });
-  }
   // Nothing the agent may send reaches the customer any more, so the team gets the conversation, unless
   // the contact is one this agent does not serve. An agent in test mode opens nothing: its draft stays
   // as a note, below.
   if (mode === "note" && agent.mode !== "test") {
-    const authCfg = readContactAuthConfig(agent.settings);
-    if (authCfg.enabled) {
-      const auth = await authorizeContact({
-        tenantId,
-        agentId: agent.id,
-        contactDbId: conv.contactId,
-        conversationDbId: conv.id,
-        conversationId,
-        inboxId: inbox.chatwootInboxId,
-        channelType: inbox.channelType,
-        messageText: null,
-        requestKey: `job:${job.id}`,
-        stage: "both",
-        cfg: authCfg,
-        base,
-        fetchImpl: deps.contactAuthFetch,
-      });
-      if (auth.outcome === "error")
-        throw new Error("the contact authorization check did not answer");
-      if (auth.outcome !== "allowed") {
-        await tell(RESUME_NOT_AUTHORIZED_NOTE);
-        return DONE;
-      }
+    const verdict = await serves();
+    if (verdict === "unknown")
+      throw new Error("the contact authorization check did not answer");
+    if (verdict === "refused") {
+      await tell(RESUME_NOT_AUTHORIZED_NOTE);
+      return DONE;
     }
-    return openForTheTeam(noteOnOpened);
+    return openForTheTeam(() => noteOnOpened(RESUME_WINDOW_OPENED_NOTE));
   }
   if (mode !== "freeform") {
     const held: { why: NudgeHeldBack | null } = { why: null };
@@ -746,6 +758,21 @@ async function chatwootSaysOurs(
   );
   if (!live) throw new Error("the live conversation could not be read");
   return shouldBotHandle(live, { ourAgentBotId });
+}
+
+// Open with no person assigned, as an opening for the team leaves it.
+async function openWithNobody(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: { status: true, assigneeType: true },
+    }),
+  );
+  return row?.status === "open" && row.assigneeType !== "User";
 }
 
 async function readLiveOwnership(p: {

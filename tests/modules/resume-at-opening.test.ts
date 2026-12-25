@@ -1187,6 +1187,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     messageId: number,
     event = "message_created",
     channel = "Channel::WebWidget",
+    contactAuthFetch?: typeof fetch,
   ) {
     const n = normalizeChatwootEvent({
       event,
@@ -1230,6 +1231,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
         makeModel: fakeModel,
         makeClient: night.cw.make,
         checkpointer: new MemorySaver(),
+        contactAuthFetch,
       },
     });
   }
@@ -1324,10 +1326,15 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       id: number,
       provider: string,
       settings: Record<string, unknown> = {},
+      mode = "production",
     ) => {
       seq += 1;
-      await setAgent({ settings });
+      await setAgent({ settings, mode });
       const night = await silenced([customer(8, "antes")]);
+      await suDb.conversation.update({
+        where: { id: night.id },
+        data: { testActivatedAt: new Date() },
+      });
       await suDb.inbox.update({
         where: { id: world.inboxDbId },
         data: { channelType: "Channel::Whatsapp", provider },
@@ -1350,6 +1357,10 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
         serviceWindow: { templateName: "retomada" },
       }),
     ).toEqual([outOfHoursNote("template-at-opening")]);
+    // Under test the opening only drafts the reply.
+    expect(await said(63, "whatsapp_cloud", {}, "test")).toEqual([
+      outOfHoursNote("draft-at-opening"),
+    ]);
     // An unofficial bridge has no window.
     expect(await said(62, "baileys")).toEqual([
       outOfHoursNote("answered-at-opening"),
@@ -1506,6 +1517,86 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     // Somebody has it from here on.
     expect(await retry(2)).toEqual({ outcome: "done" });
     expect(night.cw.toggled).toEqual(["open"]);
+  });
+
+  test("the retry opens a message with nothing in it for a model to answer", async () => {
+    await setHours(closedNow());
+    await openForTeam();
+    const night = await silenced([customer(10, "")]);
+    await open(night, await claimed(night, { payload: { openForTeam: true } }));
+    expect(night.cw.toggled).toEqual(["open"]);
+    expect(night.cw.notes).toEqual([OPENED]);
+  });
+
+  test("the retry opens nothing that somebody already answered", async () => {
+    await setHours(closedNow());
+    await openForTeam();
+    const night = await silenced();
+    night.cw.messages.push({
+      id: 11,
+      content: "Oi, sou a Ana, entregamos sim.",
+      message_type: 1,
+      private: false,
+      sender: { id: 3, type: "user" },
+    });
+    await open(night, await claimed(night, { payload: { openForTeam: true } }));
+    expect(night.cw.toggled).toEqual([]);
+    expect(night.cw.notes).toEqual([]);
+  });
+
+  test("an opening whose answer was lost still gets its note, unless a person has it", async () => {
+    await setHours(closedNow());
+    await openForTeam();
+    for (const [live, notes] of [
+      [{ status: "open", assigneeType: null, assigneeId: null }, [OPENED]],
+      [{ status: "open", assigneeType: "User", assigneeId: 3 }, []],
+      [{ status: "resolved", assigneeType: null, assigneeId: null }, []],
+    ] as const) {
+      seq += 1;
+      const night = await silenced();
+      night.cw.live = live;
+      await open(
+        night,
+        await claimed(night, { payload: { openForTeam: true }, attempts: 1 }),
+      );
+      expect(night.cw.notes).toEqual([...notes]);
+      expect(night.cw.toggled).toEqual([]);
+    }
+  });
+
+  test("a contact the endpoint refuses is not opened for the team; an endpoint that does not answer does not hold it", async () => {
+    await setHours(closedNow());
+    await openForTeam({
+      settings: authSettings({
+        availability: { outOfHoursAction: "open_for_team" },
+      }),
+    });
+    for (const [answer, toggled, note] of [
+      [endpoint(200, { authorized: false }), [], "not-served"],
+      [endpoint(503, {}), ["open"], "opened-for-team"],
+    ] as const) {
+      for (const arrival of [true, false]) {
+        seq += 1;
+        const night = await silenced(undefined, await knownContact());
+        if (arrival) await deliver(night, 90, undefined, undefined, answer);
+        else
+          await open(
+            night,
+            await claimed(night, { payload: { openForTeam: true } }),
+            { contactAuthFetch: answer },
+          );
+        expect(night.cw.toggled).toEqual([...toggled]);
+        expect(night.cw.notes).toEqual([outOfHoursNote(note)]);
+        expect(
+          await suDb.schedulerJob.count({
+            where: {
+              dedupeKey: openForTeamDedupeKey(night.threadId),
+              status: "PENDING",
+            },
+          }),
+        ).toBe(0);
+      }
+    }
   });
 
   test("an opening whose retry finds the agent set to something else stands down", async () => {

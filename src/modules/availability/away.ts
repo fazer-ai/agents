@@ -141,6 +141,8 @@ export type OutOfHoursFate =
   | "not-answered"
   | "not-armed"
   | "opened-for-team"
+  | "not-served"
+  | "draft-at-opening"
   | "not-opened"
   | "test-mode"
   | "never-opens"
@@ -175,6 +177,10 @@ export function outOfHoursNote(fate: OutOfHoursFate): string {
       return `${NOTE_START} O agente não respondeu, e uma falha interna impediu de agendar a resposta para quando o horário abrir. Esta mensagem pode ficar sem resposta: alguém da equipe precisa conferir.`;
     case "opened-for-team":
       return `${NOTE_START} O agente não respondeu e abriu esta conversa para a equipe. ${HOW_TO_GIVE_BACK} ${WHERE_TO_CHANGE}`;
+    case "not-served":
+      return `${NOTE_START} O agente não respondeu e não abriu esta conversa para a equipe, porque este contato não está autorizado para ele em "Quem este agente atende".`;
+    case "draft-at-opening":
+      return `${NOTE_START} O agente não respondeu agora. Quando o horário abrir, a janela de 24 horas do WhatsApp já terá fechado e não há template configurado, então a resposta dele vai ficar aqui como nota privada. Ele está em modo de teste e não abre a conversa para a equipe.`;
     case "not-opened":
       return `${NOTE_START} O agente não respondeu, e uma falha impediu de abrir esta conversa para a equipe. Ela continua pendente: alguém da equipe precisa abrir e responder.`;
     case "test-mode":

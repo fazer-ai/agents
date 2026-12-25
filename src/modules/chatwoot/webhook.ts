@@ -68,6 +68,7 @@ import {
   openForTeamDedupeKey,
   resumeDedupeKey,
 } from "@/modules/availability/resume";
+import { servesContact } from "@/modules/availability/serves";
 import {
   isOpenAt,
   NEXT_OPEN_SCAN_DAYS,
@@ -3300,6 +3301,22 @@ async function maybeConsumeCommandOrGate(params: {
     if (action === "open_for_team") {
       if (messageId === null) return null;
       if (ctx.mode === "test") return "test-mode";
+      // An endpoint that does not answer lets the conversation through: a person decides.
+      const verdict = await servesContact({
+        tenantId,
+        agentId: ctx.agentId,
+        settings: ctx.agentSettings,
+        contactDbId: ctx.conv.contactId,
+        conversationDbId: ctx.conv.id,
+        conversationId,
+        inboxId: ctx.inboxChatwootId,
+        channelType: ctx.channelType,
+        messageText: n.message?.content ?? null,
+        requestKey: `out-of-hours:${messageId}`,
+        base,
+        fetchImpl: deps?.contactAuthFetch,
+      });
+      if (verdict === "refused") return "not-served";
       const outcome = await openForHumanQueue({
         gate: "out-of-hours",
         conversationId,
@@ -3345,17 +3362,17 @@ async function maybeConsumeCommandOrGate(params: {
         base,
         sleep: deps?.sleep,
       });
-      // NOTE: WhatsApp's 24 hours count from this message, so what the opening may send is known now.
-      return at === null
-        ? "never-opens"
-        : FATE_BY_SEND_MODE[
-            proactiveSendMode(
-              readServiceWindowConfig(ctx.agentSettings),
-              now,
-              at,
-              { channelType: ctx.channelType, provider: ctx.provider },
-            )
-          ];
+      if (at === null) return "never-opens";
+      // WhatsApp's 24 hours count from this message, so what the opening may send is known now.
+      const send = proactiveSendMode(
+        readServiceWindowConfig(ctx.agentSettings),
+        now,
+        at,
+        { channelType: ctx.channelType, provider: ctx.provider },
+      );
+      return send === "note" && ctx.mode === "test"
+        ? "draft-at-opening"
+        : FATE_BY_SEND_MODE[send];
     } catch (err) {
       logger.error(
         { err, conversationId: String(conversationId) },

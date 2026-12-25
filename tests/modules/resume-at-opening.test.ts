@@ -14,6 +14,7 @@ import type { ChatResult } from "@langchain/core/outputs";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { OUTSIDE_WINDOW_NOTE_PREFIX } from "@/graph/nudge";
 import type { TenantContext } from "@/lib/tenancy";
 import { createAgent, getAgent, updateAgent } from "@/modules/agents/service";
@@ -181,6 +182,7 @@ interface Msg {
   private: boolean;
   created_at?: number;
   sender?: { id: number; type: string };
+  content_attributes?: object;
 }
 const customer = (id: number, content: string): Msg => ({
   id,
@@ -203,6 +205,7 @@ class FakeChatwoot {
   toggled: string[] = [];
   failSends = false;
   failNotes = false;
+  failToggles = false;
   constructor(readonly convId: number) {}
   make = async (): Promise<ChatwootClient> =>
     ({
@@ -236,6 +239,7 @@ class FakeChatwoot {
         return { id: 9500 + this.notes.length };
       },
       toggleStatus: async (_c: number, status: string) => {
+        if (this.failToggles) throw new Error("toggle refused");
         this.toggled.push(status);
         return {};
       },
@@ -567,6 +571,81 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     ]);
   });
 
+  test("a button tap a fixed action took after the opening is not an answer to the night", async () => {
+    const night = await silenced();
+    night.cw.messages.push({
+      ...customer(20, "Confirmar"),
+      content_attributes: {
+        in_reply_to: 19,
+        button_reply: { type: "button_reply", id: "0", title: "Confirmar" },
+      },
+    });
+    const integration = await suDb.integrationInstance.create({
+      data: { tenantId, catalogType: "GENERIC", name: `erp-${seq}` },
+    });
+    const definition = await suDb.proactiveMessageDefinition.create({
+      data: {
+        tenantId,
+        agentId: world.agentId,
+        key: `lembrete-${process.pid}-${seq}`,
+        name: "Lembrete",
+        template: {},
+        options: [],
+      },
+    });
+    const delivery = await suDb.inboundDelivery.create({
+      data: {
+        tenantId,
+        integrationInstanceId: integration.id,
+        dedupeKey: `tap-${process.pid}-${seq}`,
+        payload: {},
+      },
+    });
+    const dispatch = await suDb.proactiveDispatch.create({
+      data: {
+        tenantId,
+        integrationInstanceId: integration.id,
+        definitionId: definition.id,
+        definitionKey: definition.key,
+        eventId: `ev-${process.pid}-${seq}`,
+        inboundDeliveryId: delivery.id,
+        status: "sent",
+        chatwootInstanceId: world.instanceId,
+        chatwootConversationId: night.convId,
+        chatwootMessageId: 19,
+        conversationId: night.id,
+      },
+    });
+    await suDb.proactiveTap.create({
+      data: {
+        tenantId,
+        dispatchId: dispatch.id,
+        chatwootInstanceId: world.instanceId,
+        chatwootMessageId: 20,
+        optionIndex: 0,
+        optionText: "Confirmar",
+        behavior: "action",
+        outcome: "ran",
+      },
+    });
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId,
+        conversationId: night.id,
+        messageId: 20,
+        reason: "DISPENSED",
+      },
+    });
+    const model = new ReadingModel();
+    await open(
+      night,
+      await claimed(night, { payload: { lastSilencedId: 10 } }),
+      { makeModel: () => model },
+    );
+    expect(night.cw.sent).toEqual([REPLY]);
+    expect(model.read).toContain("entregam no sábado");
+  });
+
   test("a note Chatwoot refuses brings the run back to say it", async () => {
     await setAgent({
       settings: {
@@ -862,6 +941,73 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     await open(replied, await claimed(replied, { attempts: 1 }));
     expect(replied.cw.notes).toEqual([]);
     expect(replied.cw.toggled).toEqual([]);
+  });
+
+  test("the claim is dated when the opening takes it, not when the gate silenced the message", async () => {
+    const night = await silenced();
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId,
+        conversationId: night.id,
+        messageId: 10,
+        reason: "DISPENSED",
+        createdAt: new Date(Date.now() - 10 * 3_600_000),
+      },
+    });
+    const startedAt = Date.now();
+    await open(night);
+    const row = await suDb.messageReplyClaim.findFirstOrThrow({
+      where: { conversationId: night.id, messageId: 10 },
+    });
+    expect(row.reason).toBe("CLAIMED");
+    expect(row.createdAt.getTime()).toBeGreaterThan(startedAt - 5_000);
+  });
+
+  test("a hand-over that did not happen is tried again", async () => {
+    const claimedAndUnsent = async (
+      over: Parameters<typeof silenced>[1] = {},
+    ) => {
+      const night = await silenced(undefined, over);
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: night.id,
+          messageId: 10,
+          reason: "CLAIMED",
+          createdAt: new Date(Date.now() - 10 * 60_000),
+        },
+      });
+      return night;
+    };
+    const again = { attempts: 1 };
+
+    // Chatwoot takes neither the status nor the note.
+    const refused = await claimedAndUnsent();
+    refused.cw.failNotes = true;
+    refused.cw.failToggles = true;
+    await expect(open(refused, await claimed(refused, again))).rejects.toThrow(
+      "could not be handed over",
+    );
+
+    // A turn of the same contact is running: the run comes back, and gives up after a bounded wait.
+    seq += 1;
+    const busy = await claimedAndUnsent();
+    markTurnInFlight(busy.threadId);
+    try {
+      const wait = await open(busy, await claimed(busy, again));
+      if (wait.outcome !== "reschedule")
+        throw new Error("expected a reschedule");
+      expect(wait.payloadPatch).toEqual({ unsent: true, waits: 1 });
+      await expect(
+        open(busy, await claimed(busy, { ...again, payload: { waits: 40 } })),
+      ).rejects.toThrow("stayed unavailable");
+    } finally {
+      clearTurnInFlight(busy.threadId);
+    }
+    expect(busy.cw.toggled).toEqual([]);
+    await open(busy, await claimed(busy, { payload: { unsent: true } }));
+    expect(busy.cw.toggled).toEqual(["open"]);
+    expect(busy.cw.notes[0]).toContain("não conseguiu responder");
   });
 
   test("a send that failed after the claim goes to the team on the next run", async () => {

@@ -48,6 +48,7 @@ import {
   foreignReplyBoundary,
   readSelectionState,
 } from "@/modules/debounce/watermark";
+import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
   jobRetired,
@@ -210,6 +211,24 @@ export async function resumeAtOpeningHandler(
     return DONE;
   };
 
+  const stillWanted = async ({ strict }: { strict: boolean }) =>
+    !(await (strict ? jobRetiredStrict(job, base) : jobRetired(job, base)));
+  // Stands back while somebody else holds the conversation, a bounded number of times.
+  const comeBack = (
+    why: string,
+    patch: Record<string, unknown> = {},
+  ): JobResult => {
+    const waits =
+      typeof job.payload.waits === "number" ? job.payload.waits + 1 : 1;
+    if (waits > BUSY_LIMIT)
+      throw new Error(`the conversation stayed unavailable (${why})`);
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
+      payloadPatch: { ...patch, waits },
+    };
+  };
+
   const state = await loadState(base, tenantId, instanceId, conversationId);
   if (!state) return standDown("no agent answers this conversation any more");
   const { conv, inbox, agent, hours } = state;
@@ -260,7 +279,20 @@ export async function resumeAtOpeningHandler(
       managedBotId: bot?.chatwootAgentBotId ?? null,
       whatsappProvider: inbox.provider,
     });
-    const byNobodyElse = written.filter((m) => m.id > answeredThrough);
+    // A tap a fixed action took ran no turn: it neither answers the night nor waits for an answer.
+    const taps = await fixedActionTaps({
+      tenantId,
+      conversation: {
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: conversationId,
+      },
+      page: written,
+      initiatedBy: "opening",
+      base,
+    });
+    const byNobodyElse = written.filter(
+      (m) => m.id > answeredThrough && !taps.has(m.id),
+    );
     const marks = await readSelectionState({
       tenantId,
       conversationDbId: conv.id,
@@ -325,7 +357,7 @@ export async function resumeAtOpeningHandler(
         payloadPatch: { unsent: true },
       };
     if (unsent === "yes") {
-      await announceFailedTurn({
+      const handedOver = await announceFailedTurn({
         tenantId,
         instanceId,
         chatwootConversationId: conversationId,
@@ -338,13 +370,19 @@ export async function resumeAtOpeningHandler(
         base,
         deps: { makeClient: deps.makeClient },
       });
+      if (handedOver === "failed")
+        throw new Error("the unanswered conversation could not be handed over");
+      // Another turn holds the contact's thread: whether this conversation is still owed is asked again
+      // once it ends.
+      if (handedOver === "not-lost" && (await stillWanted({ strict: false })))
+        return comeBack("the hand-over found a turn running", {
+          unsent: true,
+        });
       return DONE;
     }
     return standDown("somebody already answered");
   }
 
-  const stillWanted = async ({ strict }: { strict: boolean }) =>
-    !(await (strict ? jobRetiredStrict(job, base) : jobRetired(job, base)));
   // The one thing that tells the team the promised answer did not go out, so a note Chatwoot refuses
   // fails the run: its retries post it, and past them the conversation is handed to the team.
   const tell = async (text: string): Promise<void> => {
@@ -455,17 +493,7 @@ export async function resumeAtOpeningHandler(
       deps,
       base,
     );
-    if (COME_BACK.has(outcome)) {
-      const waits =
-        typeof job.payload.waits === "number" ? job.payload.waits + 1 : 1;
-      if (waits > BUSY_LIMIT)
-        throw new Error(`the conversation stayed unavailable (${outcome})`);
-      return {
-        outcome: "reschedule",
-        runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
-        payloadPatch: { waits },
-      };
-    }
+    if (COME_BACK.has(outcome)) return comeBack(outcome);
     if (outcome === "not-authorized") await tell(RESUME_NOT_AUTHORIZED_NOTE);
     logger.info(
       "resume: the opening ran its turn (conv=%s outcome=%s)",

@@ -12,6 +12,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import { owedResumeAt } from "@/modules/availability/resume";
 import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
   type ObservedConversation,
@@ -529,6 +530,8 @@ export async function sendWhatsAppFollowUp(
   return outcomeOf(sent);
 }
 
+const OWED_ANSWER_BACKOFF_MS = 5 * 60_000;
+
 export async function redirectFollowUpHandler(
   job: ClaimedJob,
   base: PrismaClient,
@@ -613,6 +616,18 @@ export async function redirectFollowUpHandler(
     })
   ) {
     return { outcome: "done" };
+  }
+  // The chat still waits for the answer it is owed at the opening: the lead is not silent, and the
+  // closing would resolve the conversation and cancel that answer. The payload stays as it is, so a
+  // retirement stamped meanwhile survives.
+  const answerAt = await owedResumeAt(tenantId, payload.widgetThreadId, base);
+  if (answerAt !== null) {
+    return {
+      outcome: "reschedule",
+      runAt: new Date(
+        Math.max(answerAt.getTime(), Date.now()) + OWED_ANSWER_BACKOFF_MS,
+      ),
+    };
   }
   // Retirement AND the agent's switch, re-asked from inside the stages in ONE round trip, so no
   // I/O sits between either answer and the write it guards. Fails OPEN on a read that fails; a

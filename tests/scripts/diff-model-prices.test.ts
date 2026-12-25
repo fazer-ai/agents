@@ -75,7 +75,9 @@ describe("diffModelPrices", () => {
     expect(md).toContain(
       "litellm@aaaaaaaaaaaa (2026-09-18) to litellm@bbbbbbbbbbbb (2026-09-25)",
     );
-    expect(md).toContain("2 changed, 1 added, 1 removed.");
+    expect(md).toContain(
+      "2 changed, 1 added, 1 removed, 0 no longer listed (price kept), 0 listed again.",
+    );
   });
 
   test("every changed rate is a row with its old and new price", () => {
@@ -157,6 +159,30 @@ describe("diffModelPrices", () => {
     expect(removed).toContain(
       "| `old-model` | $5 | none | none | $15 | none |",
     );
+  });
+
+  test("a model its source dropped is told as kept, not removed, and once", () => {
+    const live = { input: 5, output: 15 };
+    const gone = { ...live, lastListed: "2026-09-18" };
+    const before = table(SHA_OLD, "2026-09-18", { m: live });
+    const after = table(SHA_NEW, "2026-09-25", { m: gone });
+    const left = diffModelPrices(before, after, DEFAULTS);
+    expect(left.changed).toBe(true);
+    expect(left.markdown).toContain(
+      "0 changed, 0 added, 0 removed, 1 no longer listed (price kept), 0 listed again.",
+    );
+    expect(
+      left.markdown.slice(
+        left.markdown.indexOf("## No longer listed, price kept"),
+      ),
+    ).toContain("| `m` | $5 | none | none | $15 | none |");
+    expect(left.markdown).not.toContain("## Removed");
+    expect(diffModelPrices(after, after, DEFAULTS).changed).toBe(false);
+
+    const again = diffModelPrices(after, before, DEFAULTS);
+    expect(again.changed).toBe(true);
+    expect(again.markdown).toContain("## Listed again");
+    expect(again.markdown).toContain("- `m`");
   });
 
   test("a body past GitHub's limit is cut on a line and says so", () => {

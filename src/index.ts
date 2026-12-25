@@ -148,8 +148,8 @@ for (let attempt = 0; attempt < MAX_PORT_ATTEMPTS; attempt++) {
   try {
     app.listen(port, (server) => {
       // Wire the realtime service's publisher to the underlying Bun server's
-      // `publish(topic, data)`. Realtime topic broadcasts (chat, presence,
-      // per-user push) flow through this; without it they silently no-op.
+      // `publish(topic, data)`. The per-tenant events flow through this;
+      // without it they silently no-op.
       setPublisher((topic, data) => server.publish(topic, data));
       logger.info(
         `${config.packageInfo.name}@${config.packageInfo.version} running on http://${server.hostname}:${server.port}`,

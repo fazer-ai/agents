@@ -284,6 +284,41 @@ describe.skipIf(!dbUp)("control commands: one reading of the agent", () => {
     expect(row?.testActivatedAt).not.toBeNull();
   });
 
+  test("/test activates like /teste, whatever its case and the spaces around it, and is not the customer writing", async () => {
+    const id = await seedConv(6011, plainInboxId);
+    await deliver(6011, PLAIN, "  /Test\n", 12, BOT + 1);
+    const row = await suDb.conversation.findUniqueOrThrow({
+      where: { id },
+      select: { testActivatedAt: true, lastInboundAt: true },
+    });
+    expect(row.testActivatedAt).not.toBeNull();
+    // The follow-up clock and the 24h window count from this column, and the activation clears it.
+    expect(row.lastInboundAt).toBeNull();
+    expect(
+      posted.filter((p) => p.conversationId === 6011).map((p) => p.content),
+    ).toEqual(["🧪 Modo teste ativado para esta conversa."]);
+  });
+
+  test("a message that only starts with /test is the customer writing", async () => {
+    for (const [i, content] of ["/testing", "/test abc"].entries()) {
+      const convId = 6012 + i;
+      const id = await seedConv(convId, plainInboxId);
+      const seeded = await suDb.conversation.findUniqueOrThrow({
+        where: { id },
+        select: { lastInboundAt: true },
+      });
+      await deliver(convId, PLAIN, content, 13 + i, BOT + 1);
+      const row = await suDb.conversation.findUniqueOrThrow({
+        where: { id },
+        select: { testActivatedAt: true, lastInboundAt: true },
+      });
+      expect(row.testActivatedAt).toBeNull();
+      expect(Number(row.lastInboundAt)).toBeGreaterThan(
+        Number(seeded.lastInboundAt),
+      );
+    }
+  });
+
   test("an inbox bound to no agent still says the command was dropped, and why", async () => {
     const orphan = await suDb.inbox.create({
       data: {

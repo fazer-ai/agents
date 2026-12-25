@@ -107,6 +107,7 @@ describe.skipIf(!dbUp)("estimateCallFloor", () => {
         "code_tool_definitions",
         "integration_instances",
         "knowledge_bases",
+        "data_tables",
         "agents",
       ]) {
         await suDb.$executeRawUnsafe(
@@ -477,6 +478,27 @@ describe.skipIf(!dbUp)("estimateCallFloor", () => {
     // observer gets numbers; switched back to answering, it is measured as an answering agent.
     // No NATIVE grant: the default natives, which include what delivers to the customer.
     const natives = { source: "RAG", enabledTools: [] };
+    const table = await suDb.dataTable.create({
+      data: {
+        tenantId,
+        name: "Preços",
+        slug: "precos",
+        columns: [
+          {
+            id: "c1",
+            name: "A",
+            type: "text",
+            options: [],
+            agentVisible: true,
+          },
+        ],
+      },
+    });
+    const looksUp = {
+      source: "DATA_TABLE",
+      enabledTools: [],
+      dataTableId: String(table.id),
+    };
     const asModel = await estimateCallFloor({
       ctx: ctx(),
       agentId: id,
@@ -489,7 +511,7 @@ describe.skipIf(!dbUp)("estimateCallFloor", () => {
       ctx: ctx(),
       agentId: id,
       base: appDb,
-      grants: [natives],
+      grants: [natives, looksUp],
       mode: "production",
     });
     if (asModel.engine !== "llm" || answering.engine !== "llm")
@@ -500,6 +522,7 @@ describe.skipIf(!dbUp)("estimateCallFloor", () => {
       [],
     );
     expect(answering.tools.some((t) => delivering.includes(t.name))).toBe(true);
+    expect(answering.tools.map((t) => t.name)).toContain("query_precos");
   });
 
   test("another tenant's agent is not found", async () => {

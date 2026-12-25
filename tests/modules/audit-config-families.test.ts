@@ -6,6 +6,11 @@ import type { TenantContext } from "@/lib/tenancy";
 import { refForAudit } from "@/modules/audit/projection";
 import { createCodeTool, updateCodeTool } from "@/modules/code-tools/service";
 import {
+  createDataTable,
+  type DataTableUpdate,
+  updateDataTable,
+} from "@/modules/data-tables/service";
+import {
   createDocumentTemplate,
   type DocumentTemplateInput,
   deleteDocumentTemplate,
@@ -131,6 +136,13 @@ interface Family {
   movedFrom: unknown;
   movedTo: unknown;
 }
+
+const makeDataTable = () =>
+  createDataTable(
+    ctx(),
+    { name: `t${uniq()}`, columns: [{ name: "a", type: "text" }] },
+    appDb,
+  );
 
 const uniq = () => `${process.pid}${Math.floor(Math.random() * 1e6)}`;
 
@@ -414,6 +426,38 @@ const FENCED: {
     ),
   },
   {
+    model: "DataTable",
+    action: "data_table.update",
+    create: async () => BigInt((await makeDataTable()).id),
+    columns: {
+      ...Object.fromEntries(
+        (
+          [
+            ["name", () => ({ name: `t${uniq()}` })],
+            ["description", () => ({ description: "after" })],
+            ["enabled", () => ({ enabled: false })],
+            ["sensitive", () => ({ sensitive: true })],
+            [
+              "columns",
+              () => ({
+                schemaVersion: 1,
+                columns: [{ name: "a", type: "text", description: "after" }],
+              }),
+            ],
+          ] as const
+        ).map(([column, patch]) => [
+          column,
+          (id: bigint) =>
+            updateDataTable(ctx(), id, patch() as DataTableUpdate, appDb),
+        ]),
+      ),
+      slug: "fixed at creation: the update takes no slug, and the row names the one it was created with",
+      schemaVersion: "moves only with `columns`, which writes the row",
+      revision:
+        "counts the changes to the rows and the columns, each of which writes its own row",
+    },
+  },
+  {
     model: "McpServerConnection",
     action: "mcp_connection.update",
     create: async () =>
@@ -692,6 +736,7 @@ describe.skipIf(!dbUp)(
           "integration_instances",
           "experiments",
           "document_templates",
+          "data_tables",
           "vault_entries",
           "agents",
         ]) {

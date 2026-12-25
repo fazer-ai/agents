@@ -42,6 +42,7 @@ import {
   previewAgentStop,
   releaseStoppedAgent,
 } from "@/modules/conversations/held-preview";
+import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { readAgentFullDetailUsage } from "@/modules/flowlog/full-detail";
 import {
   GUARDRAIL_HEALTH_WINDOW_HOURS,
@@ -360,10 +361,11 @@ const ToolGrantBody = t.Object({
       t.Literal("INTEGRATION"),
       t.Literal("DOCUMENT"),
       t.Literal("CODE"),
+      t.Literal("DATA_TABLE"),
     ],
     {
       description:
-        "Grant source: NATIVE (built-in tools), RAG (knowledge bases), HTTP (custom tool), MCP (MCP server connection), INTEGRATION (integration instance), DOCUMENT (document template), or CODE (operator-authored code tool).",
+        "Grant source: NATIVE (built-in tools), RAG (knowledge bases), HTTP (custom tool), MCP (MCP server connection), INTEGRATION (integration instance), DOCUMENT (document template), CODE (operator-authored code tool), or DATA_TABLE (data table the agent looks up).",
     },
   ),
   toolDefinitionId: t.Optional(
@@ -395,6 +397,12 @@ const ToolGrantBody = t.Object({
       description: "Code tool id (BigInt string) for CODE grants, or null.",
     }),
   ),
+  dataTableId: t.Optional(
+    t.Union([t.String(), t.Null()], {
+      description:
+        "Data table id (BigInt string) for DATA_TABLE grants, or null.",
+    }),
+  ),
   knowledgeBaseIds: t.Optional(
     t.Array(t.String(), {
       description:
@@ -409,6 +417,8 @@ const ToolGrantBody = t.Object({
   ),
 });
 
+// translate('errors.agentImportTimedOut', 'The import ran out of time and nothing was imported. The file may be too large, or another change to the tables of this account was still running. Try again in a moment. If it repeats, export the agent without the rows of its tables.')
+// translate('errors.agentExportTableRows', 'The tables of this agent hold {{rows}} rows and {{bytes}} bytes, and a file carries up to {{maxRows}} rows and {{maxBytes}} bytes. Export without the rows and take them in CSV.')
 export const agentsController = new Elysia({
   prefix: "/v1/agents",
   tags: ["Agents"],
@@ -796,7 +806,7 @@ export const agentsController = new Elysia({
             AGENT_MODES.map((m) => t.Literal(m)),
             {
               description:
-                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
+                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
             },
           ),
         ),
@@ -908,7 +918,7 @@ export const agentsController = new Elysia({
             AGENT_MODES.map((m) => t.Literal(m)),
             {
               description:
-                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
+                "Operating mode: 'test' stays silent in a conversation until the customer sends /teste or /test; 'production' answers normally; 'monitoring' receives and remembers every message and never answers.",
             },
           ),
         ),
@@ -1097,6 +1107,7 @@ export const agentsController = new Elysia({
           // `?documents=true` additionally bundles the KB documents' source text (re-indexed at the
           // destination). Data-bearing; only meaningful alongside components.
           includeDocuments: query.documents === "true",
+          includeTableRows: query.tableRows === "true",
         },
       ),
     }),
@@ -1105,7 +1116,7 @@ export const agentsController = new Elysia({
         "Export agent config",
         "Exports the agent's full configuration as a portable, secret-free JSON.",
       ),
-      response: errors(400, 401, 403, 404),
+      response: errors(400, 401, 403, 404, 409),
       requireRole: "TENANT_ADMIN",
       params: t.Object({
         id: t.String({
@@ -1116,13 +1127,18 @@ export const agentsController = new Elysia({
         components: t.Optional(
           t.String({
             description:
-              "When 'true', include full component definitions (HTTP tools, MCP servers, integrations, KB metadata).",
+              "When 'true', include full component definitions (HTTP tools, MCP servers, integrations, data table columns, KB metadata).",
           }),
         ),
         documents: t.Optional(
           t.String({
             description:
               "When 'true' (with components), also bundle the source text of every knowledge-base document so it can be re-indexed at the destination. The file becomes data-bearing.",
+          }),
+        ),
+        tableRows: t.Optional(
+          t.String({
+            description: `When 'true' (with components), also bundle every row of the data tables the agent looks up, in every column. The file becomes data-bearing. Refused (409) past ${DATA_TABLE_LIMITS.bundleRows} rows across the tables.`,
           }),
         ),
       }),
@@ -1144,7 +1160,7 @@ export const agentsController = new Elysia({
         "Import agent config",
         "Recreates an agent (disabled) from an exported config, resolving references by name.",
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 409, 422),
       requireRole: "TENANT_ADMIN",
       body: t.Object({
         export: t.Unknown({

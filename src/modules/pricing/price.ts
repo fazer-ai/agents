@@ -21,7 +21,11 @@ type Rates = {
   cacheWrite1h?: number;
   output: number;
 };
-type Entry = Rates & { tiers?: (Rates & { above: number })[] };
+type Entry = Rates & {
+  tiers?: (Rates & { above: number })[];
+  // The model left its source's list on a later read, and these are its last known rates.
+  lastListed?: string;
+};
 
 const MODELS = table.models as Record<string, Entry>;
 
@@ -73,14 +77,17 @@ const PUBLISHED_RATES: Readonly<Record<string, Entry>> = Object.freeze({
   typesafe: { input: 0.042, output: 0 },
 });
 
-export function modelRates(provider: string, model: string): Entry | null {
+export function modelRates(
+  provider: string,
+  model: string,
+  models: Record<string, Entry> = MODELS,
+): Entry | null {
   const published = PUBLISHED_RATES[provider];
   if (published) return published;
-  for (const key of tableKeys(provider, model)) {
-    const hit = MODELS[key];
-    if (hit) return hit;
-  }
-  return null;
+  const hits = tableKeys(provider, model).flatMap((key) => models[key] ?? []);
+  // A source that moves a model to its other key leaves the old row behind, marked: the row still
+  // listed has today's price.
+  return hits.find((hit) => !hit.lastListed) ?? hits[0] ?? null;
 }
 
 // DeepSeek bills half price off-peak, and peak is 01:00-04:00 and 06:00-10:00 UTC on weekdays

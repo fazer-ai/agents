@@ -15,7 +15,12 @@ export {
   type CodeEditorProps,
   scopeKeyLabel,
 } from "./CodeEditor";
-export { ComboBox, type ComboItem, type ComboItemAction } from "./ComboBox";
+export {
+  ComboBox,
+  type ComboItem,
+  type ComboItemAction,
+  type ComboTextValue,
+} from "./ComboBox";
 export { ConfirmDialog, type ConfirmPayload } from "./ConfirmDialog";
 export { ControlPopover } from "./ControlPopover";
 export { CredentialForm } from "./CredentialForm";

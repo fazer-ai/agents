@@ -36,6 +36,8 @@ import {
   releaseStoppedAgent,
 } from "@/modules/conversations/held-preview";
 import { reengageConversation } from "@/modules/conversations/reengage";
+import { createDataTableRows } from "@/modules/data-tables/rows";
+import { createDataTable } from "@/modules/data-tables/service";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import { registerToolpack } from "@/modules/integrations/toolpacks";
@@ -1632,6 +1634,44 @@ describe.skipIf(!dbUp)(
         expect(await handledOf(id)).toBe(711);
       });
     }
+
+    // The lookup of a table (docs/data-tables.md) is the only tool a table gives an agent.
+    test("a change of agent after a lookup in a data table: the new one answers, with no note", async () => {
+      const table = await createDataTable(
+        ctx,
+        { name: "Preços", columns: [{ name: "Produto", type: "text" }] },
+        appDb,
+      );
+      try {
+        const tableId = BigInt(table.id);
+        await createDataTableRows(ctx, tableId, [{ Produto: "Café" }], appDb);
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agentA,
+            source: "DATA_TABLE",
+            dataTableId: tableId,
+            enabledTools: [],
+            knowledgeBaseIds: [],
+          },
+        });
+        const id = await caughtTurn(712);
+        script = [calling("query_precos", {})];
+        changeAt(2);
+        const before = turns;
+        await turnOfA(id, 712);
+        expect(turns - before).toBe(2);
+        expect(sends()).toEqual([]);
+        await runPass(inboxId);
+        expect(sends().map((w) => [w.id, w.as])).toEqual([
+          [id, `BOT-${BOT_B}`],
+        ]);
+        expect(cw.at(id).status).toBe("pending");
+        expect(cw.notes).toEqual([]);
+      } finally {
+        await suDb.dataTable.deleteMany({ where: { tenantId } });
+      }
+    });
 
     test("a change while the reply is going out: all of it goes, and the new agent does not answer again", async () => {
       const id = await caughtTurn(719);

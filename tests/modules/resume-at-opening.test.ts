@@ -1041,6 +1041,23 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       await open(unanswered, await claimed(unanswered, { attempts: 1 }));
       expect(unanswered.cw.toggled).toEqual(["open"]);
     }
+
+    // Neither does a message the platform sent, under a user's token or the bot's own.
+    for (const sender of [
+      { id: 3, type: "user" },
+      { id: 9, type: "agent_bot" },
+    ]) {
+      seq += 1;
+      const noticed = await silenced();
+      await claim(noticed, 10);
+      noticed.cw.messages.push({
+        ...ours(12, 9),
+        sender,
+        content_attributes: { fazer_ai_platform_sent: true },
+      });
+      await open(noticed, await claimed(noticed, { attempts: 1 }));
+      expect(noticed.cw.toggled).toEqual(["open"]);
+    }
   });
 
   test("the claim is dated when the opening takes it, not when the gate silenced the message", async () => {

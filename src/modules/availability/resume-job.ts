@@ -36,6 +36,7 @@ import { openForHumanQueue } from "@/modules/chatwoot/human-takeover";
 import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
   type ChatwootMessageRow,
+  outboundAuthor,
   pendingIncoming,
 } from "@/modules/chatwoot/messages";
 import {
@@ -505,6 +506,7 @@ export async function resumeAtOpeningHandler(
             messageIds: tail.byNobodyElse.map((m) => m.id),
             errorAt: conv.lastErrorAt,
             page,
+            whatsappProvider: inbox.provider,
             now,
             base,
           });
@@ -703,15 +705,17 @@ export async function resumeAtOpeningHandler(
 // before in the second case, so there is no margin beyond Chatwoot's whole-second stamps. Clocks
 // further apart than a reply takes to leave cost the team a note, never the customer an answer. An
 // error recorded after the claim is that send failing; an older one says nothing about it. A proactive
-// message and the text a fixed action answers a tap with can leave after the claim, and reply to nothing
-// the customer wrote. Neither does the resend of a message the channel refused, whatever that message
-// was: a reply to these messages is in the thread itself, and counts there.
+// message, the text a fixed action answers a tap with and a message the platform sent can leave after
+// the claim, and reply to nothing the customer wrote. Neither does the resend of a message the channel
+// refused, whatever that message was: a reply to these messages is in the thread itself, and counts
+// there.
 async function claimWithoutReply(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: number[];
   errorAt: Date | null;
   page: readonly ChatwootMessageRow[];
+  whatsappProvider: string | null;
   now: Date;
   base: PrismaClient;
 }): Promise<"yes" | "no" | "too-early"> {
@@ -730,17 +734,19 @@ async function claimWithoutReply(p: {
   const claimedAt = claim.createdAt.getTime();
   if (p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
   const claimedSecond = Math.floor(claimedAt / 1000) * 1000;
-  const replied = p.page.some(
-    (m) =>
-      (m.messageType === "outgoing" || m.messageType === "template") &&
-      !m.private &&
+  const replied = p.page.some((m) => {
+    const author = outboundAuthor(m, p.whatsappProvider);
+    return (
+      author !== null &&
+      author !== "platform" &&
       !m.isReaction &&
       !m.imported &&
       !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
       !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
       replacedMessageId(m.sendId) === null &&
-      (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
-  );
+      (!m.createdAt || m.createdAt.getTime() >= claimedSecond)
+    );
+  });
   if (replied) return "no";
   return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";
 }

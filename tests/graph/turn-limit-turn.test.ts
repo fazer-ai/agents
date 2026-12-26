@@ -462,6 +462,7 @@ describe.skipIf(!dbUp)("the per-conversation turn limit", () => {
     try {
       const nudgeCalls = newCalls();
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },

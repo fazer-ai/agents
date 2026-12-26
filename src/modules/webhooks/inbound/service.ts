@@ -1252,7 +1252,7 @@ export async function processInboundDelivery(
       nudge: plan.nudge,
       runKey: plan.nudge.occasionId,
       deliverToResolved: plan.deliverToResolved,
-      probeLiveBeforeNote: true,
+      ifNotOurs: "note",
       base,
       deps: params.deps?.runtime,
       signal,

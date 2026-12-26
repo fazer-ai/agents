@@ -151,7 +151,7 @@ function nudge(
     postActions?: { assignLabels?: string[]; resolve?: boolean };
     base?: PrismaClient;
     stillWanted?: () => Promise<boolean>;
-    requireLiveBotOwnership?: boolean;
+    ifNotOurs?: "note" | "stop";
     getConversation?: (c: number) => Promise<unknown>;
     listContactConversationsByActivity?: (p: {
       contactId: number;
@@ -175,7 +175,7 @@ function nudge(
       nudge: opts.nudge ?? event(),
       postActions: opts.postActions,
       stillWanted: opts.stillWanted,
-      requireLiveBotOwnership: opts.requireLiveBotOwnership,
+      ifNotOurs: opts.ifNotOurs ?? "note",
       base: opts.base ?? appDb,
       deps: {
         makeModel: () =>
@@ -662,7 +662,7 @@ describe.skipIf(!dbUp)("proactive limit", () => {
     const { r, run } = nudge(5112, {
       nudge: { source: "followup", step: 2 },
       postActions: { assignLabels: ["sem-resposta"] },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base,
       getConversation: async (c) =>
         counted

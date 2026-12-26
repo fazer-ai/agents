@@ -301,6 +301,7 @@ describe.skipIf(!dbUp)("runAgentNudge: an agent that cannot author", () => {
       s,
       run: () =>
         runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:${convId}`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },

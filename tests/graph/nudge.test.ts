@@ -386,9 +386,11 @@ function statusClient(opts: { failOn?: string } = {}) {
       labelSets.push(labels);
       return {};
     },
+    // Never catches up with the toggles below, so what a transfer changes is what the turn itself
+    // remembers of it.
     getConversation: async (c: number) => ({
       id: c,
-      status: "open",
+      status: "pending",
       meta: {},
     }),
     toggleStatus: async (c: number, status: string) => {
@@ -719,6 +721,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     return {
       s,
       run: runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: eventNudge,
@@ -826,11 +829,11 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     } as unknown as ChatwootClient;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:${convId}`,
       nudge,
       deliverToResolved: true,
-      probeLiveBeforeNote: true,
       base: appDb,
       deps: {
         makeModel: () =>
@@ -897,17 +900,196 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(r.s.notes.map(([, t]) => t)).toEqual(heldNote);
   });
 
-  test("a mirror that already says the bot's costs no live read", async () => {
+  test("a mirror that says the bot's is asked of Chatwoot too, before the model and before the send", async () => {
     await seedStatus(8195, "pending", null);
     const r = await runLive(8195, livePending);
     expect(r.outcome).toBe("messaged");
-    expect(r.probes).toBe(0);
+    expect(r.probes).toBe(2);
+  });
+
+  // Chatwoot changes while the model writes. `mirror` is what the late webhook leaves behind.
+  const runWhileWriting = async (
+    convId: number,
+    before: string,
+    during: { mirror?: string; live: unknown | null },
+    nudge: AgentNudge = eventNudge,
+  ) => {
+    await seedStatus(convId, before, null);
+    const s = stub();
+    let live: unknown = await livePending(convId);
+    const client = {
+      ...s.client,
+      getConversation: async () => {
+        if (live === null) throw new Error("chatwoot 503");
+        return live;
+      },
+    } as unknown as ChatwootClient;
+    class ChangesWhileWriting extends BaseChatModel {
+      constructor() {
+        super({});
+      }
+      _llmType() {
+        return "fake-changes-while-writing";
+      }
+      async _generate(): Promise<ChatResult> {
+        live = during.live;
+        if (during.mirror) {
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { status: during.mirror },
+          });
+        }
+        const text = "Entraram 120 de 400.";
+        return { generations: [{ text, message: new AIMessage(text) }] };
+      }
+    }
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:${convId}`,
+      nudge,
+      deliverToResolved: true,
+      ifNotOurs: "note",
+      base: appDb,
+      deps: {
+        makeModel: () => new ChangesWhileWriting(),
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    return { s, outcome };
+  };
+
+  test("a late status webhook that lands during the model does not turn the message into a note", async () => {
+    const { s, outcome } = await runWhileWriting(8196, "pending", {
+      mirror: "snoozed",
+      live: await livePending(8196),
+    });
+    expect(outcome).toBe("messaged");
+    expect(s.messages).toEqual([[8196, "Entraram 120 de 400."]]);
+    expect(s.notes).toEqual([]);
+  });
+
+  test("a person who takes over during the model gets the note, though the mirror was behind", async () => {
+    const { s, outcome } = await runWhileWriting(8197, "snoozed", {
+      live: {
+        id: 8197,
+        status: "open",
+        meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+      },
+    });
+    expect(outcome).toBe("noted");
+    expect(s.messages).toEqual([]);
+    expect(s.notes.map(([, t]) => t)).toEqual(heldNote);
+  });
+
+  // The live read says a person, and the mirror, holding something newer, refuses that snapshot and
+  // still says the bot. The turn is a note from the start, so the mirror catching up in the middle of
+  // it is not a takeover.
+  test("a turn that started on a person's conversation keeps its tools when the mirror catches up", async () => {
+    const convId = 8202;
+    await seedStatus(convId, "pending", null);
+    const where = { tenantId, chatwootConversationId: convId };
+    await suDb.conversation.updateMany({
+      where,
+      data: { lastEventAt: new Date() },
+    });
+    const s = stub();
+    let asked = false;
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:${convId}`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      ifNotOurs: "note",
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          ({
+            invoke: async () => new AIMessage(""),
+            bindTools: () => ({
+              async invoke() {
+                if (asked) return new AIMessage("");
+                asked = true;
+                await suDb.conversation.updateMany({
+                  where,
+                  data: {
+                    status: "open",
+                    assigneeType: "User",
+                    assigneeId: 55,
+                  },
+                });
+                return new AIMessage({
+                  content: "",
+                  tool_calls: [
+                    {
+                      name: "set_labels",
+                      args: { add: ["urgente"] },
+                      id: "c1",
+                    },
+                  ],
+                });
+              },
+            }),
+          }) as never,
+        makeClient: async () =>
+          ({
+            ...s.client,
+            getConversation: async () => ({
+              id: convId,
+              status: "open",
+              last_activity_at: 1,
+              meta: {
+                assignee_type: "User",
+                assignee: { id: 55, name: "Ana" },
+              },
+            }),
+          }) as unknown as ChatwootClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).not.toBe("messaged");
+    expect(s.labelSets).toEqual([["urgente"]]);
+  });
+
+  // The mirror's word, which the read before the model has just reconciled.
+  test("a second live read that fails falls back to the mirror", async () => {
+    const free = await runWhileWriting(8198, "snoozed", { live: null });
+    expect(free.outcome).toBe("messaged");
+    expect(free.s.messages).toEqual([[8198, "Entraram 120 de 400."]]);
+    const taken = await runWhileWriting(8201, "snoozed", {
+      mirror: "open",
+      live: null,
+    });
+    expect(taken.outcome).toBe("noted");
+    expect(taken.s.messages).toEqual([]);
+  });
+
+  test("event: a person holds it in Chatwoot and the mirror still says the bot", async () => {
+    await seedStatus(8199, "pending", null);
+    const r = await runLive(8199, async (c) => ({
+      id: c,
+      status: "open",
+      meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+    }));
+    expect(r.s.messages).toEqual([]);
+    expect(r.outcome).toBe("noted");
+  });
+  test("event: the agent's own close is not recognised by the live read", async () => {
+    await seedStatus(8200, "snoozed", null, null, "agent");
+    const r = await runLive(8200, async (c) => ({
+      id: c,
+      status: "resolved",
+      meta: {},
+    }));
+    expect(r.outcome).toBe("messaged");
   });
 
   test("bot-handling conversation → messages the customer", async () => {
     await seedConv(900, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:900`,
       nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -946,6 +1128,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     };
     expect(
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9431`,
         nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -959,6 +1142,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9432, "User");
     const held = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9432`,
       nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -983,6 +1167,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(18340, "User");
     const human = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18340`,
       nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -993,6 +1178,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(18341, null);
     const bot = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18341`,
       nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -1009,6 +1195,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(18342, null, new Date(Date.now() - 48 * 3_600_000));
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18342`,
       nudge: { source: "ASAAS", status: "paid" },
@@ -1047,6 +1234,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18344`,
       nudge: { source: "ASAAS", status: "paid" },
@@ -1078,6 +1266,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const saver = new MemorySaver();
     const threadId = `${tenantId}:${instanceId}:18345`;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId,
       nudge: { source: "ASAAS", status: "paid" },
@@ -1125,6 +1314,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       const saver = new MemorySaver();
       const threadId = `${tenantId}:${instanceId}:${conv}`;
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1181,6 +1371,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18349`,
       nudge: { source: "ASAAS", status: "paid" },
@@ -1222,6 +1413,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(18350, null, new Date(Date.now() - 48 * 3_600_000));
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18350`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1263,7 +1455,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:18351`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: (() => model) as never,
@@ -1285,6 +1477,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(18352, null, new Date(Date.now() - 48 * 3_600_000));
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18352`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1321,6 +1514,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18353`,
       nudge: { source: "document_approval", kind: "approved" },
@@ -1360,6 +1554,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     } as unknown as ChatwootClient;
     await expect(
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:18354`,
         nudge: { source: "ASAAS", status: "paid" },
@@ -1398,6 +1593,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     await expect(
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:18355`,
         nudge: { source: "ASAAS", status: "paid" },
@@ -1431,6 +1627,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     };
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18356`,
       nudge: { source: "ASAAS", status: "paid" },
@@ -1478,6 +1675,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18348`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1524,6 +1722,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       return { id: 77001 };
     };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:8461`,
       nudge: {
@@ -1557,6 +1756,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     const NOTE = "Separei o link de pagamento acima para você.";
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:17882`,
       nudge: {
@@ -1606,6 +1806,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       return { id: 77002 };
     };
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:8462`,
       nudge: {
@@ -1640,6 +1841,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     (s.client as unknown as Record<string, unknown>).sendPrivateNote =
       async () => ({ id: 77003 });
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:8463`,
       nudge: {
@@ -1696,6 +1898,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s2 = stub();
     try {
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9454`,
         nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -1747,6 +1950,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(convId, null);
     try {
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1810,6 +2014,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
 
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:909`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1876,6 +2081,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }
 
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9979`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -1940,6 +2146,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
 
     const cp = new MemorySaver();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9889`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2029,6 +2236,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       }
       const saver = new MemorySaver();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: {
@@ -2104,6 +2312,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }
 
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9717`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2178,7 +2387,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:9719`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () => new LabelModel(),
@@ -2258,6 +2467,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }
 
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9718`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2318,6 +2528,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
 
     const cp = new MemorySaver();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9890`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2426,6 +2637,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       (job, jobBase) => ingestHandler(job, jobBase, saver),
       () =>
         runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:917`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2506,6 +2718,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
 
     await expect(
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:914`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2556,6 +2769,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9661, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9661`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2653,6 +2867,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       await seedConv(convId, null);
       const s = stub();
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2725,6 +2940,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       await seedConv(9690, null);
       const s = stub();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9690`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2782,7 +2998,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:9667`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () => {
@@ -2818,6 +3034,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9668, null);
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9668`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2849,6 +3066,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       return {};
     };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9663`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2913,6 +3131,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       }
     }
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9664`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2933,6 +3152,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9662, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9662`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2955,6 +3175,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(999, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:999`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -2992,6 +3213,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(18338, null);
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18338`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3074,6 +3296,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }
     const model = new SkipsThenLabels();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9997`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3097,6 +3320,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const saver = new MemorySaver();
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:907`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3133,6 +3357,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const saver = new MemorySaver();
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:908`,
       nudge: {
@@ -3207,6 +3432,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
 
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:941`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3287,6 +3513,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:957`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3349,6 +3576,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await markTurnOwning(owner, appDb);
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:962`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3389,7 +3617,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(withNote.at(-1)?.some((m) => isNudgeTurn(m))).toBe(true);
   });
 
-  // NOTE: LIVE WHERE THE CALLER ASKED FOR LIVE. `requireLiveBotOwnership` is the mode that does not
+  // NOTE: LIVE WHERE THE CALLER ASKED FOR LIVE. A caller that stops (`ifNotOurs: "stop"`) does not
   // trust the mirror: the assignment webhook can be delayed or lost, and the send path re-probes
   // Chatwoot instead of reading the row. The note is durable and no later probe can unwrite it, so
   // it gets the same certainty the send gets: here the mirror still says the bot owns it and the
@@ -3431,7 +3659,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:963`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () => new FakeListChatModel({ responses: ["Tudo certo?"] }),
@@ -3490,7 +3718,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:9671`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () => new FakeListChatModel({ responses: ["Tudo certo?"] }),
@@ -3546,7 +3774,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:${convId}`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () => new FakeListChatModel({ responses: ["Tudo certo?"] }),
@@ -3608,7 +3836,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:${convId}`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: unreadable,
       deps: {
         makeModel: () => new FakeListChatModel({ responses: ["Tudo certo?"] }),
@@ -3667,6 +3895,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }) as unknown as typeof appDb;
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:961`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3738,6 +3967,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }) as unknown as typeof appDb;
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:965`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3800,6 +4030,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }) as unknown as typeof appDb;
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3854,6 +4085,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3895,6 +4127,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3941,6 +4174,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:958`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -3968,6 +4202,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(942, null, new Date(), contactInboxId);
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:942`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4021,6 +4256,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     let releasing: Promise<void> | null = null;
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:948`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4091,6 +4327,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     let settled = false;
     const s = stub();
     const run = runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:951`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4163,6 +4400,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }) as unknown as PrismaClient;
 
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:946`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4188,6 +4426,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(944, null, new Date(), contactInboxId);
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:944`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4218,7 +4457,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
   // NOTE: Outside the window the handoff tool's free-form send is the one the provider refuses, so
   // suppressing the follow-up's own output there would leave no trace at all; the suppression
   // belongs only to the branch where a free-form send would have happened. An inactivity follow-up
-  // runs with requireLiveBotOwnership (followups/handlers.ts), so the check before delivery is a
+  // runs with `ifNotOurs: "stop"` (followups/handlers.ts), so the check before delivery is a
   // live GET, which sees the tool's toggleStatus and answers `stale`: the caller ends the ladder
   // with no watermark and no next step. The shortcut must NOT answer before the probe: `messaged`
   // stamps the watermark and schedules another step against a conversation a human just took.
@@ -4245,7 +4484,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       threadId: `${tenantId}:${instanceId}:9907`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
       postActions: { assignLabels: ["follow-up"], resolve: true },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () =>
@@ -4260,7 +4499,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     });
     // NOTE: Not "stale": the live probe sees the conversation our own transfer just opened, but the
     // line was delivered, so the episode says so. The probe still fails closed for a HUMAN who took
-    // over (`requireLiveBotOwnership` covers that in the tests above).
+    // over (`ifNotOurs: "stop"` covers that in the tests above).
     expect(outcome).toBe("messaged");
     // Only the closing line: the model's final text is never a second customer-facing post.
     expect(s.messages).toEqual([[9907, "Um humano vai te atender."]]);
@@ -4278,6 +4517,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9940, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9940`,
       nudge: { source: "followup", kind: "inactivity", step: 3 },
@@ -4308,6 +4548,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9941, null);
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9941`,
       nudge: { source: "followup", kind: "inactivity", step: 3 },
@@ -4399,9 +4640,8 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           assignLabels: ["resolvido-pela-ia"],
           resolve: opts.resolve ?? true,
         },
-        ...(opts.postActionsOnly
-          ? { postActionsOnly: true, requireLiveBotOwnership: true }
-          : {}),
+        ifNotOurs: opts.postActionsOnly ? "stop" : "note",
+        postActionsOnly: opts.postActionsOnly,
         base: appDb,
         deps: {
           makeModel: () => new FakeListChatModel({ responses: [""] }),
@@ -4455,6 +4695,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       await seedConv(9855, null);
       await withCaseInbox(() =>
         runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9855`,
           nudge: { source: "followup", kind: "inactivity", step: 2 },
@@ -4498,6 +4739,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(6714, null);
     const st = statusClient();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:6714`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4533,6 +4775,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(6715, null);
     const st = statusClient({ failOn: "open" });
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:6715`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4575,6 +4818,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(6716, null);
     const st = statusClient();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:6716`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4601,6 +4845,54 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
   // the deferred one runtime.ts applies. Both must record the same origin: this is the only closing
   // the funnel counts, so a producer that forgets to stamp silently undercounts real resolutions,
   // and one that stamps on the wrong path inflates them.
+  for (const [convId, live, own] of [
+    [98511, false, false],
+    [98512, false, true],
+    [98513, true, false],
+  ] as const) {
+    test(`own close: the agent resolves and then writes (live=${live} deliverToResolved=${own})`, async () => {
+      await seedConv(convId, null);
+      const s = stub();
+      let status = "pending";
+      let at = 1_700_500_000.75;
+      const client = {
+        ...((await s.makeClient()) as unknown as Record<string, unknown>),
+        getConversation: async () => ({
+          id: convId,
+          status,
+          meta: { assignee_type: null, assignee: null },
+          last_activity_at: at,
+          updated_at: at,
+        }),
+        toggleStatus: async (_c: number, to: string) => {
+          status = to;
+          at += 1;
+          return {};
+        },
+      } as never;
+      const outcome = await runAgentNudge({
+        tenantId,
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+        nudge: { source: "followup", kind: "inactivity", step: 1 },
+        ifNotOurs: live ? "stop" : "note",
+        deliverToResolved: own,
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new ResolveThenReplyModel("Tudo certo por aqui!") as never,
+          makeClient: async () => client,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        },
+      });
+      expect({ outcome, status, messages: s.messages }).toEqual({
+        outcome: "messaged",
+        status: "resolved",
+        messages: [[convId, "Tudo certo por aqui!"]],
+      });
+    });
+  }
+
   test("the agent's own resolve on a nudge turn is recorded as the agent's", async () => {
     await seedConv(9942, null);
     const s = stub();
@@ -4622,6 +4914,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       } as never;
     };
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9942`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4654,6 +4947,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     const wanted = retireOn(s, "setConversationLabels");
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9994`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4681,6 +4975,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     const wanted = retireOn(s, "getConversationLabels", 2);
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9996`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4724,7 +5019,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       threadId: `${tenantId}:${instanceId}:9992`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
       postActions: { assignLabels: ["follow-up"], resolve: true },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       stillWanted: async () => wanted,
       base: appDb,
       deps: {
@@ -4768,7 +5063,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       threadId: `${tenantId}:${instanceId}:9993`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
       postActions: { assignLabels: ["follow-up"] },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () => new FakeListChatModel({ responses: ["Tudo certo?"] }),
@@ -4791,6 +5086,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     // check happens to be second, and the run would stop before it ever transferred.
     const wanted = retireOn(s, "toggleStatus");
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9983`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4826,6 +5122,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     let asks = 0;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9985`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4878,6 +5175,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let wanted = true;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9986`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -4941,6 +5239,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         const saver = new MemorySaver();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9871`,
           nudge: {
@@ -5025,6 +5324,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         try {
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:9874`,
             nudge: {
@@ -5117,6 +5417,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           await seedConv(convId, null);
           const s = stub();
           await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:${convId}`,
             nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5170,6 +5471,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let wanted = true;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9984`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5222,6 +5524,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9912, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9912`,
       nudge: { source: "followup", kind: "inactivity", step: 2 },
@@ -5265,6 +5568,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     await expect(
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9911`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5296,6 +5600,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const wanted = retireOn(s, "toggleStatus");
     await expect(
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9987`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5346,6 +5651,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         const seen: string[] = [];
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9965`,
           nudge: { source: "ASAAS", status: "paid" },
@@ -5394,6 +5700,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     } as unknown as ChatwootClient;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9908`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5449,6 +5756,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     } as unknown as ChatwootClient;
     await expect(
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9909`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5470,6 +5778,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9906, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9906`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5513,6 +5822,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       },
     } as unknown as ChatwootClient;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9963`,
       nudge: { source: "ASAAS", status: "paid" },
@@ -5611,6 +5921,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9960, null);
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9960`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5666,6 +5977,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         const cp = new MemorySaver();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18480`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5709,6 +6021,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(7113, null);
     const deps = await graphDepsOf(() =>
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:7113`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5733,6 +6046,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       await seedConv(convId, null);
       return settlesDuring(() =>
         runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:${convId}`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5767,6 +6081,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         },
       };
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -5828,6 +6143,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       // The follow-up's own reply trips the gate too; what it does after the tool's verdict is
       // other tests' business, so a throw there is kept rather than raised.
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -6031,6 +6347,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         return [];
       };
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       signal: deadline.signal,
       tenantId,
       threadId: `${tenantId}:${instanceId}:${convId}`,
@@ -6142,6 +6459,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9966, null);
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9966`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -6219,6 +6537,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let wanted = true;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9980`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -6269,6 +6588,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     // reports no usage, so `persistUsage` never fires, and the client is built before generation.
     let asks = 0;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -6303,6 +6623,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     const saver = new MemorySaver();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -6350,6 +6671,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9968, null);
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9968`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -6421,8 +6743,8 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       async () => {
         await seedConv(9972, null);
         const s = stub();
-        // Only the ownership read is broken, and only its SECOND call: the first decides the
-        // turn may post at all, and breaking it would test a different branch. The hand-back note
+        // Only the ownership read is broken, and only its THIRD call: the first is the
+        // tool boundary's, the second decides the turn may post at all, and breaking it would test a different branch. The hand-back note
         // takes a read with this same projection, but only when a note is owed; this thread carries
         // no handoff, so it asks for none.
         let ownershipReads = 0;
@@ -6441,7 +6763,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
                   sel.assigneeType === true &&
                   sel.assigneeId === true &&
                   sel.status === true;
-                if (isOwnershipRead && ++ownershipReads === 2) {
+                if (isOwnershipRead && ++ownershipReads === 3) {
                   throw new Error("db went away");
                 }
                 return query(args);
@@ -6450,6 +6772,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           },
         }) as unknown as typeof appDb;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9972`,
           nudge: { source: "event", kind: "inactivity", step: 1 },
@@ -6477,7 +6800,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         expect(
           s.notes.filter(([, t]) => t.includes("Guardrail (output)")).length,
         ).toBe(1);
-        expect(ownershipReads).toBe(2);
+        expect(ownershipReads).toBe(3);
       },
     );
   });
@@ -6523,7 +6846,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
                   sel.assigneeType === true &&
                   sel.assigneeId === true &&
                   sel.status === true;
-                if (isOwnershipRead && ++ownershipReads === 2) {
+                if (isOwnershipRead && ++ownershipReads === 3) {
                   throw new Error("db went away");
                 }
                 return query(args);
@@ -6532,6 +6855,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           },
         }) as unknown as typeof appDb;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9978`,
           nudge: { source: "event", kind: "inactivity", step: 1 },
@@ -6558,7 +6882,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         expect(s.messages).toEqual([]);
         expect(s.notes).toEqual([[9978, "Ainda por aí?"]]);
         expect(s.resolved).toEqual([]);
-        expect(ownershipReads).toBe(2);
+        expect(ownershipReads).toBe(3);
       },
     );
   });
@@ -6583,7 +6907,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       tenantId,
       threadId: `${tenantId}:${instanceId}:9971`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: () =>
@@ -6638,7 +6962,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           threadId: `${tenantId}:${instanceId}:9970`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
           postActions: { assignLabels: ["follow-up"], resolve: true },
-          requireLiveBotOwnership: true,
+          ifNotOurs: "stop",
           base: appDb,
           deps: {
             makeModel: ((cfg: { model: string }) =>
@@ -6701,7 +7025,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           threadId: `${tenantId}:${instanceId}:9900`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
           postActions: { assignLabels: ["follow-up"], resolve: true },
-          requireLiveBotOwnership: true,
+          ifNotOurs: "stop",
           base: appDb,
           deps: {
             makeModel: ((cfg: { model: string }) =>
@@ -6762,7 +7086,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           threadId: `${tenantId}:${instanceId}:9969`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
           postActions: { assignLabels: ["follow-up"], resolve: true },
-          requireLiveBotOwnership: true,
+          ifNotOurs: "stop",
           base: appDb,
           deps: {
             makeModel: ((cfg: { model: string }) =>
@@ -6837,7 +7161,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           threadId: `${tenantId}:${instanceId}:9967`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
           postActions: { assignLabels: ["follow-up"], resolve: true },
-          requireLiveBotOwnership: true,
+          ifNotOurs: "stop",
           base: appDb,
           deps: {
             makeModel: ((cfg: { model: string }) =>
@@ -6902,7 +7226,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         threadId: `${tenantId}:${instanceId}:${conversationId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
         postActions: { assignLabels: ["follow-up"], resolve: true },
-        requireLiveBotOwnership: true,
+        ifNotOurs: "stop",
         base: appDb,
         deps: {
           makeModel: ((cfg: { model: string }) => {
@@ -6999,7 +7323,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           threadId: `${tenantId}:${instanceId}:9977`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
           postActions: { assignLabels: ["follow-up"], resolve: true },
-          requireLiveBotOwnership: true,
+          ifNotOurs: "stop",
           base: appDb,
           deps: {
             makeModel: ((cfg: { model: string }) =>
@@ -7061,6 +7385,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9964, null);
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9964`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7117,6 +7442,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9704, null);
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9704`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7173,6 +7499,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = statusClient({ failOn: "open" });
         const saver = new MemorySaver();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9705`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7242,6 +7569,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let judged = false;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9707`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7309,6 +7637,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let judged = false;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9708`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7383,6 +7712,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9706, null);
         const s = statusClient();
         await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9706`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7441,6 +7771,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         const seen: string[] = [];
         await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9961`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7492,6 +7823,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(9962, null);
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9962`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7556,6 +7888,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let judged = false;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9973`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7628,6 +7961,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let judged = false;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9974`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7705,6 +8039,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let judged = false;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9975`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7757,6 +8092,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(18343, null, new Date(Date.now() - 48 * 3_600_000));
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18343`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -7791,6 +8127,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         const reply = 'Pago: {"valor": 100}';
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:47121`,
           nudge: { source: "ASAAS", status: "paid" },
@@ -7864,6 +8201,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
             [18972, followUpStep()],
           ] as const) {
             const outcome = await runAgentNudge({
+              ifNotOurs: "note",
               tenantId,
               threadId: `${tenantId}:${instanceId}:${convId}`,
               nudge,
@@ -7894,6 +8232,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
             [18974, undefined],
           ] as const) {
             const outcome = await runAgentNudge({
+              ifNotOurs: "note",
               tenantId,
               threadId: `${tenantId}:${instanceId}:${convId}`,
               nudge: snoozedStep(convId, template),
@@ -7918,6 +8257,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           await seedConv(18975, null, new Date());
           const s = stub();
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:18975`,
             nudge: followUpStep({ name: "passo_visita" }),
@@ -8029,6 +8369,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           const saver = new MemorySaver();
           const threadId = `${tenantId}:${instanceId}:7587`;
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId,
             nudge: reminder,
@@ -8092,6 +8433,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           const saver = new MemorySaver();
           const threadId = `${tenantId}:${instanceId}:7589`;
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId,
             nudge: reminder,
@@ -8141,6 +8483,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           const warn = spyOn(logger, "warn");
           try {
             const outcome = await runAgentNudge({
+              ifNotOurs: "note",
               tenantId,
               threadId,
               nudge: reminder,
@@ -8180,6 +8523,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           const saver = new MemorySaver();
           const threadId = `${tenantId}:${instanceId}:7588`;
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId,
             nudge: reminder,
@@ -8204,6 +8548,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           await seedConv(7563, null, new Date(Date.now() - 48 * 3_600_000));
           const s = templateStub();
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:7563`,
             nudge: {
@@ -8256,6 +8601,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
             return [parseTemplateDefinition(LEMBRETE)];
           };
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:7565`,
             nudge: {
@@ -8294,6 +8640,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           const saver = new MemorySaver();
           const threadId = `${tenantId}:${instanceId}:7591`;
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId,
             nudge: {
@@ -8335,6 +8682,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           const saver = new MemorySaver();
           const threadId = `${tenantId}:${instanceId}:7592`;
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId,
             nudge: {
@@ -8364,6 +8712,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           await seedConv(7564, null, new Date(Date.now() - 48 * 3_600_000));
           const s = templateStub();
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:7564`,
             nudge: {
@@ -8399,6 +8748,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           await seedConv(7566, null, new Date(Date.now() - 48 * 3_600_000));
           const s = templateStub();
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:7566`,
             nudge: {
@@ -8462,6 +8812,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
             return [parseTemplateDefinition(named)];
           };
           const outcome = await runAgentNudge({
+            ifNotOurs: "note",
             tenantId,
             threadId: `${tenantId}:${instanceId}:7567`,
             nudge: {
@@ -8522,6 +8873,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = stub();
         let judged = false;
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9976`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -8592,6 +8944,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       } as never;
     };
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9943`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -8618,6 +8971,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9903, null, new Date(Date.now() - 48 * 3_600_000));
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9903`,
       nudge: { source: "followup", kind: "inactivity", step: 3 },
@@ -8656,6 +9010,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(18651, null, new Date(Date.now() - 48 * 3_600_000));
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18651`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -8705,6 +9060,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(18654, "User", new Date(Date.now() - 48 * 3_600_000));
         const s = stub();
         await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18654`,
           nudge: { source: "ASAAS", status: "paid" },
@@ -8744,6 +9100,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           },
         });
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18653`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -8782,6 +9139,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         await seedConv(18652, null, new Date(Date.now() - 48 * 3_600_000));
         const s = stub();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:18652`,
           nudge: {
@@ -8837,6 +9195,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(903, null, new Date(Date.now() - 48 * 3_600_000));
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:903`,
       nudge: { source: "ASAAS", status: "paid" },
@@ -8869,6 +9228,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     expect(
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9433`,
         nudge: { source: "ASAAS", status: "paid" },
@@ -8888,6 +9248,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(9434, null, new Date(Date.now() - 48 * 3_600_000));
     const h = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9434`,
       nudge: { source: "followup", kind: "inactivity", step: 3 },
@@ -8915,6 +9276,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(902, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:902`,
       nudge: { source: "ASAAS", status: "overdue" },
@@ -8935,6 +9297,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(904, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:904`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -8995,6 +9358,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     }
     try {
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9074`,
         nudge: { source: "followup", kind: "inactivity" },
@@ -9018,6 +9382,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(905, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:905`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -9041,6 +9406,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(906, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:906`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -9063,6 +9429,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(910, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:910`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -9088,6 +9455,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(911, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:911`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -9111,6 +9479,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(912, "User");
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:912`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -9132,6 +9501,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
   test("thread/tenant mismatch → no-conversation (fail-closed)", async () => {
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId + 999n}:${instanceId}:900`,
       nudge: { source: "ASAAS" },
@@ -9149,6 +9519,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(913, null, new Date());
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:913`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -9186,6 +9557,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(18339, null, new Date());
     const s = stub();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:18339`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -9288,6 +9660,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       const s = stub();
       const saver = new MemorySaver();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:47101`,
         nudge: { source: "document_approval", kind: "approved" },
@@ -9319,6 +9692,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       const s = stub();
       const saver = new MemorySaver();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:47102`,
         nudge: { source: "document_approval", kind: "approved" },
@@ -9350,6 +9724,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       const saver = new MemorySaver();
       let late = false;
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:47103`,
         nudge: { source: "document_approval", kind: "approved" },
@@ -9403,7 +9778,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         threadId: `${tenantId}:${instanceId}:47104`,
         nudge: { source: "document_approval", kind: "approved" },
         approvedDocument: approvedDoc(),
-        requireLiveBotOwnership: true,
+        ifNotOurs: "stop",
         base: appDb,
         deps: {
           makeModel: () =>
@@ -9439,6 +9814,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         };
       const saver = new MemorySaver();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:47105`,
         nudge: { source: "document_approval", kind: "approved" },
@@ -9478,6 +9854,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       const saver = new MemorySaver();
       const threadId = `${tenantId}:${instanceId}:47120`;
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId,
         nudge: { source: "document_approval", kind: "approved" },
@@ -9506,6 +9883,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         const s = statusClient({ failOn: "open" });
         const saver = new MemorySaver();
         const outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:47106`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -9557,7 +9935,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           threadId: `${tenantId}:${instanceId}:47107`,
           nudge: { source: "followup", kind: "snoozed", step: 1 },
           holder: "snoozed-human",
-          requireLiveBotOwnership: true,
+          ifNotOurs: "stop",
           base: appDb,
           deps: {
             makeModel: guardBranch(
@@ -9613,6 +9991,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       const s = stub();
       const capture = new PromptCapturingModel("Oi, tudo certo por aí?");
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9749`,
         nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -9652,6 +10031,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const s = stub();
     const capture = new ScriptedCaptureModel([{ reply: "Oi, tudo certo?" }]);
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:11380`,
       nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -9696,7 +10076,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       nudge: { source: "followup", kind: "inactivity", step: 2 },
       postActions: { assignLabels: ["sem-resposta"], resolve: true },
       postActionsOnly: true,
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       base: appDb,
       deps: {
         makeModel: noModel,
@@ -9721,6 +10101,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     await seedConv(10231, null);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:10231`,
       nudge: { source: "followup", kind: "inactivity", step: 2 },
@@ -9749,7 +10130,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       nudge: { source: "followup", kind: "inactivity", step: 2 },
       postActions: { assignLabels: ["sem-resposta"], resolve: true },
       postActionsOnly: true,
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       // The entry ask says yes; the retire lands before the close asks again.
       stillWanted: async () => ++asks === 1,
       base: appDb,
@@ -9800,6 +10181,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const model = new Refusing(5);
     const run = () =>
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:16624`,
         nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
@@ -9884,6 +10266,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const stored: string[][] = [];
     for (let i = 0; i < 4; i++) {
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: thread,
         runKey: "job:77",
@@ -9985,6 +10368,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         }
       }
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: thread,
         ...(keyed ? { runKey: "job:16670" } : {}),
@@ -10047,6 +10431,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     const thread = `${tenantId}:${instanceId}:16628`;
     const run = () =>
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: thread,
         runKey: "job:78",
@@ -10097,6 +10482,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       THREAD_STATE_NODE,
     );
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: thread,
       runKey: "job:80",
@@ -10159,6 +10545,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       THREAD_STATE_NODE,
     );
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: thread,
       runKey: "job:79",

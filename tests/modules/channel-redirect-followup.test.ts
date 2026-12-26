@@ -1596,6 +1596,65 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
     }
   }
 
+  const person = (c: number) => ({
+    id: c,
+    status: "open",
+    meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+  });
+  const runOwned = async (
+    mirror: {
+      status: string;
+      assigneeType: string | null;
+      assigneeId: number | null;
+    },
+    live: (c: number) => unknown,
+  ) => {
+    await suDb.agentTurnDelivery.deleteMany({ where: { tenantId } });
+    await suDb.conversation.updateMany({
+      where: {
+        tenantId,
+        chatwootConversationId: { in: [WIDGET_CONV, ENTRY_CONV] },
+      },
+      data: { ...mirror, redirectClosedAt: null },
+    });
+    const job = await claimed();
+    const s = stubClient();
+    const client = (await s.makeClient()) as unknown as Record<string, unknown>;
+    client.getConversation = async (c: number) => live(c);
+    try {
+      await redirectFollowUpHandler(job, appDb, {
+        ...deps(),
+        makeClient: async () => client as unknown as ChatwootClient,
+      });
+    } finally {
+      await suDb.conversation.updateMany({
+        where: {
+          tenantId,
+          chatwootConversationId: { in: [WIDGET_CONV, ENTRY_CONV] },
+        },
+        data: {
+          status: "pending",
+          assigneeType: null,
+          assigneeId: null,
+          redirectClosedAt: null,
+        },
+      });
+    }
+    return s.sent;
+  };
+  const heldByBot = { status: "pending", assigneeType: null, assigneeId: null };
+
+  test("a chat nudge goes out over a mirror still snoozed when Chatwoot says pending", async () => {
+    const r = await runOwned(
+      { status: "snoozed", assigneeType: null, assigneeId: null },
+      (c) => ({ id: c, status: "pending", meta: {} }),
+    );
+    expect(r).toEqual([[WIDGET_CONV, "Ainda por aí?"]]);
+  });
+  test("a chat nudge is not sent over a person the mirror has not seen yet", async () => {
+    const r = await runOwned(heldByBot, person);
+    expect(r).toEqual([]);
+  });
   // Every reschedule here rebuilds the payload field by field, so the episode stamp the retirement
   // reads has to be listed on each one or the ladder loses it at the first stage advance, and a
   // ladder with no stamp reads as the PREVIOUS episode's, which is

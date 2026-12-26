@@ -7,6 +7,7 @@ import { REJECTED_TENANT_SELECTOR_HEADER } from "@/lib/console-params";
 import {
   ActiveTenantNotFoundError,
   type AppError,
+  type FileProblem,
   TenantSelectorRefusedError,
   type TranslatedParam,
 } from "@/lib/errors";
@@ -29,6 +30,20 @@ export interface RefusalBody {
   field?: string;
   // The playground turn the refusal ended, for the console's link to its log lines.
   turnId?: string;
+  // The first problems of a refused file, and how many it has in all.
+  problems?: RefusalProblem[];
+  problemCount?: number;
+  // The revision of the data the refusal describes, sent back to accept it.
+  revision?: number;
+  // The agents the refusal names, whose ids go back to accept it.
+  agents?: { id: string; name: string }[];
+}
+
+export interface RefusalProblem {
+  line: number;
+  // The header of the file, or null when the problem is the whole line.
+  column: string | null;
+  reason: string;
 }
 
 // A phrase in `locale`, its own phrase params first: a reason that names where it failed (`block "b1"`)
@@ -43,6 +58,19 @@ function translatedPhrase(locale: Locale, p: TranslatedParam): string {
       )
     : undefined;
   return translateWithLocale(locale, p.key, p.message, params);
+}
+
+// Each problem of a file, with its reason in the caller's language.
+export function problemsIn(
+  acceptLanguage: string | null,
+  problems: FileProblem[],
+): RefusalProblem[] {
+  const locale = getLocaleFromHeader(acceptLanguage);
+  return problems.map(({ line, column, problem }) => ({
+    line,
+    column,
+    reason: translatedPhrase(locale, problem),
+  }));
 }
 
 export function refusalBody(
@@ -71,6 +99,14 @@ export function refusalBody(
     error: message,
     ...(field ? { field } : {}),
     ...(error.turnId ? { turnId: error.turnId } : {}),
+    ...(error.fileProblems
+      ? {
+          problems: problemsIn(acceptLanguage, error.fileProblems.told),
+          problemCount: error.fileProblems.count,
+        }
+      : {}),
+    ...(error.revision === undefined ? {} : { revision: error.revision }),
+    ...(error.agents ? { agents: error.agents } : {}),
   };
 }
 

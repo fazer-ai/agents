@@ -67,6 +67,7 @@ function catalogWith(templates: unknown[]) {
     rag: RAG_TOOL_NAMES.map((n) => ({ name: n })),
     toolDefinitions: [],
     mcpConnections: [],
+    dataTables: [],
     integrationInstances: [],
     knowledgeBases: [],
     codeTools: [],

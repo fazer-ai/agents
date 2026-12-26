@@ -1,0 +1,535 @@
+import type { PrismaClient } from "@/../generated/prisma/client";
+import { decryptJson } from "@/api/lib/crypto";
+import logger from "@/api/lib/logger";
+import { ConflictError } from "@/lib/errors";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { ChatwootStatusConflictError } from "@/modules/chatwoot/client";
+import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
+import {
+  type LoadChatwootClientDeps,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
+import { parseLiveConversation } from "@/modules/chatwoot/normalize";
+import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { emitFlowEvent } from "@/modules/flowlog/service";
+import {
+  CUT_TURN_NOTE,
+  type HeldDestination,
+  heldDestination,
+  type InboxResponder,
+  inboxResponder,
+  OVERDUE_NOTE,
+  ourBotIds,
+  owesOpening,
+  unansweredSince,
+} from "./held";
+import { customerWaitingOn } from "./held-evidence";
+import {
+  handoffConversation,
+  requireAnsweringResponder,
+  returnConversationToAgent,
+} from "./service";
+
+// Moves ONE conversation a bot of ours is holding for an agent that will not answer it (the rule is in
+// ./held.ts). A person who takes it meanwhile keeps it: Chatwoot is read right before each write, the
+// opening is conditional on `pending`, and a state that moved is read back and decided again.
+
+// `actorType`: the audit rows these moves write are the system's, not an unnamed person's.
+function sysCtx(tenantId: bigint): TenantContext {
+  return {
+    tenantId,
+    userId: null,
+    role: "TENANT_ADMIN",
+    actorType: "system",
+  };
+}
+
+export type HeldOutcome =
+  // Nothing to move: a person or another vendor has it, it is not `pending`, or its agent answers it.
+  | "stays"
+  // The inbox's agent holds it now.
+  | "agent"
+  // `open`, with nobody of ours on it.
+  | "team";
+
+// The hand-back's refusals that say the inbox's agent cannot answer THIS conversation, which is what
+// sends it to the team. The others (the binding or the conversation moved) are about a moment, and a
+// retry decides again.
+const CANNOT_ANSWER = new Set<string>([
+  "errors.returnNoResponder",
+  "errors.returnAgentOff",
+  "errors.returnAgentObserves",
+  "errors.returnAgentNoBot",
+  "errors.returnAgentNotRunnable",
+  "errors.returnAgentTestSilent",
+  "errors.returnAgentNotAttached",
+]);
+
+interface Held {
+  id: bigint;
+  chatwootInstanceId: bigint;
+  chatwootConversationId: number;
+  inboxDbId: bigint;
+  threadId: string;
+  holder: { assigneeType: string | null; assigneeId: number | null };
+  responder: InboxResponder | null;
+  destination: HeldDestination;
+  // Its message waited too long for the inbox's agent to answer it now.
+  waited: boolean;
+  // A turn the change stopped had already written outside, so the team gets it, with a note.
+  acted: boolean;
+  lastInboundMessageId: number | null;
+}
+
+async function readHeld(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+  p: { answersFrom?: Date },
+): Promise<Held | null> {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: {
+        id: true,
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+        threadId: true,
+        status: true,
+        assigneeType: true,
+        assigneeId: true,
+        lastInboundMessageId: true,
+        openedForTeamMessageId: true,
+        cutAfterAction: true,
+        inbox: {
+          select: { id: true, agentId: true, chatwootInstanceId: true },
+        },
+      },
+    });
+    if (!conv?.inbox || conv.status !== "pending") return null;
+    if (conv.assigneeType !== null && conv.assigneeType !== "AgentBot")
+      return null;
+    const holderBotId =
+      conv.assigneeType === "AgentBot" ? conv.assigneeId : null;
+    if (
+      holderBotId !== null &&
+      !(await ourBotIds(db, conv.chatwootInstanceId)).has(holderBotId)
+    )
+      return null;
+    const responder = await inboxResponder(db, conv.inbox);
+    const destination = heldDestination(holderBotId, responder);
+    const acted = conv.cutAfterAction;
+    const waited =
+      !acted &&
+      destination === "agent" &&
+      p.answersFrom !== undefined &&
+      // Given back by the team since, it is the agent's.
+      conv.openedForTeamMessageId !== conv.lastInboundMessageId &&
+      (await db.conversation.count({
+        where: { id: conv.id, ...unansweredSince(db, p.answersFrom) },
+      })) > 0;
+    return {
+      id: conv.id,
+      chatwootInstanceId: conv.chatwootInstanceId,
+      chatwootConversationId: conv.chatwootConversationId,
+      inboxDbId: conv.inbox.id,
+      threadId: conv.threadId,
+      holder: { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId },
+      responder,
+      destination: acted || waited ? "team" : destination,
+      waited,
+      acted,
+      lastInboundMessageId: conv.lastInboundMessageId,
+    };
+  });
+}
+
+// The token of one of our bots on this account, or null when its row is gone.
+async function botToken(
+  tenantId: bigint,
+  instanceId: bigint,
+  botId: number,
+  base: PrismaClient,
+): Promise<string | null> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootAgentBot.findFirst({
+      where: { chatwootInstanceId: instanceId, chatwootAgentBotId: botId },
+      select: { accessToken: true },
+    }),
+  );
+  return row ? decryptJson<string>(row.accessToken) : null;
+}
+
+async function readBack(
+  tenantId: bigint,
+  held: Held,
+  deps: LoadChatwootClientDeps,
+  base: PrismaClient,
+): Promise<void> {
+  const client = await loadChatwootClient(tenantId, held.chatwootInstanceId, {
+    ...deps,
+    base,
+  });
+  const live = parseLiveConversation(
+    await client.getConversation(held.chatwootConversationId),
+  );
+  if (live)
+    await reconcileMirrorFromLive({
+      tenantId,
+      instanceId: held.chatwootInstanceId,
+      conversationId: held.chatwootConversationId,
+      live,
+      base,
+    });
+}
+
+// Best-effort: the conversation is already the team's, and running this again would find it open. Signed
+// by the inbox's bot, or by the one that had the conversation. A deleted agent left no token of its
+// own, so the note goes out as the account's admin: without it the team could do again what the turn did.
+async function leaveNote(
+  tenantId: bigint,
+  held: Held,
+  note: string,
+  deps: LoadChatwootClientDeps,
+  base: PrismaClient,
+): Promise<void> {
+  try {
+    let token: string | null = null;
+    for (const botId of [held.responder?.botId, held.holder.assigneeId])
+      if (token === null && botId != null)
+        token = await botToken(tenantId, held.chatwootInstanceId, botId, base);
+    const client = await loadChatwootClient(tenantId, held.chatwootInstanceId, {
+      ...deps,
+      ...(token === null ? {} : { botToken: token }),
+      base,
+    });
+    const id = held.chatwootConversationId;
+    if (token === null)
+      await client.sendMessageAsAdmin(id, note, { private: true });
+    else await client.sendPrivateNote(id, note);
+  } catch (err) {
+    logger.warn(
+      "conversations: could not leave the note of a conversation opened for the team (conv=%s): %s",
+      String(held.chatwootConversationId),
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+// Deleted in Chatwoot: there is no conversation to move, now or on a retry, and no event will ever move the
+// mirror either, so it stops saying somebody waits there. False when Chatwoot could not be asked, so the
+// caller's own error is the one that is reported.
+export async function forgetIfGone(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  err: unknown;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<boolean> {
+  const { tenantId, base } = p;
+  try {
+    const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.findUnique({
+        where: { id: p.conversationDbId },
+        select: { chatwootInstanceId: true, chatwootConversationId: true },
+      }),
+    );
+    if (!conv) return true;
+    const client = await loadChatwootClient(tenantId, conv.chatwootInstanceId, {
+      ...(p.makeClient ? { makeClient: p.makeClient } : {}),
+      base,
+    });
+    if (!(await conversationIsGone(client, conv.chatwootConversationId, p.err)))
+      return false;
+    await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.updateMany({
+        where: { id: p.conversationDbId, status: "pending" },
+        data: { status: "resolved" },
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function releaseHeldConversation(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+  // The bot whose own token opens the conversation, when a customer has just written in it: Chatwoot
+  // then tells every member of the inbox. Absent for the background pass, which opens many at once and
+  // must not send one notification per conversation to each of them.
+  announceAs?: number | null;
+  // Going to the inbox's agent, a message from before this that nobody answered goes to the team instead.
+  answersFrom?: Date;
+  // The inbox's own agent holds it, or nobody does, and this message of the customer's will get no answer
+  // from it: it goes to the team all the same, unless Chatwoot shows it settled by the time of the write.
+  // `late`, because nobody answered in time, with a note saying so.
+  unanswered?: { messageId: number; late: boolean };
+}): Promise<HeldOutcome> {
+  const { tenantId, base } = p;
+  const ctx = sysCtx(tenantId);
+  const deps: LoadChatwootClientDeps = p.makeClient
+    ? { makeClient: p.makeClient }
+    : {};
+  const read = async (): Promise<Held | null> => {
+    const held = await readHeld(tenantId, p.conversationDbId, base, p);
+    if (held === null || !p.unanswered || held.destination !== "stays")
+      return held;
+    const waitingOn = await customerWaitingOn({
+      tenantId,
+      conversationDbId: held.id,
+      base,
+      ...deps,
+    });
+    return waitingOn === p.unanswered.messageId
+      ? { ...held, destination: "team" }
+      : held;
+  };
+  // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
+  // decided again. A second conflict in a row is somebody working on it.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const held = await read();
+    if (held === null || held.destination === "stays") return "stays";
+    let reason = held.acted
+      ? "turn_cut_after_action"
+      : held.waited || p.unanswered?.late
+        ? "unanswered_too_long"
+        : held.responder === null
+          ? "no_agent"
+          : held.responder.enabled
+            ? "agent_cannot_answer"
+            : "agent_off";
+    try {
+      if (held.destination === "agent") {
+        try {
+          const outcome = await returnConversationToAgent(
+            ctx,
+            held.id,
+            deps,
+            base,
+            held.holder,
+            { status: "pending" },
+          );
+          if (outcome === "taken-over") return "stays";
+          record(tenantId, held, base, { outcome: "passed_to_agent" });
+          return "agent";
+        } catch (err) {
+          if (
+            !(err instanceof ConflictError) ||
+            !CANNOT_ANSWER.has(err.translationKey ?? "")
+          )
+            throw err;
+          reason = "agent_cannot_answer";
+        }
+      }
+      const token =
+        p.announceAs != null
+          ? await botToken(
+              tenantId,
+              held.chatwootInstanceId,
+              p.announceAs,
+              base,
+            )
+          : null;
+      await handoffConversation(
+        ctx,
+        held.id,
+        null,
+        token === null ? deps : { ...deps, botToken: token },
+        base,
+        {
+          holderBotId: held.holder.assigneeId,
+          asBot: token !== null,
+          // The switch and the binding again, next to the write: an agent switched back on, or
+          // another one bound, while Chatwoot was being asked.
+          stillValid: async () => {
+            const now = await read();
+            return (
+              now !== null &&
+              now.destination === held.destination &&
+              now.responder?.agentId === held.responder?.agentId
+            );
+          },
+        },
+      );
+      record(tenantId, held, base, { outcome: "opened_for_team", reason });
+      await runScopedOn(base, ctx, (db) =>
+        db.conversation.update({
+          where: { id: held.id },
+          data: {
+            openedForTeamMessageId:
+              p.unanswered?.messageId ?? held.lastInboundMessageId,
+            // Whoever got here first: given back by the team, it is the agent's to answer.
+            cutAfterAction: false,
+          },
+        }),
+      );
+      const note = held.acted
+        ? CUT_TURN_NOTE
+        : p.unanswered?.late
+          ? OVERDUE_NOTE
+          : null;
+      if (note !== null) await leaveNote(tenantId, held, note, deps, base);
+      return "team";
+    } catch (err) {
+      // A conflict is also what a move answers when the conversation it reads is not there.
+      let failure = err;
+      if (err instanceof ChatwootStatusConflictError)
+        try {
+          await readBack(tenantId, held, deps, base);
+          continue;
+        } catch (unread) {
+          failure = unread;
+        }
+      if (
+        await forgetIfGone({
+          tenantId,
+          conversationDbId: held.id,
+          base,
+          err: failure,
+          ...deps,
+        })
+      )
+        return "stays";
+      throw failure;
+    }
+  }
+  // Whoever is working on it has it, unless it is still ours to move: then the caller tries again.
+  const left = await read();
+  if (left !== null && left.destination !== "stays")
+    throw new Error("the conversation kept changing while it was being moved");
+  return "stays";
+}
+
+// For work of an agent that starts away from the pass (a debounce flush, a document's outcome): a
+// conversation still held by a bot of ours that no longer answers the inbox is moved first, so the work
+// is done as the agent that took over, and one the pass owes to the team is opened first. The bot of the inbox's agent now, or null without one. A failure
+// is the caller's to retry.
+export async function settleHolder(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<number | null> {
+  const at = await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId: p.tenantId,
+          chatwootInstanceId: p.instanceId,
+          chatwootConversationId: p.conversationId,
+        },
+      },
+      select: {
+        id: true,
+        status: true,
+        assigneeType: true,
+        assigneeId: true,
+        inbox: {
+          select: { id: true, agentId: true, chatwootInstanceId: true },
+        },
+      },
+    });
+    if (!conv?.inbox) return null;
+    return {
+      conv,
+      responder: await inboxResponder(db, conv.inbox),
+      acted: await owesOpening(db, conv.id),
+    };
+  });
+  if (at?.responder == null) return null;
+  const { conv, responder, acted } = at;
+  if (
+    conv.status === "pending" &&
+    (acted ||
+      (conv.assigneeType === "AgentBot" &&
+        conv.assigneeId !== null &&
+        responder.botId !== null &&
+        conv.assigneeId !== responder.botId))
+  )
+    await releaseHeldConversation({
+      tenantId: p.tenantId,
+      conversationDbId: conv.id,
+      base: p.base,
+      makeClient: p.makeClient,
+      announceAs: responder.botId,
+    });
+  return responder.botId;
+}
+
+// Whether the inbox's agent would refuse THIS conversation for a reason that waiting does not change: a
+// model that does not build, or test mode never activated here.
+export async function agentCannotAnswer(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const ctx = sysCtx(tenantId);
+  const conv = await runScopedOn(base, ctx, (db) =>
+    db.conversation.findUniqueOrThrow({
+      where: { id: conversationDbId },
+      select: {
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+        threadId: true,
+        testActivatedAt: true,
+        contactId: true,
+        inbox: { select: { agentId: true, chatwootInboxId: true } },
+      },
+    }),
+  );
+  try {
+    await requireAnsweringResponder(
+      ctx,
+      conv.inbox,
+      conv.chatwootInstanceId,
+      base,
+      {
+        conversationId: conv.chatwootConversationId,
+        threadId: conv.threadId,
+        testActivatedAt: conv.testActivatedAt,
+        contactId: conv.contactId,
+        chatwootInboxId: conv.inbox?.chatwootInboxId ?? null,
+      },
+    );
+    return false;
+  } catch (err) {
+    if (
+      err instanceof ConflictError &&
+      CANNOT_ANSWER.has(err.translationKey ?? "")
+    )
+      return true;
+    throw err;
+  }
+}
+
+function record(
+  tenantId: bigint,
+  held: Held,
+  base: PrismaClient,
+  detail: Record<string, string>,
+): void {
+  logger.info(
+    "conversations: %s (conv=%s, reason=%s)",
+    detail.outcome,
+    String(held.chatwootConversationId),
+    detail.reason ?? "agent_changed",
+  );
+  emitFlowEvent(
+    {
+      tenantId,
+      turnId: crypto.randomUUID(),
+      source: "inbox",
+      conversationId: held.id,
+      agentId: held.responder?.agentId ?? null,
+      inboxId: held.inboxDbId,
+      threadId: held.threadId,
+      base,
+    },
+    { stage: "handoff", level: "info", status: "ok", detail },
+  );
+}

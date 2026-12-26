@@ -227,6 +227,15 @@ function actingStretch(
   return produced.slice(from, start);
 }
 
+// The same question of a turn that never got to a reply: a tool boundary refusal ends it on the
+// refused call. From the message the turn answered on, whatever came last.
+export function turnActed(
+  produced: readonly BaseMessage[],
+  inertTools: ReadonlySet<string> = new Set(),
+): boolean {
+  return actedOnTheWorld(actingStretch(produced, produced.length), inertTools);
+}
+
 // The names of what that stretch called, for the operator's line. Once each, in call order.
 export function actedToolNames(
   produced: readonly BaseMessage[],

@@ -89,6 +89,7 @@ enum SchedulerJobKind {
   OCCURRENCE_SWEEP
   DASHBOARD_LOG_FACTS_BACKFILL
   LEDGER_SUMS
+  HELD_CONVERSATIONS
 }
 
 enum SchedulerJobStatus {
@@ -118,6 +119,7 @@ enum AgentToolSource {
   INTEGRATION
   DOCUMENT
   CODE
+  DATA_TABLE
 }
 
 // ──────────────────────────────────────────────────────── identity ──
@@ -218,6 +220,8 @@ model Tenant {
   fullDetailRefs                FullDetailRef[]
   dashboards                    Dashboard[]
   dashboardPanels               DashboardPanel[]
+  dataTables                    DataTable[]
+  dataTableRows                 DataTableRow[]
   dashboardDataSources          DashboardDataSource[]
   conversationReadings          ConversationReading[]
   occurrenceConversationReads   OccurrenceConversationRead[]
@@ -488,6 +492,10 @@ model ChatwootInstance {
   // finished. The next pass reads from here (minus a margin), so an outage of any length is read on
   // the way back. Null until the first pass, which then reads one recovery ceiling back.
   reconciledUntil  DateTime? @map("reconciled_until")
+  // The Agent Bots of agents deleted since, and the ones deleted in Chatwoot and made again, still named in Chatwoot as the holder of conversations. Their
+  // `ChatwootAgentBot` row is gone or names the new bot, and without this a conversation one of them holds reads
+  // as another vendor's bot, which nobody of ours may touch (src/modules/conversations/held.ts).
+  retiredBotIds    Int[]     @default([]) @map("retired_bot_ids")
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
@@ -1221,6 +1229,17 @@ model Conversation {
   // (src/modules/conversations/failure-note.ts), so a message mirrored after its last ask makes the
   // claim lose. NULL = none mirrored since the column existed.
   lastInboundMessageId            Int?      @map("last_inbound_message_id")
+  // The three facts the pass over a held conversation reads (src/modules/conversations/held-job.ts).
+  // The customer message a turn settled, that one and no other. Only a silence the agent chose
+  // (`skip_reply`) writes it: a reply that was sent is read in Chatwoot.
+  settledMessageId                Int?      @map("settled_message_id")
+  // The customer message the conversation was last opened for the team on, so the same one never opens it,
+  // or leaves a note, twice.
+  openedForTeamMessageId          Int?      @map("opened_for_team_message_id")
+  // Around a change of agent, a turn stopped or failed after a tool had written outside, or after the
+  // customer was told to wait: the team is owed it, and no agent may answer the message again. Cleared
+  // when it is opened, or is no longer a bot's.
+  cutAfterAction                  Boolean   @default(false) @map("cut_after_action")
   // A row the occurrences sweep inserted for an inbox no agent receives (src/modules/occurrences/sweep.ts):
   // written once, with the inbox, and never touched by the sweep again. The conversation list and the
   // dashboards count what the agents received and leave it out; the first webhook that mirrors the
@@ -2408,6 +2427,7 @@ model AgentToolSelection {
   integrationInstanceId BigInt?         @map("integration_instance_id")
   documentTemplateId    BigInt?         @map("document_template_id")
   codeToolDefinitionId  BigInt?         @map("code_tool_definition_id")
+  dataTableId           BigInt?         @map("data_table_id")
   knowledgeBaseIds      BigInt[]        @map("knowledge_base_ids")
   enabledTools          String[]        @map("enabled_tools")
   createdAt             DateTime        @default(now()) @map("created_at")
@@ -2420,6 +2440,7 @@ model AgentToolSelection {
   integrationInstance IntegrationInstance? @relation(fields: [integrationInstanceId], references: [id], onDelete: Cascade)
   documentTemplate    DocumentTemplate?    @relation(fields: [documentTemplateId], references: [id], onDelete: Cascade)
   codeToolDefinition  CodeToolDefinition?  @relation(fields: [codeToolDefinitionId], references: [id], onDelete: Cascade)
+  dataTable           DataTable?           @relation(fields: [tenantId, dataTableId], references: [tenantId, id], onDelete: Cascade)
 
   @@index([tenantId])
   @@index([agentId])
@@ -2840,6 +2861,55 @@ model DocumentTemplate {
   @@unique([tenantId, slug])
   @@unique([tenantId, name])
   @@map("document_templates")
+}
+
+// Rows an operator defines (a price list, delivery fees, opening stock) that an agent can look up
+// exactly. `columns` is validated by modules/data-tables/columns.ts; a row's `data` is keyed by the
+// column's fixed id, so renaming a column touches no row.
+model DataTable {
+  id            BigInt   @id @default(autoincrement())
+  tenantId      BigInt   @map("tenant_id")
+  name          String
+  // Fixed at creation: it is what the agent's tool is named after, and prompts and rules cite it.
+  slug          String
+  description   String?
+  columns       Json     @default("[]")
+  enabled       Boolean  @default(true)
+  // What the agent reads from this table is never logged nor sent to Langfuse.
+  sensitive     Boolean  @default(false)
+  // Moves when the columns move; a save of the columns names the version it was drawn from.
+  schemaVersion Int      @default(1) @map("schema_version")
+  // Moves on any change to the columns or the rows.
+  revision      Int      @default(1)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  rows   DataTableRow[]
+  grants AgentToolSelection[]
+
+  @@unique([tenantId, name])
+  @@unique([tenantId, slug])
+  @@unique([tenantId, id])
+  @@map("data_tables")
+}
+
+model DataTableRow {
+  id          BigInt   @id @default(autoincrement())
+  tenantId    BigInt   @map("tenant_id")
+  dataTableId BigInt   @map("data_table_id")
+  data        Json     @default("{}")
+  // The text cells of `data` folded (no case, no accents), what a lookup compares with.
+  search      Json     @default("{}")
+  version     Int      @default(1)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  table  DataTable @relation(fields: [tenantId, dataTableId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, dataTableId, id])
+  @@map("data_table_rows")
 }
 
 // One rendered document. `snapshot` freezes the blocks, style, company profile and values AS

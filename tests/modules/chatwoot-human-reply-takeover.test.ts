@@ -815,7 +815,13 @@ describe.skipIf(!dbUp)("a human reply ends the agent's attendance", () => {
   // goes out with an empty token. Nothing is written, and the delivery still completes.
   test("an inbox whose agent has no bot on this instance takes nothing over", async () => {
     const conv = 8480;
-    await deliver(conv, { ...customerSays("oi") }, ORPHAN_INBOX_ID);
+    // Mirrored by a conversation event: a customer's message would send it to the team, since an agent
+    // with no bot answers nothing (chatwoot-held-on-delivery.test.ts).
+    await deliverConversationEvent(
+      conv,
+      "conversation_updated",
+      conversation(conv, ORPHAN_INBOX_ID, OUR_BOT),
+    );
     await deliver(conv, { ...deviceReply("já te respondo") }, ORPHAN_INBOX_ID);
     expect(toggles(conv).length).toBe(0);
     expect(liveStatus.get(conv) ?? "pending").toBe("pending");

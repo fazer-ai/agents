@@ -1711,6 +1711,90 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
     }
   });
 
+  const grantNatives = (enabledTools: string[]) =>
+    suDb.agentToolSelection.create({
+      data: {
+        tenantId,
+        agentId,
+        source: "NATIVE",
+        enabledTools,
+        knowledgeBaseIds: [],
+      },
+    });
+
+  // The bug it catches: an observer told to write an attribute, set the priority and leave a note
+  // wrote the attribute and stopped, because its model calls one tool per response.
+  test("three actions called one per response all reach the conversation, once each", async () => {
+    const wrote: unknown[] = [];
+    const log: ClientLog = { labelsWritten: [], notes: [], publicSends: 0 };
+    const steps = [
+      {
+        name: "set_custom_attribute",
+        args: { key: "motivo", value: "cobranca" },
+      },
+      { name: "set_conversation_priority", args: { priority: "urgent" } },
+      { name: "private_note", args: { content: "cobrado duas vezes" } },
+    ];
+    let calls = 0;
+    const model = {
+      async invoke(): Promise<AIMessage> {
+        return new AIMessage("");
+      },
+      bindTools: () => ({
+        async invoke(): Promise<AIMessage> {
+          const step = steps[calls++];
+          return step
+            ? new AIMessage({
+                content: "",
+                tool_calls: [{ ...step, id: `s${calls}` }],
+              })
+            : new AIMessage("pronto");
+        },
+      }),
+    };
+    const grant = await grantNatives(steps.map((s) => s.name));
+    try {
+      const res = await runObserve(
+        tenantId,
+        {
+          instanceId,
+          conversationId: CONV,
+          agentId,
+          reason: "burst",
+          atMessageId: null,
+        },
+        appDb,
+        {
+          makeClient: async () =>
+            ({
+              ...stubClient([message(1, "cobraram duas vezes")], [], log),
+              listCustomAttributeDefinitions: async () => [],
+              setConversationCustomAttributes: async (
+                _id: number,
+                attrs: unknown,
+              ) => {
+                wrote.push(attrs);
+                return {};
+              },
+              togglePriority: async (_id: number, p: unknown) => {
+                wrote.push(p);
+                return {};
+              },
+            }) as unknown as ChatwootClient,
+          makeModel: () => model as unknown as BaseChatModel,
+        },
+      );
+      expect(res.outcome).toBe("done");
+      expect(wrote).toEqual([{ motivo: "cobranca" }, "urgent"]);
+      expect(log.notes).toHaveLength(1);
+      expect(log.notes[0]).toContain("cobrado duas vezes");
+      expect(log.publicSends).toBe(0);
+      expect(calls).toBe(4);
+    } finally {
+      await suDb.agentToolSelection.delete({ where: { id: grant.id } });
+    }
+  });
+
   // A write that changed nothing is not the end of the observation: the model sees why and can fix
   // the call (graph.ts `endsOnWrites`, which reads the tick's own no-effect count). The kanban move
   // reports no effect on that count alone, with no fence report beside it.
@@ -1766,8 +1850,8 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
   });
 
   // The read/write split rides the tool object through the assembly and both wrappers, like the
-  // effect-free mark: a GET goes on to a second model call that reads its body, a POST ends the
-  // observation on the first (graph.ts `endsOnWrites`), unless the answer is a status the operator
+  // effect-free mark: a GET goes on to a second model call that reads its body, a POST that is the
+  // only write granted ends the observation on the first (graph.ts `endsOnWrites`), unless the answer is a status the operator
   // declared a result (a 409 for a taken slot), which the model still has to read.
   for (const [method, status, calls] of [
     ["GET", 200, 2],
@@ -1796,6 +1880,7 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
           knowledgeBaseIds: [],
         },
       });
+      const natives = await grantNatives(["calculator"]);
       const realFetch = globalThis.fetch;
       const sent: string[] = [];
       globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -1854,6 +1939,7 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
         }
       } finally {
         globalThis.fetch = realFetch;
+        await suDb.agentToolSelection.delete({ where: { id: natives.id } });
         await suDb.agentToolSelection.delete({ where: { id: grant.id } });
         await suDb.toolDefinition.delete({ where: { id: td.id } });
       }

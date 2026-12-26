@@ -227,6 +227,7 @@ const CATALOG = {
   rag: RAG_TOOL_NAMES.map((n) => ({ name: n })),
   toolDefinitions: [],
   mcpConnections: [],
+  dataTables: [],
   integrationInstances: [],
   knowledgeBases: [],
   codeTools: [],

@@ -12,7 +12,15 @@ export interface GuardableTool {
   // What the operator recognizes: the native's own label is resolved by the editor, so it is absent
   // here; a custom tool carries its label, an MCP or toolpack tool its server or integration name.
   label: string | null;
-  kind: "native" | "http" | "code" | "mcp" | "toolpack" | "rag" | "document";
+  kind:
+    | "native"
+    | "http"
+    | "code"
+    | "mcp"
+    | "toolpack"
+    | "rag"
+    | "document"
+    | "table";
 }
 
 // Every tool this agent is granted, from every source, as the assembly would name it. A rule on a tool
@@ -68,6 +76,12 @@ export function guardableToolsOf(
         );
         if (tpl?.enabled && tpl.available)
           out.push({ name: tpl.toolName, label: tpl.name, kind: "document" });
+        continue;
+      }
+      if (g.source === "DATA_TABLE") {
+        const table = catalog.dataTables.find((d) => d.id === g.dataTableId);
+        if (table?.available)
+          out.push({ name: table.toolName, label: table.name, kind: "table" });
         continue;
       }
       if (g.source !== "INTEGRATION") continue;

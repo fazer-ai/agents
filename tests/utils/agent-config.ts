@@ -40,6 +40,7 @@ export function makeConfig(
 ): AgentConfig {
   return {
     agentId: 1n,
+    monitoring: false,
     agentBotId: null,
     agentBotToken: null,
     conversationDbId: null,
@@ -71,6 +72,7 @@ export function makeConfig(
     mcpSelections: [],
     integrationSelections: [],
     documentSelections: [],
+    dataTableSelections: [],
     ragConfig: undefined,
     langfuseCfg: null,
     ttsConfig: TTS_DEFAULTS,

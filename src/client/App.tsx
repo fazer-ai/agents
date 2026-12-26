@@ -48,6 +48,8 @@ import { McpPage } from "@/client/pages/McpPage";
 import { OAuthConsentPage } from "@/client/pages/OAuthConsentPage";
 import { AdvancedPanel } from "@/client/pages/resources/AdvancedPanel";
 import { BusinessHoursPanel } from "@/client/pages/resources/BusinessHoursPanel";
+import { DataTablePage } from "@/client/pages/resources/data-tables/DataTablePage";
+import { DataTablesPanel } from "@/client/pages/resources/data-tables/DataTablesPanel";
 import { DocumentsPanel } from "@/client/pages/resources/documents/DocumentsPanel";
 import { IntegrationsPanel } from "@/client/pages/resources/IntegrationsPanel";
 import { KnowledgePanel } from "@/client/pages/resources/KnowledgePanel";
@@ -180,6 +182,14 @@ export function App() {
                                   <Route
                                     path="knowledge"
                                     element={<KnowledgePanel />}
+                                  />
+                                  <Route
+                                    path="tables"
+                                    element={<DataTablesPanel />}
+                                  />
+                                  <Route
+                                    path="tables/:id"
+                                    element={<DataTablePage />}
                                   />
                                   <Route
                                     path="documents"

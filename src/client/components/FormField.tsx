@@ -24,6 +24,9 @@ interface FormFieldProps {
   // reads as a form instead of as prose with inputs in it. A POPOVER and not a tooltip, because a
   // tooltip cannot be opened by touch at all (see the note on Popover.tsx).
   help?: ReactNode;
+  // A link or button about the field, at the right end of the label's row. Outside the label, so it
+  // never joins the field's accessible name.
+  action?: ReactNode;
   error?: string | null;
   required?: boolean;
   className?: string;
@@ -84,6 +87,7 @@ export function FormField({
   description,
   hint,
   help,
+  action,
   error,
   required,
   className,
@@ -138,7 +142,7 @@ export function FormField({
     </label>
   );
 
-  const heading = (
+  const titleRow = (
     <span className="text-text-secondary flex items-center gap-1.5 text-sm font-medium">
       {title}
       {help ? (
@@ -148,6 +152,15 @@ export function FormField({
         />
       ) : null}
     </span>
+  );
+
+  const heading = action ? (
+    <div className="flex items-center justify-between gap-3">
+      {titleRow}
+      {action}
+    </div>
+  ) : (
+    titleRow
   );
 
   const message = hasMessage ? (

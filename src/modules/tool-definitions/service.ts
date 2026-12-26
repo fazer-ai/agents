@@ -45,9 +45,9 @@ import {
 } from "@/modules/vault/service";
 import { unsupportedBodyShape } from "./body-shape";
 import {
-  documentHoldingToolName,
   isRagToolName,
   lockToolNames,
+  resourceHoldingToolName,
   toolsUnderModelName,
 } from "./namespace";
 import {
@@ -454,15 +454,16 @@ async function assertNameFree(
       "name",
     );
   }
-  const [under, document] = await Promise.all([
+  const [under, resource] = await Promise.all([
     // By the name the MODEL sees (namespace.ts): `buildHttpTool` sanitizes, so a row spelled `Foo`
     // and one spelled `foo` are one tool there.
     toolsUnderModelName(db, name),
-    // A document template publishes `send_<slug>`, assembled before this table too.
-    moving ? documentHoldingToolName(db, name) : null,
+    // A document template publishes `send_<slug>` and a data table `query_<slug>`, assembled before
+    // either tool table.
+    moving ? resourceHoldingToolName(db, name) : null,
   ]);
   const existing = under.httpIds.filter((id) => id !== exceptId);
-  if (existing.length > 0 || under.codeIds.length > 0 || document) {
+  if (existing.length > 0 || under.codeIds.length > 0 || resource) {
     throw new ConflictError(
       "tool name already in use",
       "errors.toolNameTaken",

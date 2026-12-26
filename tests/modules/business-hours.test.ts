@@ -307,6 +307,61 @@ describe("fitsWithinWindows (bookable slots)", () => {
   });
 });
 
+describe("a window that ends at 23:59 lasts until the end of the day", () => {
+  const at = (hms: string, day = "02") =>
+    new Date(`2026-06-${day}T${hms}-03:00`); // June 2 is a Tuesday
+  const tuesday = (start: string, end: string) => ({ day: 2, start, end });
+  const allDay = [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+    day,
+    start: "00:00",
+    end: "23:59",
+  }));
+
+  test("a schedule open around the clock is open in the last minute, and nothing opens later", () => {
+    const always = sched(allDay);
+    const late = at("23:59:30");
+    expect(isOpenAt(always, late)).toBe(true);
+    expect(isOutOfHoursNow(always, late)).toBe(false);
+    expect(nextOpenAt(always, late)).toEqual(late);
+  });
+
+  test("it still closes at midnight when the next day has no window", () => {
+    const s = sched([tuesday("08:00", "23:59")]);
+    expect(isOpenAt(s, at("23:59:59.999"))).toBe(true);
+    expect(isOpenAt(s, at("00:00:00", "03"))).toBe(false);
+  });
+
+  test("a window that ends at any other minute keeps ending there", () => {
+    const s = sched([tuesday("08:00", "23:58")]);
+    expect(isOpenAt(s, at("23:57:59"))).toBe(true);
+    expect(isOpenAt(s, at("23:58:00"))).toBe(false);
+    expect(isOpenAt(s, at("23:59:30"))).toBe(false);
+  });
+
+  test("the hours of an exception follow the same rule", () => {
+    const s = sched(everyDay, SP, [
+      { date: "2026-06-02", ranges: [{ start: "18:00", end: "23:59" }] },
+    ]);
+    expect(isOpenAt(s, at("23:59:30"))).toBe(true);
+  });
+
+  test("a slot that ends at midnight fits, and one that crosses it does not", () => {
+    const s = sched(allDay);
+    const fits = (from: Date, to: Date) => fitsWithinWindows(s, from, to);
+    expect(fits(at("23:00:00"), at("00:00:00", "03"))).toBe(true);
+    expect(fits(at("23:30:00"), at("00:30:00", "03"))).toBe(false);
+    // Midnight of the wrong day: two nights later.
+    expect(fits(at("23:00:00"), at("00:00:00", "04"))).toBe(false);
+    expect(
+      fitsWithinWindows(
+        sched([tuesday("08:00", "23:00")]),
+        at("22:30:00"),
+        at("00:00:00", "03"),
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("nextOpenAt", () => {
   test("returns the instant itself when already open", () => {
     const at = new Date("2026-06-01T15:00:00Z");

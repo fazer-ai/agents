@@ -27,6 +27,7 @@ interface DynamicRoute {
 // t('nav.dashboards', 'Dashboards')
 // t('breadcrumbs.dataSources', 'Data sources')
 // t('breadcrumbs.dashboard', 'Loading…')
+// t('breadcrumbs.dataTable', 'Table')
 // t('editor.tab.general', 'General')
 // t('editor.tab.model', 'Model')
 // t('editor.tab.tools', 'Tools')
@@ -79,6 +80,11 @@ const STATIC_ROUTES: StaticRoute[] = [
     path: "/resources/knowledge",
     labelKey: "resources.tabs.knowledge",
     defaultLabel: "Knowledge",
+  },
+  {
+    path: "/resources/tables",
+    labelKey: "resources.tabs.tables",
+    defaultLabel: "Tables",
   },
   {
     path: "/resources/hours",
@@ -168,6 +174,14 @@ const DYNAMIC_ROUTES: DynamicRoute[] = [
   {
     pattern: /^\/agents\/([^/]+)$/,
     resolve: () => ({ labelKey: "breadcrumbs.agent", defaultLabel: "Agent" }),
+  },
+  // A data table's id, its name arriving the same way.
+  {
+    pattern: /^\/resources\/tables\/([^/]+)$/,
+    resolve: () => ({
+      labelKey: "breadcrumbs.dataTable",
+      defaultLabel: "Table",
+    }),
   },
   // A dashboard's slug, with its name arriving the same way; until it does, the crumb says so.
   {

@@ -1,6 +1,7 @@
 import { RAG_TOOL_NAMES } from "@/graph/tools/catalog";
 import { normalizeToolName } from "@/graph/tools/toolName";
 import type { ScopedDb } from "@/lib/tenancy";
+import { DATA_TABLE_TOOL_PREFIXES } from "@/modules/data-tables/slug";
 import { documentToolName } from "@/modules/documents/slug";
 
 // One tool name, one owner, across the two tables that hold tool rows (HTTP and code tools). Two
@@ -19,7 +20,7 @@ export async function lockToolNamesShared(db: ScopedDb): Promise<void> {
   await db.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(current_setting('app.tenant_id') || ':tool-names', 0))`;
 }
 
-// The rest of the namespace, which is not two tables but four kinds. `dropDuplicateToolNames` is
+// The rest of the namespace, which is not two tables but five kinds. `dropDuplicateToolNames` is
 // the backstop for all of them and it decides by ASSEMBLY ORDER, so the loser is silent: a code
 // tool named `search_knowledge` exists in the console, is granted, and never reaches the model
 // because RAG was built first; a code tool named `send_orcamento` loses the same way to the
@@ -44,6 +45,42 @@ export async function documentHoldingToolName(
     select: { name: true, slug: true },
   });
   return templates.find((t) => documentToolName(t.slug) === wanted) ?? null;
+}
+
+// The data table that answers for this name, if the tenant has one: `query_<slug>`, or one of the two
+// write names it holds. By the slug of a table that EXISTS and never by the prefix, so an operator's
+// own `query_orders` stays free while no table is called that.
+export async function dataTableHoldingToolName(
+  db: ScopedDb,
+  name: string,
+): Promise<{ name: string } | null> {
+  const wanted = normalizeToolName(name);
+  const prefix = DATA_TABLE_TOOL_PREFIXES.find((p) => wanted.startsWith(p));
+  if (prefix === undefined) return null;
+  return db.dataTable.findFirst({
+    where: { slug: wanted.slice(prefix.length) },
+    select: { name: true },
+  });
+}
+
+// What a resource that is not a tool row holds in the namespace: a document template or a data table.
+export async function resourceHoldingToolName(
+  db: ScopedDb,
+  name: string,
+): Promise<{ name: string } | null> {
+  return (
+    (await documentHoldingToolName(db, name)) ??
+    (await dataTableHoldingToolName(db, name))
+  );
+}
+
+// Every name an HTTP or code tool of the tenant answers to, for a write that picks a free one.
+export async function toolNamesHeld(db: ScopedDb): Promise<Set<string>> {
+  const [http, code] = await Promise.all([
+    db.toolDefinition.findMany({ select: { name: true } }),
+    db.codeToolDefinition.findMany({ select: { name: true } }),
+  ]);
+  return new Set([...http, ...code].map((r) => normalizeToolName(r.name)));
 }
 
 // The mirror, for the write that creates a document template: an HTTP or code tool already holding

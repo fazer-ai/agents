@@ -116,6 +116,14 @@ describe("buildGroups — every grant source is drawn", () => {
         available: false,
       },
     ],
+    dataTables: [
+      {
+        id: "9",
+        name: "Preços",
+        toolName: "query_table_precos",
+        available: true,
+      },
+    ],
   } as unknown as ToolCatalog;
 
   const grantFor: Record<string, GrantState> = {
@@ -126,6 +134,7 @@ describe("buildGroups — every grant source is drawn", () => {
     INTEGRATION: { source: "INTEGRATION", integrationInstanceId: "4" },
     DOCUMENT: { source: "DOCUMENT", documentTemplateId: "5" },
     CODE: { source: "CODE", codeToolDefinitionId: "8" },
+    DATA_TABLE: { source: "DATA_TABLE", dataTableId: "9" },
   };
 
   test("every source in the enum produces a group", () => {
@@ -147,6 +156,7 @@ describe("buildGroups — every grant source is drawn", () => {
     expect(drawn).toEqual({
       NATIVE: [["native", ["Hand off to human"]]],
       RAG: [["knowledge", ["Base"]]],
+      DATA_TABLE: [["table", ["Preços"]]],
       HTTP: [["http", ["Look up order"]]],
       MCP: [["mcp:3", ["(all tools)"]]],
       INTEGRATION: [["integration:4", ["crm_lookup"]]],

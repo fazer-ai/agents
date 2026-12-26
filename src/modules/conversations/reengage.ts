@@ -40,6 +40,7 @@ import {
   readHandledWatermark,
 } from "@/modules/debounce/watermark";
 import { emitFlowEvent } from "@/modules/flowlog/service";
+import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import {
   announceSpendCeiling,
   spendCeilingVerdict,
@@ -73,6 +74,7 @@ function requireTenant(ctx: TenantContext): bigint {
 // `pendingIncoming` skips private messages on the incoming side.
 function incomingAfterLastOutgoing(
   messages: ChatwootMessageRow[],
+  endsTail?: (m: ChatwootMessageRow) => boolean,
 ): ChatwootMessageRow[] {
   let lastOut = 0;
   for (const m of messages) {
@@ -82,6 +84,7 @@ function incomingAfterLastOutgoing(
       // NOTE: An operator's reaction is not a reply either: an emoji on an older message would close
       // the request asked after it. Same exclusion as `foreignReplyBoundary`.
       !m.isReaction &&
+      (endsTail?.(m) ?? true) &&
       m.id > lastOut
     ) {
       lastOut = m.id;
@@ -91,7 +94,8 @@ function incomingAfterLastOutgoing(
 }
 
 export type ReengageOutcome =
-  | RunAgentTurnOutcome
+  // Said as "taken-over" here: for whoever pressed the button it is the same event.
+  | Exclude<RunAgentTurnOutcome, "agent-changed">
   | "empty"
   | "gate-closed"
   | "not-authorized"
@@ -107,6 +111,54 @@ export type ReengageOutcome =
 
 export interface ReengageResult {
   outcome: ReengageOutcome;
+  // Of `over-ceiling` and `not-authorized`, what a delivery refused the same way does with the
+  // conversation: "team" opens it, "stays" is the operator's setting not to, "retry" is a gate that
+  // could not answer. Nothing is done here, because an operator is looking at the button.
+  refusal?: "team" | "stays" | "retry";
+  // A turn ran to one of its own ends, so asking again would run it again.
+  ran?: true;
+}
+
+const TURN_ENDED = new Set<RunAgentTurnOutcome>([
+  "posted",
+  "posted-partial",
+  "skipped",
+  "empty",
+  "blocked",
+]);
+
+// Whether a turn is reading this conversation's memory now, here or on another replica.
+export async function turnRunning(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: {
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+        contactInboxId: true,
+      },
+    }),
+  );
+  if (!conv) return false;
+  const { chatwootInstanceId: instanceId, contactInboxId } = conv;
+  const graphThreadId = resolveGraphThreadId(
+    tenantId,
+    instanceId,
+    conv.chatwootConversationId,
+    contactInboxId,
+  );
+  if (isTurnInFlight(graphThreadId) || isFlushHeld(graphThreadId)) return true;
+  return (
+    contactInboxId !== null &&
+    turnOwnsThread(
+      { tenantId, instanceId, contactInboxId, graphThreadId },
+      base,
+    )
+  );
 }
 
 // Scoped read: resolve the conversation + its inbox's agent config (DB only; network is the turn).
@@ -221,6 +273,12 @@ export async function reengageConversation(
   conversationDbId: bigint,
   deps: RuntimeDeps = {},
   base: PrismaClient = basePrisma,
+  // For the pass over held conversations (./held-evidence.ts), which nobody pressed: Chatwoot's own
+  // greeting after the customer's message does not answer it, and what an arriving message's turn leaves
+  // out stays out.
+  endsTail?: (m: ChatwootMessageRow, provider: string | null) => boolean,
+  // That pass's job's signal, handed to the turn as a flush's is.
+  signal?: AbortSignal,
 ): Promise<ReengageResult> {
   const tenantId = requireTenant(ctx);
 
@@ -322,6 +380,11 @@ export async function reengageConversation(
     // beside a newer free one — is unaffected.
     return free.length === 0 ? tail : free;
   };
+  const tailOf = (messages: ChatwootMessageRow[]) =>
+    incomingAfterLastOutgoing(
+      messages,
+      endsTail && ((m) => endsTail(m, resolved.loaded.whatsappProvider)),
+    );
   const selectTail = authCfg.enabled
     ? async (messages: ChatwootMessageRow[]) => {
         // With the gate on, the tail drops what something else handled DURING this call: a
@@ -330,7 +393,7 @@ export async function reengageConversation(
         // mark, under the fresh one): at or below the entry mark predates the click and stays, since a
         // deliberate skip leaves the watermark ahead of the last outgoing message and answering that
         // tail is the button's purpose. The debounce flush carries the same guard.
-        const tail = incomingAfterLastOutgoing(messages);
+        const tail = tailOf(messages);
         const handled = await readHandledWatermark({
           tenantId,
           conversationDbId: resolved.convDbId,
@@ -342,10 +405,28 @@ export async function reengageConversation(
             m.id > handled || (floorAtEntry !== null && m.id <= floorAtEntry),
         );
       }
-    : async (messages: ChatwootMessageRow[]) =>
-        incomingAfterLastOutgoing(messages);
-  const selectPending = async (messages: ChatwootMessageRow[]) =>
-    dropAlreadyClaimed(await selectTail(messages));
+    : async (messages: ChatwootMessageRow[]) => tailOf(messages);
+  // A tap on a proactive message's fixed action is the action's to answer, running or over, and only a
+  // person may have the agent answer over it. An imported row is old history, not a request.
+  const leftToAutomatic = async (
+    tail: ChatwootMessageRow[],
+  ): Promise<ChatwootMessageRow[]> => {
+    const taps = await fixedActionTaps({
+      tenantId,
+      conversation: {
+        chatwootInstanceId: resolved.instanceId,
+        chatwootConversationId: resolved.conversationId,
+      },
+      page: tail,
+      initiatedBy: "automatic",
+      base,
+    });
+    return tail.filter((m) => !m.imported && !taps.has(m.id));
+  };
+  const selectPending = async (messages: ChatwootMessageRow[]) => {
+    const tail = await selectTail(messages);
+    return dropAlreadyClaimed(endsTail ? await leftToAutomatic(tail) : tail);
+  };
 
   // NOTHING TO ANSWER ⇒ NOTHING TO REFUSE, and the gates below are all about a TURN. A conversation
   // whose last message is ours has no tail, so this click was always going to be a no-op: reporting
@@ -454,7 +535,11 @@ export async function reengageConversation(
       tenantId,
     );
   }
-  if (ceiling?.state === "over") return { outcome: "over-ceiling" };
+  if (ceiling?.state === "over")
+    return {
+      outcome: "over-ceiling",
+      refusal: ceiling.cfg.handoffEnabled ? "team" : "stays",
+    };
 
   // The contact-authorization gate (docs/contact-auth.md) applies because this runs the model and
   // sends: the operator's click is not the authorization, and the tail may be unanswered precisely
@@ -478,7 +563,16 @@ export async function reengageConversation(
       },
       contactAuthFlowEvent(auth),
     );
-    if (auth.outcome !== "allowed") return { outcome: "not-authorized" };
+    if (auth.outcome !== "allowed")
+      return {
+        outcome: "not-authorized",
+        refusal:
+          auth.outcome === "error"
+            ? "retry"
+            : authCfg.handoffEnabled
+              ? "team"
+              : "stays",
+      };
     // The facts the endpoint volunteered about this contact, for the prompt of the turn below: this
     // path re-asks the gate for the same reason it re-reads the mirror, so the answer is current.
     authContext = auth.context ?? null;
@@ -543,6 +637,7 @@ export async function reengageConversation(
         // An operator pressing "re-engage" in the console: the turn IS the action, there is no queued
         // job behind it and nothing that could call it off while it runs.
         stillWanted: null,
+        signal,
         tenantId,
         instanceId: resolved.instanceId,
         conversationId: resolved.conversationId,
@@ -555,6 +650,12 @@ export async function reengageConversation(
         // The same expression the pre-check above used, re-evaluated against a FRESH fetch: the
         // authorization call between them is a round trip long enough for the tail to change.
         selectPending,
+        ...(endsTail
+          ? {
+              countsAsAnswer: (m: ChatwootMessageRow) =>
+                endsTail(m, resolved.loaded.whatsappProvider),
+            }
+          : {}),
         catchUp,
         // NOTE: The one caller that answers what the watermark already covers: a deliberate skip (a
         // human-owned stretch, an out-of-hours silence, a turn that ended without a reply) advances it
@@ -604,7 +705,10 @@ export async function reengageConversation(
         });
       }
     }
-    return { outcome };
+    return {
+      outcome: outcome === "agent-changed" ? "taken-over" : outcome,
+      ...(TURN_ENDED.has(outcome) ? { ran: true as const } : {}),
+    };
   } finally {
     clearFlushHold(graphThreadId);
   }

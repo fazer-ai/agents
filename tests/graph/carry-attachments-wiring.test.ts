@@ -46,6 +46,7 @@ function config(): AgentConfig {
     conversationDbId: null,
     contactInboxId: 301,
     contactVoiceReply: null,
+    dataTableSelections: [],
     documentSelections: [],
     handoffConfig: HANDOFF_DEFAULTS,
     kanbanConfig: KANBAN_DEFAULTS,

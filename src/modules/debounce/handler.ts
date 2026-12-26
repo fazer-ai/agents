@@ -81,6 +81,7 @@ import {
   recordConversationError,
 } from "@/modules/conversations/error";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import { settleHolder } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
@@ -183,7 +184,7 @@ function err(e: unknown): string {
 // `Conversation.lastRepliedMessageId`, not on the handled watermark (skips advance that one too, so a
 // re-engage tail would lose forever), and no transaction is held across the turn's network I/O.
 export interface CoalesceTurnContext {
-  // The scheduler job's signal when a flush runs this; the re-engage has none.
+  // The scheduler job's signal, when one runs this; an operator's re-engage has none.
   signal?: AbortSignal;
   // Handed straight to `runLoadedTurn`: what the job does with this burst if the turn throws. Only
   // the flush has a job; see the field on `RunLoadedTurnParams`.
@@ -209,6 +210,9 @@ export interface CoalesceTurnContext {
   selectPending: (
     messages: ChatwootMessageRow[],
   ) => ChatwootMessageRow[] | Promise<ChatwootMessageRow[]>;
+  // What counts as somebody else's answer when a turn asks before posting. Unset, every message
+  // `foreignReplyBoundary` takes. For a caller whose `selectPending` reads the tail by a narrower rule.
+  countsAsAnswer?: (m: ChatwootMessageRow) => boolean;
   // Whether the run that queued this turn is still wanted, handed straight to `runLoadedTurn`,
   // which asks it inside the `ingest:` lock and again before each post. REQUIRED and nullable so a
   // future caller has to answer it: `null` says "nothing queued this, nothing can call it off".
@@ -1100,8 +1104,14 @@ export async function coalesceAndRunTurn(
         messageIds: pendingIncoming(latest, null).map((m) => m.id),
         base,
       });
+      const { countsAsAnswer } = ctx;
+      const judged = countsAsAnswer
+        ? latest.filter(
+            (m) => m.messageType === "incoming" || countsAsAnswer(m),
+          )
+        : latest;
       const above = selectOpenMessages({
-        page: latest,
+        page: judged,
         scalarFloor: targetWatermark,
         state,
         purpose: "reply",
@@ -1123,7 +1133,7 @@ export async function coalesceAndRunTurn(
       // And whether somebody else already answered this burst, which writes no row. Asked as
       // the foreign-reply boundary, not "are my ids still open": a member another TURN claimed is not
       // open either, and that case belongs to the claim, whose `partial` sends the flush back.
-      const boundary = foreignReplyBoundary(latest, {
+      const boundary = foreignReplyBoundary(judged, {
         managedBotId: ctx.managedBotId,
         whatsappProvider: ctx.whatsappProvider,
       });
@@ -1297,6 +1307,7 @@ export async function coalesceAndRunTurn(
       // NOTE: `inTurn`, not `pending`: claiming a member that never reached the model (a voice note
       // awaiting transcription) would close a message the reply never read.
       messageIds: inTurn.map((m) => m.id),
+      silenceUpTo: pending.findLast((m) => !m.isReaction)?.id ?? null,
       initiatedBy: ctx.initiatedBy,
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },
@@ -1362,13 +1373,15 @@ export async function coalesceAndRunTurn(
   // the watermark advances and the next flush cannot re-answer it. The list is by EXCLUSION: a new
   // outcome advances by default. Excluded: `superseded` (the re-armed flush answers the full burst),
   // `stale` (withdrawn with the cleared thread, never answered), `agent-unavailable` (the rolled-back
-  // turn left it in nobody's memory; the caller re-reads the agent), and `thread-busy` and
+  // turn left it in nobody's memory; the caller re-reads the agent), `agent-changed` (the pass over
+  // the inbox owes it, ../conversations/held.ts), and `thread-busy` and
   // `taken-over-unread` (the turn stood down before the invoke, so nothing has seen these messages).
   if (
     outcome !== "superseded" &&
     outcome !== "stale" &&
     outcome !== "thread-busy" &&
     outcome !== "taken-over-unread" &&
+    outcome !== "agent-changed" &&
     outcome !== "agent-unavailable"
   ) {
     await advanceHandledWatermark({
@@ -1995,8 +2008,22 @@ export async function flushDebounceJob(
   if (!parsed || parsed.tenantId !== job.tenantId) return { outcome: "done" };
   const { instanceId, conversationId } = parsed;
   const tenantId = job.tenantId;
+  // The inbox's bot NOW, when it has one: the payload names the one of when the message arrived, and an
+  // inbox that changed agents in between would have this flush judge the conversation as the previous
+  // agent. A conversation still held by a bot of ours that does not answer the inbox is moved first
+  // (../conversations/held.ts), so the burst is answered by the agent that took over instead of being
+  // marked as handled by nobody.
   const agentBotId =
-    typeof job.payload.agentBotId === "number" ? job.payload.agentBotId : null;
+    (await settleHolder({
+      tenantId,
+      instanceId,
+      conversationId,
+      base,
+      makeClient: deps?.makeClient,
+    })) ??
+    (typeof job.payload.agentBotId === "number"
+      ? job.payload.agentBotId
+      : null);
 
   // 1. Scoped read: mirror conv + gate + resolve the agent config (DB only).
   const ctx = await runScopedOn(base, sysCtx(tenantId), async (db) => {
@@ -2682,6 +2709,25 @@ export async function flushDebounceJob(
       agentBotId,
       base,
     });
+    if (!recheck.ours && recheck.heldByAnotherBot) {
+      // A change of agent during the call: the next run loads the one the inbox has now.
+      const botNow = await settleHolder({
+        tenantId,
+        instanceId,
+        conversationId,
+        base,
+        makeClient: deps?.makeClient,
+      });
+      const now = await conversationStillOurs({
+        tenantId,
+        instanceId,
+        conversationId,
+        agentBotId: botNow,
+        base,
+      });
+      if (botNow !== null && now.ours)
+        return { outcome: "reschedule", runAt: new Date() };
+    }
     if (!recheck.ours) {
       // NOTE: The same exit as the gate on the way in, so it writes the same line: in those seconds
       // Chatwoot can also escalate the conversation out of `pending` with nobody on it.

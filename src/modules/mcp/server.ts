@@ -28,6 +28,18 @@ import {
 } from "@/modules/agents/settings-schema";
 import { exportAgent } from "@/modules/agents/transfer";
 import { listConversations } from "@/modules/conversations/service";
+import { COLUMN_TYPES } from "@/modules/data-tables/columns";
+import {
+  CSV_DATE_ORDERS,
+  CSV_DECIMALS,
+  CSV_DELIMITERS,
+  type CsvDecimal,
+  type CsvDelimiter,
+} from "@/modules/data-tables/csv";
+import { CSV_MODES } from "@/modules/data-tables/csv-plan";
+import { DATA_TABLE_VERSION_RANGE } from "@/modules/data-tables/limits";
+import { LOOKUP_OPS } from "@/modules/data-tables/lookup";
+import { ROW_KEYS, type RowKeys } from "@/modules/data-tables/rows";
 import { NEXT_NUMBER_RANGE } from "@/modules/documents/numbering";
 import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
@@ -52,6 +64,24 @@ import {
   WEBHOOK_ATTEMPTS_RANGE,
   WEBHOOK_RETRY_WINDOW_MINUTES_RANGE,
 } from "@/modules/webhooks/outbound/limits";
+import {
+  type DataTableImportArgs,
+  type DataTableQueryArgs,
+  type DataTableRowsListArgs,
+  type DataTableWriteArgs,
+  dataTableCreate,
+  dataTableDelete,
+  dataTableExport,
+  dataTableGet,
+  dataTableImport,
+  dataTableList,
+  dataTableQuery,
+  dataTableRowsAdd,
+  dataTableRowsDelete,
+  dataTableRowsList,
+  dataTableRowUpdate,
+  dataTableUpdate,
+} from "./data-tables";
 import { hasScope, type VerifiedToken } from "./oauth/tokens";
 import {
   type ProactiveWriteArgs,
@@ -190,6 +220,34 @@ import {
   instanceHealthGet,
   instanceThresholdSet,
 } from "./write-instance-health";
+
+// Loose about sizes, which the service refuses with the number it got and the limit.
+const dataTableRowKeysArg = z
+  .enum(ROW_KEYS)
+  .optional()
+  .describe(
+    "Cells keyed by column name (default) or id. By id, number and boolean columns take no text.",
+  );
+const dataTableColumnsArg = z.array(
+  z.object({
+    id: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        "null: a new column, even under a stored one's name. Omitted: matched by name.",
+      ),
+    name: z.string(),
+    type: z.enum(COLUMN_TYPES),
+    required: z.boolean().optional(),
+    description: z.string().nullable().optional(),
+    options: z.array(z.string()).optional(),
+    agentVisible: z
+      .boolean()
+      .optional()
+      .describe("false: hidden from every agent."),
+  }),
+);
 
 // `input_schema`, with the one field name that cannot survive being parsed. `z.record` rebuilds the
 // map by assignment, so an own `__proto__` key hits the prototype setter and is GONE before any
@@ -927,6 +985,103 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { code_tool_id: string }, eff) =>
         writeContent(await codeToolGet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_list",
+      {
+        description:
+          "List the tenant's data tables: rows the operator keeps (prices, fees, stock) for agents to look up exactly. Each with its columns and row count.",
+        inputSchema: {},
+      },
+      async (_args, eff) => writeContent(await dataTableList(eff)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_get",
+      {
+        description:
+          "Get one data table: its columns with their ids, schemaVersion, row count, the agents granted it, and the ones whose prompt or settings name its tool.",
+        inputSchema: { table_id: z.string() },
+      },
+      async (args: { table_id: string }, eff) =>
+        writeContent(await dataTableGet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_rows_list",
+      {
+        description:
+          "One page of a data table's rows, each with its id and version. search finds text in any cell, whatever the case or accents; order_by is a column name.",
+        inputSchema: {
+          table_id: z.string(),
+          limit: z.number().int().optional().describe("1 to 200, default 50."),
+          offset: z.number().int().optional(),
+          search: z.string().optional(),
+          order_by: z.string().optional(),
+          descending: z.boolean().optional(),
+        },
+      },
+      async (args: DataTableRowsListArgs, eff) =>
+        writeContent(await dataTableRowsList(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_query",
+      {
+        description:
+          "Run the lookup an agent granted this table would run, to check what it finds. It sees only the columns agents may see. To browse every column, use data_table_rows_list.",
+        inputSchema: {
+          table_id: z.string(),
+          filters: z
+            .array(
+              z.object({
+                column: z.string(),
+                op: z.enum(LOOKUP_OPS),
+                value: z.union([z.string(), z.number()]).nullish(),
+              }),
+            )
+            .optional()
+            .describe("All must match"),
+          order_by: z.string().optional(),
+          descending: z.boolean().optional(),
+          limit: z.number().int().optional().describe("Default 10, max 50"),
+          offset: z.number().int().optional(),
+        },
+      },
+      async (args: DataTableQueryArgs, eff) =>
+        writeContent(await dataTableQuery(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_export",
+      {
+        description:
+          "Every row of a data table as CSV text, which data_table_import reads back unchanged. To look at rows, use data_table_rows_list.",
+        inputSchema: {
+          table_id: z.string(),
+          delimiter: z.enum(CSV_DELIMITERS).optional(),
+          decimal: z.enum(CSV_DECIMALS).optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          delimiter?: CsvDelimiter;
+          decimal?: CsvDecimal;
+        },
+        eff,
+      ) => writeContent(await dataTableExport(eff, args)),
     );
 
     registerTenantTool(
@@ -1916,7 +2071,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "agent_update",
       {
         description:
-          "Update an agent's name/enabled/mode/transfer_with_summary/model_config/business_hours_id/follow_up_hours_id. mode is 'test' (silent until /teste or /test), 'production' (answers) or 'monitoring' (only reads). Previews a diff and applies NOTHING unless dry_run is false. (System prompt → prompt_set; behavior → agent_settings_set.) model_config credentialRef accepts a vault NAME.",
+          "Update an agent's name/enabled/mode/transfer_with_summary/model_config/business_hours_id/follow_up_hours_id. mode is 'test' (silent until /teste or /test), 'production' (answers) or 'monitoring' (only reads). enabled:false hands its conversations to the team. Previews a diff and applies NOTHING unless dry_run is false. (System prompt → prompt_set; behavior → agent_settings_set.) model_config credentialRef accepts a vault NAME.",
         inputSchema: {
           agent_id: z.string(),
           name: z.string().optional(),
@@ -1988,7 +2143,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "agent_delete",
       {
         description:
-          "Delete an agent. Previews the target and deletes NOTHING unless dry_run is false.",
+          "Delete an agent. Its conversations go to the team. Previews the target and deletes NOTHING unless dry_run is false.",
         inputSchema: {
           agent_id: z.string(),
           dry_run: z.boolean().optional(),
@@ -2004,7 +2159,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "agent_tools_set",
       {
         description:
-          "REPLACE an agent's entire set of tool grants (it is not additive — pass the full desired set). Discover ids via agent_tools_get. Each grant has a source (NATIVE/RAG/HTTP/MCP/INTEGRATION/DOCUMENT/CODE) and the matching id(s): toolDefinitionId (HTTP), mcpServerConnectionId (MCP), integrationInstanceId (INTEGRATION), documentTemplateId (DOCUMENT), codeToolDefinitionId (CODE, from code_tool_list), knowledgeBaseIds (RAG), enabledTools (names to enable within the source). For a RAG grant, omitting enabledTools defaults to search_knowledge (the knowledge base would otherwise be granted but unreachable). Previews current vs next and applies NOTHING unless dry_run is false.",
+          "REPLACE an agent's entire set of tool grants (it is not additive — pass the full desired set). Discover ids via agent_tools_get. Each grant has a source (NATIVE/RAG/HTTP/MCP/INTEGRATION/DOCUMENT/CODE/DATA_TABLE) and the matching id(s): toolDefinitionId (HTTP), mcpServerConnectionId (MCP), integrationInstanceId (INTEGRATION), documentTemplateId (DOCUMENT), codeToolDefinitionId (CODE, from code_tool_list), dataTableId (DATA_TABLE, from data_table_list), knowledgeBaseIds (RAG), enabledTools (names to enable within the source). For a RAG grant, omitting enabledTools defaults to search_knowledge (the knowledge base would otherwise be granted but unreachable). Previews current vs next and applies NOTHING unless dry_run is false.",
         inputSchema: {
           agent_id: z.string(),
           grants: z.array(
@@ -2017,12 +2172,14 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
                 "INTEGRATION",
                 "DOCUMENT",
                 "CODE",
+                "DATA_TABLE",
               ]),
               toolDefinitionId: z.string().nullable().optional(),
               mcpServerConnectionId: z.string().nullable().optional(),
               integrationInstanceId: z.string().nullable().optional(),
               documentTemplateId: z.string().nullable().optional(),
               codeToolDefinitionId: z.string().nullable().optional(),
+              dataTableId: z.string().nullable().optional(),
               knowledgeBaseIds: z.array(z.string()).optional(),
               enabledTools: z.array(z.string()).optional(),
             }),
@@ -2040,6 +2197,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             integrationInstanceId?: string | null;
             documentTemplateId?: string | null;
             codeToolDefinitionId?: string | null;
+            dataTableId?: string | null;
             knowledgeBaseIds?: string[];
             enabledTools?: string[];
           }>;
@@ -2353,6 +2511,212 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     registerTenantTool(
       server,
       principal,
+      "data_table_create",
+      {
+        description:
+          "Create an empty data table, then fill it with data_table_rows_add. Previews and creates NOTHING unless dry_run is false. Column types: text, number, boolean, date (YYYY-MM-DD), option (one of options). slug names the agent's tool, is derived from name when omitted and never changes.",
+        inputSchema: {
+          name: z.string(),
+          slug: z.string().optional(),
+          description: z
+            .string()
+            .nullable()
+            .optional()
+            .describe("What it holds and when to look it up, for the agent."),
+          columns: dataTableColumnsArg,
+          enabled: z.boolean().optional(),
+          sensitive: z
+            .boolean()
+            .optional()
+            .describe("true: what agents look up here is never logged."),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: DataTableWriteArgs, eff) =>
+        writeContent(await dataTableCreate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_update",
+      {
+        description:
+          "Update a data table. Previews and applies NOTHING unless dry_run is false. columns is the whole list and needs schema_version, both from data_table_get: keep a column's id to rename it, leave the column out to remove it. Removing filled cells is refused without confirm_data_loss.",
+        inputSchema: {
+          table_id: z.string(),
+          name: z.string().optional(),
+          description: z.string().nullable().optional(),
+          columns: dataTableColumnsArg.optional(),
+          schema_version: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max)
+            .optional(),
+          confirm_data_loss: z.boolean().optional(),
+          revision: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max)
+            .optional()
+            .describe(
+              "Required with confirm_data_loss: the one its refusal gives.",
+            ),
+          enabled: z.boolean().optional(),
+          sensitive: z.boolean().optional(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: DataTableWriteArgs & {
+          table_id: string;
+          schema_version?: number;
+          confirm_data_loss?: boolean;
+          revision?: number;
+        },
+        eff,
+      ) => writeContent(await dataTableUpdate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_delete",
+      {
+        description:
+          "Delete a data table and all its rows. Refused while an agent is granted it whose id is not in confirm_in_use. Previews and deletes NOTHING unless dry_run is false.",
+        inputSchema: {
+          table_id: z.string(),
+          confirm_in_use: z.array(z.string()).optional(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          confirm_in_use?: string[];
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await dataTableDelete(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_rows_add",
+      {
+        description:
+          "Add 1 to 200 rows to a data table, all or none. Previews and adds NOTHING unless dry_run is false. Each row maps columns to values.",
+        inputSchema: {
+          table_id: z.string(),
+          rows: z.array(z.record(z.string(), z.unknown())),
+          keys: dataTableRowKeysArg,
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          rows: Record<string, unknown>[];
+          keys?: RowKeys;
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await dataTableRowsAdd(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_row_update",
+      {
+        description:
+          "Change cells of one row; columns left out keep theirs and null clears one. Previews and applies NOTHING unless dry_run is false. version comes from data_table_rows_list and is refused if the row changed since.",
+        inputSchema: {
+          table_id: z.string(),
+          row_id: z.string(),
+          version: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max),
+          values: z.record(z.string(), z.unknown()),
+          keys: dataTableRowKeysArg,
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          table_id: string;
+          row_id: string;
+          version: number;
+          values: Record<string, unknown>;
+          keys?: RowKeys;
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await dataTableRowUpdate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_rows_delete",
+      {
+        description:
+          "Delete 1 to 200 rows of a data table by id, all or none. Previews and deletes NOTHING unless dry_run is false.",
+        inputSchema: {
+          table_id: z.string(),
+          row_ids: z.array(z.string()),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: { table_id: string; row_ids: string[]; dry_run?: boolean },
+        eff,
+      ) => writeContent(await dataTableRowsDelete(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "data_table_import",
+      {
+        description:
+          "Import CSV text into a data table, all of it or none. Previews and imports NOTHING unless dry_run is false; the preview says how each header and value was read. mode: append, replace (needs the preview's revision) or update (key_column finds the row, no match adds one). Numbers or dates the file leaves open need decimal or dates.",
+        inputSchema: {
+          table_id: z.string(),
+          csv: z.string(),
+          mode: z.enum(CSV_MODES),
+          key_column: z.string().optional(),
+          delimiter: z.enum(CSV_DELIMITERS).optional(),
+          decimal: z.enum(CSV_DECIMALS).optional(),
+          dates: z.enum(CSV_DATE_ORDERS).optional(),
+          mapping: z
+            .array(
+              z.object({ header: z.string(), column: z.string().nullable() }),
+            )
+            .optional()
+            .describe("For headers not named like the column; null ignores."),
+          revision: z
+            .number()
+            .int()
+            .min(DATA_TABLE_VERSION_RANGE.min)
+            .max(DATA_TABLE_VERSION_RANGE.max)
+            .optional(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: DataTableImportArgs, eff) =>
+        writeContent(await dataTableImport(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
       "document_template_create",
       {
         description:
@@ -2577,7 +2941,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "inbox_bind",
       {
         description:
-          "Bind an inbox to an agent (agent_id) or unbind it (agent_id null). Binding provisions/connects the agent's bot on Chatwoot. Previews current vs new; replacing a bot we do not own needs replace_foreign_bot. Applies NOTHING unless dry_run is false.",
+          "Bind an inbox to an agent (agent_id) or unbind it (agent_id null). Binding provisions/connects the agent's bot on Chatwoot. Conversations in progress move too; the preview counts them. Previews current vs new; replacing a bot we do not own needs replace_foreign_bot. Applies NOTHING unless dry_run is false.",
         inputSchema: {
           inbox_id: z.string(),
           agent_id: z.string().nullable().optional(),

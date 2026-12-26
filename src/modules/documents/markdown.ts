@@ -31,31 +31,43 @@ const HELD = "\u0000";
 const WORD_RE = /[\p{L}\p{N}_]/u;
 const isWord = (ch = "") => ch === HELD || WORD_RE.test(ch);
 
+const DIGIT_RE = /\p{N}/u;
+const isTimes = (text: string, at: number) =>
+  DIGIT_RE.test(text[at - 1] ?? "") && DIGIT_RE.test(text[at + 1] ?? "");
+
 // A marker beside a space on its inner side is text ("2 * 3 * 4"), and so is an underscore between two
-// letters or digits: an e-mail, a link or a file name must print as it was written.
+// letters or digits: an e-mail, a link or a file name must print as it was written. So are an asterisk
+// between two digits ("2*3*4"), and a pair of underscores that fills a step of a path
+// ("/_next_/"), while "e/_ou_" is still emphasis.
 function canOpen(text: string, at: number, token: string): boolean {
   const inner = text[at + token.length] ?? "";
   if (!/\S/.test(inner)) return false;
-  return token !== "_" || !(inner === "_" || isWord(text[at - 1]));
+  if (token === "*") return !isTimes(text, at);
+  if (token !== "_") return true;
+  if (inner === "_" || isWord(text[at - 1])) return false;
+  return (
+    text[at - 1] !== "/" || text[closerAt(text, at + 1, token) + 1] !== "/"
+  );
 }
 
 function canClose(text: string, at: number, token: string): boolean {
   const inner = text[at - 1] ?? "";
   if (!/\S/.test(inner)) return false;
+  if (token === "*") return !isTimes(text, at);
   return token !== "_" || !(inner === "_" || isWord(text[at + token.length]));
 }
 
 // A marker only opens when its closer exists later on the same line. Without that lookahead, a lone
 // asterisk turns the rest of the line italic.
-function hasCloser(text: string, from: number, token: string): boolean {
+function closerAt(text: string, from: number, token: string): number {
   for (
     let at = text.indexOf(token, from);
     at !== -1;
     at = text.indexOf(token, at + 1)
   ) {
-    if (canClose(text, at, token)) return true;
+    if (canClose(text, at, token)) return at;
   }
-  return false;
+  return -1;
 }
 
 export function parseInline(text: string): InlineSpan[] {
@@ -96,7 +108,7 @@ export function parseInline(text: string): InlineSpan[] {
       const applies = open
         ? canClose(text, i, marker.token)
         : canOpen(text, i, marker.token) &&
-          hasCloser(text, i + marker.token.length, marker.token);
+          closerAt(text, i + marker.token.length, marker.token) !== -1;
       if (!blocked && applies) {
         flush();
         if (marker.key === "bold") bold = !bold;

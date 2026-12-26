@@ -29,8 +29,10 @@ optional `spaceAfter`.
 The set is closed because every block is something the renderer knows how to lay out. What it does
 not cover goes into a `text` block as prose — that is the escape hatch, and it is why there is no
 `html` or `raw` block. `text` understands a small markdown: `**bold**`, `*italic*` / `_italic_`,
-`- ` bullets, and nothing else. A marker beside a space, an underscore inside a word or a run of
-underscores is text, so an e-mail, a link, `2 * 3 * 4` or a line to sign prints as written. That
+`- ` bullets, and nothing else. A marker beside a space, an underscore inside a word, a run of
+underscores, an asterisk between two digits or a pair of underscores with a slash on both sides
+(`/_next_/`) is text, so an e-mail, a link, `2*3*4` or a line to sign prints as written. `e/_ou_` is
+still italic. That
 formatting is the TEMPLATE's: a field's value goes in after it is read, as text, so `*urgente*` in a
 value prints with its asterisks and never undoes the bold around the field. The exception is a field
 alone on its line (`{{escopo}}` in the proposal): there the value is the whole text and its own bold,

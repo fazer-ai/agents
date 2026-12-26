@@ -98,6 +98,38 @@ describe("parseInline", () => {
     ]);
   });
 
+  test.each([
+    "2*3*4 = 24",
+    "10*20*30 cm",
+    "https://x.com/_next_/a.js",
+    "/_a_/_b_/c",
+  ])("a calculation and a step of a path print as written: %s", (input) => {
+    expect(parseInline(input)).toEqual(plain(input));
+  });
+
+  test("an asterisk or a slash on one side only still formats", () => {
+    expect(parseInline("e/_ou_ retirada")).toEqual([
+      { text: "e/" },
+      { text: "ou", italic: true },
+      { text: " retirada" },
+    ]);
+    expect(parseInline("_e_/ou")).toEqual([
+      { text: "e", italic: true },
+      { text: "/ou" },
+    ]);
+    expect(parseInline("R$ *30* por 2*3*")).toEqual([
+      { text: "R$ " },
+      { text: "30", italic: true },
+      { text: " por 2*3*" },
+    ]);
+    expect(parseInline("*2*3 m*")).toEqual([{ text: "2*3 m", italic: true }]);
+    expect(parseInline("a*3*b")).toEqual([
+      { text: "a" },
+      { text: "3", italic: true },
+      { text: "b" },
+    ]);
+  });
+
   // Everything the closed set does not cover has to arrive as its own text. A parser that half-reads
   // a link or a table produces layout nobody authored.
   test("passes hostile and unsupported markdown through as text", () => {

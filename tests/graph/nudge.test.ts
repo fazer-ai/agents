@@ -818,6 +818,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     convId: number,
     getConversation: (c: number) => Promise<unknown>,
     nudge: AgentNudge = eventNudge,
+    base: typeof appDb = appDb,
   ) => {
     const s = stub();
     let probes = 0;
@@ -834,7 +835,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       threadId: `${tenantId}:${instanceId}:${convId}`,
       nudge,
       deliverToResolved: true,
-      base: appDb,
+      base,
       deps: {
         makeModel: () =>
           new FakeListChatModel({ responses: ["Entraram 120 de 400."] }),
@@ -889,6 +890,175 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(r.s.messages).toEqual([]);
     expect(r.s.notes.map(([, t]) => t)).toEqual(heldNote);
   });
+
+  // Chatwoot answers and the mirror cannot take the answer: the reconcile's own read is the only one
+  // that asks for the test park, and `rowToo` fails the read of the row that stands in for it.
+  const reconcileFails = (rowToo = false) =>
+    appDb.$extends({
+      query: {
+        conversation: {
+          async findUnique({ args, query }) {
+            const sel = args.select as Record<string, unknown> | undefined;
+            if (
+              sel?.testParkedOpenAt === true ||
+              (rowToo && sel?.statusClaimStampedAt === true)
+            ) {
+              throw new Error("lock timeout");
+            }
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as typeof appDb;
+  const heldByAna = async (c: number) => ({
+    id: c,
+    status: "open",
+    updated_at: 1_788_000_001.5,
+    meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+  });
+
+  for (const [convId, rowToo] of [
+    [8210, false],
+    [8211, true],
+  ] as const) {
+    test(`a reconcile that fails keeps Chatwoot's "pending" over a mirror behind it (row unreadable: ${rowToo})`, async () => {
+      await seedStatus(convId, "snoozed", null);
+      const r = await runLive(
+        convId,
+        livePending,
+        eventNudge,
+        reconcileFails(rowToo),
+      );
+      expect(r.outcome).toBe("messaged");
+      expect(r.s.messages).toEqual([[convId, "Entraram 120 de 400."]]);
+      expect(r.s.notes).toEqual([]);
+    });
+  }
+
+  test("a reconcile that fails keeps Chatwoot's person over a mirror that says the bot", async () => {
+    await seedStatus(8212, "pending", null);
+    let asked = 0;
+    const r = await runLive(
+      8212,
+      async (c) => (asked++ === 0 ? livePending(c) : heldByAna(c)),
+      eventNudge,
+      reconcileFails(),
+    );
+    expect(asked).toBeGreaterThan(1);
+    expect(r.outcome).toBe("noted");
+    expect(r.s.messages).toEqual([]);
+    expect(r.s.notes.map(([, t]) => t)).toEqual(heldNote);
+  });
+
+  // What the live read cannot show: a colleague's reply opened the row and Chatwoot has not taken the
+  // toggle yet, or a webhook newer than the read is already in it.
+  for (const [convId, what, data] of [
+    [
+      8213,
+      "a local claim",
+      {
+        status: "open",
+        chatwootStatusAt: 1_788_000_000.5,
+        statusClaimUntil: new Date(Date.now() + 40_000),
+        statusClaimFrom: "pending",
+      },
+    ],
+    [
+      8214,
+      "a newer status",
+      { status: "open", chatwootStatusAt: 1_788_000_009.5 },
+    ],
+    [
+      8215,
+      "a newer holder",
+      {
+        assigneeType: "User",
+        assigneeId: 55,
+        chatwootAssigneeAt: 1_788_000_009.5,
+      },
+    ],
+  ] as const) {
+    test(`a reconcile that fails still yields to ${what} in the row`, async () => {
+      await seedStatus(convId, "pending", null);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data,
+      });
+      const r = await runLive(
+        convId,
+        async (c) => ({
+          id: c,
+          status: "pending",
+          updated_at: 1_788_000_001.5,
+          meta: {},
+        }),
+        eventNudge,
+        reconcileFails(),
+      );
+      expect(r.outcome).toBe("noted");
+      expect(r.s.messages).toEqual([]);
+    });
+  }
+
+  test("a takeover the mirror already holds, newer than the read before the send, gets the note", async () => {
+    const convId = 8216;
+    await seedStatus(convId, "pending", null);
+    let asked = 0;
+    const r = await runLive(convId, async (c) => {
+      const read = {
+        id: c,
+        status: "pending",
+        updated_at: 1_788_000_001.5,
+        meta: {},
+      };
+      // The person's webhook commits after Chatwoot served this read and before the reconcile.
+      if (++asked === 2) {
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: {
+            status: "open",
+            assigneeType: "User",
+            assigneeId: 55,
+            chatwootStatusAt: 1_788_000_002.5,
+            chatwootAssigneeAt: 1_788_000_002.5,
+          },
+        });
+      }
+      return read;
+    });
+    expect(asked).toBe(2);
+    expect(r.outcome).toBe("noted");
+    expect(r.s.messages).toEqual([]);
+    expect(r.s.notes.map(([, t]) => t)).toEqual(heldNote);
+  });
+
+  // The gate inside the thread claim, which runs where the contact has an inbox: the mirror keeps
+  // `snoozed` because it cannot rank a read that carries no version and an older activity.
+  for (const [convId, nudge] of [
+    [8217, eventNudge],
+    [8218, { source: "ASAAS", status: "paid" }],
+  ] as const) {
+    test(`a mirror that could not take the live answer does not end the turn at the wait (${nudge.source})`, async () => {
+      await seedConv(convId, null, new Date(), convId + 1000);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { status: "snoozed", lastEventAt: new Date() },
+      });
+      const r = await runLive(
+        convId,
+        async (c) => ({
+          id: c,
+          status: "pending",
+          last_activity_at: 1,
+          meta: {},
+        }),
+        nudge,
+      );
+      expect(r.status).toBe("snoozed");
+      expect(r.outcome).toBe("messaged");
+      expect(r.s.messages).toEqual([[convId, "Entraram 120 de 400."]]);
+    });
+  }
 
   test("a live read that fails still leaves the note", async () => {
     await seedStatus(8194, "snoozed", null);
@@ -8966,6 +9136,45 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     });
     expect(row?.resolvedBy).toBeNull();
   });
+
+  // The tool's toggle ran over a conversation a person had just closed, so the close is theirs and the
+  // reply after it is not owed; over one still open, the close is the agent's and its reply goes out.
+  for (const [convId, atTheTool, sent] of [
+    [9946, "resolved", []],
+    [9947, "pending", [[9947, "Tudo certo por aqui!"]]],
+  ] as const) {
+    test(`a follow-up whose tool closes a conversation found ${atTheTool} sends ${sent.length} message(s)`, async () => {
+      await seedConv(convId, null);
+      const s = stub();
+      let reads = 0;
+      const makeClient = async () => ({
+        ...((await s.makeClient()) as object),
+        getConversation: async () => ({
+          id: convId,
+          // The gate before the model, the tool's own look, and the gate before the send.
+          status: ["pending", atTheTool][reads++] ?? "resolved",
+          meta: { assignee_type: null, assignee: null },
+        }),
+      });
+      const outcome = await runAgentNudge({
+        ifNotOurs: "stop",
+        tenantId,
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+        nudge: { source: "followup", kind: "inactivity", step: 1 },
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new ResolveThenReplyModel("Tudo certo por aqui!") as never,
+          makeClient: makeClient as never,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        },
+      });
+      expect(s.resolved).toEqual([convId]);
+      expect(outcome).toBe(sent.length ? "messaged" : "stale");
+      expect(s.messages).toEqual(sent.map(([c, t]) => [c, t]));
+    });
+  }
 
   test("outside the 24h window, a handoff still leaves the operator the note and the label", async () => {
     await seedConv(9903, null, new Date(Date.now() - 48 * 3_600_000));

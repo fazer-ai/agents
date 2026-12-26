@@ -263,6 +263,9 @@ export interface HandoffTurnState {
   // person taking over.
   ownerChanged?: boolean;
   ownerChangesInFlight?: number;
+  // The immediate close landed on a conversation that was still open. Not `ownerChanged`, which is also
+  // set when somebody else had closed it first and the toggle changed nothing.
+  closedByTool?: boolean;
   // A transfer of this turn is on its way: the reservation, taken before its first write and
   // given back if it fails, so of the transfers of one step only one runs.
   readonly transferring?: boolean;
@@ -2711,6 +2714,9 @@ function resolveConversationTool(ctx: ToolCtx) {
       await ownStatusChange(ctx, () =>
         ctx.client.toggleStatus(ctx.conversationId, "resolved"),
       );
+      if (ctx.handoffState && !(recordable && observed.status === "resolved")) {
+        ctx.handoffState.closedByTool = true;
+      }
       // NOTE: Same origin as the deferred path in runtime.ts: the agent judged the request handled.
       if (recordable) {
         await recordResolutionOrigin({

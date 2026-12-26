@@ -27,6 +27,7 @@ import {
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { recordSends } from "@/modules/chatwoot/record-sends";
+import { statusClaimVerdict } from "@/modules/chatwoot/status-claim";
 import { withAuthContextSection } from "@/modules/contact-auth/context";
 import {
   authorizeContact,
@@ -1075,9 +1076,65 @@ async function runAgentNudgeBody(
     });
   // A close this turn made itself is still the bot's conversation: `resolve_conversation` closes on the
   // spot here, so the reply the model writes after it is sent into a conversation that already reads
-  // `resolved`. A transfer is the turn's too and is not a close, and its line has its own path.
+  // `resolved`. Only a close the tool itself caused: one a person made first is theirs, although the
+  // tool's own toggle ran over it. A transfer is not a close, and its line has its own path.
   const closedByThisTurn = (): boolean =>
-    handoffOf?.ownerChanged === true && !handoffOf.completed;
+    handoffOf?.closedByTool === true && !handoffOf.completed;
+  type LiveHolder = {
+    status: string;
+    assigneeType: string | null;
+    assigneeId: number | null;
+  };
+  // The row's own word when the reconcile could not run, read without the conversation's lock: a local
+  // status claim, or a version newer than the live read's, is all the live read cannot show. Null when
+  // the row adds nothing to it. A row that cannot be read either leaves the live read standing, since
+  // Chatwoot answered and the mirror did not.
+  const rowOverLive = async (
+    live: NonNullable<ReturnType<typeof parseLiveConversation>>,
+  ): Promise<LiveHolder | null> => {
+    const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: conversationId,
+          },
+        },
+        select: {
+          status: true,
+          assigneeType: true,
+          assigneeId: true,
+          chatwootStatusAt: true,
+          chatwootAssigneeAt: true,
+          statusClaimUntil: true,
+          statusClaimFrom: true,
+          statusClaimStampedAt: true,
+          statusClaimRefusedAt: true,
+        },
+      }),
+    ).catch((err: unknown) => {
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "agentNudge: mirror row unreadable, deciding on the live read",
+      );
+      return null;
+    });
+    if (!row) return null;
+    const claimed =
+      statusClaimVerdict(
+        row,
+        { status: live.status, reopens: false, version: live.updatedAt },
+        new Date(),
+      ) !== "apply";
+    const newer = (mark: number | null): boolean =>
+      live.updatedAt !== null && mark !== null && mark > live.updatedAt;
+    return claimed ||
+      newer(row.chatwootStatusAt) ||
+      newer(row.chatwootAssigneeAt)
+      ? row
+      : null;
+  };
   const probeLiveOwnership = async (): Promise<
     "owned" | "not-owned" | "unavailable"
   > => {
@@ -1100,12 +1157,28 @@ async function runAgentNudgeBody(
     // confirmed), and a snapshot read while the toggle is on the wire still says `pending`, so
     // trusting it would send into a conversation a colleague just answered. Wherever the live read
     // won, `reconcileMirrorFromLive` returns the live read itself.
-    let decided: {
-      status: string;
-      assigneeType: string | null;
-      assigneeId: number | null;
-    } = live;
+    let decided: LiveHolder = live;
     let resolvedBy: string | null = null;
+    // Chatwoot never reports who closed a conversation, so the origin is the row's stamp, read AFTER
+    // the reconcile, which drops it when the live close is not the one it was written for.
+    const originOf = async (holder: LiveHolder): Promise<string | null> => {
+      if (holder.status !== "resolved") return null;
+      if (closedByThisTurn()) return "agent";
+      return params.deliverToResolved ? await stampedOrigin() : null;
+    };
+    const botHolds = (holder: LiveHolder, origin: string | null): boolean =>
+      shouldBotHandle(
+        {
+          assigneeType: holder.assigneeType,
+          status: holder.status,
+          assigneeId: holder.assigneeId,
+          resolvedBy: origin,
+        },
+        {
+          ourAgentBotId: cfg.agentBotId,
+          alsoResolved: params.deliverToResolved || closedByThisTurn(),
+        },
+      );
     try {
       const outcome = await reconcileMirrorFromLive({
         tenantId,
@@ -1120,22 +1193,39 @@ async function runAgentNudgeBody(
       // gate exists for, and taking the row there would send into a conversation the operator closed.
       if (outcome.refusedByStatusClaim && outcome.state)
         decided = outcome.state;
+      // And when the row carries a strictly newer version that says somebody else holds it: a person
+      // took it between the GET and the reconcile. Only in that direction, so a newer row never turns
+      // a live "not ours" into a send.
+      else if (
+        !snoozedHolder &&
+        outcome.outrankedByVersion &&
+        outcome.state &&
+        !botHolds(outcome.state, await originOf(outcome.state))
+      )
+        decided = outcome.state;
       // NOTE: Keep the in-memory snapshot in step so a second probe only re-writes on a NEW divergence.
       loaded.status = decided.status;
       loaded.statusAt = live.updatedAt;
       loaded.assigneeType = decided.assigneeType;
       loaded.assigneeId = decided.assigneeId;
       loaded.assigneeName = live.assigneeName;
-      // Chatwoot never reports who closed a conversation, so the origin is the row's stamp, read AFTER
-      // the reconcile, which drops it when the live close is not the one it was written for.
-      if (decided.status === "resolved") {
-        resolvedBy = closedByThisTurn()
-          ? "agent"
-          : params.deliverToResolved
-            ? await stampedOrigin()
-            : null;
-      }
+      resolvedBy = await originOf(decided);
     } catch (err) {
+      // A caller that notes keeps Chatwoot's answer: its fallback is the mirror, the very row this
+      // reconcile failed to correct, so giving the answer up would note a message the customer should
+      // get, or send one over the person who holds the conversation.
+      if (!stopsIfNotOurs) {
+        logger.warn(
+          { err, conversationId: String(conversationId) },
+          "agentNudge: mirror reconcile failed, deciding on the live read",
+        );
+        const row = await rowOverLive(live);
+        for (const holder of row ? [live, row] : [live]) {
+          const origin = await originOf(holder).catch(() => null);
+          if (!botHolds(holder, origin)) return "not-owned";
+        }
+        return "owned";
+      }
       // NOTE: FAILING CLOSED, like the fetch above, and for a sharper reason: the one thing this
       // probe needs the reconcile for is the local claim, which the snapshot in hand cannot show.
       // Carrying on with that snapshot (a pre-toggle `pending`, bot-owned) would send over the
@@ -1164,18 +1254,7 @@ async function runAgentNudgeBody(
           assigneeType: decided.assigneeType,
           snoozedUntil: live.snoozedUntil,
         })
-      : shouldBotHandle(
-          {
-            assigneeType: decided.assigneeType,
-            status: decided.status,
-            assigneeId: decided.assigneeId,
-            resolvedBy,
-          },
-          {
-            ourAgentBotId: cfg.agentBotId,
-            alsoResolved: params.deliverToResolved || closedByThisTurn(),
-          },
-        );
+      : botHolds(decided, resolvedBy);
     if (!owned) {
       logger.info(
         "agentNudge: live state not bot-owned (conv=%s status=%s assignee=%s) — skipping",
@@ -2614,10 +2693,18 @@ async function runAgentNudgeBody(
               );
               return { ours: true as const };
             });
+            // The mirror's "not ours" is confirmed with Chatwoot, which is what let this turn start: a
+            // row the reconcile could not correct would otherwise end here a message the customer is
+            // due. The round trip is paid only on that disagreement. No answer leaves the mirror's word.
+            const liveOverrules =
+              posse.ours === false &&
+              !stopsIfNotOurs &&
+              (await probeLiveOwnership().catch(() => "unavailable")) ===
+                "owned";
             // NOTE: closes only on `false`, never on `null`: "could not verify" is not "a person took
             // over". The same decision the `.catch` above takes for a throw, applied to live mode,
             // which answers `null` without throwing.
-            if (posse.ours === false) {
+            if (posse.ours === false && !liveOverrules) {
               // NOTE: the same line the other gates write, so an operator filtering the log by this
               // outcome gets EVERY gate that closes on this question. Only when the reader has
               // something to say: live mode has no mirror row to classify, and inventing a literal

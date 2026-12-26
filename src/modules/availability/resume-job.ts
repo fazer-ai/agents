@@ -705,10 +705,8 @@ export async function resumeAtOpeningHandler(
 // before in the second case, so there is no margin beyond Chatwoot's whole-second stamps. Clocks
 // further apart than a reply takes to leave cost the team a note, never the customer an answer. An
 // error recorded after the claim is that send failing; an older one says nothing about it. A proactive
-// message, the text a fixed action answers a tap with and a message the platform sent can leave after
-// the claim, and reply to nothing the customer wrote. Neither does the resend of a message the channel
-// refused, whatever that message was: a reply to these messages is in the thread itself, and counts
-// there.
+// message, the answer to a tap, a message the platform sent and the resend of a refused one can leave
+// after the claim, and reply to nothing the customer wrote.
 async function claimWithoutReply(p: {
   tenantId: bigint;
   conversationDbId: bigint;

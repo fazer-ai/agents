@@ -55,7 +55,9 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
     for (const file of files) {
       const text = (await Bun.file(file).text()).replace(/--.*$/gm, "");
       const made = new Set(
-        [...text.matchAll(/CREATE TABLE "(\w+)"/g)].map((m) => m[1]),
+        [...text.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?"(\w+)"/g)].map(
+          (m) => m[1],
+        ),
       );
       // What is outside a BEGIN counts as one more transaction: sent together, it holds its locks
       // together.
@@ -66,7 +68,7 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
         ...new Set(
           [
             ...b.matchAll(
-              /(?:ALTER TABLE|UPDATE|FROM|JOIN|REFERENCES|INDEX "\w+" ON) "(\w+)"/g,
+              /(?:ALTER TABLE|UPDATE|FROM|JOIN|REFERENCES|INDEX (?:IF NOT EXISTS )?"\w+" ON) "(\w+)"/g,
             ),
           ]
             .map((m) => m[1] as string)
@@ -95,6 +97,27 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
       "20261226010500_appointment_ended_at": [["appointments"]],
     });
   });
+
+  // These two files commit in several transactions, so a deploy stopped halfway leaves some of them done
+  // and the migration marked as failed. `migrate resolve --rolled-back` then runs the file from the top.
+  for (const file of [
+    MIGRATION,
+    "prisma/migrations/20261226010200_google_tool_approvals/migration.sql",
+  ]) {
+    test(`${file.split("/")[2]} runs again over what it already did`, async () => {
+      const blocks = (await Bun.file(file).text())
+        .replace(/--.*$/gm, "")
+        .split(/^(?:BEGIN|COMMIT);/m)
+        .filter((b) => b.trim() !== "");
+      await db.query("BEGIN");
+      try {
+        for (const block of blocks) await db.query(block);
+      } finally {
+        await db.query("ROLLBACK");
+      }
+      expect(blocks.length).toBeGreaterThan(1);
+    });
+  }
 
   // Additive on top of 20261226010000: run again over a schema that already has its columns, the
   // column statements change nothing and raise nothing.

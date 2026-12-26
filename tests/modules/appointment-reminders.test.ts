@@ -1758,16 +1758,18 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
   }
 
   // `primary` is whoever asks: under another account the id may name a copy, or an event of a calendar
-  // that is not the booking's. The reminder still goes out, with the time the platform recorded.
-  for (const [label, subject, said] of [
-    ["another account", "sub-ana", "recorded"],
-    ["the account that booked", "sub-bob", "live"],
+  // that is not the booking's. The reminder still goes out, with the time the platform recorded. An email
+  // names one calendar whoever asks, so the event read there is the booking's.
+  for (const [label, subject, calendarId, said] of [
+    ["another account", "sub-ana", "primary", "recorded"],
+    ["the account that booked", "sub-bob", "primary", "live"],
+    ["another account", "sub-ana", "sala@example.com", "live"],
   ] as const) {
-    test(`a reminder on primary read by ${label} announces the ${said} time`, async () => {
+    test(`a reminder on ${calendarId} read by ${label} announces the ${said} time`, async () => {
       const google = await suDb.vaultEntry.create({
         data: {
           tenantId,
-          name: `google-primary-${subject}`,
+          name: `google-${calendarId}-${subject}`,
           kind: "google_oauth",
           secret: encryptJson({
             clientId: "c",
@@ -1783,10 +1785,10 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
       });
       const recorded = new Date(Date.now() + 2 * 3_600_000).toISOString();
       const live = new Date(Date.now() + 5 * 3_600_000).toISOString();
-      const job = await armed(`reminder:evt-primary-${subject}:60`, {
+      const job = await armed(`reminder:evt-${calendarId}-${subject}:60`, {
         isLast: true,
         credentialRef: `vault:${google.id}`,
-        calendarId: "primary",
+        calendarId,
         startISO: recorded,
         summary: "Consulta",
       });
@@ -1800,7 +1802,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         threadId: `${tenantId}:1:primary`,
         externalId: "evt-1",
         startISO: recorded,
-        calendarId: "primary",
+        calendarId,
         credentialRef: `vault:${google.id}`,
         googleAccount: `${subject.slice(4)}@example.com`,
         googleSubject: subject,
@@ -1811,7 +1813,7 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
       fake.addEvent({
         id: "evt-1",
         summary: "Outra agenda",
-        calendarId: "primary",
+        calendarId,
         start: live,
         end: new Date(Date.parse(live) + 3_600_000).toISOString(),
       });

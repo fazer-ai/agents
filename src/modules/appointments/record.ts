@@ -493,7 +493,8 @@ export async function eventHiddenFrom(
 }
 
 // Whether the event a reminder read may be of another calendar than its booking's: the record names an
-// account that is not the connected one, and the calendar id depends on who asks (`primary`, an email).
+// account that is not the connected one, and the calendar is `primary`, which is whoever asks. Any other id
+// names one calendar for everybody.
 export async function readElsewhere(
   tenantId: bigint,
   externalId: string,
@@ -501,7 +502,7 @@ export async function readElsewhere(
   caller: CalendarCaller,
   base: PrismaClient = basePrisma,
 ): Promise<boolean> {
-  if (onSharedCalendar(calendarId)) return false;
+  if (calendarId !== "primary") return false;
   const row = await placeOf(tenantId, externalId, calendarId, base);
   return row !== null && ofOtherAccount(row, caller);
 }

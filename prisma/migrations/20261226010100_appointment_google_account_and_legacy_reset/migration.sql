@@ -15,9 +15,8 @@
 -- ahead. That release closed a record two ways: a cancel, which also DELETED the Google event, and
 -- /reset, which left the event standing and the customer still reaching it by its private property.
 -- Only Google can tell them apart, so they are marked here and the Calendar tools settle each one the
--- first time the customer's calls read its event (docs/integrations.md, "Google Calendar"). After a
--- rollback and roll forward the marking runs again bounded to the rollback (docs/deploy.md, which
--- swaps the bound below for the rollback's two instants), and a mark already set is left as it is.
+-- first time the customer's calls read its event (docs/integrations.md, "Google Calendar"). It runs
+-- once: what the previous release closes later stays unmarked (docs/deploy.md).
 --
 -- Additive and safe to run on a database that already has 20261226010000: nothing here touches what
 -- that migration created. One transaction, because the marking lifts FORCE on the table it writes.

@@ -2061,6 +2061,26 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("a cancel Google accepted retires the record when noting the event's end fails", async () => {
+      const h = harness();
+      const { id } = await book(h);
+      const failing = appDb.$extends({
+        query: {
+          appointment: {
+            async updateMany({ args, query }) {
+              if ("endedAt" in args.data) throw new Error("connection lost");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as typeof appDb;
+      const out = (await h
+        .tool("calendar_cancel_event", {}, { base: failing })
+        .invoke({ eventId: id })) as string;
+      expect(out).toContain("was cancelled");
+      expect((await rowOf(String(id)))?.cancelledAt).not.toBeNull();
+    });
+
     // The same `primary` under another Google account is another calendar.
     const otherAccount = (h: Harness, name: string) => {
       const b = fakeGoogleCalendar();
@@ -3283,6 +3303,18 @@ describe.skipIf(!dbUp)(
         .invoke({ timeMin: at("09:00"), timeMax: at("12:00") })) as string;
       expect(out).toContain("more events in this range than can be checked");
     });
+
+    // Read as one day, the last date would be dropped in silence and its free times told as taken.
+    for (const timeMin of ["2099-06-22", at("20:00")]) {
+      test(`from ${timeMin} to the next date is refused, and the refusal says how to ask for one day`, async () => {
+        const h = harness();
+        const out = (await h
+          .tool("calendar_check_availability")
+          .invoke({ timeMin, timeMax: "2099-06-23" })) as string;
+        expect(out).toContain("the same date in timeMin and timeMax");
+        expect(h.fake.calls).toHaveLength(0);
+      });
+    }
 
     test("a range over 24h is refused before any call", async () => {
       const h = harness();

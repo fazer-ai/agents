@@ -13,20 +13,22 @@
 -- Each transaction holds at most one table that the previous release uses: its follow-up sweep reads
 -- `conversations` and `appointments` in one statement, and a deadlock would leave this file marked as
 -- failed. Every one is written out, because statements left outside a BEGIN keep their locks together.
+-- Every statement can run again: a deploy stopped halfway leaves the first transactions done and the
+-- migration marked as failed, and the file then runs from the top.
 BEGIN;
-ALTER TABLE "appointments" ADD COLUMN "contact_id" BIGINT,
-ADD COLUMN "confirmed_at" TIMESTAMP(3),
-ADD COLUMN "credential_ref" TEXT;
+ALTER TABLE "appointments" ADD COLUMN IF NOT EXISTS "contact_id" BIGINT,
+ADD COLUMN IF NOT EXISTS "confirmed_at" TIMESTAMP(3),
+ADD COLUMN IF NOT EXISTS "credential_ref" TEXT;
 COMMIT;
 
 BEGIN;
-CREATE INDEX "appointments_tenant_id_contact_id_idx" ON "appointments"("tenant_id", "contact_id");
+CREATE INDEX IF NOT EXISTS "appointments_tenant_id_contact_id_idx" ON "appointments"("tenant_id", "contact_id");
 COMMIT;
 
 -- The table is never seen without its policies.
 BEGIN;
 
-CREATE TABLE "google_mcp_call_counts" (
+CREATE TABLE IF NOT EXISTS "google_mcp_call_counts" (
     "tenant_id" BIGINT NOT NULL,
     "vault_entry_id" BIGINT NOT NULL,
     "day" DATE NOT NULL,
@@ -46,6 +48,7 @@ CREATE TABLE "google_mcp_call_counts" (
 ALTER TABLE "google_mcp_call_counts" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "google_mcp_call_counts" FORCE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS tenant_isolation ON "google_mcp_call_counts";
 CREATE POLICY tenant_isolation ON "google_mcp_call_counts"
   USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint)
   WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
@@ -54,6 +57,7 @@ DO $$
 DECLARE
   v_fleet name := public.fazerai_fleet_role();
 BEGIN
+  DROP POLICY IF EXISTS fleet_super_admin ON "google_mcp_call_counts";
   EXECUTE format(
     'CREATE POLICY fleet_super_admin ON "google_mcp_call_counts" TO %I USING (true) WITH CHECK (true)',
     v_fleet);
@@ -62,9 +66,17 @@ END $$;
 COMMIT;
 
 BEGIN;
-ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'google_mcp_call_counts_tenant_id_fkey') THEN
+    ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 COMMIT;
 
 BEGIN;
-ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'google_mcp_call_counts_vault_entry_id_fkey') THEN
+    ALTER TABLE "google_mcp_call_counts" ADD CONSTRAINT "google_mcp_call_counts_vault_entry_id_fkey" FOREIGN KEY ("vault_entry_id") REFERENCES "vault_entries"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 COMMIT;

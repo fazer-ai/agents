@@ -1850,8 +1850,8 @@ function buildListEventsTool(
       );
       for (const ev of found.moved) addMoved(ev, calendarId);
       if (found.unsure) unfound = true;
-      await setAppointmentsEnded(ctx.tenantId, ended, true, ctx.base);
-      await setAppointmentsEnded(ctx.tenantId, notEnded, false, ctx.base);
+      await noteEnded(ctx, ended, true);
+      await noteEnded(ctx, notEnded, false);
       const owned = [...live, ...found.here, ...movedEvents]
         .filter((e): e is Record<string, unknown> => e !== null)
         .filter((e) => {
@@ -2262,6 +2262,20 @@ function busyForSource(
   ];
 }
 
+// What Google showed of these events, noted on their records. A note that fails never fails the call:
+// the calendar already holds the answer, and a later read notes it again.
+async function noteEnded(
+  ctx: ToolpackCtx,
+  rows: Parameters<typeof setAppointmentsEnded>[1],
+  ended: boolean,
+): Promise<void> {
+  try {
+    await setAppointmentsEnded(ctx.tenantId, rows, ended, ctx.base);
+  } catch (err) {
+    logger.warn({ err }, "gcal: noting whether an event ended failed");
+  }
+}
+
 function buildCheckAvailabilityTool(
   sel: IntegrationSelection,
   ctx: ToolpackCtx,
@@ -2288,7 +2302,7 @@ function buildCheckAvailabilityTool(
       }
       if (maxMs - minMs > MAX_AVAILABILITY_RANGE_MS) {
         return didNothing(
-          "Please search at most 24 hours at a time. Narrow the range to a single day and call again for other days.",
+          `Please search at most 24 hours at a time. Narrow the range to a single day and call again for other days.${ALL_DAY_RE.test(input.timeMax.trim()) ? " A date alone as timeMax includes that whole day, so one day is the same date in timeMin and timeMax." : ""}`,
         );
       }
       // As instants, so nothing below reads a bound without an offset in the server's timezone.
@@ -3263,12 +3277,7 @@ function buildCancelEventTool(
           if (gone !== "proof") return gone.failure;
         }
         // No event is left behind to block its hour (cancelledOverMcp).
-        await setAppointmentsEnded(
-          ctx.tenantId,
-          [own.owned],
-          !cur.cancelled,
-          ctx.base,
-        );
+        await noteEnded(ctx, [own.owned], !cur.cancelled);
         await ctx.cancelAppointment?.(input.eventId);
         return acted(
           cur.cancelled
@@ -3336,7 +3345,7 @@ function buildCancelEventTool(
         );
       }
       if (!res.ok) return failureFor(res, "cancel the appointment", "write");
-      await setAppointmentsEnded(ctx.tenantId, [own.owned], false, ctx.base);
+      await noteEnded(ctx, [own.owned], false);
       await ctx.cancelAppointment?.(input.eventId);
       return acted(
         guestNote

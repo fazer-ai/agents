@@ -96,6 +96,8 @@ describe("parseInline", () => {
       { text: "*" },
       { text: "x*", italic: true },
     ]);
+    // An escaped marker closes nothing, so the one before it stays text too.
+    expect(parseInline("_a\\_ e *b\\*")).toEqual(plain("_a_ e *b*"));
   });
 
   test.each([
@@ -103,6 +105,20 @@ describe("parseInline", () => {
     "10*20*30 cm",
     "https://x.com/_next_/a.js",
     "/_a_/_b_/c",
+    "10cm*20cm*30cm",
+    "(2+3)*4*(5)",
+    "(2)*(3)*(4)",
+    "10%*20%*$5",
+    "9****-1234",
+    "**** **** **** 1234",
+    "a*3*b",
+    "[2]*3*[4]",
+    "US$5*6*$7",
+    "2**3**4",
+    "2*3*",
+    "x * a*, b",
+    "_rascunho_final.pdf",
+    "*2*3 m",
   ])("a calculation and a step of a path print as written: %s", (input) => {
     expect(parseInline(input)).toEqual(plain(input));
   });
@@ -123,10 +139,36 @@ describe("parseInline", () => {
       { text: " por 2*3*" },
     ]);
     expect(parseInline("*2*3 m*")).toEqual([{ text: "2*3 m", italic: true }]);
-    expect(parseInline("a*3*b")).toEqual([
-      { text: "a" },
-      { text: "3", italic: true },
-      { text: "b" },
+    expect(parseInline("*nota*(ver verso)")).toEqual([
+      { text: "nota", italic: true },
+      { text: "(ver verso)" },
+    ]);
+  });
+
+  test("bold takes a space on one of its inner sides, and not on both", () => {
+    expect(parseInline("**Nome: **Ana")).toEqual([
+      { text: "Nome: ", bold: true },
+      { text: "Ana" },
+    ]);
+    expect(parseInline("** Nome:** Ana")).toEqual([
+      { text: " Nome:", bold: true },
+      { text: " Ana" },
+    ]);
+  });
+
+  test("half of a pair of asterisks is not an italic marker", () => {
+    expect(parseInline("a ** b *c*")).toEqual([
+      { text: "a ** b " },
+      { text: "c", italic: true },
+    ]);
+    expect(parseInline("*a **b*")).toEqual([{ text: "a **b", italic: true }]);
+    expect(parseInline("*a**")).toEqual(plain("*a**"));
+    expect(parseInline("***x***")).toEqual([
+      { text: "x", bold: true, italic: true },
+    ]);
+    expect(parseInline("**a *b***")).toEqual([
+      { text: "a ", bold: true },
+      { text: "b", bold: true, italic: true },
     ]);
   });
 
@@ -251,6 +293,43 @@ describe("a field's value in a text block", () => {
       ["bullet", "*a*"],
       ["paragraph", "- b"],
     ]);
+  });
+
+  test("a calculation between fields keeps its asterisks", () => {
+    const vars = { a: "20", b: "30 cm", c: "40 m" };
+    expect(printed("Medidas: {{a}}*{{b}}*{{c}}", vars)).toBe(
+      "Medidas: 20*30 cm*40 m",
+    );
+    expect(printed("({{a}})*{{b}}*({{c}})", vars)).toBe("(20)*30 cm*(40 m)");
+    expect(styled("({{a}})*{{b}}*({{c}})", vars)).toEqual([]);
+    expect(styled("Total: *{{a}}*, **{{b}}**", vars)).toEqual(["20", "30 cm"]);
+    expect(printed("**Nome: **{{a}}", vars)).toBe("Nome: 20");
+  });
+
+  // Only a word or a field on BOTH outer sides makes the pair an expression.
+  test.each([
+    ["*Nome*{{a}}", "Nome20", ["Nome"]],
+    ["{{a}}*urgente*", "20urgente", ["urgente"]],
+    ["{{a}}*{{b}}*", "2030 cm", ["30 cm"]],
+    ["{{a}}*{{b}}*{{c}}", "20*30 cm*40 m", []],
+    ["_Obs_{{a}}", "Obs20", ["Obs"]],
+    ["{{a}}_obs_", "20obs", ["obs"]],
+    ["*Nome: *{{a}}", "Nome: 20", ["Nome: "]],
+    ["_Total: _10 m", "Total: 10 m", ["Total: "]],
+    ["{{a}}**{{b}}**{{c}}", "2030 cm40 m", ["30 cm"]],
+    ["10cm*{{a}}cm *obs*", "10cm*20cm obs", ["obs"]],
+    ["*10cm*20cm*", "10cm*20cm", ["10cm*20cm"]],
+    ["{{a}}*2*3*4*{{b}}", "20*2*3*4*30 cm", []],
+    ["*obs {{a}} * {{b}}", "*obs 20 * 30 cm", []],
+    ["*Nome *{{a}}", "Nome 20", ["Nome "]],
+    ["{{a}}*Nome: *{{b}}", "20*Nome: *30 cm", []],
+    ["*obs *{{a}}*", "*obs 20", ["20"]],
+    ["*{{a}} * {{b}}*", "20 * 30 cm", ["20 * 30 cm"]],
+    ["*{{a}}*b*c", "20b*c", ["20"]],
+  ])("emphasis against a field: %s", (template, text, marked) => {
+    const vars = { a: "20", b: "30 cm", c: "40 m" };
+    expect(printed(template, vars)).toBe(text);
+    expect(styled(template, vars)).toEqual(marked);
   });
 
   test("does not pair a marker with one in another value", () => {

@@ -9176,6 +9176,111 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     });
   }
 
+  // A person opened the conversation while the model ran and no webhook said so: the tool still closes
+  // it, and the text goes to nobody. A read that fails proves nothing about who held it.
+  const FOLLOW_UP = {
+    source: "followup",
+    kind: "inactivity",
+    step: 1,
+  } as const;
+  const OPENING = {
+    source: "availability",
+    kind: "schedule_opened",
+    summary: "The customer wrote while the business hours were closed.",
+  } as const;
+  const EVENT = {
+    source: "GENERIC",
+    kind: "event",
+    summary: "Pedido pronto",
+  } as const;
+  for (const [convId, nudge, atTheTool, ifNotOurs, sends] of [
+    [98521, FOLLOW_UP, "open", "stop", false],
+    [98522, OPENING, "open", "stop", false],
+    [98523, FOLLOW_UP, "snoozed", "stop", false],
+    [98524, FOLLOW_UP, "unread", "stop", false],
+    [98525, EVENT, "open", "note", false],
+    [98526, OPENING, "pending", "stop", true],
+    [98527, EVENT, "pending", "note", true],
+  ] as const) {
+    test(`the tool of a ${nudge.source} turn closes a conversation found ${atTheTool}: ${sends ? "the reply goes out" : "nothing is sent"}`, async () => {
+      await seedConv(convId, null);
+      const s = stub();
+      let reads = 0;
+      const makeClient = async () => ({
+        ...((await s.makeClient()) as object),
+        getConversation: async () => {
+          const status = s.resolved.length
+            ? "resolved"
+            : reads++ === 0
+              ? "pending"
+              : atTheTool;
+          if (status === "unread") throw new Error("boom");
+          return {
+            id: convId,
+            status,
+            meta: { assignee_type: null, assignee: null },
+          };
+        },
+      });
+      const outcome = await runAgentNudge({
+        ifNotOurs,
+        deliverToResolved: ifNotOurs === "note",
+        tenantId,
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+        nudge,
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new ResolveThenReplyModel("Tudo certo por aqui!") as never,
+          makeClient: makeClient as never,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        },
+      });
+      expect(s.resolved).toEqual([convId]);
+      expect(s.messages).toEqual(
+        sends ? [[convId, "Tudo certo por aqui!"]] : [],
+      );
+      expect(outcome).toBe(
+        sends ? "messaged" : ifNotOurs === "stop" ? "stale" : "noted",
+      );
+    });
+  }
+
+  // The agent had closed it before the event, and closes it again: still its own close.
+  test("closing again a conversation the agent had closed does not hold the reply back", async () => {
+    await seedConv(98528, null);
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: 98528 },
+      data: { status: "resolved", resolvedBy: "agent" },
+    });
+    const s = stub();
+    const outcome = await runAgentNudge({
+      ifNotOurs: "note",
+      deliverToResolved: true,
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:98528`,
+      nudge: EVENT,
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new ResolveThenReplyModel("Tudo certo por aqui!") as never,
+        makeClient: (async () => ({
+          ...((await s.makeClient()) as object),
+          getConversation: async () => ({
+            id: 98528,
+            status: "resolved",
+            meta: { assignee_type: null, assignee: null },
+          }),
+        })) as never,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("messaged");
+    expect(s.messages).toEqual([[98528, "Tudo certo por aqui!"]]);
+  });
+
   test("outside the 24h window, a handoff still leaves the operator the note and the label", async () => {
     await seedConv(9903, null, new Date(Date.now() - 48 * 3_600_000));
     const s = stub();

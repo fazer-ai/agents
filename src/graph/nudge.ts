@@ -1085,8 +1085,9 @@ async function runAgentNudgeBody(
     });
   // A close this turn made itself is still the bot's conversation: `resolve_conversation` closes on the
   // spot here, so the reply the model writes after it is sent into a conversation that already reads
-  // `resolved`. Only a close the tool itself caused: one a person made first is theirs, although the
-  // tool's own toggle ran over it. A transfer is not a close, and its line has its own path.
+  // `resolved`. Only a close of a conversation the bot still held: one a person had taken or closed is
+  // theirs, although the tool's own toggle ran over it. A transfer is not a close, and its line has its
+  // own path.
   const closedByThisTurn = (): boolean =>
     handoffOf?.closedByTool === true && !handoffOf.completed;
   type LiveHolder = {
@@ -1173,6 +1174,8 @@ async function runAgentNudgeBody(
     const originOf = async (holder: LiveHolder): Promise<string | null> => {
       if (holder.status !== "resolved") return null;
       if (closedByThisTurn()) return "agent";
+      // The tool stamps its close as the agent's whoever held the conversation.
+      if (handoffOf?.closedByTool === false) return null;
       return params.deliverToResolved ? await stampedOrigin() : null;
     };
     const botHolds = (holder: LiveHolder, origin: string | null): boolean =>

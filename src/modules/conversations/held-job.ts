@@ -81,6 +81,7 @@ interface Pass {
   base: PrismaClient;
   deps: RuntimeDeps;
   now: () => Date;
+  signal?: AbortSignal;
 }
 
 export async function heldConversationsHandler(
@@ -88,6 +89,8 @@ export async function heldConversationsHandler(
   base: PrismaClient,
   deps: RuntimeDeps = {},
   now: () => Date = () => new Date(),
+  // Aborts at the run's deadline: it starts nothing more, and the turn it is in ends as any reply's does.
+  signal?: AbortSignal,
 ): Promise<JobResult> {
   const p = readPayload(job.payload);
   const inboxId = p ? parseDbId(p.inboxId) : null;
@@ -124,6 +127,7 @@ export async function heldConversationsHandler(
     base,
     deps,
     now,
+    signal,
   };
   if (p.phase === "look") {
     const seen = await look(pass);
@@ -166,7 +170,7 @@ export async function heldConversationsHandler(
   const deadline = now().getTime() + RUN_BUDGET_MS;
   let cursor = p.cursor;
   let ended = false;
-  while (!ended && now().getTime() < deadline) {
+  while (!ended && !signal?.aborted && now().getTime() < deadline) {
     const page = await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.conversation.findMany({
         // Opened above, whatever the inbox says.
@@ -178,7 +182,7 @@ export async function heldConversationsHandler(
     );
     ended = page.length < PAGE;
     for (const conv of page) {
-      if (now().getTime() >= deadline) {
+      if (signal?.aborted || now().getTime() >= deadline) {
         ended = false;
         break;
       }
@@ -331,7 +335,8 @@ async function openCutTurns(pass: Pass): Promise<number> {
     }),
   );
   let failed = 0;
-  for (const conv of cut)
+  for (const conv of cut) {
+    if (pass.signal?.aborted) break;
     try {
       await releaseHeldConversation({
         tenantId,
@@ -358,6 +363,7 @@ async function openCutTurns(pass: Pass): Promise<number> {
         errMsg(err),
       );
     }
+  }
   return failed;
 }
 
@@ -414,7 +420,7 @@ async function look(pass: Pass): Promise<{
   // When the first of them is due, or Infinity.
   nextLook: number;
 }> {
-  const { p, tenantId, inboxId, responder, base, deps, now } = pass;
+  const { p, tenantId, inboxId, responder, base, deps, now, signal } = pass;
   // Without an agent that answers, the release opened everything.
   if (!responder?.enabled)
     return {
@@ -479,7 +485,7 @@ async function look(pass: Pass): Promise<{
   let cursor = p.cursor;
   let handled = 0;
   for (const conv of page) {
-    if (now().getTime() - startedAt > RUN_BUDGET_MS) break;
+    if (signal?.aborted || now().getTime() - startedAt > RUN_BUDGET_MS) break;
     cursor = String(conv.id);
     handled += 1;
     const at = {
@@ -555,7 +561,7 @@ async function look(pass: Pass): Promise<{
 // The turn of the inbox's agent. One that throws (the provider down, a revoked key) leaves its customer
 // waiting, and is not an outage of Chatwoot: that one shows as Chatwoot is asked, before each turn.
 async function askAgent(
-  { tenantId, base, deps }: Pass,
+  { tenantId, base, deps, signal }: Pass,
   conv: { id: bigint; chatwootConversationId: number },
 ): Promise<
   Omit<ReengageResult, "outcome"> & {
@@ -569,6 +575,7 @@ async function askAgent(
       deps,
       base,
       isSigned,
+      signal,
     );
   } catch (err) {
     logger.warn(
@@ -594,7 +601,7 @@ export function registerHeldConversationsHandler(): void {
   if (registered) return;
   registered = true;
   // Wrapped, because the handler's third parameter is a test seam and not the JobContext.
-  registerJobHandler("HELD_CONVERSATIONS", (job, base) =>
-    heldConversationsHandler(job, base),
+  registerJobHandler("HELD_CONVERSATIONS", (job, base, ctx) =>
+    heldConversationsHandler(job, base, undefined, undefined, ctx?.signal),
   );
 }

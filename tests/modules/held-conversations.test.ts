@@ -17,6 +17,7 @@ import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { resolveGraphThreadId } from "@/graph/checkpointer";
 import { clearFlushHold, markFlushHold } from "@/graph/inflight";
+import { inFlightWork } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
@@ -50,6 +51,13 @@ import {
   type ClaimedJob,
   retireJobsByDedupeKey,
 } from "@/modules/scheduler/service";
+import {
+  getJobHandler,
+  registerJobHandler,
+  startScheduler,
+  stopScheduler,
+  unregisterJobHandler,
+} from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
@@ -130,6 +138,8 @@ describe.skipIf(!dbUp)(
     let memory = new MemorySaver();
     // What the next look at the clock adds: the time a turn took.
     let took = 0;
+    // The run's deadline, when a test has one.
+    let deadline: AbortController | null = null;
 
     async function mkAgent(name: string, botId: number) {
       const agent = await suDb.agent.create({
@@ -191,6 +201,7 @@ describe.skipIf(!dbUp)(
       cw = heldChatwoot();
       clock = new Date(0);
       took = 0;
+      deadline = null;
       memory = new MemorySaver();
       turns = 0;
       prompts = [];
@@ -306,10 +317,17 @@ describe.skipIf(!dbUp)(
             clock = at;
             return at;
           },
+          deadline?.signal,
         ).catch(async (err: unknown) => {
           await write({ status: "PENDING", attempts: job.attempts + 1 });
           throw err;
         });
+        // Failed at its deadline, whatever it returns after it.
+        if (deadline?.signal.aborted) {
+          deadline = null;
+          await write({ status: "PENDING", attempts: job.attempts + 1 });
+          return runs;
+        }
         if (res.outcome !== "reschedule") {
           if (await write({ status: "DONE" })) return runs;
           continue;
@@ -769,6 +787,31 @@ describe.skipIf(!dbUp)(
       expect(cw.at(id).status).toBe("open");
       expect(opened(id)).toHaveLength(1);
       expect(cw.notes).toEqual([{ id, content: OVERDUE_NOTE }]);
+    });
+
+    test("the run's deadline ends the turn: nothing is sent or opened, the next conversation is not looked at, and the next run answers", async () => {
+      const ids = [await waiting(531), await waiting(532)];
+      await bind(agentB);
+      deadline = new AbortController();
+      const cut = deadline;
+      // The provider ignores the signal and answers anyway.
+      const readAfter: number[] = [];
+      duringModel = async () => {
+        cut.abort(new Error("deadline exceeded"));
+        cw.onRead(async (id) => {
+          readAfter.push(id);
+        });
+      };
+      await runPass(inboxId);
+      cw.onRead(null);
+      expect(turns).toBe(1);
+      expect(readAfter).not.toContain(ids[1]);
+      expect(sends()).toEqual([]);
+      expect(ids.flatMap(opened)).toEqual([]);
+      duringModel = null;
+      await runPass(inboxId);
+      expect(sends().map((w) => w.id)).toEqual(ids);
+      expect(cw.notes).toEqual([]);
     });
 
     test("a queue that is late, but not by ten minutes: the new agent answers", async () => {
@@ -1377,6 +1420,97 @@ describe.skipIf(!dbUp)(
       });
       await runPass(inboxId);
       expect(cw.at(mine).status).toBe("open");
+    });
+
+    // A count that fails, by a table the pass itself does not need.
+    test("an agent already off: what it kept is opened though it cannot be counted", async () => {
+      const mine = await held(bot(BOT_A));
+      await suDb.agent.update({
+        where: { id: agentA },
+        data: { enabled: false },
+      });
+      const broken = appDb.$extends({
+        query: {
+          conversation: {
+            count: () => Promise.reject(new Error("the count timed out")),
+          },
+        },
+      }) as unknown as PrismaClient;
+      expect(await releaseStoppedAgent(ctx, agentA, broken)).toBeNull();
+      await runPass(inboxId);
+      expect(cw.at(mine).status).toBe("open");
+    });
+
+    test("an inbox whose turn hangs: the other inbox's customer is answered meanwhile", async () => {
+      const wrote = (messageId: number) => ({
+        lastInboundMessageId: messageId,
+        lastInboundAt: new Date(Date.now() - 60_000),
+      });
+      const slow = await held(bot(BOT_B), { extra: wrote(711) });
+      const other = await held(bot(BOT_A), {
+        inbox: otherInboxId,
+        extra: wrote(712),
+      });
+      customerWrote(slow, 711);
+      customerWrote(other, 712);
+      await suDb.inbox.update({
+        where: { id: inboxId },
+        data: { agentId: agentB },
+      });
+      let freeTurn!: () => void;
+      const hung = new Promise<void>((r) => {
+        freeTurn = r;
+      });
+      duringModel = (call) => (call === 1 ? hung : Promise.resolve());
+      // Straight to the look, in the arming's own transaction: a drain that saw the row between the two
+      // would run the release and put the look thirty seconds away.
+      const due = (id: bigint) =>
+        runScopedOn(appDb, ctx, async (db) => {
+          await armHeldConversations(db, { tenantId, inboxId: id });
+          const job = await db.schedulerJob.findFirstOrThrow({
+            where: { dedupeKey: heldConversationsKey(id) },
+          });
+          await db.schedulerJob.update({
+            where: { id: job.id },
+            data: { payload: { ...(job.payload as object), phase: "look" } },
+          });
+        });
+      const until = async (holds: () => boolean, ms = 15_000) => {
+        const end = Date.now() + ms;
+        while (!holds() && Date.now() < end) await Bun.sleep(20);
+      };
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: other },
+        data: { assigneeId: BOT_B },
+      });
+      cw.move(other, { assigneeType: "AgentBot", assigneeId: BOT_B });
+      const was = getJobHandler("HELD_CONVERSATIONS");
+      registerJobHandler("HELD_CONVERSATIONS", (job, base) =>
+        heldConversationsHandler(job, base, deps()),
+      );
+      const runs = () => inFlightWork().byKind.HELD_CONVERSATIONS ?? 0;
+      try {
+        await due(inboxId);
+        startScheduler({
+          base: appDb,
+          intervalMs: 50,
+          observeIntervalMs: 60_000,
+          tenantId,
+        });
+        await until(() => turns === 1);
+        await due(otherInboxId);
+        await until(() => sends().length === 1);
+        expect(sends().map((w) => w.id)).toEqual([other]);
+        freeTurn();
+        await until(() => sends().length === 2);
+        expect(sends().map((w) => w.id)).toEqual([other, slow]);
+      } finally {
+        freeTurn();
+        stopScheduler();
+        await until(() => runs() === 0);
+        if (was) registerJobHandler("HELD_CONVERSATIONS", was);
+        else unregisterJobHandler("HELD_CONVERSATIONS");
+      }
     });
 
     test("the inbox left with no agent: they are opened", async () => {
@@ -2619,6 +2753,81 @@ describe.skipIf(!dbUp)(
         expect(sends().map((w) => w.content)).toEqual(["tabela.pdf"]);
         expect(cw.at(t.ids[0] ?? 0).status).toBe("pending");
         expect(cw.notes).toEqual([]);
+      });
+
+    // The tool that is running ends, and what follows it does not start.
+    for (const [when, call, ends] of [
+      ["while the tool runs", 1, "the team gets it with a note"],
+      ["while the model answers it", 2, "the next try answers"],
+    ] as const)
+      test(`the new agent acts outside and the run's deadline comes ${when}: ${ends}, and nobody acts again`, async () => {
+        const t = await failingTurns([0], 0);
+        await spokenBefore();
+        let acted = 0;
+        deadline = new AbortController();
+        const cut = deadline;
+        const end = () => cut.abort(new Error("deadline exceeded"));
+        registerToolpack({
+          catalogType: "TEST_HELD_ACT_PACK",
+          toolSpecs: [{ name: "pack_book", schema: z.object({}) }],
+          build: () => [
+            tool(
+              async () => {
+                if (call === 1) end();
+                acted += 1;
+                return "booked";
+              },
+              {
+                name: "pack_book",
+                description: "books a time",
+                schema: z.object({}),
+              },
+            ),
+          ],
+        });
+        const pack = await suDb.integrationInstance.create({
+          data: {
+            tenantId,
+            catalogType: "TEST_HELD_ACT_PACK",
+            name: `Agenda ${call}`,
+            config: {},
+          },
+        });
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agentB,
+            source: "INTEGRATION",
+            integrationInstanceId: pack.id,
+            enabledTools: ["pack_book"],
+            knowledgeBaseIds: [],
+          },
+        });
+        const first = turns + 1;
+        duringModel = async (n) => {
+          modelDown = false;
+          if (call === 2 && n === first + 1) end();
+          script = [
+            prompts.at(-1)?.includes("booked")
+              ? new AIMessage("Marcado.")
+              : calling("pack_book", {}),
+          ];
+        };
+        await runPass(inboxId);
+        await runPass(inboxId);
+        expect(cut.signal.aborted).toBe(true);
+        expect(acted).toBe(1);
+        // The call the deadline cut, and with it the one that answers.
+        expect(turns - first + 1).toBe(call === 1 ? 1 : 3);
+        expect(sends().map((w) => w.content)).toEqual(
+          call === 1 ? [] : ["Marcado."],
+        );
+        expect(cw.at(t.ids[0] ?? 0).status).toBe(
+          call === 1 ? "open" : "pending",
+        );
+        expect(cw.notes.map((n) => n.content)).toEqual(
+          call === 1 ? [CUT_TURN_NOTE] : [],
+        );
       });
 
     for (const [what, how] of [

@@ -102,8 +102,9 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DOCUMENT_APPROVAL_OUTCOME: "shared",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "shared",
-  // Shared: a page of one inbox's conversations, a few Chatwoot calls each, and now and then the turn
-  // that answers a message the change of agent interrupted.
+  // Shared for what the console measures, with a drain of its own (./worker.ts, runHeldTick): the shared
+  // tick claims nothing until its batch ends, and one inbox that hangs would spend the ten minutes the
+  // customers of every other inbox have.
   HELD_CONVERSATIONS: "shared",
 };
 
@@ -257,11 +258,39 @@ export function observeClaimLimit(
 
 // How many provider-spending jobs the shared lane may run at once, out of the model budget. NEVER
 // the whole of it, and never zero: the same arithmetic the compaction lane uses (see
-// defaultBatchSize), for the same reason — nobody is waiting on a proactive nudge, somebody is
+// compactionConcurrency), for the same reason — nobody is waiting on a proactive nudge, somebody is
 // always waiting on the turn it would starve. A floor of 1 keeps the lane alive at a budget of 1,
 // where the alternative is proactive work that never runs at all.
 export function sharedProviderConcurrency(budget: number): number {
   return Math.max(1, Math.min(Math.floor(budget / 4), Math.max(1, budget - 1)));
+}
+
+// How many summaries the compaction lane may run at once, out of the model budget (../memory/worker.ts,
+// defaultBatchSize).
+export function compactionConcurrency(budget: number): number {
+  return Math.min(Math.max(1, Math.floor(budget / 4)), Math.max(0, budget - 1));
+}
+
+// How many HELD_CONVERSATIONS jobs run at once, out of the model budget, and how many of them one tenant
+// may hold: an agent on many inboxes arms one job for each, and all of them hang together when its
+// provider does. One more than the shared lane's provider work, and four at least, with one never the
+// same tenant's as the rest. A run holds one model call at a time, so on a small budget there are fewer:
+// with the shared lane's and the compaction's, they leave a call for a live reply from five on. At four
+// there are two all the same, since with one slot a tenant that hangs holds every other's. Below that one
+// runs at a time, as in the shared lane: with none, its customers would never be answered or handed over.
+export function heldSlots(budget: number): {
+  slots: number;
+  perTenant: number;
+} {
+  const shared = sharedProviderConcurrency(budget);
+  const slots = Math.max(
+    budget >= 4 ? 2 : 1,
+    Math.min(
+      Math.max(4, shared + 1),
+      budget - 1 - shared - compactionConcurrency(budget),
+    ),
+  );
+  return { slots, perTenant: Math.max(1, slots - 1) };
 }
 
 // Whether a finished job's row is DELETED rather than marked DONE. Almost nothing wants this: a DONE

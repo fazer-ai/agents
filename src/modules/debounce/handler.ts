@@ -184,7 +184,7 @@ function err(e: unknown): string {
 // `Conversation.lastRepliedMessageId`, not on the handled watermark (skips advance that one too, so a
 // re-engage tail would lose forever), and no transaction is held across the turn's network I/O.
 export interface CoalesceTurnContext {
-  // The scheduler job's signal when a flush runs this; the re-engage has none.
+  // The scheduler job's signal, when one runs this; an operator's re-engage has none.
   signal?: AbortSignal;
   // Handed straight to `runLoadedTurn`: what the job does with this burst if the turn throws. Only
   // the flush has a job; see the field on `RunLoadedTurnParams`.

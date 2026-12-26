@@ -901,6 +901,13 @@ export async function revokeJobsByKeyPrefixOn(
 // a test of tenants sharing one cannot fence to a single tenant). Unset in production.
 export type TenantFence = bigint | readonly bigint[];
 
+// A claim that shares its slots between tenants and leaves none of them more than `perTenant`.
+export interface TenantShare {
+  perTenant: number;
+  // The runs that count towards it. `excludeIds` when left out.
+  holding?: bigint[];
+}
+
 // A claim ordered by kind, then by the row's age (`trafficOrder`). Age is `created_at`, not `run_at`:
 // a row rescheduled into the future (a recovery whose conversation was busy) keeps its place once it
 // is due again, instead of going behind every row armed before its new `run_at`, which under a
@@ -925,8 +932,9 @@ export function claimSql(
   tenantId?: TenantFence,
   excludeIds?: bigint[],
   keyPrefix?: string,
-  // Share the slots between tenants instead of oldest-first. Only the debounce lane asks for it.
-  share?: boolean,
+  // Share the slots between tenants instead of oldest-first, with at most `perTenant` of them in one
+  // tenant's hands. The debounce lane and the held conversations' drain ask for it.
+  share?: boolean | TenantShare,
   // Ignored with `share`.
   order?: ClaimOrder,
 ): Prisma.Sql {
@@ -955,13 +963,19 @@ export function claimSql(
   // then locked (Postgres refuses FOR UPDATE with a window function). The lock step repeats every
   // predicate on `s`, because Postgres re-checks only the locked relation's conditions against a row
   // changed since the snapshot.
+  const shareCap =
+    typeof share === "object"
+      ? Prisma.sql`AND r.share <= ${share.perTenant}`
+      : Prisma.empty;
+  const holding =
+    (typeof share === "object" ? share.holding : undefined) ?? excludeIds;
   const due = share
     ? Prisma.sql`
     inflight AS (
       ${
-        excludeIds && excludeIds.length > 0
+        holding && holding.length > 0
           ? Prisma.sql`SELECT tenant_id, count(*)::int AS n FROM scheduler_jobs
-      WHERE id IN (${Prisma.join(excludeIds)}) AND ${kindFilter} GROUP BY tenant_id`
+      WHERE id IN (${Prisma.join(holding)}) AND ${kindFilter} GROUP BY tenant_id`
           : Prisma.sql`SELECT NULL::bigint AS tenant_id, 0 AS n WHERE false`
       }
     ),
@@ -979,7 +993,7 @@ export function claimSql(
       SELECT s.id, r.share AS k1, r.ranked_run_at AS k2, r.ranked_id AS k3
       FROM scheduler_jobs s JOIN ranked r ON r.ranked_id = s.id
       WHERE status = 'PENDING' ${dueClause} AND ${kindFilter}
-        ${tenantClause} ${excludeClause}
+        ${tenantClause} ${excludeClause} ${shareCap}
       ORDER BY r.share, r.ranked_run_at, r.ranked_id
       FOR UPDATE OF s SKIP LOCKED
       LIMIT ${lim}
@@ -1054,7 +1068,7 @@ async function claimWhere(
   // for the barrier below, and the second is the half that matters: a job deferred for a turn sits
   // with run_at a minute out, and those are precisely the messages a starting turn is missing.
   keyPrefix?: string,
-  share?: boolean,
+  share?: boolean | TenantShare,
   order?: ClaimOrder,
 ): Promise<ClaimedJob[]> {
   // NOTE: a lane claims nothing once the shutdown drain started (src/lib/shutdown.ts). The barrier's
@@ -1088,7 +1102,7 @@ async function selectClaim(
   tenantId: TenantFence | undefined,
   excludeIds: bigint[] | undefined,
   keyPrefix: string | undefined,
-  share: boolean | undefined,
+  share: boolean | TenantShare | undefined,
   order: ClaimOrder | undefined,
 ): Promise<ClaimedJob[]> {
   return asSuperAdminOn(base, async (db) => {
@@ -1192,16 +1206,46 @@ export async function releaseClaim(
   return { applied: count > 0 };
 }
 
-// The main (slow) tick claims everything except debounce, which needs the fast tick to honor the
-// per-agent window. `tenantId` is test-only isolation: the claim is cross-tenant, and concurrent
+// The main (slow) tick claims the shared lane's fixed-rate kinds, less HELD_CONVERSATIONS, which has a
+// drain of its own (claimDueHeldJobs). `tenantId` is test-only isolation: the claim is cross-tenant, and concurrent
 // suites on the shared test database would steal each other's jobs. Unset in production.
 export function claimDueJobs(
   limit: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
 ): Promise<ClaimedJob[]> {
-  return claimWhere(limit, base, now, laneFilter("shared", false), tenantId);
+  return claimWhere(
+    limit,
+    base,
+    now,
+    Prisma.sql`${laneFilter("shared", false)} AND NOT (${HELD_FILTER})`,
+    tenantId,
+  );
+}
+
+const HELD_FILTER = Prisma.sql`kind = 'HELD_CONVERSATIONS'`;
+
+// The passes over what a stopped agent was holding, claimed by their own drain (./worker.ts,
+// runHeldTick). `holding` is that drain's rows with a slot, which count towards their tenant's share.
+export function claimDueHeldJobs(
+  limit: number,
+  perTenant: number,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+  tenantId?: TenantFence,
+  holding: bigint[] = [],
+): Promise<ClaimedJob[]> {
+  return claimWhere(
+    limit,
+    base,
+    now,
+    HELD_FILTER,
+    tenantId,
+    undefined,
+    undefined,
+    { perTenant, holding },
+  );
 }
 
 // The traffic-proportional half of the shared lane, claimed separately and with its own limit. One
@@ -1214,7 +1258,7 @@ export function claimDueTrafficJobs(
   limit: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
   spendCap?: number,
 ): Promise<ClaimedJob[]> {
   return claimWhere(
@@ -1251,7 +1295,7 @@ export function claimDueObserveJobs(
   limit: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
 ): Promise<ClaimedJob[]> {
   return claimWhere(limit, base, now, laneFilter("observe"), tenantId);
 }
@@ -1655,7 +1699,7 @@ export async function reapStaleJobs(
   staleMs: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
   // Restrict the reap to one kind. A lane with its own worker reaps its OWN stale claims, because
   // the worker flags are independent: with the scheduler disabled and that lane enabled, nothing
   // else re-pends a row left CLAIMED by a process that died mid-job, and the dedicated tick only

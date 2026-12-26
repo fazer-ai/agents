@@ -26254,7 +26254,14 @@
       "200": {
         "properties": {
           "held": {
-            "$ref": "#/components/schemas/HeldPreview"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeldPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "instance": {
             "properties": {

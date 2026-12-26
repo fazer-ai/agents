@@ -252,13 +252,18 @@ export async function heldForApply(
 }
 
 // Opens for the team what an agent that is ALREADY off is still holding: the conversations it kept from
-// before switching it off released them by itself. Asked by a person, with the number on the screen.
+// before switching it off released them by itself. Asked by a person, with the number on the screen. The
+// number only informs: null when it could not be counted, and the pass is armed all the same. Counted in
+// a transaction of its own, since one that failed there would take the arming with it.
 export async function releaseStoppedAgent(
   ctx: TenantContext,
   agentId: bigint,
   base: PrismaClient = basePrisma,
-): Promise<HeldPreview> {
+): Promise<HeldPreview | null> {
   const tenantId = requireTenant(ctx);
+  const { heldConversations: held = null } = await heldForApply(
+    runScopedOn(base, ctx, (db) => heldByAgent(db, tenantId, agentId)),
+  );
   return runScopedOn(base, ctx, async (db) => {
     const agent = await db.agent.findUnique({
       where: { id: agentId },
@@ -271,13 +276,12 @@ export async function releaseStoppedAgent(
         "this agent is on, so its conversations are its own to answer",
         "errors.agentStillOn",
       );
-    const held = await heldByAgent(db, requireTenant(ctx), agentId);
-    if (held.count > 0) {
+    if (held === null || held.count > 0) {
       await armHeldByAgent(db, { tenantId, agentId });
       await auditMutation(db, ctx, {
         action: "agent.release_conversations",
         target: `agent:${agentId}`,
-        after: { count: held.count + (held.toAgent ?? 0) },
+        after: { count: held && held.count + (held.toAgent ?? 0) },
       });
     }
     return held;

@@ -40,7 +40,7 @@ import {
   normalizePhone,
   type ProactiveContent,
   readProactiveOptions,
-  readProactiveTemplate,
+  readStoredContents,
   renderProactiveText,
   SENT_STATUSES,
 } from "./definition";
@@ -251,10 +251,7 @@ export async function receiveProactive(p: {
 
 // What a stored definition sends, or null when it holds nothing this version can read.
 function readContent(d: { template: unknown; text: string | null }) {
-  return contentOf({
-    template: readProactiveTemplate(d.template),
-    text: d.text,
-  });
+  return contentOf(readStoredContents(d));
 }
 
 type DispatchRow = NonNullable<

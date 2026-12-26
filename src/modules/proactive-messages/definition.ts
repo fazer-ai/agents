@@ -255,6 +255,18 @@ export function readProactiveOptions(raw: unknown): ProactiveOption[] {
   return parsed.success ? parsed.data : [];
 }
 
+// A stored row's contents. One that holds both was a text when a release that knows only templates saved
+// a template on it (a rollback), so the text is the older one, and it is not read.
+export function readStoredContents(d: {
+  template: unknown;
+  text: string | null;
+}): { template: ProactiveTemplate | null; text: string | null } {
+  return {
+    template: readProactiveTemplate(d.template),
+    text: d.template === null ? d.text : null,
+  };
+}
+
 // What a definition sends: its template or its text.
 export type ProactiveContent =
   | { kind: "template"; template: ProactiveTemplate }

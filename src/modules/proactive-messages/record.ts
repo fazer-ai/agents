@@ -8,6 +8,9 @@ import type { ProactiveOption } from "./definition";
 // every other marker the model reads (../../graph/markers.ts). Pure.
 
 const RECORD_TEXT_MAX = 4000;
+// What a template's body takes of it at most (WhatsApp's limit). A text can be as long as the whole
+// record, so what it takes past this is added to the limit instead of taken from the other sections.
+const TEMPLATE_BODY_MAX = 1024;
 const DATA_VALUE_MAX = 300;
 const DATA_FIELDS_MAX = 30;
 
@@ -84,7 +87,7 @@ function fencedWithin(lines: string[], max: number): string | null {
   return [DATA_FENCE, ...kept, DATA_FENCE].join("\n");
 }
 
-// The record within RECORD_TEXT_MAX, by section: the parts the agent needs to read a reply (what it
+// The record within RECORD_TEXT_MAX, plus what a long text adds, by section: the parts the agent needs to read a reply (what it
 // is, the options and the answer window) are always whole, and the variable sections (the text, the
 // data, the operator's description) share what is left, in that order, each cut on its own and its
 // fences kept.
@@ -120,11 +123,18 @@ export function renderSendRecord(r: SendRecordInput): string {
     `Uma resposta do cliente conta como resposta a este envio até ${until} (${r.timezone}).`,
   );
   const size = (parts: string[]) => parts.reduce((n, p) => n + p.length + 1, 0);
-  let left = RECORD_TEXT_MAX - size(head) - size(tail);
+  const textLines = block(r.text);
+  const max =
+    RECORD_TEXT_MAX +
+    Math.max(
+      0,
+      textLines.reduce((n, l) => n + l.length + 3, 0) - TEMPLATE_BODY_MAX,
+    );
+  let left = max - size(head) - size(tail);
 
   const middle: string[] = [];
   const TEXT_LABEL = "Texto que o cliente recebeu:";
-  const text = fencedWithin(block(r.text), left - TEXT_LABEL.length - 1);
+  const text = fencedWithin(textLines, left - TEXT_LABEL.length - 1);
   if (text) {
     middle.push(TEXT_LABEL, text);
     left -= size([TEXT_LABEL, text]);

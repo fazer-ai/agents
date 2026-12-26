@@ -839,6 +839,39 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       statusCode: 400,
       translationKey: "errors.proactiveOptionTeamOtherAccount",
     });
+    // A text drops the options, so there is no team to carry over.
+    const otherAccountApi = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: other.id,
+        chatwootInboxId: CW_INBOX + 1,
+        name: "API da outra conta",
+        channelType: "Channel::Api",
+        agentId,
+      },
+    });
+    const toText = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "acao-vira-texto",
+        options: [{ index: 0, text: "Confirmar", behavior: behavior(4) }],
+      }),
+      serviceDeps(),
+    );
+    expect(
+      await updateProactiveDefinition(
+        ctx(),
+        BigInt(toText.id),
+        { inboxId: String(otherAccountApi.id), text: "Oi {{data.patient}}" },
+        serviceDeps(),
+      ),
+    ).toMatchObject({
+      inboxId: String(otherAccountApi.id),
+      template: null,
+      options: [],
+    });
+    await deleteProactiveDefinition(ctx(), BigInt(toText.id), appDb);
     // The options sent again, without the old team, are what the move needs.
     const moved = await updateProactiveDefinition(
       ctx(),
@@ -4173,6 +4206,96 @@ describe.skipIf(!dbUp)("proactive messages", () => {
         expect(cw.state.sent.map((s) => s.conversationId)).toEqual([c.id]);
         expect(cw.state.conversations).toHaveLength(1);
       }
+    });
+
+    test("where nothing can be opened, a conversation inside the window is used over one outside it", async () => {
+      const phone = "+5521999999999";
+      const other = "+552199999999";
+      const go = async (key: string, n: number) => {
+        await fire(event(`ev-${key}-${n}`, { message: key, to: { phone } }));
+        return dispatchOf(`ev-${key}-${n}`);
+      };
+      for (const [key, channelType, inbox, spelling] of [
+        ["t-hidden-same", "Channel::Instagram", {}, phone],
+        [
+          "t-hidden-api",
+          "Channel::Api",
+          { additional_attributes: { agent_reply_time_window: "24" } },
+          other,
+        ],
+        [
+          "t-hidden-twilio",
+          "Channel::TwilioSms",
+          { medium: "whatsapp" },
+          other,
+        ],
+      ] as const) {
+        const { chatwootInboxId } = await textOn(key, channelType);
+        cw.state.inbox = inbox;
+        const stale = known(phone, chatwootInboxId, { canReply: false });
+        const live = known(spelling, chatwootInboxId, {
+          canReply: true,
+          status: "resolved",
+          ...(spelling === phone ? { contactId: stale.contactId } : {}),
+        });
+        cw.state.contacts.set(phone, stale.contactId);
+        expect((await go(key, 1)).status).toBe("sent");
+        // Inside the window too, the open one is the one the customer is talking in.
+        stale.canReply = true;
+        expect((await go(key, 2)).status).toBe("sent");
+        expect(cw.state.sent.map((s) => s.conversationId)).toEqual([
+          live.id,
+          stale.id,
+        ]);
+        stale.canReply = false;
+        live.canReply = false;
+        expect(await go(key, 3)).toMatchObject({
+          status: "not_sent",
+          reason: "reply_window_closed",
+        });
+        expect(cw.state.conversations).toHaveLength(2);
+      }
+    });
+
+    test("a definition a rollback left with both contents sends the template, and its next save drops the text", async () => {
+      const def = await createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({ key: "t-both" }),
+        serviceDeps(),
+      );
+      const id = BigInt(def.id);
+      await suDb.proactiveMessageDefinition.update({
+        where: { id },
+        data: { text: TEXT },
+      });
+      expect(await getProactiveDefinition(ctx(), id, appDb)).toMatchObject({
+        text: null,
+        canSend: true,
+      });
+      cw = fakeChatwoot();
+      const fired = await fire(event("ev-t-both", { message: "t-both" }));
+      expect(fired.outcome).toBe("queued");
+      expect((await dispatchOf("ev-t-both")).status).toBe("sent");
+      await updateProactiveDefinition(
+        ctx(),
+        id,
+        { description: "Outra." },
+        serviceDeps(),
+      );
+      const row = await suDb.proactiveMessageDefinition.findUniqueOrThrow({
+        where: { id },
+      });
+      expect(row.text).toBeNull();
+      expect(row.template).not.toBeNull();
+      // One whose template this version cannot read sends nothing, not the older text.
+      await suDb.proactiveMessageDefinition.update({
+        where: { id },
+        data: { text: TEXT, template: { unread: true } },
+      });
+      expect(
+        (await fire(event("ev-t-both-2", { message: "t-both" }))).outcome,
+      ).toBe("refused");
     });
 
     test("a window that closes while the dispatch waits for its turn stops the text", async () => {

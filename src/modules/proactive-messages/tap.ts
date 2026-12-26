@@ -12,6 +12,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText, makeStorable } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import { owedDedupeKeys } from "@/modules/availability/resume";
 import {
   deliveryRecoveryDedupeKey,
   WHATSAPP_RECOVERY_AGE_MS,
@@ -26,6 +27,7 @@ import {
   maxIncomingId,
 } from "@/modules/chatwoot/messages";
 import { debounceDedupeKey } from "@/modules/debounce/service";
+import type { ReplyInitiator } from "@/modules/debounce/watermark";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import {
   type ActionRun,
@@ -44,6 +46,7 @@ import { chatwootConversationActions, chatwootTapOf } from "./chatwoot-channel";
 import {
   optionForTap,
   optionKey,
+  PROACTIVE_TAP_SEND_ID_PREFIX,
   type ProactiveActionBehavior,
   readProactiveOptions,
   renderActionArgs,
@@ -200,7 +203,7 @@ export async function fixedActionTaps(p: {
   tenantId: bigint;
   conversation: TapConversation;
   page: readonly ChatwootMessageRow[];
-  initiatedBy: "automatic" | "operator";
+  initiatedBy: ReplyInitiator;
   base: PrismaClient;
 }): Promise<Set<number>> {
   const ids = new Set<number>();
@@ -393,7 +396,7 @@ async function recoveryAhead(
 }
 
 // Whether another message of the customer's still has its answer coming: its delivery on the way or
-// running, a flush armed or running, or a recovery ahead. The deliveries are read first, since one
+// running, a flush or the answer at the opening armed or running, or a recovery ahead. The deliveries are read first, since one
 // that arms a flush ends only after arming it. A read that fails counts as yes.
 async function answerComing(p: {
   tenantId: bigint;
@@ -416,22 +419,26 @@ async function answerComing(p: {
         select: { id: true, status: true },
       });
       if (open.some((d) => d.status !== "DEAD")) return true;
-      const flush = await db.schedulerJob.findFirst({
+      const threadId = chatwootThreadId(
+        p.tenantId,
+        chatwootInstanceId,
+        chatwootConversationId,
+      );
+      const turn = await db.schedulerJob.findFirst({
         where: {
           tenantId: p.tenantId,
-          kind: "DEBOUNCE",
-          dedupeKey: debounceDedupeKey(
-            chatwootThreadId(
-              p.tenantId,
-              chatwootInstanceId,
-              chatwootConversationId,
-            ),
-          ),
+          OR: [
+            { kind: "DEBOUNCE", dedupeKey: debounceDedupeKey(threadId) },
+            {
+              kind: "RESUME_AT_OPENING",
+              dedupeKey: { in: owedDedupeKeys(threadId) },
+            },
+          ],
           status: { in: ["PENDING", "CLAIMED"] },
         },
         select: { id: true },
       });
-      return flush !== null || (await recoveryAhead(db, p.tenantId, open));
+      return turn !== null || (await recoveryAhead(db, p.tenantId, open));
     });
   } catch (err) {
     logger.warn(
@@ -930,7 +937,7 @@ async function sendReply(
     await actions.reply(
       conversation,
       text,
-      `proactive-tap:${tapId}:${randomUUID()}`,
+      `${PROACTIVE_TAP_SEND_ID_PREFIX}${tapId}:${randomUUID()}`,
     );
     return "sent";
   } catch (err) {

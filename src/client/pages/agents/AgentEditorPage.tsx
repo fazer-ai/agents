@@ -117,6 +117,10 @@ import {
   PROTECTED_LABELS_MAX,
   WRITABLE_ATTRIBUTES_MAX,
 } from "@/modules/agents/tool-guidance";
+import {
+  type OutOfHoursChoice,
+  readAvailabilityConfig,
+} from "@/modules/availability/away";
 import type { Schedule } from "@/modules/business-hours/hours";
 import {
   CHANNEL_REDIRECT_DEFAULTS,
@@ -592,6 +596,7 @@ function readBehaviorState(a: Agent) {
   const tg = (s.toolGuidance ?? {}) as Record<string, unknown>;
   const ac = (s.attributeContext ?? {}) as Record<string, unknown>;
   const av = (s.availability ?? {}) as Record<string, unknown>;
+  const savedAvailability = readAvailabilityConfig(s);
   const ca = (s.contactAuth ?? {}) as Record<string, unknown>;
   const caRule = readContactAuthRuleForm(ca.rule);
 
@@ -641,6 +646,10 @@ function readBehaviorState(a: Agent) {
     settings: s,
     awayEnabled: av.enabled === true,
     awayMessage: str(av.awayMessage),
+    outOfHours: {
+      action: savedAvailability.outOfHoursAction,
+      unconfirmed: savedAvailability.outOfHoursUnconfirmed,
+    },
     debounce: {
       enabled: typeof d.enabled === "boolean" ? d.enabled : true,
       windowSeconds: num(d.windowSeconds) || "15",
@@ -990,6 +999,10 @@ function AgentEditor() {
   const [businessHoursId, setBusinessHoursId] = useState("");
   const [awayEnabled, setAwayEnabled] = useState(false);
   const [awayMessage, setAwayMessage] = useState("");
+  const [outOfHours, setOutOfHours] = useState<OutOfHoursChoice>({
+    action: "answer_at_opening",
+    unconfirmed: false,
+  });
   const [followUpHoursId, setFollowUpHoursId] = useState("");
   const [debounce, setDebounce] = useState({
     enabled: true,
@@ -1844,6 +1857,7 @@ function AgentEditor() {
       setBusinessHoursId(b.businessHoursId);
       setAwayEnabled(b.awayEnabled);
       setAwayMessage(b.awayMessage);
+      setOutOfHours(b.outOfHours);
       setFollowUpHoursId(b.followUpHoursId);
       setDebounce(b.debounce);
       setStt(b.stt);
@@ -1899,6 +1913,7 @@ function AgentEditor() {
     setBusinessHoursId(b.businessHoursId);
     setAwayEnabled(b.awayEnabled);
     setAwayMessage(b.awayMessage);
+    setOutOfHours(b.outOfHours);
     setFollowUpHoursId(b.followUpHoursId);
     setDebounce(b.debounce);
     setStt(b.stt);
@@ -2159,7 +2174,11 @@ function AgentEditor() {
   // read at `now`, so a window that closed between two reads is not an edit.
   function behaviorStateOf(f: SnapForm, now: Date): BehaviorState {
     return {
-      availability: { awayEnabled: f.awayEnabled, awayMessage: f.awayMessage },
+      availability: {
+        awayEnabled: f.awayEnabled,
+        awayMessage: f.awayMessage,
+        outOfHours: f.outOfHours,
+      },
       debounce: f.debounce,
       stt: f.stt,
       contactAuth: f.contactAuth,
@@ -2205,6 +2224,7 @@ function AgentEditor() {
     const {
       awayEnabled,
       awayMessage,
+      outOfHours,
       debounce,
       stt,
       contactAuth,
@@ -2229,7 +2249,12 @@ function AgentEditor() {
       otherInboxes,
     } = f;
     return {
-      availability: { enabled: awayEnabled, awayMessage: awayMessage.trim() },
+      availability: {
+        enabled: awayEnabled,
+        awayMessage: awayMessage.trim(),
+        outOfHoursAction: outOfHours.action,
+        ...(outOfHours.unconfirmed ? { outOfHoursUnconfirmed: true } : {}),
+      },
       debounce: {
         enabled: debounce.enabled,
         windowSeconds: Number(debounce.windowSeconds) || 15,
@@ -2420,6 +2445,7 @@ function AgentEditor() {
     businessHoursId: typeof businessHoursId;
     awayEnabled: boolean;
     awayMessage: string;
+    outOfHours: OutOfHoursChoice;
     followUpHoursId: typeof followUpHoursId;
     debounce: typeof debounce;
     stt: typeof stt;
@@ -2466,6 +2492,7 @@ function AgentEditor() {
     businessHoursId,
     awayEnabled,
     awayMessage,
+    outOfHours,
     followUpHoursId,
     debounce,
     stt,
@@ -2530,6 +2557,7 @@ function AgentEditor() {
       businessHoursId: b.businessHoursId,
       awayEnabled: b.awayEnabled,
       awayMessage: b.awayMessage,
+      outOfHours: b.outOfHours,
       followUpHoursId: b.followUpHoursId,
       debounce: b.debounce,
       stt: b.stt,
@@ -3684,6 +3712,7 @@ function AgentEditor() {
     setBusinessHoursId(b.businessHoursId);
     setAwayEnabled(b.awayEnabled);
     setAwayMessage(b.awayMessage);
+    setOutOfHours(b.outOfHours);
     setFollowUpHoursId(b.followUpHoursId);
     setDebounce(b.debounce);
     setStt(b.stt);
@@ -5829,6 +5858,8 @@ function AgentEditor() {
                 setAwayEnabled={setAwayEnabled}
                 awayMessage={awayMessage}
                 setAwayMessage={setAwayMessage}
+                outOfHours={outOfHours}
+                setOutOfHours={setOutOfHours}
                 followUpHoursId={followUpHoursId}
                 setFollowUpHoursId={setFollowUpHoursId}
                 debounce={debounce}

@@ -1125,6 +1125,53 @@ export class ChatwootClient {
     return res.bot_type !== undefined ? "bot" : "user";
   }
 
+  // The same assignment, applied only while the conversation still is what the caller read: checked and
+  // written under the conversation's lock. A conversation that changed raises
+  // ChatwootStatusConflictError and nothing is written. False when this Chatwoot has no such route: it
+  // answers 404 having written nothing, and so does a conversation that is gone, so the conversation is
+  // read to tell them apart and that read's own 404 is what the caller gets.
+  async transferToAgentBot(
+    conversationId: number,
+    agentBotId: number,
+    expected: {
+      status: string;
+      assigneeType: string | null;
+      assigneeId: number | null;
+    },
+  ): Promise<boolean> {
+    let res: unknown;
+    try {
+      res = await this.request(
+        this.config.adminToken,
+        "POST",
+        `/conversations/${conversationId}/agent_bot_transfer`,
+        {
+          agent_bot_id: agentBotId,
+          expected_status: expected.status,
+          expected_assignee_type: expected.assigneeType,
+          expected_assignee_id: expected.assigneeId,
+        },
+      );
+    } catch (err) {
+      if (!(err instanceof ChatwootApiError)) throw err;
+      if (err.status === 409)
+        throw new ChatwootStatusConflictError(conversationId);
+      if (err.status !== 404) throw err;
+      await this.getConversation(conversationId);
+      return false;
+    }
+    const now = res as {
+      current_assignee_type?: unknown;
+      current_assignee_id?: unknown;
+    } | null;
+    if (
+      now?.current_assignee_type !== "AgentBot" ||
+      now.current_assignee_id !== agentBotId
+    )
+      throw new ChatwootStatusConflictError(conversationId);
+    return true;
+  }
+
   // `expectedStatus` is the status the caller read before deciding: the fork applies the change only while
   // the conversation still holds it, under a row lock, and otherwise answers 409 and changes nothing,
   // raised here as ChatwootStatusConflictError. A Chatwoot without that support ignores the field.

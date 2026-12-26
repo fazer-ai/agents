@@ -104,6 +104,16 @@ describe("a tick the database refused logs at warn", () => {
     await warnsNotErrors("traffic tick failed");
   });
 
+  test("held conversations", async () => {
+    startScheduler({
+      base: refusingBase(),
+      intervalMs: 5,
+      observeIntervalMs: 60_000,
+      runTraffic: async () => ({ waitMs: null }) as never,
+    });
+    await warnsNotErrors("held tick failed");
+  });
+
   test("debounce", async () => {
     startDebounceWorker({ base: refusingBase(), intervalMs: 5 });
     await warnsNotErrors("debounce tick failed");

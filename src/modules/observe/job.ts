@@ -30,6 +30,7 @@ import {
 import {
   buildNativeTools,
   type HandoffTurnState,
+  ownerChangedByTurn,
   sharedWriteKey,
 } from "@/graph/tools/native";
 import { sensitiveToolNames, TurnValueLog } from "@/graph/tools/sensitive";
@@ -899,6 +900,9 @@ export function observeTurnText(
     "Turno de observação: você está acompanhando esta conversa e NÃO responde a ninguém.",
     "Não existe canal de resposta aqui: qualquer texto que você escrever não chega a lugar nenhum, nem ao cliente nem à equipe.",
     "O que você faz neste turno é agir sobre a conversa com as ferramentas que tem: etiquetar, anotar em nota privada, registrar atributo, mover o card, o que o seu papel pedir.",
+    // NOTE: the turn can end once its writes are accepted (graph.ts `endsOnWrites`), and a model that
+    // calls one tool at a time is asked again, where a repeat would write twice.
+    "Este turno pode terminar assim que as suas ações forem aceitas: chame na MESMA resposta todas as ferramentas que ele pede, sem deixar nenhuma para depois. Não repita uma ação que já foi aceita e, quando não faltar nenhuma, encerre sem escrever nada.",
     "Cada turno começa do zero: o que você já fez nesta conversa está no que está registrado nela, não na sua memória.",
     // NOTE: an action with an effect OUTSIDE the conversation (an HTTP call, a booking) leaves
     // nothing here, and the next burst reads an overlapping window with the same evidence. The note
@@ -2029,9 +2033,12 @@ export async function runObserve(
   let gatedByRule = hasGateRule(loaded.settings);
   // `afterOwnTransfer`: asked by a transfer of this tick right after ITS status change. The
   // conversation it just opened is not somebody reopening it, so that one question is not asked,
-  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is.
+  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is. The
+  // same holds for the calls of the tick's later steps, once it transferred or closed it itself.
   const fence = async (afterOwnTransfer = false): Promise<boolean> => {
     if (refusal !== null) return false;
+    const ownStatus = () =>
+      afterOwnTransfer || ownerChangedByTurn(handoffState);
     const observesNow = await agentObservesNow(tenantId, agentId, base);
     if (observesNow !== "yes") {
       refusal =
@@ -2105,7 +2112,7 @@ export async function runObserve(
     // tick's own transfer, whose status change would otherwise cancel the assignment it is making.
     if (
       reason === "burst" &&
-      !afterOwnTransfer &&
+      !ownStatus() &&
       monNow !== null &&
       monNow.attendedBy !== "any" &&
       !attendanceAllows(
@@ -2161,7 +2168,7 @@ export async function runObserve(
     }
     if (
       reason === "resolved" &&
-      !afterOwnTransfer &&
+      !ownStatus() &&
       convNow !== null &&
       convNow.status !== "resolved"
     ) {

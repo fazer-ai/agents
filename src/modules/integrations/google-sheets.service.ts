@@ -17,17 +17,15 @@ import {
 // spreadsheet's tabs with the columns of each header row (through Sheets). Read-only against Google,
 // the bearer resolved by reference from the vault, tenant-scoped via RLS, like the Drive folder list.
 
-const DRIVE_SPREADSHEET_LIST_URL = `https://www.googleapis.com/drive/v3/files?${new URLSearchParams(
-  {
-    q: "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false",
-    fields: "files(id,name)",
-    orderBy: "modifiedTime desc",
-    pageSize: "200",
-    spaces: "drive",
-    supportsAllDrives: "true",
-    includeItemsFromAllDrives: "true",
-  },
-).toString()}`;
+const DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files";
+const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+// The scopes under which `files.list` answers with every file the account can see.
+const DRIVE_LISTING_SCOPES = [
+  "https://www.googleapis.com/auth/drive",
+  "https://www.googleapis.com/auth/drive.readonly",
+  "https://www.googleapis.com/auth/drive.metadata",
+  "https://www.googleapis.com/auth/drive.metadata.readonly",
+];
 const SHEETS_ORIGIN = "https://sheets.googleapis.com/v4/spreadsheets";
 const TIMEOUT_MS = 12_000;
 // Bytes read from one answer; the read stops past it and the answer parses to nothing.
@@ -39,6 +37,8 @@ const MAX_TABS_WITH_HEADER = 50;
 export interface SpreadsheetListItem {
   id: string;
   name: string;
+  // When the file last changed (RFC 3339), null when Drive did not say.
+  modifiedTime: string | null;
 }
 
 export interface SpreadsheetTab {
@@ -49,7 +49,9 @@ export interface SpreadsheetTab {
 }
 
 export interface SheetsListDeps {
-  resolveEntry?: (ref: string) => Promise<{ kind: string } | null>;
+  resolveEntry?: (
+    ref: string,
+  ) => Promise<{ kind: string; secret?: unknown } | null>;
   resolveToken?: (entryId: bigint) => Promise<string>;
   fetchImpl?: typeof fetch;
   assertSafe?: (url: string) => Promise<unknown>;
@@ -60,7 +62,7 @@ async function credentialToken(
   credentialRef: string,
   base: PrismaClient,
   deps: SheetsListDeps,
-): Promise<string> {
+): Promise<{ token: string; scopes: string[] }> {
   const resolveEntry =
     deps.resolveEntry ??
     ((ref: string) =>
@@ -86,9 +88,17 @@ async function credentialToken(
       "errors.invalidCredentialRef",
     );
   }
-  return deps.resolveToken
+  const token = deps.resolveToken
     ? await deps.resolveToken(entryId)
     : await ensureFreshGoogleAccessToken(ctx, entryId, base);
+  const granted = (entry.secret as { scopes?: unknown } | null | undefined)
+    ?.scopes;
+  return {
+    token,
+    scopes: Array.isArray(granted)
+      ? granted.filter((x): x is string => typeof x === "string")
+      : [],
+  };
 }
 
 async function getJson(
@@ -122,6 +132,28 @@ async function getJson(
   return { status: res.status, json };
 }
 
+// The spreadsheets of the account, most recently modified first. `search` goes to Drive, so a file
+// past the first page is found by name; `contains` matches the start of each word of the name.
+export function spreadsheetListUrl(search = ""): string {
+  const q = [
+    "mimeType='application/vnd.google-apps.spreadsheet'",
+    "trashed=false",
+  ];
+  const term = search.trim();
+  // A backslash or a quote inside a `q` string is escaped with a backslash, so what the operator
+  // types stays a name and never becomes another condition.
+  if (term) q.push(`name contains '${term.replace(/[\\']/g, "\\$&")}'`);
+  return `${DRIVE_FILES_URL}?${new URLSearchParams({
+    q: q.join(" and "),
+    fields: "files(id,name,modifiedTime)",
+    orderBy: "modifiedTime desc",
+    pageSize: "200",
+    spaces: "drive",
+    supportsAllDrives: "true",
+    includeItemsFromAllDrives: "true",
+  })}`;
+}
+
 export function mapSpreadsheetListResponse(
   json: unknown,
 ): SpreadsheetListItem[] {
@@ -131,7 +163,11 @@ export function mapSpreadsheetListResponse(
     const f = (raw ?? {}) as Record<string, unknown>;
     if (typeof f.id !== "string" || typeof f.name !== "string") continue;
     if (!f.name.trim()) continue;
-    out.push({ id: f.id, name: f.name });
+    out.push({
+      id: f.id,
+      name: f.name,
+      modifiedTime: typeof f.modifiedTime === "string" ? f.modifiedTime : null,
+    });
   }
   return out;
 }
@@ -154,26 +190,52 @@ function assertApiEnabled(
   );
 }
 
+function listScopeDenied(): AppError {
+  return new AppError(
+    "Google Drive denied the spreadsheet list. Reconnect the credential with the 'Drive (read-only)' scope, or paste the spreadsheet's URL instead.",
+    502,
+    "errors.googleSheetsListScopeDenied",
+  );
+}
+
+// Drive answers a spent quota with a 403 too, and reconnecting does not fix that one.
+function isRateLimited(json: unknown): boolean {
+  const errors = (json as { error?: { errors?: unknown } } | null)?.error
+    ?.errors;
+  return (Array.isArray(errors) ? errors : []).some((e) =>
+    /^(user)?rateLimitExceeded$/i.test(
+      String((e as { reason?: unknown } | null)?.reason),
+    ),
+  );
+}
+
 export async function listCredentialSpreadsheets(
   ctx: TenantContext,
   credentialRef: string,
+  search = "",
   base: PrismaClient = basePrisma,
   deps: SheetsListDeps = {},
 ): Promise<SpreadsheetListItem[]> {
-  const token = await credentialToken(ctx, credentialRef, base, deps);
+  const { token, scopes } = await credentialToken(
+    ctx,
+    credentialRef,
+    base,
+    deps,
+  );
+  // Under `drive.file` alone Drive answers 200 with only the files this app created, which would read
+  // as an account with no spreadsheets.
+  if (
+    scopes.includes(DRIVE_FILE_SCOPE) &&
+    !DRIVE_LISTING_SCOPES.some((s) => scopes.includes(s))
+  )
+    throw listScopeDenied();
   const { status, json } = await getJson(
-    DRIVE_SPREADSHEET_LIST_URL,
+    spreadsheetListUrl(search),
     token,
     deps,
   );
   assertApiEnabled(status, json, "Google Drive", "drive.googleapis.com");
-  if (status === 403) {
-    throw new AppError(
-      "Google Drive denied the spreadsheet list. Reconnect the credential with the 'Drive (read-only)' scope, or paste the spreadsheet's URL instead.",
-      502,
-      "errors.googleSheetsListScopeDenied",
-    );
-  }
+  if (status === 403 && !isRateLimited(json)) throw listScopeDenied();
   if (status < 200 || status >= 300) {
     throw new AppError(
       `Google Drive returned HTTP ${status}.`,
@@ -200,7 +262,7 @@ export async function listSpreadsheetTabs(
       "errors.googleSpreadsheetIdInvalid",
     );
   }
-  const token = await credentialToken(ctx, credentialRef, base, deps);
+  const { token } = await credentialToken(ctx, credentialRef, base, deps);
   const root = `${SHEETS_ORIGIN}/${encodeURIComponent(id)}`;
   const meta = await getJson(
     `${root}?${new URLSearchParams({ fields: "properties.title,sheets.properties(sheetId,title,sheetType)" })}`,

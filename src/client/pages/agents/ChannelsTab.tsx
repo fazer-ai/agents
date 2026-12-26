@@ -25,6 +25,11 @@ import {
   foreignAgentBotRefusal,
   replaceForeignBotConfirm,
 } from "@/client/lib/foreignAgentBot";
+import {
+  heldConfirm,
+  heldText,
+  inboxChangePreview,
+} from "@/client/lib/heldConversations";
 import type { AgentMode } from "@/modules/agents/mode";
 
 type DeploymentData = Awaited<
@@ -272,10 +277,17 @@ export function ChannelsTab({
       // NOTE: Whatever is actually there comes off, both if the inbox carries both: the switch says "this
       // agent is on this inbox", so turning it off has to leave nothing behind.
       void (async () => {
-        // NOTE: The observer first, and the responder only if that worked, so a failed removal does not
+        const text = role.responds
+          ? heldText(t, await inboxChangePreview(ib.id, null))
+          : null;
+        // The observer first, and the responder only if that worked, so a failed removal does not
         // leave the agent half-removed.
-        if (role.observes && !(await setObserving(ib.id, false))) return;
-        if (role.responds) await setBinding(ib.id, null);
+        const remove = async () => {
+          if (role.observes && !(await setObserving(ib.id, false))) return;
+          if (role.responds) await setBinding(ib.id, null);
+        };
+        if (text === null) await remove();
+        else confirm.open(heldConfirm(t, text, remove));
       })();
       return;
     }
@@ -288,19 +300,27 @@ export function ChannelsTab({
       const owner =
         agents.find((a) => a.id === ib.agentId)?.name ??
         t("editor.channels.otherAgent", "another agent");
-      confirm.open({
-        title: t("editor.channels.reassignTitle", "Reassign inbox"),
-        message: t(
+      void (async () => {
+        const held = heldText(t, await inboxChangePreview(ib.id, agentId));
+        const question = t(
           "editor.channels.reassignBody",
           '"{{inbox}}" is currently answered by "{{owner}}". Reassign it to "{{agent}}"?',
           { inbox: ib.name, owner, agent: agentName },
-        ),
-        confirmLabel: t("editor.channels.reassignConfirm", "Reassign"),
-        onConfirm: () => setBinding(ib.id, agentId),
-      });
+        );
+        confirm.open({
+          title: t("editor.channels.reassignTitle", "Reassign inbox"),
+          message: held === null ? question : `${question} ${held}`,
+          confirmLabel: t("editor.channels.reassignConfirm", "Reassign"),
+          onConfirm: () => setBinding(ib.id, agentId),
+        });
+      })();
       return;
     }
-    void setBinding(ib.id, agentId);
+    void (async () => {
+      const text = heldText(t, await inboxChangePreview(ib.id, agentId));
+      if (text === null) await setBinding(ib.id, agentId);
+      else confirm.open(heldConfirm(t, text, () => setBinding(ib.id, agentId)));
+    })();
   }
 
   // The repair for a MISSING OBSERVER bot is an observe, not the inbox reconnect: that endpoint

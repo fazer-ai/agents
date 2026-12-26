@@ -1639,7 +1639,8 @@ describe.skipIf(!dbUp)("a monitoring agent never answers", () => {
 
   test("a turn that stood down, whose observer read fails, leaves the delivery for the sweep", async () => {
     // Whether the agent observes could not be read after the stand-down. Taken for "no", the
-    // message would be settled as consumed and remembered by nobody.
+    // message would be settled as consumed and remembered by nobody. The third read after the flip:
+    // the send fence's and the stopped turn's (`passCutTurnOn`) come before.
     const armed = { on: false, reads: 0 };
     const failing = appDb.$extends({
       query: {
@@ -1652,7 +1653,7 @@ describe.skipIf(!dbUp)("a monitoring agent never answers", () => {
               .join(",");
             if (armed.on && keys === "enabled,mode") {
               armed.reads += 1;
-              if (armed.reads === 2) {
+              if (armed.reads === 3) {
                 throw new Error("injected: agent unreadable");
               }
             }
@@ -1672,7 +1673,7 @@ describe.skipIf(!dbUp)("a monitoring agent never answers", () => {
     await expect(r.run).rejects.toThrow("could not be read");
     expect(r.sent).toEqual([]);
     expect(r.seen.outcome).toBe("agent-unavailable");
-    expect(armed.reads).toBe(2);
+    expect(armed.reads).toBe(3);
     const ingested = (await jobs("INGEST_MESSAGE")).map((j) => j.dedupeKey);
     expect(ingested.some((k) => k.endsWith(`:${r.messageId}`))).toBe(false);
     expect(await deliveryStatus(r.deliveryRowId)).toBe("PROCESSING");

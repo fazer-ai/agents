@@ -9,6 +9,7 @@ import {
   NEVER_DEAD_MAX_BACKOFF_MS,
 } from "@/modules/scheduler/lanes";
 import {
+  claimDueHeldJobs,
   claimDueJobs,
   enqueueJob,
   reapStaleJobs,
@@ -66,7 +67,10 @@ async function runOnce(
     where: { tenantId, kind, dedupeKey },
     data: { runAt: new Date(Date.now() - 1_000) },
   });
-  const [job] = await claimDueJobs(1, appDb, new Date(), tenantId);
+  const [job] =
+    kind === "HELD_CONVERSATIONS"
+      ? await claimDueHeldJobs(1, 1, appDb, new Date(), tenantId)
+      : await claimDueJobs(1, appDb, new Date(), tenantId);
   if (!job || job.kind !== kind) throw new Error(`nothing claimed for ${kind}`);
   const previous = getJobHandler(kind);
   registerJobHandler(kind, handler);
@@ -105,7 +109,9 @@ async function deadLetterLines(kind: SchedulerJobKind) {
 
 test("a never-dead kind never spends a provider per run (catches a billing sweep retried every few minutes forever)", () => {
   for (const [kind, never] of Object.entries(JOB_NEVER_DEAD)) {
-    if (never)
+    // The exception runs no turn past its budget (tests/modules/held-conversations.test.ts, "a queue that
+    // takes longer than the ten minutes").
+    if (never && kind !== "HELD_CONVERSATIONS")
       expect(JOB_SPENDS_PROVIDER[kind as SchedulerJobKind]).toBe(false);
   }
   expect(JOB_NEVER_DEAD.FOLLOWUP_SWEEP).toBe(true);
@@ -126,6 +132,22 @@ describe.skipIf(!dbUp)("a never-dead sweep", () => {
     await suDb.tenant.delete({ where: { id: tenantId } });
     await suDb.$disconnect();
     await appDb.$disconnect();
+  });
+
+  test("HELD_CONVERSATIONS that keeps failing is announced once", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await enqueueJob({
+      tenantId,
+      kind: "HELD_CONVERSATIONS",
+      dedupeKey: "held",
+      runAt: new Date(),
+      rearm: "same-work",
+      base: appDb,
+    });
+    for (let i = 1; i <= 8; i++)
+      await runOnce("HELD_CONVERSATIONS", "held", failing);
+    expect((await rowOf("HELD_CONVERSATIONS", "held")).status).toBe("PENDING");
+    expect((await deadLetterLines("HELD_CONVERSATIONS")).length).toBe(1);
   });
 
   test("keeps backing off and announcing past the budget, then runs again once the cause goes", async () => {

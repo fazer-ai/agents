@@ -62,7 +62,12 @@ import {
   type McpServerMeta,
 } from "@/graph/tools/mcp";
 import { loadToolIdentities } from "@/graph/tools/name-owners";
-import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
+import {
+  isReadOnlyTool,
+  isReadTool,
+  markRead,
+  markReadOnly,
+} from "@/graph/tools/reads";
 import type { ReplyChoice } from "@/graph/tools/reply-as-text";
 import {
   isSensitiveTool,
@@ -91,6 +96,7 @@ import { estimateTokens } from "@/lib/token-estimate";
 import { type AgentMode, isMonitoring } from "@/modules/agents/mode";
 import { normalizeGrants, type ToolGrantInput } from "@/modules/agents/service";
 import { renderInboundMessage } from "@/modules/chatwoot/render";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import { documentToolName } from "@/modules/documents/templates";
 import {
   emitFallbackAnswered,
@@ -405,6 +411,8 @@ export function applyToolMocks(
     // A mocked source keeps whether the factual-grounding rewrite may call it, as it would in
     // production; the mock never makes a tool that writes read-only.
     const kept = isReadOnlyTool(tl) ? markReadOnly(mocked) : mocked;
+    // And whether an observation has to read its result before it can end.
+    if (isReadTool(tl)) markRead(kept);
     // And whether it is recorded: the arguments the model hands a mock are as real as production's.
     return isSensitiveTool(tl) ? markSensitiveTool(kept) : kept;
   });
@@ -544,6 +552,9 @@ async function buildPlaygroundGraph(params: {
       base,
       overrides: params.overrides,
     }));
+  // An agent that monitors is built as its observation is (observe/job.ts), so the operator sees the
+  // turn end where the inbox ends it. The simulated follow-up is a turn no observer has.
+  const observing = loaded.monitoring && !params.silenceProtocol;
   // A mock saved under a name the tool has since been renamed off keeps standing in for that tool:
   // the browser keeps mocks by name, and a mock that stopped matching would let the real call out.
   // Whether the old name is still answered is asked of this turn's toolset, once it is assembled.
@@ -583,7 +594,8 @@ async function buildPlaygroundGraph(params: {
           : savedMocks;
       return applyToolMocks(assembled, toolMocks, protocol);
     },
-    replyChoice: params.replyChoice,
+    replyChoice: observing ? undefined : params.replyChoice,
+    muted: observing,
     natives: PLAYGROUND_NATIVES,
     // NOTE: simulated, so the operator sees the agent choose a document, which is what they came to see.
     documents: "simulated",
@@ -616,7 +628,8 @@ async function buildPlaygroundGraph(params: {
   const graph = await buildModelAndGraph(loaded, tools, {
     makeModel: params.deps?.makeModel,
     checkpointer: params.deps?.checkpointer,
-    spokenNotice: params.spokenNotice,
+    noReplyChannel: observing,
+    spokenNotice: observing ? undefined : params.spokenNotice,
     onModelRetry: params.onModelRetry,
     onJsonHeldBack: params.onJsonHeldBack,
     onModelFallback: params.onModelFallback,
@@ -652,6 +665,7 @@ export type PlaygroundToolCategory =
   | "http" // custom HTTP tool
   | "code" // operator-authored code tool (runs for real: the sandbox has no side effect)
   | "mcp" // MCP server tool
+  | "table" // data table lookup (runs for real: it only reads)
   | "integration" // toolpack integration
   | "external"; // unclassified external tool
 
@@ -695,7 +709,8 @@ export async function listPlaygroundTools(params: {
     // write and no FlowContext to write it to. Spelled out rather than omitted because the field is
     // required — the next caller has to answer the same question instead of inheriting a default.
     flow: undefined,
-    replyChoice: { textChosen: false },
+    replyChoice: loaded.monitoring ? undefined : { textChosen: false },
+    muted: loaded.monitoring,
     natives: PLAYGROUND_NATIVES,
     documents: "simulated",
   });
@@ -737,6 +752,10 @@ function toolClassifier(
   const code = new Set(
     loaded.codeToolDefs.map((d) => normalizeToolName(d.name)),
   );
+  // Runs for real: it only reads, and what it finds is what the operator is testing.
+  const table = new Set(
+    loaded.dataTableSelections.map((d) => dataTableQueryToolName(d.slug)),
+  );
   const mcp = new Set(loaded.mcpSelections.flatMap((s) => s.enabledTools));
   const integration = new Set(
     loaded.integrationSelections.flatMap((s) => s.enabledTools),
@@ -753,6 +772,7 @@ function toolClassifier(
     if (knowledge.has(name)) return { category: "knowledge", simulated: false };
     if (code.has(name)) return { category: "code", simulated: false };
     if (http.has(name)) return { category: "http", simulated: false };
+    if (table.has(name)) return { category: "table", simulated: false };
     if (mcp.has(name)) return { category: "mcp", simulated: false };
     if (integration.has(name))
       return { category: "integration", simulated: false };
@@ -852,6 +872,7 @@ export async function estimateCallFloor(params: {
         ignoreDisabled: true,
         chatModelUnused: true,
         skipExperiment: true,
+        mode,
         ...(params.settings
           ? { overrides: { settings: params.settings } }
           : {}),
@@ -864,7 +885,7 @@ export async function estimateCallFloor(params: {
   if (!loaded)
     throw new NotFoundError("agent not found", "errors.agentNotFound");
   // An LLM observer is offered what an observation offers (observe/job.ts): a muted client and no
-  // `reply_as_text`, since it never speaks. Its playground turn is not what it sends in production.
+  // `reply_as_text`, since it never speaks.
   const observing = isMonitoring(mode);
   const tools = await buildPlaygroundToolset(loaded, {
     ctx: params.ctx,
@@ -887,9 +908,16 @@ export async function estimateCallFloor(params: {
   });
   const classify = toolClassifier(loaded);
   // The operator's display names, read once: the loaded definitions carry only the model-facing name.
-  const labelOf = new Map<string, string>(
-    loaded.documentSelections.map((d) => [documentToolName(d.slug), d.name]),
-  );
+  const labelOf = new Map<string, string>([
+    ...loaded.documentSelections.map((d): [string, string] => [
+      documentToolName(d.slug),
+      d.name,
+    ]),
+    ...loaded.dataTableSelections.map((d): [string, string] => [
+      dataTableQueryToolName(d.slug),
+      d.name,
+    ]),
+  ]);
   const httpNames = loaded.httpToolDefs.map((d) => d.name);
   const codeNames = loaded.codeToolDefs.map((d) => d.name);
   if (httpNames.length || codeNames.length) {

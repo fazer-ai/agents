@@ -207,6 +207,25 @@ export function buildGroups(
     });
   }
 
+  // Tables: only what the assembly offers, so one that is off, or whose every column is hidden, is
+  // not drawn.
+  const tables = grants
+    .filter((g) => g.source === "DATA_TABLE")
+    .map((g) =>
+      catalog.dataTables.find((d) => d.id === g.dataTableId && d.available),
+    )
+    .filter((d) => !!d);
+  if (tables.length > 0) {
+    groups.push({
+      key: "table",
+      label: t("editor.capabilities.tables", "Tables"),
+      items: tables.map((d) => ({
+        label: d.name,
+        ref: { name: d.toolName, kind: "table" as const },
+      })),
+    });
+  }
+
   return groups;
 }
 

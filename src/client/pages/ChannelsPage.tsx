@@ -51,6 +51,11 @@ import {
   foreignAgentBotRefusal,
   replaceForeignBotConfirm,
 } from "@/client/lib/foreignAgentBot";
+import {
+  heldConfirm,
+  heldText,
+  inboxChangePreview,
+} from "@/client/lib/heldConversations";
 import { cn } from "@/client/lib/utils";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import { takesCalls } from "@/modules/voice-call/channel";
@@ -481,6 +486,7 @@ export function ChannelsPage() {
   const strongConfirm = useModalController<StrongConfirmPayload>();
   const confirm = useModalController<ConfirmPayload>();
   const replaceBotConfirm = useModalController<ConfirmPayload>();
+  const heldConfirmModal = useModalController<ConfirmPayload>();
 
   // Connect form (base URL + admin token, entered once).
   const [baseUrl, setBaseUrl] = useState("");
@@ -1073,6 +1079,15 @@ export function ChannelsPage() {
       syncInFlight.current.delete(account.id);
       setBusy(false);
     }
+  }
+
+  // Says first how many conversations in progress the change moves, and where. With none, it binds at once.
+  async function askBindInbox(inboxId: string, agentId: string | null) {
+    const text = heldText(t, await inboxChangePreview(inboxId, agentId));
+    if (text === null) return bindInbox(inboxId, agentId);
+    heldConfirmModal.open(
+      heldConfirm(t, text, () => bindInbox(inboxId, agentId)),
+    );
   }
 
   // Binding an inbox to an agent lazily provisions + connects the Chatwoot bot; unbinding (null)
@@ -1699,7 +1714,7 @@ export function ChannelsPage() {
                                   "Answering agent",
                                 )}
                                 onChange={(agentId) =>
-                                  bindInbox(ib.id, agentId)
+                                  askBindInbox(ib.id, agentId)
                                 }
                               />
                               {/* An inbox that takes no calls keeps a picker only while a voice
@@ -2076,6 +2091,7 @@ export function ChannelsPage() {
 
       <StrongConfirmModal modal={strongConfirm} />
       <ConfirmDialog modal={confirm} />
+      <ConfirmDialog modal={heldConfirmModal} />
       <ConfirmDialog modal={replaceBotConfirm} />
     </PageContainer>
   );

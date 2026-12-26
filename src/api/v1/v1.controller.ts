@@ -72,6 +72,7 @@ import { getTenant, listTenants, type TenantUpdate } from "./tenants.service";
 // translate('errors.agentNotDecisionsObserver', 'Only an agent that observes with questions and rules can be tested on a conversation.')
 // translate('errors.reengageNoAgent', 'No agent is bound to the inbox of this conversation.')
 // translate('errors.returnNoResponder', 'No responder is bound to the inbox of this conversation.')
+// translate('errors.agentStillOn', 'This agent is on, so its conversations are its own to answer.')
 // translate('errors.returnAgentOff', 'The responder of this inbox is switched off.')
 // translate('errors.returnAgentObserves', 'The responder of this inbox observes; it does not answer.')
 // translate('errors.returnAgentNoBot', 'The responder of this inbox has no bot on this Chatwoot; reconnect the instance.')

@@ -262,6 +262,8 @@ const PROBES: Record<string, string> = {
   // require-tenant-on-scheduler-drain
   [P("drain.ts")]:
     `${ANY}await runSchedulerTick(db, { staleMs: 5, batchSize: 20 });\nawait runSchedulerTick(db, { batchSize: f(g(1)), tenantId: x });\nawait claimDueJobs(50, db, new Date(), x.tenantId);\n`,
+  [P("drain-held.ts")]:
+    `${ANY}await claimDueHeldJobs(1, 1, db);\nawait runHeldTick(db, { slots: 1, perTenant: 1, staleMs: 5 });\nawait claimDueHeldJobs(1, 1, db, new Date(), x.tenantId);\nawait runHeldTick(db, { slots: 1, perTenant: 1, staleMs: 5, tenantId: x });\n`,
   [P("drain-mention.ts")]:
     `${ANY}// runSchedulerTick(db, { batchSize: 20 }) would be unfenced here.\nexport const sample = "runSchedulerTick(db, { batchSize: 20 })";\nawait runSchedulerTick(db, { batchSize: 20, tenantId: x });\n`,
 
@@ -537,6 +539,7 @@ describe("each fence refuses its shape and nothing else", () => {
     ["scheduler-insert-sql.ts", { schedulerRow: 1 }],
     ["scheduler-innocent.ts", {}],
     ["drain.ts", { drain: 1 }],
+    ["drain-held.ts", { drain: 2 }],
     ["drain-mention.ts", {}],
     ["bare-tenant-helper.ts", { bareTenant: 1 }],
     ["bare-tenant-inline.ts", { bareTenant: 1 }],

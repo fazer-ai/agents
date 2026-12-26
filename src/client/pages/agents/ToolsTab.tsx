@@ -4,6 +4,7 @@ import {
   Plug,
   Puzzle,
   ShieldCheck,
+  Table2,
   Webhook,
   Wrench,
 } from "lucide-react";
@@ -229,6 +230,11 @@ export function ToolsTab({
       id: "tools-integrations",
       icon: Puzzle,
       label: t("editor.tools.integrations", "Integrations"),
+    },
+    {
+      id: "tools-tables",
+      icon: Table2,
+      label: t("editor.tools.tables", "Tables"),
     },
     // NOTE: the index has to agree with what the editor DRAWS: a watcher has no Documents block
     // (its tools deliver to the customer), and a nav entry with no target scrolls nowhere.

@@ -75,6 +75,7 @@ function config(
     conversationDbId: null,
     chatwootInboxId: 4,
     contactVoiceReply: null,
+    dataTableSelections: [],
     documentSelections: [],
     handoffConfig: readHandoffConfig({
       handoff: {

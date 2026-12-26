@@ -886,7 +886,7 @@ export async function followUpHandler(
         testActivatedAt: conv.testActivatedAt,
         status: conv.status,
         assigneeType: conv.assigneeType,
-        // NOTE: Never decided from the mirror here: `agentNudge` runs with `requireLiveBotOwnership`,
+        // NOTE: Never decided from the mirror here: `agentNudge` runs with `ifNotOurs: "stop"`,
         // which GETs the real conversation before any model spend.
         mirrorHolder: "not-asked",
         // NOTE: The sweep never arms a conversation our side has not spoken in, but a row armed
@@ -1339,7 +1339,7 @@ export async function followUpHandler(
     // NOTE: An inactivity follow-up must verify the LIVE conversation state before posting: the mirror can
     // be stale forever (a lost resolve webhook has no reconciliation), and following up a resolved
     // conversation was the community-reported incident this gate exists for.
-    requireLiveBotOwnership: true,
+    ifNotOurs: "stop",
     // NOTE: And the live gate is not enough on its own, because it asks about OWNERSHIP and /reset can
     // give ownership back. A follow-up already inside the model call has passed the first probe; the
     // operator resets, which returns the conversation to the agent, and the second probe then finds

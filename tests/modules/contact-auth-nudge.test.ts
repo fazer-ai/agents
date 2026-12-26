@@ -270,6 +270,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
         () => new Response('{"authorized":true}', { status: 200 }),
       );
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9420`,
         nudge: { source: "followup", kind: "inactivity" },
@@ -309,6 +310,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       () => new Response('{"authorized":false}', { status: 200 }),
     );
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9401`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -354,6 +356,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
     const strictness: boolean[] = [];
     const counted = countingBase(appDb);
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9413`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -408,6 +411,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       () => new Response('{"authorized":true}', { status: 200 }),
     );
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9414`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -447,6 +451,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       return new Response('{"authorized":false}', { status: 200 });
     });
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9411`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -478,6 +483,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       () => new Response('{"authorized":false}', { status: 200 }),
     );
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9412`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -502,6 +508,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
     const s = stub();
     const auth = authFetch(() => new Response("boom", { status: 500 }));
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9402`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -536,6 +543,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       () => new Response('{"authorized":true}', { status: 200 }),
     );
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9405`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -572,6 +580,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       return auth.fetchImpl(input);
     }) as unknown as typeof fetch;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9404`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -607,6 +616,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       return new Response('{"authorized":true}', { status: 200 });
     }) as unknown as typeof fetch;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9431`,
       nudge: {
@@ -650,6 +660,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       return new Response('{"authorized":false}', { status: 403 });
     }) as unknown as typeof fetch;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9447`,
       nudge: {
@@ -681,6 +692,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
     await seedConv(9448);
     const s = stub();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9448`,
       nudge: {
@@ -724,6 +736,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
     );
     const model = new PromptCapturingModel("Oi! Tudo bem?");
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9406`,
       nudge: { source: "followup", kind: "inactivity" },
@@ -749,6 +762,7 @@ describe.skipIf(!dbUp)("contact authorization on the proactive nudge", () => {
       () => new Response('{"authorized":true}', { status: 200 }),
     );
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9403`,
       nudge: { source: "followup", kind: "inactivity" },

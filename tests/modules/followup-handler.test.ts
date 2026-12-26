@@ -110,7 +110,7 @@ function stubClient(
   const resolved: number[] = [];
   let currentLabels: string[] = [];
   const client = {
-    // NOTE: `liveMeta` lets a test make the LIVE state (the requireLiveBotOwnership probe) agree
+    // NOTE: `liveMeta` lets a test make the LIVE state (the nudge's probe) agree
     // with the mirrored assignee it seeded — the default `{}` reads as unassigned.
     getConversation: async (c: number) => {
       if (over.liveFails?.on) throw new Error("Chatwoot unreachable");

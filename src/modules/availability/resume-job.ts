@@ -621,7 +621,7 @@ export async function resumeAtOpeningHandler(
           "Answer what the customer asked while you were closed. This is the reply they are waiting for, so do not stay silent.",
         occasionId: `opening:${sinceMessageId}`,
       },
-      requireLiveBotOwnership: true,
+      ifNotOurs: "stop",
       stillWanted,
       base,
       deps,

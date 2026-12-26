@@ -801,6 +801,7 @@ export async function appointmentReminderHandler(
     // NOTE: The agent resolving after the booking is the ordinary close ("anything else?" / "no"),
     // and the reminder is for the customer's own appointment, so a close of ours is still ours.
     deliverToResolved: true,
+    ifNotOurs: "note",
     // NOTE: Re-asked inside the nudge across the model call, which is long enough for either answer
     // to change: the stamp can land, and a retry minutes before the start can still be composing
     // when the start arrives.

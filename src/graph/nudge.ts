@@ -27,6 +27,7 @@ import {
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { recordSends } from "@/modules/chatwoot/record-sends";
+import { statusClaimVerdict } from "@/modules/chatwoot/status-claim";
 import { withAuthContextSection } from "@/modules/contact-auth/context";
 import {
   authorizeContact,
@@ -325,7 +326,7 @@ export type RunAgentNudgeOutcome =
   | "noted-window"
   | "silent"
   | "deferred"
-  // Live-state gate (requireLiveBotOwnership): the conversation is NOT bot-owned in Chatwoot right
+  // `ifNotOurs: "stop"`: the conversation is NOT bot-owned in Chatwoot right
   // now (resolved/open/snoozed or a human assigned); nothing was posted, mirror reconciled.
   | "stale"
   // Live-state gate could not verify (GET failed): fail-closed, nothing posted; caller may retry.
@@ -389,17 +390,17 @@ export interface RunAgentNudgeParams {
   // Nothing for the model to do: the occasion is only its post-actions (a follow-up's closing step
   // left without instructions). They run under the same gates and the model is never reached, so
   // the turn spends nothing and writes nothing to the customer. Honored only with
-  // `requireLiveBotOwnership`, the one mode whose probe vouches for the close; elsewhere it closes
-  // nothing.
+  // `ifNotOurs: "stop"`, the one mode that ends before it on a conversation that is not the bot's;
+  // elsewhere it closes nothing.
   postActionsOnly?: boolean;
-  // Opt-in live-state gate: before ANY proactive work (model invoke included), fetch the REAL
-  // conversation from Chatwoot and abort ("stale") unless the bot still owns it, reconciling the
-  // mirror with what came back. The mirror alone is not trustworthy for proactive sends: a lost
-  // resolve webhook leaves it pending forever, so a follow-up would fire on a conversation the
-  // operator already resolved. Inactivity follow-ups set this; event nudges (payment received etc.)
-  // keep the mirror-only gate, since a private note on a human-owned or even resolved conversation
-  // is still useful signal.
-  requireLiveBotOwnership?: boolean;
+  // What this message becomes when the conversation is not the bot's. Who holds it is asked of CHATWOOT
+  // in both modes, before the model and again before the send, and the mirror is reconciled with the
+  // answer: a status webhook that is late or lost leaves a mirror that would message the customer over
+  // a person, or turn the message into a note on a conversation the bot does hold.
+  // `note`: the model's words (or the operator's event as it came) become a private note, and a read
+  // that fails falls back to the mirror. `stop`: nothing is posted, and a read that fails ends the run
+  // as `live-unavailable`, for the caller to retry. Required, so a new caller has to choose.
+  ifNotOurs: "note" | "stop";
   // WHO HAS TO HOLD THE CONVERSATION for this nudge to speak. `bot` (the default) is every other
   // caller: the bot owns it, or a person does and the nudge only notes. `snoozed-human` is
   // the snoozed ladder: a PERSON owns it and snoozed it "until next reply", and the nudge reminds the
@@ -407,7 +408,7 @@ export interface RunAgentNudgeParams {
   // question instead of the bot one, the turn gets no tools (it writes one reminder and nothing else:
   // no transfer, no close of its own, no labels), and a guardrail that would transfer drops the text
   // instead, because a transfer would take the conversation from the person who holds it. Honored only
-  // with `requireLiveBotOwnership`, the mode whose probe reads the live state the question needs.
+  // with `ifNotOurs: "stop"`, since the mirror a failed read falls back to has no snooze end date.
   holder?: "bot" | "snoozed-human";
   // The turn generates on the follow-up turns' own model (`settings.followUpModel`) instead of the
   // agent's, when one is set. Only the two follow-up ladders pass it; every other caller keeps the
@@ -1048,23 +1049,102 @@ async function runAgentNudgeBody(
   closing.flow = flow;
   closing.sentIds = recorded.sentIds;
 
-  // Live-ownership probe (the opt-in requireLiveBotOwnership path): fetch the REAL
-  // conversation from Chatwoot, reconcile the mirror with what came back (the GET is fresher than
-  // any queued webhook, and fixing the stored status is what stops the sweep from re-enqueuing this
-  // conversation), and report whether the bot still owns it. "unavailable" = cannot VERIFY ⇒ the
-  // caller must not SEND (fail-closed). Used BOTH before any model spend AND again right before
-  // delivery — an operator can resolve/take over during model execution, and a delayed or lost
-  // webhook would leave the mirror bot-owned.
+  const stopsIfNotOurs = params.ifNotOurs === "stop";
+  // Live-ownership probe: fetch the REAL conversation from Chatwoot, reconcile the mirror with what
+  // came back (the GET is fresher than any queued webhook, and fixing the stored status is what stops
+  // the sweep from re-enqueuing this conversation), and report whether the bot still owns it.
+  // "unavailable" = cannot VERIFY; what follows from it is `ifNotOurs`'s. Used BOTH before any model
+  // spend AND again right before delivery: an operator can resolve or take over during model
+  // execution, and a delayed or lost webhook would leave the mirror bot-owned.
   const snoozedHolder = params.holder === "snoozed-human";
-  // A snoozed-holder nudge without the live gate would decide on the mirror, which carries neither the
-  // snooze's end date nor a fresh status. A caller error, refused before anything is spent.
-  if (snoozedHolder && !params.requireLiveBotOwnership) {
+  // A snoozed-holder nudge that notes would fall back to the mirror, which carries neither the snooze's
+  // end date nor a fresh status. A caller error, refused before anything is spent.
+  if (snoozedHolder && !stopsIfNotOurs) {
     logger.warn(
       { conversationId: String(conversationId) },
-      "agentNudge: snoozed-human holder without the live gate; refusing",
+      "agentNudge: snoozed-human holder that would fall back to a note; refusing",
     );
     return "stale";
   }
+  // The turn's handoff state, once it exists: a transfer that completed is as spent as a send, and the
+  // line it promised is owed by this run, since a retry finds the conversation a person's.
+  let handoffOf: HandoffTurnState | undefined;
+  const stampedOrigin = async (): Promise<string | null> =>
+    await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const row = await db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: conversationId,
+          },
+        },
+        select: { resolvedBy: true },
+      });
+      return row?.resolvedBy ?? null;
+    });
+  // A close this turn made itself is still the bot's conversation: `resolve_conversation` closes on the
+  // spot here, so the reply the model writes after it is sent into a conversation that already reads
+  // `resolved`. Only a close of a conversation the bot still held: one a person had taken or closed is
+  // theirs, although the tool's own toggle ran over it. A transfer is not a close, and its line has its
+  // own path.
+  const closedByThisTurn = (): boolean =>
+    handoffOf?.closedByTool === true && !handoffOf.completed;
+  type LiveHolder = {
+    status: string;
+    assigneeType: string | null;
+    assigneeId: number | null;
+  };
+  // The row's own word when the reconcile could not run, read without the conversation's lock: a local
+  // status claim, or a version newer than the live read's, is all the live read cannot show. Null when
+  // the row adds nothing to it. A row that cannot be read either leaves the live read standing, since
+  // Chatwoot answered and the mirror did not.
+  const rowOverLive = async (
+    live: NonNullable<ReturnType<typeof parseLiveConversation>>,
+  ): Promise<LiveHolder | null> => {
+    const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: conversationId,
+          },
+        },
+        select: {
+          status: true,
+          assigneeType: true,
+          assigneeId: true,
+          chatwootStatusAt: true,
+          chatwootAssigneeAt: true,
+          statusClaimUntil: true,
+          statusClaimFrom: true,
+          statusClaimStampedAt: true,
+          statusClaimRefusedAt: true,
+        },
+      }),
+    ).catch((err: unknown) => {
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "agentNudge: mirror row unreadable, deciding on the live read",
+      );
+      return null;
+    });
+    if (!row) return null;
+    const claimed =
+      statusClaimVerdict(
+        row,
+        { status: live.status, reopens: false, version: live.updatedAt },
+        new Date(),
+      ) !== "apply";
+    const newer = (mark: number | null): boolean =>
+      live.updatedAt !== null && mark !== null && mark > live.updatedAt;
+    return claimed ||
+      newer(row.chatwootStatusAt) ||
+      newer(row.chatwootAssigneeAt)
+      ? row
+      : null;
+  };
   const probeLiveOwnership = async (): Promise<
     "owned" | "not-owned" | "unavailable"
   > => {
@@ -1076,7 +1156,7 @@ async function runAgentNudgeBody(
     } catch (err) {
       logger.warn(
         { err, conversationId: String(conversationId) },
-        "agentNudge: live conversation fetch failed — failing closed",
+        "agentNudge: live conversation fetch failed",
       );
     }
     if (!live) return "unavailable";
@@ -1087,11 +1167,30 @@ async function runAgentNudgeBody(
     // confirmed), and a snapshot read while the toggle is on the wire still says `pending`, so
     // trusting it would send into a conversation a colleague just answered. Wherever the live read
     // won, `reconcileMirrorFromLive` returns the live read itself.
-    let decided: {
-      status: string;
-      assigneeType: string | null;
-      assigneeId: number | null;
-    } = live;
+    let decided: LiveHolder = live;
+    let resolvedBy: string | null = null;
+    // Chatwoot never reports who closed a conversation, so the origin is the row's stamp, read AFTER
+    // the reconcile, which drops it when the live close is not the one it was written for.
+    const originOf = async (holder: LiveHolder): Promise<string | null> => {
+      if (holder.status !== "resolved") return null;
+      if (closedByThisTurn()) return "agent";
+      // The tool stamps its close as the agent's whoever held the conversation.
+      if (handoffOf?.closedByTool === false) return null;
+      return params.deliverToResolved ? await stampedOrigin() : null;
+    };
+    const botHolds = (holder: LiveHolder, origin: string | null): boolean =>
+      shouldBotHandle(
+        {
+          assigneeType: holder.assigneeType,
+          status: holder.status,
+          assigneeId: holder.assigneeId,
+          resolvedBy: origin,
+        },
+        {
+          ourAgentBotId: cfg.agentBotId,
+          alsoResolved: params.deliverToResolved || closedByThisTurn(),
+        },
+      );
     try {
       const outcome = await reconcileMirrorFromLive({
         tenantId,
@@ -1106,13 +1205,39 @@ async function runAgentNudgeBody(
       // gate exists for, and taking the row there would send into a conversation the operator closed.
       if (outcome.refusedByStatusClaim && outcome.state)
         decided = outcome.state;
+      // And when the row carries a strictly newer version that says somebody else holds it: a person
+      // took it between the GET and the reconcile. Only in that direction, so a newer row never turns
+      // a live "not ours" into a send.
+      else if (
+        !snoozedHolder &&
+        outcome.outrankedByVersion &&
+        outcome.state &&
+        !botHolds(outcome.state, await originOf(outcome.state))
+      )
+        decided = outcome.state;
       // NOTE: Keep the in-memory snapshot in step so a second probe only re-writes on a NEW divergence.
       loaded.status = decided.status;
       loaded.statusAt = live.updatedAt;
       loaded.assigneeType = decided.assigneeType;
       loaded.assigneeId = decided.assigneeId;
       loaded.assigneeName = live.assigneeName;
+      resolvedBy = await originOf(decided);
     } catch (err) {
+      // A caller that notes keeps Chatwoot's answer: its fallback is the mirror, the very row this
+      // reconcile failed to correct, so giving the answer up would note a message the customer should
+      // get, or send one over the person who holds the conversation.
+      if (!stopsIfNotOurs) {
+        logger.warn(
+          { err, conversationId: String(conversationId) },
+          "agentNudge: mirror reconcile failed, deciding on the live read",
+        );
+        const row = await rowOverLive(live);
+        for (const holder of row ? [live, row] : [live]) {
+          const origin = await originOf(holder).catch(() => null);
+          if (!botHolds(holder, origin)) return "not-owned";
+        }
+        return "owned";
+      }
       // NOTE: FAILING CLOSED, like the fetch above, and for a sharper reason: the one thing this
       // probe needs the reconcile for is the local claim, which the snapshot in hand cannot show.
       // Carrying on with that snapshot (a pre-toggle `pending`, bot-owned) would send over the
@@ -1141,21 +1266,7 @@ async function runAgentNudgeBody(
           assigneeType: decided.assigneeType,
           snoozedUntil: live.snoozedUntil,
         })
-      : shouldBotHandle(
-          {
-            assigneeType: decided.assigneeType,
-            status: decided.status,
-            assigneeId: decided.assigneeId,
-            // The live read carries no origin (Chatwoot never reports who closed it), and the stamp read
-            // before this probe may describe a close the reconcile just replaced. No stamp, so a
-            // `resolved` here is not the bot's: the live path fails closed on `alsoResolved`.
-            resolvedBy: null,
-          },
-          {
-            ourAgentBotId: cfg.agentBotId,
-            alsoResolved: params.deliverToResolved,
-          },
-        );
+      : botHolds(decided, resolvedBy);
     if (!owned) {
       logger.info(
         "agentNudge: live state not bot-owned (conv=%s status=%s assignee=%s) — skipping",
@@ -1167,15 +1278,29 @@ async function runAgentNudgeBody(
     return owned ? "owned" : "not-owned";
   };
 
-  // NOTE: 2b. Live-state gate (opt-in, BEFORE any model spend): only proceed while the bot still owns the
-  // conversation in Chatwoot. The mirror is not trustworthy for proactive sends — a lost resolve
-  // webhook leaves it pending forever — and this is the fence that stops a follow-up from landing on
-  // a conversation the operator already resolved.
-  if (params.requireLiveBotOwnership) {
-    const pre = await probeLiveOwnership();
+  // 2b. Who holds it, asked BEFORE any model spend: may we message the customer, or only note (or
+  // stop)? This is also the fence that keeps a follow-up off a conversation the operator resolved while
+  // the mirror still says pending. A read that fails leaves the mirror's word to the callers that note.
+  const pre = await probeLiveOwnership();
+  if (stopsIfNotOurs) {
     if (pre === "unavailable") return "live-unavailable";
     if (pre === "not-owned") return "stale";
   }
+  const canMessagePre =
+    pre === "unavailable"
+      ? shouldBotHandle(
+          {
+            assigneeType: loaded.assigneeType,
+            status: loaded.status,
+            assigneeId: loaded.assigneeId,
+            resolvedBy: loaded.resolvedBy,
+          },
+          {
+            ourAgentBotId: cfg.agentBotId,
+            alsoResolved: params.deliverToResolved,
+          },
+        )
+      : pre === "owned";
 
   // Absent `params.stillWanted` answers yes: a caller that schedules no work has nothing to
   // retire. `strict` (the ask inside the critical section, before any write) makes an unreadable
@@ -1190,9 +1315,6 @@ async function runAgentNudgeBody(
   // with the customer, and what the step still owes after it (the labels, the resolve) is the
   // step's own and not the retry's.
   let delivered = false;
-  // The turn's handoff state, once it exists: a transfer that completed is as spent as a send, and the
-  // line it promised is owed by this run, since a retry finds the conversation a person's.
-  let handoffOf: HandoffTurnState | undefined;
   const stillWanted = async (strict = false): Promise<boolean> => {
     if (
       params.stillWanted !== undefined &&
@@ -1261,42 +1383,7 @@ async function runAgentNudgeBody(
     markFollowUp("noted");
     return "noted";
   };
-  if (
-    operatorEvent &&
-    !params.requireLiveBotOwnership &&
-    !shouldBotHandle(
-      {
-        assigneeType: loaded.assigneeType,
-        status: loaded.status,
-        assigneeId: loaded.assigneeId,
-        resolvedBy: loaded.resolvedBy,
-      },
-      {
-        ourAgentBotId: cfg.agentBotId,
-        alsoResolved: params.deliverToResolved,
-      },
-    )
-  ) {
-    return noteOperatorEvent();
-  }
-
-  // Pre-invoke gate: may we message the customer (bot owns it), or only note (human owns it)?
-  // When the live gate ran, it already proved bot ownership with FRESH data (and reconciled the
-  // mirror), so the mirror-based check is subsumed.
-  const canMessagePre = params.requireLiveBotOwnership
-    ? true
-    : shouldBotHandle(
-        {
-          assigneeType: loaded.assigneeType,
-          status: loaded.status,
-          assigneeId: loaded.assigneeId,
-          resolvedBy: loaded.resolvedBy,
-        },
-        {
-          ourAgentBotId: cfg.agentBotId,
-          alsoResolved: params.deliverToResolved,
-        },
-      );
+  if (operatorEvent && !canMessagePre) return noteOperatorEvent();
 
   // An approved document over a person or outside the window is the operator's to send, and saying
   // so takes no model: decided here, before the spend ceiling, the way an operator's event is.
@@ -1424,8 +1511,8 @@ async function runAgentNudgeBody(
   // WHO OWNS IT ACCORDING TO THE MIRROR, RIGHT NOW. The hand-back note is written after the
   // drain, the queue and a claim that waits on leases and locks, so `canMessagePre` may be stale by
   // then and the note would announce a human attendance ended while the human is in it. The mirror,
-  // not a live probe, because this runs inside the claim's critical section (an HTTP round trip would
-  // hold the per-thread queue); live mode is the exception. THREE answers: `null` means it could not
+  // not a live probe, because this runs inside the claim's critical section, where an HTTP round trip
+  // holds the per-thread queue; `stop` is the exception. THREE answers: `null` means it could not
   // verify, and the two consumers err opposite ways (the hand-back note stays owed, the post-wait
   // gate proceeds), so a boolean would serve one of them wrong in silence. `closed` comes from the
   // SAME read that answered `ours`, so one reader serves both consumers.
@@ -1435,7 +1522,7 @@ async function runAgentNudgeBody(
     // NOTE: could not verify. Neither owned nor lost: each consumer decides which way to err.
     | { ours: null }
   > => {
-    if (params.requireLiveBotOwnership) {
+    if (stopsIfNotOurs) {
       const live = await probeLiveOwnership();
       if (live === "owned") return { ours: true };
       // NOTE: live mode has no mirror row to classify and declares no outcome: `closed` is null
@@ -1469,11 +1556,11 @@ async function runAgentNudgeBody(
           assigneeType: conv?.assigneeType ?? null,
           assigneeId: conv?.assigneeId ?? null,
           status: conv?.status ?? null,
-          resolvedBy: conv?.resolvedBy ?? null,
+          resolvedBy: closedByThisTurn() ? "agent" : (conv?.resolvedBy ?? null),
         },
         {
           ourAgentBotId: cfg.agentBotId,
-          alsoResolved: params.deliverToResolved,
+          alsoResolved: params.deliverToResolved || closedByThisTurn(),
         },
       )
         ? { ours: true as const }
@@ -1556,13 +1643,12 @@ async function runAgentNudgeBody(
   const ownershipFence = withOwnershipFence(() => stillWanted(), {
     // NOTE: a follow-up that may only NOTE started on a conversation that is not the bot's and keeps
     // doing what it did: the fence detects the owner CHANGING during the run. Read from the MIRROR,
-    // the source every later ask reads: outside live mode that is `canMessagePre`; in live mode a
-    // reconcile that refused the snapshot can leave a mirror that never read bot-owned, and the first
-    // hop would take that disagreement between sources for a takeover, so the mirror is read again.
-    // Unreadable is not ours.
-    ownedAtStart: params.requireLiveBotOwnership
-      ? (await mirrorOwnsIt().catch(() => ({ ours: false }))).ours
-      : canMessagePre,
+    // the source every later ask reads: a reconcile that refused the live snapshot can leave a mirror
+    // that never read bot-owned, and the first hop would take that disagreement between sources for a
+    // takeover. Unreadable is not ours.
+    ownedAtStart:
+      canMessagePre &&
+      (await mirrorOwnsIt().catch(() => ({ ours: false }))).ours,
     ownerChangedByThisTurn: () => ownerChangedByTurn(handoffState),
     ownsNow: mirrorOwnsIt,
     conversationId,
@@ -1571,17 +1657,15 @@ async function runAgentNudgeBody(
 
   // Asked once before the send and once after moderation, which is why it is a closure and not two
   // reads: the answer has to be produced the same way both times, or the second one would be a
-  // different question wearing the first one's name. Each mode keeps its own semantics — the
-  // live-gated path re-probes Chatwoot itself (the pre-invoke GET only covers the window BEFORE the
-  // model ran), the event-nudge path reads the mirror.
+  // different question wearing the first one's name. Chatwoot itself is asked again (the pre-invoke
+  // GET only covers the window BEFORE the model ran); a read that fails is `unavailable` for a caller
+  // that stops, and the mirror's word for one that notes.
   const botStillOwnsIt = async (): Promise<
     "ours" | "not-ours" | "unavailable"
   > => {
-    if (params.requireLiveBotOwnership) {
-      const post = await probeLiveOwnership();
-      if (post === "unavailable") return "unavailable";
-      return post === "not-owned" ? "not-ours" : "ours";
-    }
+    const post = await probeLiveOwnership();
+    if (post !== "unavailable") return post === "owned" ? "ours" : "not-ours";
+    if (stopsIfNotOurs) return "unavailable";
     return (await botOwnsItNow()) ? "ours" : "not-ours";
   };
 
@@ -1706,7 +1790,7 @@ async function runAgentNudgeBody(
   // nobody.
   if (params.postActionsOnly) {
     const applied = await applyPostActions({
-      canMessage: params.requireLiveBotOwnership === true,
+      canMessage: stopsIfNotOurs,
     });
     if (applied === "stale") return standDown();
     markFollowUp("silent");
@@ -2627,10 +2711,18 @@ async function runAgentNudgeBody(
               );
               return { ours: true as const };
             });
+            // The mirror's "not ours" is confirmed with Chatwoot, which is what let this turn start: a
+            // row the reconcile could not correct would otherwise end here a message the customer is
+            // due. The round trip is paid only on that disagreement. No answer leaves the mirror's word.
+            const liveOverrules =
+              posse.ours === false &&
+              !stopsIfNotOurs &&
+              (await probeLiveOwnership().catch(() => "unavailable")) ===
+                "owned";
             // NOTE: closes only on `false`, never on `null`: "could not verify" is not "a person took
             // over". The same decision the `.catch` above takes for a throw, applied to live mode,
             // which answers `null` without throwing.
-            if (posse.ours === false) {
+            if (posse.ours === false && !liveOverrules) {
               // NOTE: the same line the other gates write, so an operator filtering the log by this
               // outcome gets EVERY gate that closes on this question. Only when the reader has
               // something to say: live mode has no mirror row to classify, and inventing a literal
@@ -3086,8 +3178,7 @@ async function runAgentNudgeBody(
       if (owned === "unavailable") return refused("live-unavailable");
       // NOTE: the live-gated caller asked for certainty and gets an abort; an event nudge downgrades
       // to a private note instead.
-      if (owned === "not-ours" && params.requireLiveBotOwnership)
-        return refused("stale");
+      if (owned === "not-ours" && stopsIfNotOurs) return refused("stale");
       // A person took an operator's event over while the model wrote it: the model's words come back
       // out of the thread (the customer never got them), and the event reaches the person as it came.
       if (owned === "not-ours" && operatorEvent) {
@@ -3152,8 +3243,8 @@ async function runAgentNudgeBody(
     }
 
     // THE DECLARED SILENCE REACHES HERE TOO, and the ownership probe above does not enforce it:
-    // without `requireLiveBotOwnership` it reads the MIRROR, which `toggleStatus` does not write, and a
-    // late or lost assignment webhook leaves it saying the bot owns a conversation the transfer handed
+    // a read that fails falls back to the MIRROR, which `toggleStatus` does not write, and a late or
+    // lost assignment webhook leaves it saying the bot owns a conversation the transfer handed
     // over, so the proactive text would go out over a declared silence. Blanked rather than returned
     // on, so the post-actions still fire and `takeBackUndeliveredSilence` removes the unread sentence.
     const declaredSilence = handoffDeclaredSilence(handoffState);
@@ -3257,14 +3348,13 @@ async function runAgentNudgeBody(
         if (
           owned === "unavailable" &&
           !guardrailLeftAMark(decision) &&
-          params.requireLiveBotOwnership
+          stopsIfNotOurs
         ) {
           return refused("live-unavailable");
         }
         // A KNOWN takeover ends the episode either way: that outcome does not retry, so it costs no
         // repetition — and "the human owns it" is a different fact from "we could not ask".
-        if (owned === "not-ours" && params.requireLiveBotOwnership)
-          return refused("stale");
+        if (owned === "not-ours" && stopsIfNotOurs) return refused("stale");
         // A person took an operator's event over during the judge's call: same end as the probe above.
         if (owned === "not-ours" && operatorEvent) {
           return refused(await noteOperatorEvent());

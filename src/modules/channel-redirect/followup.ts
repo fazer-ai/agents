@@ -786,6 +786,7 @@ export async function redirectFollowUpHandler(
           cfg.chatFollowupInstructions,
           payload.originDisplayId,
         ),
+        ifNotOurs: "note",
         base,
         // NOTE: The composite fence, across the widest window in the ladder (the model turn), so a
         // switch flipped mid-turn does not reach the customer. A stand-down suppresses the send but

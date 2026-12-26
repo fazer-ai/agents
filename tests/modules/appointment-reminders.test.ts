@@ -724,6 +724,62 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     }
   }
 
+  // Chatwoot and the mirror disagree because a status webhook is late.
+  const lateMirror = async (
+    key: string,
+    mirror: {
+      status: string;
+      assigneeType: string | null;
+      assigneeId: number | null;
+    },
+    live: unknown,
+  ) => {
+    const job = await armed(key, { isLast: true });
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: CONV_ID },
+      data: mirror,
+    });
+    const s = stubClient();
+    const client = (await s.makeClient()) as unknown as Record<string, unknown>;
+    client.getConversation = async () => live;
+    try {
+      await appointmentReminderHandler(job, appDb, {
+        makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+        makeClient: async () => client as unknown as ChatwootClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      });
+    } finally {
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: CONV_ID },
+        data: { status: "pending", assigneeType: null, assigneeId: null },
+      });
+    }
+    return s.sent;
+  };
+
+  test("reminder: a mirror still snoozed over a pending conversation reminds the customer", async () => {
+    const sent = await lateMirror(
+      "reminder:evt-late-snoozed:60",
+      { status: "snoozed", assigneeType: null, assigneeId: null },
+      { id: CONV_ID, status: "pending", meta: {} },
+    );
+    expect(sent).toEqual([[CONV_ID, "Lembrete!"]]);
+  });
+
+  test("reminder: a person holds it in Chatwoot and the mirror still says the bot", async () => {
+    const sent = await lateMirror(
+      "reminder:evt-late-person:60",
+      { status: "pending", assigneeType: null, assigneeId: null },
+      {
+        id: CONV_ID,
+        status: "open",
+        meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+      },
+    );
+    expect(sent).toEqual([]);
+  });
+
   test("an agent that cannot author gets the reminder retried, not consumed", async () => {
     const job = await armed("reminder:evt-unavailable:60", { isLast: true });
     const s = stubClient();
@@ -950,6 +1006,10 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     const notes: string[] = [];
     const makeClient = async () => {
       const c = await s.makeClient();
+      // Chatwoot says closed and never by whom: whose close it was is the mirror's stamp.
+      (c as { getConversation: unknown }).getConversation = async (
+        id: number,
+      ) => ({ id, status: "resolved", meta: {} });
       (c as { sendPrivateNote: unknown }).sendPrivateNote = async (
         _c: number,
         t: string,

@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
+import { chatwootThreadId } from "@/graph/checkpointer";
 import { type AgentNudge, parseThreadId, runAgentNudge } from "@/graph/nudge";
 import {
   isRepairableNudgeRefusal,
@@ -8,6 +9,7 @@ import {
   nudgeReachedConversation,
 } from "@/graph/nudge-retry";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { withEntityLock } from "@/lib/locks";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -25,6 +27,7 @@ import {
   jobRetired,
   jobRetiredStrict,
   retireJobsByDedupeKey,
+  retireJobsByDedupeKeyOn,
 } from "@/modules/scheduler/service";
 import {
   type JobContext,
@@ -40,7 +43,7 @@ import {
   type TemplateDefinition,
   type TemplateOccasion,
 } from "@/modules/service-window/service";
-import { readAttended } from "./attended";
+import { isAttended, readAttended } from "./attended";
 import { episodeOriginQuery, episodeTestActivatedAt } from "./episode";
 import { interpolateLink, resolveRedirectLink } from "./gate";
 import {
@@ -91,6 +94,69 @@ export async function retireRedirectFollowUp(
     followUpDedupeKey(widgetThreadId),
     base,
   );
+}
+
+// Retire the ladder of an episode either of whose halves a person holds, off the webhook that shows it.
+// The stages ask the same question, but only when they run, so a person who came and went between two
+// of them would leave the ladder going. Decided on the row re-read under the conversation's lock, never
+// on the event: the mirror orders events by version, and arming a new ladder reconciles this row first,
+// so a late event of a person who has since left finds a row that is nobody's.
+export async function retireAttendedRedirectFollowUp(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  base?: PrismaClient;
+}): Promise<number> {
+  const { tenantId, instanceId, conversationId } = p;
+  const threadId = chatwootThreadId(tenantId, instanceId, conversationId);
+  return runScopedOn(p.base ?? basePrisma, sysCtx(tenantId), async (db) => {
+    // The conversation is the widget half of its own ladder, or the WhatsApp half the ladder names. The
+    // pairing is the one stated when it was armed; a ladder that carries none is left to its stages.
+    const liveLadders = () =>
+      db.schedulerJob.findMany({
+        where: {
+          tenantId,
+          kind: "REDIRECT_FOLLOWUP",
+          status: { in: ["PENDING", "CLAIMED"] },
+          OR: [
+            { dedupeKey: followUpDedupeKey(threadId) },
+            {
+              dedupeKey: {
+                startsWith: followUpDedupeKey(`${tenantId}:${instanceId}:`),
+              },
+              payload: { path: ["originDisplayId"], equals: conversationId },
+            },
+          ],
+        },
+        select: { dedupeKey: true },
+      });
+    // Asked without the lock first: nearly every attended conversation has no ladder.
+    if ((await liveLadders()).length === 0) return 0;
+    return withEntityLock(db, threadId, async () => {
+      const row = await db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: conversationId,
+          },
+        },
+        select: { status: true, assigneeType: true },
+      });
+      if (!row || !isAttended(row)) return 0;
+      let retired = 0;
+      for (const { dedupeKey } of await liveLadders()) {
+        if (dedupeKey === null) continue;
+        retired += await retireJobsByDedupeKeyOn(
+          db,
+          tenantId,
+          "REDIRECT_FOLLOWUP",
+          dedupeKey,
+        );
+      }
+      return retired;
+    });
+  });
 }
 
 export interface RedirectFollowUpLiveness {

@@ -59,6 +59,7 @@ import {
 import { LANGFUSE_SAMPLE_RATE_RANGE } from "@/modules/tenant-settings/service";
 import { hasReservedFieldName } from "@/modules/tool-definitions/normalize";
 import { MODEL_RESPONSE_CHAR_RANGE } from "@/modules/tool-definitions/response-template";
+import { CLIENT_AUTH_METHODS } from "@/modules/vault/token-config";
 import { OUTBOUND_DELIVERY_STATUSES } from "@/modules/webhooks/outbound/deliveries";
 import {
   WEBHOOK_ATTEMPTS_RANGE,
@@ -152,6 +153,7 @@ import {
   agentSettingsSet,
   brandingAssetSet,
   brandingSet,
+  type CredentialCreateArgs,
   credentialCreate,
   parseMcpId,
   promptSet,
@@ -1528,7 +1530,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "vault_list",
       {
         description:
-          "List the tenant's vault entries by NAME, kind, baseUrl and paramName. The secret VALUE is never returned. Use these names as the credentialRef/secretRef for the write tools.",
+          "List the tenant's vault entries by NAME, kind, baseUrl and paramName, plus the oauth settings and token state of a kind that obtains its own token. The secret VALUE and the token are never returned. Use these names as the credentialRef/secretRef for the write tools.",
         inputSchema: {},
       },
       async (_args, eff) => writeContent(await vaultList(eff)),
@@ -2005,25 +2007,33 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "credential_create",
       {
         description:
-          "Create a PENDING credential reference in the vault (a placeholder). This tool NEVER accepts a secret value: it returns a fillAt deeplink where the operator fills the secret in the console, plus, for some kinds, a fillHint to relay with it (how that kind's form is filled). Other write tools can reference the entry by NAME immediately, but it resolves as 'missing' at runtime until filled; the vault list and the agent editor flag the pending state. kind = a vault secret type id (default 'generic'); pass base_url/param_name when the kind requires them (these are not secrets). Previews and creates NOTHING unless dry_run is false.",
+          "Create a PENDING credential reference in the vault (a placeholder). This tool NEVER accepts a secret value: it returns a fillAt deeplink where the operator fills the secret in the console, plus, for some kinds, a fillHint to relay with it (how that kind's form is filled). Other write tools can reference the entry by NAME immediately, but it resolves as 'missing' at runtime until filled; the vault list and the agent editor flag the pending state. kind = a vault secret type id (default 'generic'); pass base_url/param_name when the kind requires them (these are not secrets). For an API that exchanges a client ID and secret for a token that expires, use kind 'oauth_client_credentials' with oauth.token_url: the operator fills only the client, and the token is renewed by itself. There param_name is the token's header (default Authorization), and oauth is readable, so never a secret. Previews and creates NOTHING unless dry_run is false.",
         inputSchema: {
           name: z.string(),
           kind: z.string().optional(),
           base_url: z.string().nullable().optional(),
           param_name: z.string().nullable().optional(),
+          oauth: z
+            .object({
+              token_url: z.string(),
+              scope: z.string().nullable().optional(),
+              params: z.record(z.string(), z.unknown()).nullable().optional(),
+              client_auth: z.enum(CLIENT_AUTH_METHODS).nullable().optional(),
+              token_prefix: z
+                .string()
+                .nullable()
+                .optional()
+                .describe(
+                  "Text before the token in its header. Omitted: Bearer in Authorization, nothing in any other header.",
+                ),
+            })
+            .nullable()
+            .optional(),
           dry_run: z.boolean().optional(),
         },
       },
-      async (
-        args: {
-          name: string;
-          kind?: string;
-          base_url?: string | null;
-          param_name?: string | null;
-          dry_run?: boolean;
-        },
-        eff,
-      ) => writeContent(await credentialCreate(eff, args)),
+      async (args: CredentialCreateArgs, eff) =>
+        writeContent(await credentialCreate(eff, args)),
     );
 
     // ── agent-builder writes (mcp:write; dry-run by default + audit) ──

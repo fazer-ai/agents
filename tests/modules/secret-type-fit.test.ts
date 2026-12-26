@@ -41,6 +41,8 @@ const TABLE: [string, boolean, boolean][] = [
   // Injectable because `resolveInjectableCredentialEntry` refreshes an access token from it; never an
   // API key, because the field would hand the OBJECT to a provider SDK.
   ["google_oauth", false, true],
+  // Multi-field, and what it injects is the token it obtains; same reasoning.
+  ["oauth_client_credentials", false, true],
   // Server-managed blob, same reasoning.
   ["mcp_oauth", false, true],
   // Operator-defined fields: an object with no single value, read by an HTTP tool one field at a time

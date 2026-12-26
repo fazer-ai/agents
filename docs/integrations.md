@@ -33,6 +33,48 @@ Authorization:           Bearer {{secret.api_token}}
 - **What counts as rendered** is what the runtime renders: stored non-string header and query values are stringified (one that cannot be is skipped, so a malformed row never stops an agent's other tools from assembling), legacy array-shaped maps are walked by their entries, and with a relative URL template the credential's own base URL (which the runtime prepends) is read too.
 - **The runtime resolver** is `resolveCredentialFields` in `src/modules/vault/injectable.ts`, asked instead of `resolveCredential` when the definition's credential kind has operator fields. A pending, missing or malformed entry resolves to no fields, and each named field is then reported missing. The vault's `fieldNames` and the resolver read the stored map through the same check (`storedOperatorFields`), so a name is never listed for a value the resolver would refuse.
 
+### Credentials that obtain their own token (issue #2159)
+
+Some APIs hand out no long-lived key: the application holds a client ID and a client secret, exchanges them at a token endpoint for an access token that lasts minutes or hours, and does it again when the token expires (OAuth 2.0 client credentials, RFC 6749 section 4.4). The `oauth_client_credentials` kind stores the client, and the runtime obtains, caches and renews the token.
+
+| Field | Where | Notes |
+|---|---|---|
+| `value.clientId`, `value.clientSecret` | encrypted, write-only | Both or neither on an edit. |
+| `oauth.tokenUrl` | readable | Required. https, or http where private targets are allowed. No userinfo and no fragment. |
+| `oauth.scope` | readable | Optional, space separated. |
+| `oauth.params` | readable | Extra form parameters (`audience`, `resource`). The names the request sets itself (`grant_type`, `client_id`, `client_secret`, `scope`) are refused. Not a place for a secret: they come back on a read. |
+| `oauth.clientAuth` | readable | `body` (default) sends the client in the form, `basic` in an `Authorization: Basic` header. |
+| `paramName` | readable | The header the token goes in. Empty means `Authorization`. |
+| `oauth.tokenPrefix` | readable | Text before the token. `null` means `Bearer` in `Authorization` and nothing in any other header. |
+
+It works wherever a header credential does: HTTP tools (automatic injection and `{{secret}}`), MCP connections, contact authorization and the extra headers of an outbound webhook. It serves no field that reads one plain API key (`secretTypeFits`).
+
+- **One resolver.** `resolveInjectableCredentialEntry` (`src/modules/vault/injectable.ts`) hands out the token, never the client. The other grants a provider may ask for are a request builder in `src/modules/vault/access-token.ts` plus a `grant` in the catalog entry. The cache, the renewal and the callers stay as they are.
+- **The cache** is `vault_access_tokens`, one row per entry, the token encrypted. It is a table of its own so that a renewal does not move the entry's `updated_at`, which contact authorization reads as "the credential changed". A write that changes the client or the `oauth` settings deletes the row in its own transaction, so no request goes out with a token of the old client.
+- **When it renews.** Ahead of `expires_in`, by 10% of its lifetime and at most 5 minutes. An answer with no usable `expires_in` counts as one hour, and the 401 rule below covers an API that ends it sooner. A renewal that fails while the current token is still valid keeps using it and is not repeated for 10 seconds. A call that holds a valid token waits half a second at most for its replacement, and none for a renewal another call started.
+- **One renewal at a time, across processes.** The renewer takes a 20 second lease on the row, on the database clock, and the network call runs outside any transaction (rule 3 of [`tenancy.md`](tenancy.md)). Whoever finds the lease taken and has no valid token waits for the result. A process that dies mid renewal holds the others back for the lease at most.
+- **A 401 renews once.** `renewingFetch` (`src/modules/vault/renewing-fetch.ts`) answers a 401 by obtaining a new token and sending the same request once more. If another process already renewed, it uses that token and asks for none. A second 401 is the API's answer. When no new token can be had, the call fails with the reason instead of the 401, so contact authorization does not refuse the customer and a webhook delivery is retried. Any other status, a 403 included, never renews.
+- **The token endpoint is an outbound call like the others**: `assertSafeOutboundUrl`, no redirects followed, a timeout and a bounded body.
+- **What is never shown.** The secret and the token appear in no read, log, audit row, export or error. An error carries the endpoint's `error` code (when it has the shape of one) and the HTTP status, never its free text, which some providers fill with the request. The body an HTTP tool reads back is scrubbed of the token, in the editor's test run too.
+
+A read (`GET /v1/vault`, `vault_list`) carries `oauth` and `token: { state, obtainedAt, expiresAt, lastError }`, where `state` is `none`, `valid`, `expired` or `failed`. The test asks the endpoint for a token: `POST /v1/vault/test` with values that are not stored, `POST /v1/vault/:id/test` for a stored entry, which keeps the token it gets. Its `code` is `token_rejected`, `token_invalid_response`, `token_unreachable`, `token_timeout`, `token_blocked_url` or `missing_secret`.
+
+Example, an app that wants the token in its own header with no prefix:
+
+```json
+{
+  "name": "store-admin",
+  "kind": "oauth_client_credentials",
+  "value": { "clientId": "...", "clientSecret": "..." },
+  "paramName": "X-Shopify-Access-Token",
+  "oauth": { "tokenUrl": "https://example.myshopify.com/admin/oauth/access_token" }
+}
+```
+
+Over MCP, `credential_create` takes the readable half (`param_name` and `oauth: { token_url, scope, params, client_auth, token_prefix }`) and creates the entry pending. The fill link opens a form with those settings in place that asks for the client.
+
+An agent export carries `baseUrl`, `paramName` and `oauth` next to the credential's name and kind, so the import creates a pending entry that only lacks the client.
+
 ## Generic inbound receptor (`src/modules/webhooks/inbound/`)
 
 The n8n-style webhook node, generalized — but the **mapping lands in a CLOSED set of our domain events** (`conversion`, `status_update`, `agent_nudge`), never arbitrary action. We are an app; `n8n-export` covers arbitrary automation.

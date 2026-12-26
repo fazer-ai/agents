@@ -163,6 +163,7 @@ model Tenant {
   playgroundTurnNotes           PlaygroundTurnNote[]
   approvalQueueItems            ApprovalQueueItem[]
   vaultEntries                  VaultEntry[]
+  vaultAccessTokens             VaultAccessToken[]
   toolDefinitions               ToolDefinition[]
   codeToolDefinitions           CodeToolDefinition[]
   mcpServerConnections          McpServerConnection[]
@@ -2182,6 +2183,10 @@ model VaultEntry {
   // For generic injection types (header/query) the operator names the parameter here. Required
   // when the secret type has needsParamName; drives the effective header/query name at runtime.
   paramName String?  @map("param_name")
+  // How a kind that obtains its own token asks for one: token URL, scope, extra parameters, client
+  // authentication, prefix (src/modules/vault/token-config.ts). Readable, never a secret. NULL for
+  // every other kind, and for a pending entry nobody has configured yet.
+  oauth     Json?
   // Lifecycle: "active" = a real secret is stored; "pending" = only the reference exists (the secret
   // has not been filled yet). A pending entry stores encryptJson({}) as a placeholder and is resolved
   // as "missing" (resolve* throw errors.credentialPending; try* return null) until the operator fills
@@ -2190,10 +2195,36 @@ model VaultEntry {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  accessToken VaultAccessToken?
 
   @@unique([tenantId, name, kind])
   @@map("vault_entries")
+}
+
+// The token a kind that obtains its own is using now (src/modules/vault/access-token.ts). Apart from
+// the entry so a renewal neither writes over an operator's edit nor moves the entry's `updated_at`.
+// Deleted when the secret or the `oauth` settings change.
+model VaultAccessToken {
+  vaultEntryId BigInt    @id @map("vault_entry_id")
+  tenantId     BigInt    @map("tenant_id")
+  token        String? // encryptJson base64 blob, never logged
+  obtainedAt   DateTime? @map("obtained_at")
+  expiresAt    DateTime? @map("expires_at")
+  // Who is renewing it, and until when that claim holds: one renewal at a time across processes.
+  leaseId      String?   @map("lease_id")
+  leaseUntil   DateTime? @map("lease_until")
+  // Why the last renewal failed; all NULL after one that worked.
+  errorCode    String?   @map("error_code")
+  errorStatus  Int?      @map("error_status")
+  errorOauth   String?   @map("error_oauth")
+  errorAt      DateTime? @map("error_at")
+
+  tenant Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  entry  VaultEntry @relation(fields: [vaultEntryId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("vault_access_tokens")
 }
 
 model ToolDefinition {

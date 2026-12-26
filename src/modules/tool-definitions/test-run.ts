@@ -25,16 +25,20 @@ import {
   readCappedBody,
 } from "@/lib/outbound";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { TokenRequestError } from "@/modules/vault/access-token";
 import {
+  renewInjectableCredential,
   resolveCredentialFields,
   resolveInjectableCredential,
 } from "@/modules/vault/injectable";
+import { secretTypeGrant } from "@/modules/vault/secret-types";
 import {
   dialableBaseUrl,
   formatVaultRef,
   readVaultRefId,
   requireVaultRef,
 } from "@/modules/vault/service";
+import { storedTokenPrefix } from "@/modules/vault/token-config";
 import { unsupportedBodyShape } from "./body-shape";
 import {
   CONTEXT_VAR_NAMES,
@@ -129,6 +133,10 @@ export interface ToolTestDeps {
   // test has none, and takes the values from `context`.
   proactiveData?: Record<string, unknown>;
   resolveCredentialImpl?: (ref: string) => Promise<string | null>;
+  renewCredentialImpl?: (
+    ref: string,
+    rejected: string,
+  ) => Promise<string | null>;
   resolveCredentialFieldsImpl?: (
     ref: string,
   ) => Promise<Record<string, string> | null>;
@@ -278,6 +286,7 @@ export async function runToolTest(
     credentialRef,
     credentialKind: meta?.kind ?? null,
     credentialParamName: meta?.paramName ?? null,
+    credentialTokenPrefix: meta?.tokenPrefix ?? null,
     credentialBaseUrl: meta?.baseUrl ?? null,
     ackMessage: null,
     outputSchema: d.outputSchema,
@@ -290,10 +299,11 @@ export async function runToolTest(
   }
 
   const notes: ToolTestNote[] = [];
-  // The values of a multi-field credential this run sent. The raw body below is scrubbed of them
-  // like the model's view is: an upstream that echoes the request back must not turn the editor's
-  // test into a way to read a write-only secret.
+  // The values of a multi-field credential this run sent, or the tokens its credential obtained. The
+  // raw body below is scrubbed of them like the model's view is: an upstream that echoes the request
+  // back must not turn the editor's test into a way to read a write-only secret.
   let fieldValues: string[] = [];
+  const obtainsToken = secretTypeGrant(meta?.kind) !== null;
   let seen: { status: number; body: Promise<OutboundBody> } | null = null;
   const doFetch = deps.fetchImpl ?? fetch;
   const tool = buildHttpTool(def, {
@@ -301,15 +311,26 @@ export async function runToolTest(
     // through the `AppError` passthrough below.
     resolveCredential: async (ref) => {
       try {
-        return await (deps.resolveCredentialImpl
+        const value = await (deps.resolveCredentialImpl
           ? deps.resolveCredentialImpl(ref)
           : resolveInjectableCredential(base, tenantId, ref));
+        if (value && obtainsToken) fieldValues.push(value);
+        return value;
       } catch (err) {
+        // The token endpoint said no, which is the operator's to fix and says so by itself.
+        if (err instanceof TokenRequestError) throw err;
         throw new AppError(
           `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
           500,
         );
       }
+    },
+    renewCredential: async (ref, rejected) => {
+      const value = await (deps.renewCredentialImpl
+        ? deps.renewCredentialImpl(ref, rejected)
+        : renewInjectableCredential(base, tenantId, ref, rejected));
+      if (value) fieldValues.push(value);
+      return value;
     },
     resolveCredentialFields: async (ref) => {
       try {
@@ -467,19 +488,27 @@ async function readCredentialMeta(
   kind: string | null;
   paramName: string | null;
   baseUrl: string | null;
+  tokenPrefix: string | null;
 } | null> {
   const id = readVaultRefId(ref);
   if (id === null) return null;
   return runScopedOn(base, ctx, async (db) => {
     const entry = await db.vaultEntry.findUnique({
       where: { id },
-      select: { id: true, kind: true, paramName: true, baseUrl: true },
+      select: {
+        id: true,
+        kind: true,
+        paramName: true,
+        baseUrl: true,
+        oauth: true,
+      },
     });
     if (!entry || formatVaultRef(entry.id) !== ref) return null;
     return {
       kind: entry.kind,
       paramName: entry.paramName,
       baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
+      tokenPrefix: storedTokenPrefix(entry.oauth),
     };
   });
 }

@@ -22,11 +22,12 @@ export const RAW_SECRET_INPUTS: Record<string, readonly string[]> = {
 };
 
 /**
- * A field named like a secret carries one, unless the name says it is a vault reference or an id.
+ * A field named like a secret carries one, unless the name says it is a vault reference, an id, the
+ * address a token is asked from (`token_url`) or the text written before one (`token_prefix`).
  * `token` followed by `s` is a count or a design-token map (`maxHistoryTokens`, `tokens_light`).
  */
 const SECRET_FIELD = /secret|token(?!s)|password|passwd|api_?key|private_?key/i;
-const NOT_A_SECRET = /(_ref|Ref|_id|Id)$/;
+const NOT_A_SECRET = /(_ref|Ref|_id|Id|^token_url|^token_prefix)$/;
 
 /** A tool name that reads as handing out a secret; `api_key_*` manages keys by id and is not one. */
 const SECRET_NAME = /secret|token|password|apikey/i;

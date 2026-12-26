@@ -212,8 +212,7 @@
     },
     // A worker's timer is created under its work label. Exempt: src/client and src/sdk run in the
     // browser or the caller's process, with no statement to name; the thread-claim and client-channel
-    // renewals are created inside a turn or a request and inherit its label; the realtime presence
-    // tick reads memory only.
+    // renewals are created inside a turn or a request and inherit its label.
     {
       "includes": [
         "src/**/*.ts",
@@ -221,7 +220,6 @@
         "!src/sdk/**",
         "!src/graph/thread-claim.ts",
         "!src/modules/client-channel/service.ts",
-        "!src/api/features/realtime/realtime.service.ts",
         "tests/lint/.probe-src-*/**/*.ts"
       ],
       "plugins": ["./biome-plugins/require-work-label-on-timer.grit"]

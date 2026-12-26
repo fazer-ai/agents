@@ -17,7 +17,11 @@ type Rates = {
   cacheWrite?: number;
   output: number;
 };
-type Entry = Rates & { tiers?: (Rates & { above: number })[] };
+type Entry = Rates & {
+  tiers?: (Rates & { above: number })[];
+  // On a model its source no longer lists, whose last rates the table keeps (scripts/price-sources.ts).
+  lastListed?: string;
+};
 
 export interface PriceTable {
   source: string;
@@ -118,8 +122,15 @@ export function diffModelPrices(
     .sort()
     .map((k) => ({ key: k, changes: rateChanges(a[k], b[k]) }))
     .filter((c) => c.changes.length > 0);
+  const shared = Object.keys(b)
+    .filter((k) => k in a)
+    .sort();
+  const kept = shared.filter((k) => b[k]?.lastListed && !a[k]?.lastListed);
+  const back = shared.filter((k) => a[k]?.lastListed && !b[k]?.lastListed);
 
-  if (added.length === 0 && removed.length === 0 && changed.length === 0) {
+  if (
+    [added, removed, changed, kept, back].every((group) => group.length === 0)
+  ) {
     return {
       changed: false,
       markdown: `No model's price changed between ${tableLabel(oldTable)} and ${tableLabel(newTable)}.\n`,
@@ -129,7 +140,7 @@ export function diffModelPrices(
   const lines: string[] = [
     `The price table was read again, OpenRouter's rows from OpenRouter's models API and the rest from LiteLLM: ${tableLabel(oldTable)} (${oldTable.readAt}) to ${tableLabel(newTable)} (${newTable.readAt}). Rates are USD per million tokens.`,
     "",
-    `${changed.length} changed, ${added.length} added, ${removed.length} removed.`,
+    `${changed.length} changed, ${added.length} added, ${removed.length} removed, ${kept.length} no longer listed (price kept), ${back.length} listed again.`,
   ];
   // Every row a provider's default could be priced from, the way the runtime looks it up, in
   // either table: a default's row is marked where it appears and listed first in each section, so
@@ -172,12 +183,35 @@ export function diffModelPrices(
       lines.push(`| \`${k}\`${mark(k)} | ${rowCells(b[k] as Entry)} |`);
     }
   }
+  if (back.length > 0) {
+    lines.push(
+      "",
+      "## Listed again",
+      "",
+      "Their source lists these again, so they follow its price from now on. A rate that moved is under Changed.",
+      "",
+      ...[...back].sort(defaultsFirst).map((k) => `- \`${k}\`${mark(k)}`),
+    );
+  }
+  if (kept.length > 0) {
+    lines.push(
+      "",
+      "## No longer listed, price kept",
+      "",
+      "Their source dropped these. A call to one is still priced, at the last rates the table read.",
+      "",
+      ...ROW_HEADER,
+    );
+    for (const k of [...kept].sort(defaultsFirst)) {
+      lines.push(`| \`${k}\`${mark(k)} | ${rowCells(b[k] as Entry)} |`);
+    }
+  }
   if (removed.length > 0) {
     lines.push(
       "",
       "## Removed",
       "",
-      "A call to one of these is priced as unknown (no cost) from the moment this merges, unless another row of the same model is added above.",
+      "Their source still lists these, but without a price. A call to one of these is priced as unknown (no cost) from the moment this merges, unless another row of the same model is added above.",
       "",
       ...ROW_HEADER,
     );

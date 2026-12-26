@@ -5,9 +5,10 @@ import { AppError } from "@/lib/errors";
 import { readRetryAfter, transientStatus } from "@/lib/http-retry";
 import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { clipText } from "@/lib/text";
+import { clipText, makeStorable } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
 import { walkPath } from "@/modules/tool-definitions/json-path";
+import { readResponseTemplate } from "@/modules/tool-definitions/response-template";
 import { runToolTest } from "@/modules/tool-definitions/test-run";
 import { readableVaultRef } from "@/modules/vault/service";
 import {
@@ -29,6 +30,10 @@ export interface ActionRun {
   toolName: string;
   // What the tool answered: parsed JSON when it is JSON, the text otherwise. Null on a failure.
   response: unknown;
+  // The answer as the agent reads it when it calls the tool itself: for an HTTP tool, through its
+  // response template. Only the customer's reply reads `response`; every record and
+  // listing reads this. Absent on a failure.
+  view?: string;
   // A short line about the run: the status a failure answered with and why. Null on a plain success.
   // For a sensitive tool, only what `sensitiveFailureCause` keeps (a status line, an error class).
   detail: string | null;
@@ -80,6 +85,15 @@ function parsed(text: string): unknown {
   } catch {
     return text;
   }
+}
+
+// The text a record keeps of an answer: a JSON object or list on one line, so indentation does not spend
+// the length cut, a JSON string without its quotes, nothing for null, any other text as it is.
+function viewText(text: string): string {
+  const value = parsed(text);
+  if (value === null) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return typeof value === "string" ? value : text;
 }
 
 function errText(err: unknown): string {
@@ -162,6 +176,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         ok: true,
         toolName,
         response: parsed(run.outcome.value),
+        view: viewText(run.outcome.value),
         detail: null,
         sensitive,
         transient: false,
@@ -273,6 +288,12 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       ok: true,
       toolName,
       response: parsed(result.raw),
+      // The rendered template as it is: read as JSON again, a long id would lose its last digits. With
+      // no template the agent reads the whole answer, taken before the model's limit cuts it, since a
+      // cut JSON no longer goes on one line.
+      view: readResponseTemplate(tool.outputSchema)
+        ? result.modelText.replace(/^HTTP \d+\n/, "")
+        : viewText(result.raw),
       detail: null,
       sensitive,
       transient: false,
@@ -373,8 +394,13 @@ export async function runActionWithRetry(p: {
   sleep: (ms: number) => Promise<void>;
   // True once the process is shutting down: no pause starts, and one under way ends the retries.
   stopping?: () => boolean;
+  // Waits for the call's turn among every tap's (./action-limit.ts), for each call after the first. False:
+  // the process began to stop meanwhile.
+  turn?: () => Promise<boolean>;
+  // False once the tap was withdrawn during a pause (a `/reset`, the agent switched off): no call for it.
+  stands?: () => Promise<boolean>;
 }): Promise<{ run: ActionRun; attempts: number }> {
-  const deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
+  let deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
   let pause = ACTION_RETRY_FIRST_PAUSE_MS;
   for (let attempts = 1; ; attempts++) {
     const run = await p.call();
@@ -392,6 +418,12 @@ export async function runActionWithRetry(p: {
     // A timer can fire late, and a shutdown can begin during the pause.
     if (p.now().getTime() > deadline || p.stopping?.())
       return { run, attempts };
+    // The wait for a turn is this process being busy, not the system's time to answer: it moves the
+    // window, or a crowd of taps would take each other's retries.
+    const asked = p.now().getTime();
+    if (p.turn && !(await p.turn())) return { run, attempts };
+    deadline += p.now().getTime() - asked;
+    if (p.stands && !(await p.stands())) return { run, attempts };
     pause *= 2;
   }
 }
@@ -407,7 +439,8 @@ export function actionReplyText(
     const v = walkPath(run.response, reply.field);
     const text =
       typeof v === "string"
-        ? v.trim()
+        ? // A NUL is refused by Postgres, and the tap's outcome could not be written.
+          makeStorable(v).trim()
         : typeof v === "number" && Number.isFinite(v)
           ? String(v)
           : typeof v === "boolean"

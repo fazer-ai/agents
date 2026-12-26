@@ -133,6 +133,12 @@ export function violation(
             !m.maxLength)),
     );
     if (permissive) return null;
+    // One with a floor and no ceiling takes any junk but the empty string.
+    if (
+      !inPath &&
+      anyOf.some((m) => m?.type === "string" && m.minLength && !m.maxLength)
+    )
+      return { path, bad: "" };
     // A string member bounded only by length takes short junk, so the junk has to outgrow it.
     const longest = Math.max(
       0,

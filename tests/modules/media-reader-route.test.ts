@@ -160,6 +160,22 @@ function stubClient() {
     assignTeam: async () => ({}),
     toggleTyping: async () => ({}),
     getMessages: async () => ({ payload: [] }),
+    // Read when a `pending` conversation is held for an agent that cannot answer it: Chatwoot says
+    // what the mirror holds.
+    getConversation: async (id: number) => {
+      const c = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: id },
+        select: { status: true, assigneeType: true, assigneeId: true },
+      });
+      return {
+        id,
+        status: c.status,
+        meta: {
+          assignee_type: c.assigneeType,
+          assignee: c.assigneeId === null ? null : { id: c.assigneeId },
+        },
+      };
+    },
   } as unknown as ChatwootClient;
   return async () => client;
 }

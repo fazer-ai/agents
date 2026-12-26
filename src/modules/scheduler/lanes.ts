@@ -102,6 +102,10 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DOCUMENT_APPROVAL_OUTCOME: "shared",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "shared",
+  // Shared for what the console measures, with a drain of its own (./worker.ts, runHeldTick): the shared
+  // tick claims nothing until its batch ends, and one inbox that hangs would spend the ten minutes the
+  // customers of every other inbox have.
+  HELD_CONVERSATIONS: "shared",
 };
 
 // Which pool each kind's handler draws its connections from (src/lib/pool-class.ts). "main" is the
@@ -166,6 +170,7 @@ export const JOB_POOL: Record<SchedulerJobKind, PoolClass> = {
   DOCUMENT_APPROVAL_EXPIRY: "background",
   // Background: it deletes anonymous conversations nobody touched for days; no reply is sent.
   CLIENT_ANON_SWEEP: "background",
+  HELD_CONVERSATIONS: "background",
 };
 
 // Whether ONE job of this kind spends capacity at an external provider the rest of the product also
@@ -231,6 +236,8 @@ export const JOB_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: true,
+  // Its last phase may run a turn (the new agent answering what the change interrupted).
+  HELD_CONVERSATIONS: true,
 };
 
 // How many OBSERVE rows one SHARED tick claims, when it is the one draining the lane (a caller of
@@ -251,11 +258,39 @@ export function observeClaimLimit(
 
 // How many provider-spending jobs the shared lane may run at once, out of the model budget. NEVER
 // the whole of it, and never zero: the same arithmetic the compaction lane uses (see
-// defaultBatchSize), for the same reason — nobody is waiting on a proactive nudge, somebody is
+// compactionConcurrency), for the same reason — nobody is waiting on a proactive nudge, somebody is
 // always waiting on the turn it would starve. A floor of 1 keeps the lane alive at a budget of 1,
 // where the alternative is proactive work that never runs at all.
 export function sharedProviderConcurrency(budget: number): number {
   return Math.max(1, Math.min(Math.floor(budget / 4), Math.max(1, budget - 1)));
+}
+
+// How many summaries the compaction lane may run at once, out of the model budget (../memory/worker.ts,
+// defaultBatchSize).
+export function compactionConcurrency(budget: number): number {
+  return Math.min(Math.max(1, Math.floor(budget / 4)), Math.max(0, budget - 1));
+}
+
+// How many HELD_CONVERSATIONS jobs run at once, out of the model budget, and how many of them one tenant
+// may hold: an agent on many inboxes arms one job for each, and all of them hang together when its
+// provider does. One more than the shared lane's provider work, and four at least, with one never the
+// same tenant's as the rest. A run holds one model call at a time, so on a small budget there are fewer:
+// with the shared lane's and the compaction's, they leave a call for a live reply from five on. At four
+// there are two all the same, since with one slot a tenant that hangs holds every other's. Below that one
+// runs at a time, as in the shared lane: with none, its customers would never be answered or handed over.
+export function heldSlots(budget: number): {
+  slots: number;
+  perTenant: number;
+} {
+  const shared = sharedProviderConcurrency(budget);
+  const slots = Math.max(
+    budget >= 4 ? 2 : 1,
+    Math.min(
+      Math.max(4, shared + 1),
+      budget - 1 - shared - compactionConcurrency(budget),
+    ),
+  );
+  return { slots, perTenant: Math.max(1, slots - 1) };
 }
 
 // Whether a finished job's row is DELETED rather than marked DONE. Almost nothing wants this: a DONE
@@ -327,6 +362,7 @@ export const JOB_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
+  HELD_CONVERSATIONS: false,
 };
 
 // How long a DONE row is kept before the retention pass deletes it (src/modules/flowlog/retention.ts),
@@ -376,6 +412,7 @@ export const JOB_DONE_RETENTION_MS: Record<SchedulerJobKind, number | null> = {
   // The snoozed sweep's watermark: the last run's start, which keeps an unchanged conversation out of
   // the next pass (`snoozedSweepSelectionSql`). One row per conversation.
   SNOOZED_FOLLOWUP: null,
+  HELD_CONVERSATIONS: DONE_RETENTION_MS,
 };
 
 // Whether the NUMBER of rows of this kind follows inbound traffic rather than a population the
@@ -452,6 +489,8 @@ export const JOB_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
+  // One per inbox, armed by an operator's change.
+  HELD_CONVERSATIONS: false,
 };
 
 // The order the traffic drain claims in, lowest first and oldest by created_at within a rank. It only
@@ -497,6 +536,7 @@ export const JOB_TRAFFIC_RANK: Record<SchedulerJobKind, number> = {
   KNOWLEDGE_SOURCE_SYNC: 1,
   INBOUND_SWEEP: 1,
   CLIENT_ANON_SWEEP: 1,
+  HELD_CONVERSATIONS: 1,
 };
 
 // What one kind's death means to the operator, read by the generic dead-letter announcement in
@@ -596,6 +636,8 @@ export const JOB_DEATH_LEVEL: Record<SchedulerJobKind, FlowLevel> = {
   DOCUMENT_APPROVAL_OUTCOME: "error",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "error",
+  // Customers waiting on an agent that will not answer, and nothing else tells the team.
+  HELD_CONVERSATIONS: "error",
 };
 
 // What a kind's death costs, in the words the operator reads on the dead-letter line and in its
@@ -644,6 +686,8 @@ export const JOB_DEATH_CONSEQUENCE: Record<SchedulerJobKind, string> = {
   DOCUMENT_APPROVAL_OUTCOME:
     "the customer will not be told the approval decision",
   SNOOZED_FOLLOWUP: "this snoozed conversation's follow-up will not be sent",
+  HELD_CONVERSATIONS:
+    "conversations stay pending on an agent that no longer answers them",
 };
 
 // Kinds that must never stay DEAD: one row per tenant that reschedules itself forever, whose death
@@ -688,6 +732,10 @@ export const JOB_NEVER_DEAD: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_EXPIRY: false,
   DOCUMENT_APPROVAL_OUTCOME: false,
   SNOOZED_FOLLOWUP: false,
+  // A unit of work, and the exception: it is the only thing that opens these conversations, so dying
+  // would leave their customers waiting with nobody told. Each attempt past the budget is a few Chatwoot
+  // calls: by then the ten minutes are over and no turn runs (./held-job.ts `answerDeadline`).
+  HELD_CONVERSATIONS: true,
 };
 
 // The longest a never-dead kind waits between attempts once past its budget: long enough not to
@@ -741,6 +789,8 @@ export const JOB_RETRY_BASE_MS: Record<SchedulerJobKind, number> = {
   DOCUMENT_APPROVAL_OUTCOME: 2_000,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: 2_000,
+  // Chatwoot did not answer: a minute between tries outlasts a restart of it.
+  HELD_CONVERSATIONS: 60_000,
 };
 
 export function kindsInLane(

@@ -27,7 +27,11 @@ describe("the build watch", () => {
   test("a response from another build marks the tab stale and names the server's version", () => {
     const watch = createBuildWatch("9.9.1+a");
     watch.note(served("9.9.2+b", "9.9.2"));
-    expect(watch.get()).toEqual({ stale: true, serverVersion: "9.9.2" });
+    expect(watch.get()).toEqual({
+      stale: true,
+      serverVersion: "9.9.2",
+      serverBuild: "9.9.2+b",
+    });
   });
 
   test("a response from its own build leaves the tab current", () => {
@@ -39,7 +43,11 @@ describe("the build watch", () => {
   test("a redeploy of the same version is still another build", () => {
     const watch = createBuildWatch("9.9.1+a");
     watch.note(served("9.9.1+c", "9.9.1"));
-    expect(watch.get()).toEqual({ stale: true, serverVersion: "9.9.1" });
+    expect(watch.get()).toEqual({
+      stale: true,
+      serverVersion: "9.9.1",
+      serverBuild: "9.9.1+c",
+    });
   });
 
   test("a rollback to the tab's own build clears the verdict", () => {

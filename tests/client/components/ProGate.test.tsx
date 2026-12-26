@@ -1,33 +1,16 @@
 /// <reference lib="dom" />
 
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { stubClientEnv } from "@/tests/utils/client-env";
 
-// Force the Free edition BEFORE importing ProGate so its `IS_FREE` binding is true. Provide every
-// env export the render tree might read so the mock is a drop-in.
-mock.module("@/client/lib/env", () => ({
-  IS_FREE: true,
-  EDITION: "free",
-  CDN_URL: "",
-  APP_VERSION: "",
-  APP_BUILD_ID: "",
-}));
+// Force the Free edition BEFORE importing ProGate so its `IS_FREE` binding is true.
+stubClientEnv({ IS_FREE: true, EDITION: "free" });
 
 const { ProGate } = await import("@/client/components/ProGate");
 
 describe("ProGate (Free edition)", () => {
   afterEach(() => cleanup());
-  afterAll(() => {
-    // Reset the global env mock to the Full defaults so this suite's Free override does not leak into
-    // sibling suites (Bun mock.module is process-global). See ProGate.full.test.tsx.
-    mock.module("@/client/lib/env", () => ({
-      IS_FREE: false,
-      EDITION: "full",
-      CDN_URL: "",
-      APP_VERSION: "",
-      APP_BUILD_ID: "",
-    }));
-  });
 
   test("renders the upsell trigger with the given label", () => {
     render(<ProGate feature="multiTenant" triggerLabel="Create tenant" />);

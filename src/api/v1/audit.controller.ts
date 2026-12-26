@@ -97,7 +97,7 @@ export const auditController = new Elysia({
         cursor: t.Optional(
           t.String({
             description:
-              "Keyset cursor: pass back `nextCursor` from the previous page, verbatim. Opaque -- do not build one. Anything else is refused, a bare id included: that was the cursor before #530 and it names a position this ordering does not have.",
+              "Keyset cursor: pass back `nextCursor` from the previous page, verbatim. It is opaque, so do not build one: anything else is refused, a bare id included.",
           }),
         ),
         scope: t.Optional(

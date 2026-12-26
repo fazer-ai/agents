@@ -30,6 +30,7 @@ import {
 import {
   buildNativeTools,
   type HandoffTurnState,
+  ownerChangedByTurn,
   sharedWriteKey,
 } from "@/graph/tools/native";
 import { sensitiveToolNames, TurnValueLog } from "@/graph/tools/sensitive";
@@ -104,6 +105,7 @@ import {
   jobRetriesAfterFailure,
   type Rearm,
   retireUnlessAllowedLaterOn,
+  TURN_ENDED,
   upsertJobRow,
 } from "@/modules/scheduler/service";
 import {
@@ -317,7 +319,9 @@ async function forgetUnrunNotes(
   if (!row) return;
   if ((readGateMark(row.payload, "gateAllowedAt") ?? 0) > refusedAt) return;
   const unrun = new Set([
-    ...(row.status === "PENDING" ? readNoteIds(row.payload) : []),
+    ...(row.status === "PENDING" && !noteTurnEnded(row.payload)
+      ? readNoteIds(row.payload)
+      : []),
     ...readNoteIds(row.payload, "queuedNoteIds"),
   ]);
   if (unrun.size === 0) return;
@@ -380,6 +384,12 @@ export interface ArmObserveParams {
   gateAskedAt?: number;
 }
 
+function joinNotes(...lists: number[][]): number[] {
+  return [...new Set(lists.flat())]
+    .sort((a, b) => a - b)
+    .slice(-TRIGGER_NOTES_MAX);
+}
+
 function readBurstStart(payload: unknown): number | null {
   if (!payload || typeof payload !== "object") return null;
   const v = (payload as Record<string, unknown>).burstStartedAt;
@@ -390,6 +400,31 @@ function readAtMessageId(payload: unknown): number | null {
   if (!payload || typeof payload !== "object") return null;
   const v = (payload as Record<string, unknown>).atMessageId;
   return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+// THE NOTES WAITING BEHIND A NOTE TURN, kept on its row: which they are (`queuedNoteIds`), when the
+// first one came and when their debounce is due. Null when none waits.
+function readNoteQueue(
+  payload: unknown,
+): { ids: number[]; startedAt: number | null; dueAt: number | null } | null {
+  const ids = readNoteIds(payload, "queuedNoteIds");
+  if (ids.length === 0) return null;
+  const at = (key: "queueStartedAt" | "queueDueAt") => {
+    const v = (payload as Record<string, unknown>)[key];
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+  };
+  return { ids, startedAt: at("queueStartedAt"), dueAt: at("queueDueAt") };
+}
+
+// Whether the row's own notes (`noteIds`) had their turn: written as the turn ends or dies,
+// while the row still has to be completed or its queue re-armed. Such a row never runs those notes
+// again, and a note that arrives on it starts a turn instead of waiting for one.
+function noteTurnEnded(payload: unknown): boolean {
+  return (
+    !!payload &&
+    typeof payload === "object" &&
+    (payload as Record<string, unknown>)[TURN_ENDED] === true
+  );
 }
 
 function readNoteIds(
@@ -515,10 +550,13 @@ export async function armObserve(
   try {
     await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
       withEntityLock(db, `observe-arm:${threadId}`, async () => {
-        const existing = await db.schedulerJob.findFirst({
-          where: { kind: "OBSERVE", dedupeKey },
-          select: { status: true, payload: true },
-        });
+        // Locked, since a claim, a failure or a completion moves the row without the arm's lock: what
+        // is written below is decided on the status it still has.
+        const [existing] = await db.$queryRaw<
+          { status: string; payload: unknown }[]
+        >`SELECT status, payload FROM scheduler_jobs
+           WHERE tenant_id = ${p.tenantId} AND kind = 'OBSERVE' AND dedupe_key = ${dedupeKey}
+             FOR UPDATE`;
         // A PENDING row is the burst this message joins only when it IS a burst: a customer
         // reopening before a resolve's tick is claimed opens a NEW burst, which would otherwise
         // inherit the resolve's `burstStartedAt` and run at once. ONE TICK PER RESOLUTION (see
@@ -603,28 +641,27 @@ export async function armObserve(
           return;
         }
         const notesSeen =
-          noteId === null
-            ? seenNotes
-            : [...seenNotes, noteId]
-                .sort((a, b) => a - b)
-                .slice(-TRIGGER_NOTES_MAX);
+          noteId === null ? seenNotes : joinNotes(seenNotes, [noteId]);
+        const queue = noteId === null ? null : readNoteQueue(existing?.payload);
+        const ended = noteId !== null && noteTurnEnded(existing?.payload);
+        const windowMs = p.cfg.debounce.windowSeconds * 1000;
+        const maxWindowMs = p.cfg.debounce.maxWindowSeconds * 1000;
         // A NOTE ON A NOTE TURN BEING RUN WAITS FOR IT: re-pending the row would fence that turn after
         // whatever it already did (a custom tool's call, the answer itself) and run it again. The
-        // note is queued on the row instead, and the turn re-arms it when it ends (`requeueNotes`).
-        if (noteId !== null && existing?.status === "CLAIMED") {
-          const payload = existing.payload as Record<string, unknown>;
+        // note is queued on the row instead, and the turn re-arms it when it ends (`endNoteTurn`).
+        if (noteId !== null && existing?.status === "CLAIMED" && !ended) {
+          const queueStartedAt = queue?.startedAt ?? nowMs;
           await db.schedulerJob.updateMany({
-            where: { kind: "OBSERVE", dedupeKey, status: "CLAIMED" },
+            where: { kind: "OBSERVE", dedupeKey },
             data: {
               payload: {
-                ...payload,
-                queuedNoteIds: [
-                  ...readNoteIds(payload, "queuedNoteIds"),
-                  noteId,
-                ]
-                  .filter((id, i, all) => all.indexOf(id) === i)
-                  .sort((a, b) => a - b)
-                  .slice(-TRIGGER_NOTES_MAX),
+                ...(existing.payload as Record<string, unknown>),
+                queuedNoteIds: joinNotes(queue?.ids ?? [], [noteId]),
+                queueStartedAt,
+                queueDueAt: Math.min(
+                  nowMs + windowMs,
+                  queueStartedAt + maxWindowMs,
+                ),
                 notesSeen,
                 ...(gateAllowedAt !== null ? { gateAllowedAt } : {}),
               } as Prisma.InputJsonValue,
@@ -632,34 +669,28 @@ export async function armObserve(
           });
           return;
         }
-        // A pending row's queue is notes that arrived during its failed turn, which its retry carries.
+        // The notes this one joins: a pending row's own, unless their turn already ended, and the
+        // ones queued behind a turn that will not re-arm them (it failed back to its retry, it ended,
+        // or it died). A finished or retired row (DONE) leaves none.
+        const queueJoined = existing?.status === "DONE" ? null : queue;
         const noteIds =
           noteId === null
             ? []
-            : [
-                ...(continuing
-                  ? [
-                      ...readNoteIds(existing?.payload),
-                      ...readNoteIds(existing?.payload, "queuedNoteIds"),
-                    ]
-                  : []),
-                noteId,
-              ]
-                .filter((id, i, all) => all.indexOf(id) === i)
-                .sort((a, b) => a - b)
-                .slice(-TRIGGER_NOTES_MAX);
+            : joinNotes(
+                continuing && !ended ? readNoteIds(existing?.payload) : [],
+                queueJoined?.ids ?? [],
+                [noteId],
+              );
         const reason: ObserveReason = p.reason;
         const burstStartedAt =
-          (continuing && existing ? readBurstStart(existing.payload) : null) ??
+          (continuing && !ended ? readBurstStart(existing?.payload) : null) ??
+          queueJoined?.startedAt ??
           nowMs;
         const runAtMs =
           reason === "resolved"
             ? nowMs
-            : Math.min(
-                nowMs + p.cfg.debounce.windowSeconds * 1000,
-                burstStartedAt + p.cfg.debounce.maxWindowSeconds * 1000,
-              );
-        const rearm: Rearm = continuing ? "same-work" : "new-work";
+            : Math.min(nowMs + windowMs, burstStartedAt + maxWindowMs);
+        const rearm: Rearm = continuing && !ended ? "same-work" : "new-work";
         await upsertJobRow(db, {
           tenantId: p.tenantId,
           kind: "OBSERVE",
@@ -869,6 +900,9 @@ export function observeTurnText(
     "Turno de observação: você está acompanhando esta conversa e NÃO responde a ninguém.",
     "Não existe canal de resposta aqui: qualquer texto que você escrever não chega a lugar nenhum, nem ao cliente nem à equipe.",
     "O que você faz neste turno é agir sobre a conversa com as ferramentas que tem: etiquetar, anotar em nota privada, registrar atributo, mover o card, o que o seu papel pedir.",
+    // NOTE: the turn can end once its writes are accepted (graph.ts `endsOnWrites`), and a model that
+    // calls one tool at a time is asked again, where a repeat would write twice.
+    "Este turno pode terminar assim que as suas ações forem aceitas: chame na MESMA resposta todas as ferramentas que ele pede, sem deixar nenhuma para depois. Não repita uma ação que já foi aceita e, quando não faltar nenhuma, encerre sem escrever nada.",
     "Cada turno começa do zero: o que você já fez nesta conversa está no que está registrado nela, não na sua memória.",
     // NOTE: an action with an effect OUTSIDE the conversation (an HTTP call, a booking) leaves
     // nothing here, and the next burst reads an overlapping window with the same evidence. The note
@@ -906,6 +940,10 @@ function noteTurnText(
   ].join("\n");
 }
 
+// The parts of a message that are its answer, by the names providers give them. Any other part that
+// carries text (reasoning) is not one.
+const ANSWER_TEXT_PARTS: ReadonlySet<string> = new Set(["text", "output_text"]);
+
 // The text of the turn's LAST assistant message when it ended without asking for a tool: what a
 // model wrote as its answer instead of filing it. Empty when the turn ended on a tool call or said
 // nothing.
@@ -923,9 +961,9 @@ export function finalAssistantText(messages: readonly BaseMessage[]): string {
             .map((part) =>
               typeof part === "string"
                 ? part
-                : (part as { type?: unknown; text?: unknown }).type ===
-                      "text" &&
-                    typeof (part as { text?: unknown }).text === "string"
+                : ANSWER_TEXT_PARTS.has(
+                      (part as { type?: unknown }).type as string,
+                    ) && typeof (part as { text?: unknown }).text === "string"
                   ? ((part as { text: string }).text as string)
                   : "",
             )
@@ -1995,9 +2033,12 @@ export async function runObserve(
   let gatedByRule = hasGateRule(loaded.settings);
   // `afterOwnTransfer`: asked by a transfer of this tick right after ITS status change. The
   // conversation it just opened is not somebody reopening it, so that one question is not asked,
-  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is.
+  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is. The
+  // same holds for the calls of the tick's later steps, once it transferred or closed it itself.
   const fence = async (afterOwnTransfer = false): Promise<boolean> => {
     if (refusal !== null) return false;
+    const ownStatus = () =>
+      afterOwnTransfer || ownerChangedByTurn(handoffState);
     const observesNow = await agentObservesNow(tenantId, agentId, base);
     if (observesNow !== "yes") {
       refusal =
@@ -2071,7 +2112,7 @@ export async function runObserve(
     // tick's own transfer, whose status change would otherwise cancel the assignment it is making.
     if (
       reason === "burst" &&
-      !afterOwnTransfer &&
+      !ownStatus() &&
       monNow !== null &&
       monNow.attendedBy !== "any" &&
       !attendanceAllows(
@@ -2127,7 +2168,7 @@ export async function runObserve(
     }
     if (
       reason === "resolved" &&
-      !afterOwnTransfer &&
+      !ownStatus() &&
       convNow !== null &&
       convNow.status !== "resolved"
     ) {
@@ -2843,7 +2884,8 @@ export async function runObserve(
   // sent nothing). Through the turn's own `private_note`, so the grant and its preconditions decide
   // as they would for the model's call (no grant, no fallback), behind the same fence.
   let notedFromText = false;
-  const noteTool = tools.find((t) => t.name === "private_note");
+  // The counted one, so a refusal it reports takes back its own call and not another tool's write.
+  const noteTool = fencedTools.find((t) => t.name === "private_note");
   if (
     teamNotes.length > 0 &&
     noteSends === 0 &&
@@ -2853,6 +2895,7 @@ export async function runObserve(
     if (!(await fence())) {
       if (refusal !== null) return endOnRefusal(refusal);
     } else {
+      const wroteBefore = toolsRan - noEffect > 0;
       try {
         await noteTool.invoke({ content: proseAnswer });
         // A precondition's own fence can refuse without throwing: the same ending as the graph's.
@@ -2863,9 +2906,7 @@ export async function runObserve(
         // A send that provably never left, on a turn that committed nothing, is retried whole. Not
         // on the last attempt: a failure there kills the row, and the notes queued behind it with it.
         const retry =
-          deps.afterFailure === "retry" &&
-          sentNothing(err) &&
-          toolsRan - noEffect === 0;
+          deps.afterFailure === "retry" && sentNothing(err) && !wroteBefore;
         const failure = uncommittedFailure();
         emitFlowEvent(flow, {
           stage: "observe",
@@ -2924,21 +2965,54 @@ export async function runObserveJob(
 ): Promise<JobResult> {
   const p = parseObservePayload(job.payload);
   if (!p) return { outcome: "done" };
+  if (p.reason === "note" && noteTurnEnded(job.payload))
+    return endNoteTurn(job, p, base);
   const result = await runObserve(job.tenantId, p, base, {
     ...deps,
     claim: { jobId: job.id, claimSeq: job.claimSeq },
     afterFailure: jobRetriesAfterFailure(job) ? "retry" : "dead_letter",
   });
-  if (p.reason === "note" && result.outcome === "done")
-    await requeueNotes(job, p, base);
-  return result;
+  return p.reason === "note" && result.outcome === "done"
+    ? endNoteTurn(job, p, base)
+    : result;
 }
 
-// THE NOTES THAT ARRIVED WHILE A NOTE TURN RAN (queued on its row by `armObserve`) get the next
-// turn, armed as this one ends: re-pending the row under this claim makes the scheduler's own
-// completion (a CAS on `CLAIMED` and this claim) write nothing. Only after a turn that is done: a
-// retry keeps the row and its queue, and the queue is drained when that retry ends.
-async function requeueNotes(
+// How long a turn whose end could not be written waits to write it.
+const NOTE_TURN_END_RETRY_MS = 5_000;
+
+// THE END OF A NOTE TURN, decided in one write under the arm's lock, so a note is either in the queue
+// this reads or arrives on a row that says its turn is over: the notes that waited get the next turn,
+// or, with none, the row is marked for the scheduler to complete. Only after a turn that is done: a
+// retry keeps the row and its queue. A write that fails is retried on its own, by a run that finds
+// the mark and does only this. Only a database that refuses that mark too leaves the turn to run again. A turn that died with notes queued comes
+// here too, marked by the write that would have ended its row (scheduler/service.ts, QUEUED_BEHIND).
+async function endNoteTurn(
+  job: ClaimedJob,
+  p: ObservePayload,
+  base: PrismaClient,
+): Promise<JobResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await settleNoteRow(job, p, base);
+      return { outcome: "done" };
+    } catch (err) {
+      if (attempt === 1) continue;
+      logger.warn(
+        { err },
+        `observe: the end of a note turn was not written, retrying (conv=${String(p.conversationId)})`,
+      );
+      return {
+        outcome: "reschedule",
+        runAt: new Date(Date.now() + NOTE_TURN_END_RETRY_MS),
+        payloadPatch: { [TURN_ENDED]: true },
+      };
+    }
+  }
+}
+
+// Re-arms the notes queued on this claim's row, once their debounce is due. With none queued, the row
+// is marked as ended. A row that moved on is not touched: whoever moved it carried its queue.
+async function settleNoteRow(
   job: ClaimedJob,
   p: ObservePayload,
   base: PrismaClient,
@@ -2948,47 +3022,60 @@ async function requeueNotes(
     p.instanceId,
     p.conversationId,
   );
-  try {
-    await runScopedOn(base, sysCtx(job.tenantId), (db) =>
-      withEntityLock(db, `observe-arm:${threadId}`, async () => {
-        const row = await db.schedulerJob.findUnique({
+  const dueAt = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+    withEntityLock(db, `observe-arm:${threadId}`, async () => {
+      const [row] = await db.$queryRaw<
+        {
+          status: string;
+          claim_seq: number;
+          dedupe_key: string;
+          payload: unknown;
+        }[]
+      >`SELECT status, claim_seq, dedupe_key, payload FROM scheduler_jobs
+         WHERE id = ${job.id} AND tenant_id = ${job.tenantId}
+           FOR UPDATE`;
+      if (row?.status !== "CLAIMED" || row.claim_seq !== job.claimSeq)
+        return null;
+      const {
+        queuedNoteIds: _ids,
+        queueStartedAt: _startedAt,
+        queueDueAt: _dueAt,
+        noteTurnEnded: _ended,
+        ...rest
+      } = (row.payload ?? {}) as Record<string, unknown>;
+      const queue = readNoteQueue(row.payload);
+      if (queue === null) {
+        await db.schedulerJob.update({
           where: { id: job.id },
-          select: {
-            status: true,
-            claimSeq: true,
-            payload: true,
-            dedupeKey: true,
+          data: {
+            payload: {
+              ...rest,
+              noteTurnEnded: true,
+            } as Prisma.InputJsonValue,
           },
         });
-        if (row?.status !== "CLAIMED" || row.claimSeq !== job.claimSeq) return;
-        const payload = (row.payload ?? {}) as Record<string, unknown>;
-        const queued = readNoteIds(payload, "queuedNoteIds");
-        if (queued.length === 0) return;
-        const { queuedNoteIds: _drained, ...rest } = payload;
-        const nowMs = Date.now();
-        await upsertJobRow(db, {
-          tenantId: job.tenantId,
-          kind: "OBSERVE",
-          dedupeKey: row.dedupeKey,
-          runAt: new Date(nowMs),
-          payload: {
-            ...rest,
-            reason: "note",
-            noteIds: queued,
-            burstStartedAt: nowMs,
-            atMessageId: Math.max(...queued),
-          },
-          rearm: "new-work",
-        });
-      }),
-    );
-    wakeObserveDrainAt(new Date());
-  } catch (err) {
-    logger.warn(
-      { err },
-      `observe: the notes queued behind a note turn were not re-armed (conv=${String(p.conversationId)})`,
-    );
-  }
+        return null;
+      }
+      const nowMs = Date.now();
+      const runAt = new Date(Math.max(nowMs, queue.dueAt ?? nowMs));
+      await upsertJobRow(db, {
+        tenantId: job.tenantId,
+        kind: "OBSERVE",
+        dedupeKey: row.dedupe_key,
+        runAt,
+        payload: {
+          ...rest,
+          reason: "note",
+          noteIds: queue.ids,
+          burstStartedAt: queue.startedAt ?? nowMs,
+          atMessageId: Math.max(...queue.ids),
+        },
+        rearm: "new-work",
+      });
+      return runAt;
+    }),
+  );
+  if (dueAt !== null) wakeObserveDrainAt(dueAt);
 }
 
 let registered = false;

@@ -1,4 +1,4 @@
--- Two more columns on the appointment record, on top of 20261220180000 (which added `contact_id`,
+-- Two more columns on the appointment record, on top of 20261226010000 (which added `contact_id`,
 -- `confirmed_at` and `credential_ref`).
 --
 -- `google_account`: the Google account that booked the record (the credential's verified email,
@@ -19,7 +19,7 @@
 -- rollback and roll forward the marking runs again bounded to the rollback (docs/deploy.md, which
 -- swaps the bound below for the rollback's two instants), and a mark already set is left as it is.
 --
--- Additive and safe to run on a database that already has 20261220180000: nothing here touches what
+-- Additive and safe to run on a database that already has 20261226010000: nothing here touches what
 -- that migration created. One transaction, because the marking lifts FORCE on the table it writes.
 BEGIN;
 
@@ -47,7 +47,7 @@ BEGIN
     SELECT COALESCE(min("finished_at") AT TIME ZONE 'UTC', marked_before)
       INTO marked_before
       FROM "_prisma_migrations"
-     WHERE "migration_name" = '20261220180000_appointment_owner_and_google_mcp_calls'
+     WHERE "migration_name" = '20261226010000_appointment_owner_and_google_mcp_calls'
        AND "finished_at" IS NOT NULL
        AND "rolled_back_at" IS NULL;
   END IF;

@@ -35,7 +35,10 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
+import {
+  CHATWOOT_PLATFORM_SENT_KEY,
+  deliveryRecoveryDedupeKey,
+} from "@/modules/chatwoot/constants";
 import * as deliverySweepModule from "@/modules/chatwoot/delivery-sweep";
 import {
   decideDoubtfulRows,
@@ -47,7 +50,6 @@ import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
   announceUnanswered,
-  deliveryRecoveryDedupeKey,
   MAX_RECOVERY_AGE_MS,
   MAX_RECOVERY_ATTEMPTS,
   putRowBack,
@@ -6933,7 +6935,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       inboundMessageId: messageId,
     });
     const stub = stubChatwoot({
-      page: pageWith([{ id: messageId, content: "ainda aí?" }]),
+      page: pageWith([
+        {
+          id: messageId,
+          content: "ainda aí?",
+          // Dated here: SENT_AT is read when the file loads, minutes before this on a busy machine.
+          createdAt: Math.floor(Date.now() / 1000) - 60 * 60,
+        },
+      ]),
     });
 
     const outcome = await recoverStrandedDelivery({

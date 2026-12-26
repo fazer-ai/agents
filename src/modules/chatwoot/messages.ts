@@ -15,6 +15,7 @@ import {
   activityStatusFrom,
   activityTypeFrom,
   bodyImageVisuals,
+  buttonReplyOf,
   chatwootTimestamp,
   cloudEchoMarked,
   emailSubjectFrom,
@@ -90,6 +91,8 @@ export interface ChatwootMessageRow {
   location: RenderableLocation | null;
   // content_attributes.in_reply_to — the quoted/replied-to message id, if any.
   inReplyTo: number | null;
+  // The button this message is a tap on, present only on one (`content_attributes.button_reply`).
+  buttonReply?: { type: string; id: string; title: string };
   // content_attributes.is_reaction — true when this message is an emoji reaction (content = emoji).
   isReaction: boolean;
   // The email's Subject header, from `content_attributes.email.subject`. Null on every message no
@@ -142,6 +145,8 @@ export interface ChatwootMessageRow {
   // writes it only while the message is `failed`, so its presence is the refusal. Optional because a
   // hand-built row carries none.
   externalError?: string | null;
+  // Chatwoot has it as `failed`: the customer did not get it. Absent otherwise.
+  failed?: true;
   // `CHATWOOT_REPLY_TEXT_KEY`: the reply a voice note was rendered from, which a resend sends as
   // text. Optional because a hand-built row carries none.
   replyText?: string;
@@ -365,6 +370,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
     const ca = isRecord(item.content_attributes)
       ? item.content_attributes
       : null;
+    const buttonReply = buttonReplyOf(ca?.button_reply);
     out.push({
       id,
       content: typeof item.content === "string" ? item.content : "",
@@ -380,6 +386,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       audio: audioFrom(item.attachments),
       location: locationFrom(item.attachments),
       inReplyTo: ca ? num(ca.in_reply_to) : null,
+      ...(buttonReply ? { buttonReply } : {}),
       isReaction: ca?.is_reaction === true,
       emailSubject: emailSubjectFrom(ca),
       adReferral: adReferralFrom(ca),
@@ -400,6 +407,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       ...(typeof ca?.external_error === "string" && ca.external_error.trim()
         ? { externalError: ca.external_error }
         : {}),
+      ...(item.status === "failed" ? { failed: true as const } : {}),
       ...(typeof ca?.[CHATWOOT_REPLY_TEXT_KEY] === "string" &&
       (ca[CHATWOOT_REPLY_TEXT_KEY] as string).trim()
         ? { replyText: ca[CHATWOOT_REPLY_TEXT_KEY] as string }

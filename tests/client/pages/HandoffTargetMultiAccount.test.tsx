@@ -254,6 +254,7 @@ function renderContactAuth(
       mode: "production",
       observation: observationToForm({}),
       setObservation: noop,
+      observationAttempted: false,
       memoryCredBaseUrl: null,
       modelFallback: {
         provider: "",
@@ -455,6 +456,7 @@ const CATALOG = {
   rag: RAG_TOOL_NAMES.map((n) => ({ name: n })),
   toolDefinitions: [],
   mcpConnections: [],
+  dataTables: [],
   integrationInstances: [],
   knowledgeBases: [],
   codeTools: [],

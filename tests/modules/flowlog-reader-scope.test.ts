@@ -203,8 +203,9 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/playground-turn-failure.test.ts": 1,
   // NOTE: The lines of one playground thread, read by its threadId.
   "tests/modules/playground.test.ts": 1,
-  // NOTE: The proactive limit's line for the conversation the dispatch landed in.
-  "tests/modules/proactive-messages.test.ts": 1,
+  // NOTE: Two readers, both by the conversation the dispatch landed in.
+  "tests/modules/proactive-messages.test.ts": 2,
+  "tests/modules/proactive-taps-webhook.test.ts": 1,
   "tests/modules/chatwoot-also-answered-delivery.test.ts": 1,
   "tests/modules/chatwoot-command-dropped.test.ts": 2,
   "tests/modules/chatwoot-gate-trail.test.ts": 1,
@@ -256,6 +257,8 @@ const FLOWLOG_READERS: Record<string, number> = {
   // NOTE: One reader answering both directions on the same query: the line that names a colleague's reply
   // nobody remembered, and its absence on the customer's own lost ingestion, which keeps the report
   // from naming the wrong message.
+  // NOTE: Tenant-wide on purpose: its subject is HOW MANY alerts an outage wrote.
+  "tests/modules/held-conversations.test.ts": 1,
   "tests/modules/human-agent-ingest.test.ts": 1,
   "tests/modules/inbound-sweep.test.ts": 1,
   // NOTE: The `human_reply_recovery_gone` line, the only durable record that a colleague's reply will not be
@@ -267,6 +270,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/memory-dead-letter.test.ts": 1,
   "tests/modules/observe-decisions.test.ts": 1,
   "tests/modules/observe-job.test.ts": 2,
+  "tests/modules/observe-note-queue.test.ts": 1,
   "tests/modules/playground-fallback-log.test.ts": 1,
   "tests/modules/playground-guardrails.test.ts": 1,
   "tests/modules/playground-hidden-notes.test.ts": 1,

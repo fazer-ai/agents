@@ -4,7 +4,7 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { tickFailures } from "@/lib/tick-failure";
 import { runWithWorkLabel } from "@/lib/work-label";
-import { kindsInLane } from "@/modules/scheduler/lanes";
+import { compactionConcurrency, kindsInLane } from "@/modules/scheduler/lanes";
 import {
   claimDueCompactionJobs,
   reapStaleJobs,
@@ -33,7 +33,7 @@ const DEFAULT_STALE_MS = 5 * 60_000;
 export function defaultBatchSize(
   budget: number = config.agent.modelConcurrency,
 ): number {
-  return Math.min(Math.max(1, Math.floor(budget / 4)), Math.max(0, budget - 1));
+  return compactionConcurrency(budget);
 }
 
 // The rows this process is executing RIGHT NOW, excluded from the claim itself. `enqueueJob` re-arms

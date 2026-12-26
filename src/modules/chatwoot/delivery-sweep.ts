@@ -88,6 +88,8 @@ type CoveredMessages =
       covered: boolean;
       afterMessageId: number | null;
       upToMessageId: number;
+      // Members of the range the decision was not about, whose rows stay as they are.
+      exceptMessageIds?: number[];
       deliveryRowId?: never;
     }
   | {
@@ -206,6 +208,9 @@ function coveredWhere(
                 lte: params.upToMessageId,
                 ...(params.afterMessageId !== null
                   ? { gt: params.afterMessageId }
+                  : {}),
+                ...(params.exceptMessageIds?.length
+                  ? { notIn: params.exceptMessageIds }
                   : {}),
               },
       };

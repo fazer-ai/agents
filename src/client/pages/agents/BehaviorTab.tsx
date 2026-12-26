@@ -512,6 +512,8 @@ interface BehaviorTabProps {
   mode: AgentMode;
   observation: ObservationState;
   setObservation: React.Dispatch<React.SetStateAction<ObservationState>>;
+  // A Save was pressed while the Observation block still owed a choice.
+  observationAttempted: boolean;
   modelFallback: ModelFallbackState;
   setModelFallback: React.Dispatch<React.SetStateAction<ModelFallbackState>>;
   modelFallbackCredBaseUrl: string | null;
@@ -1818,6 +1820,7 @@ export function BehaviorTab({
   mode,
   observation,
   setObservation,
+  observationAttempted,
   modelFallback,
   setModelFallback,
   modelFallbackCredBaseUrl,
@@ -2419,7 +2422,7 @@ export function BehaviorTab({
   );
 
   return (
-    <div className="flex grow flex-col gap-4">
+    <div className="flex grow flex-col gap-4" data-problems-root="behavior">
       <div className="flex gap-6">
         <SectionNav sections={visibleSections} />
         <div className="flex min-w-0 grow flex-col gap-4">
@@ -2427,6 +2430,7 @@ export function BehaviorTab({
             <ObservationSection
               observation={observation}
               setObservation={setObservation}
+              showErrors={observationAttempted}
             />
           )}
           <Section
@@ -4187,6 +4191,7 @@ export function BehaviorTab({
                           "header",
                           "query",
                           "basic_auth",
+                          "oauth_client_credentials",
                         ]}
                         defaultCreateType="bearer_token"
                         ariaLabel={t(

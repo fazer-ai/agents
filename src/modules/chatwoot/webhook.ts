@@ -91,6 +91,12 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import {
+  commandAnswers,
+  commandLanguage,
+  type ResetHeldBack,
+  type ResetPart,
+} from "@/modules/chatwoot/command-answers";
+import {
   type DeliverySettlement,
   decideDoubtfulRows,
   decideUnconfirmedRow,
@@ -155,6 +161,13 @@ import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
+import {
+  armHeldConversations,
+  ourBotIds,
+  owesOpening,
+  passCutTurnOn,
+} from "@/modules/conversations/held";
+import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { retireNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
   type ReturnToAgentOutcome,
@@ -192,6 +205,7 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
+import { TapNotStarted } from "@/modules/proactive-messages/action-limit";
 import {
   chatwootConversationActions,
   chatwootTapOf,
@@ -1227,12 +1241,21 @@ export interface RecordAndProcessChatwootParams {
   deps?: RuntimeDeps;
 }
 
-// A live direct turn the database pool never served, thrown out of the pass so the delivery goes to
-// its recovery now instead of settling PROCESSED, the state nothing revisits.
+// A live delivery whose work never started, thrown out of the pass so the delivery goes to
+// its recovery now instead of settling PROCESSED, the state nothing revisits: a direct turn the database
+// pool never served, or a tap whose action was still waiting its turn when the process began to stop.
 export class TurnOwedToRecovery extends Error {
-  constructor(convLabel: string, cause: unknown) {
+  constructor(
+    convLabel: string,
+    cause: unknown,
+    readonly reason:
+      | "no_free_db_connection"
+      | "shutdown" = "no_free_db_connection",
+  ) {
     super(
-      `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
+      reason === "shutdown"
+        ? `chatwoot: the process stopped before the tap's action began (conv=${convLabel}); its delivery goes to recovery`
+        : `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
       { cause },
     );
     this.name = "TurnOwedToRecovery";
@@ -1255,7 +1278,11 @@ export async function handToRecovery(
     event: string;
     conversationId: number | null;
     messageId: number | null;
-    reason: "no_free_db_connection" | "waiting_bound" | "left_unprocessed";
+    reason:
+      | "no_free_db_connection"
+      | "shutdown"
+      | "waiting_bound"
+      | "left_unprocessed";
   },
   sleep?: (ms: number) => Promise<void>,
 ): Promise<boolean> {
@@ -1422,7 +1449,7 @@ export async function processRecordedChatwootDelivery(
         event: params.normalized.event,
         conversationId: params.normalized.conversationId,
         messageId: params.normalized.message?.id ?? null,
-        reason: "no_free_db_connection",
+        reason: err.reason,
       },
       params.deps?.sleep,
     );
@@ -1746,6 +1773,151 @@ async function recordDelivery(
   }
 }
 
+interface HeldState {
+  status: string | null;
+  assigneeType: string | null;
+  assigneeId: number | null;
+}
+
+// Asked of every new customer message on a route that answers: is the conversation held by a bot of ours
+// that will not answer it? Null is the ordinary message, for a price of two indexed reads. "other-route"
+// stands this delivery down: the conversation is held by this route's bot, or by the inbox's already,
+// and the inbox's own route has the message, or the pass armed here owes it to the inbox's agent when
+// Chatwoot chose the recipients before the change. Otherwise the conversation is not where it was (moved to the
+// inbox's agent or to the team, or taken by a person meanwhile), and where it is now is the answer.
+async function answerHeldConversation(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  routeBotId: number | null;
+  conversationDbId: bigint | null;
+  responder: {
+    agentId: bigint;
+    inboxId: bigint;
+    enabled: boolean;
+    responderBoundAt: Date | null;
+  } | null;
+  // This delivery's message, as the ledger names it, and when Chatwoot emitted it.
+  delivery: {
+    rowId: bigint;
+    conversationId: number | null;
+    messageId: number | null;
+    emittedAt: Date | null;
+  };
+  holder: HeldState;
+  base: PrismaClient;
+  makeClient?: RuntimeDeps["makeClient"];
+}): Promise<HeldState | "other-route" | null> {
+  const { tenantId, base, responder, holder, conversationDbId } = p;
+  if (holder.assigneeType !== null && holder.assigneeType !== "AgentBot")
+    return null;
+  const heldBy = holder.assigneeType === "AgentBot" ? holder.assigneeId : null;
+  const responderBot =
+    responder === null
+      ? null
+      : await agentBotChatwootId(
+          tenantId,
+          p.instanceId,
+          responder.agentId,
+          base,
+        );
+  // Only of a `pending` one: the message of an `open` conversation is remembered by whichever route
+  // brings it, and answered by none.
+  if (conversationDbId === null || holder.status !== "pending") return null;
+  if (
+    responder !== null &&
+    responderBot !== null &&
+    p.routeBotId !== null &&
+    p.routeBotId !== responderBot &&
+    (heldBy === p.routeBotId || heldBy === responderBot)
+  ) {
+    const covered = await responderCoversMessage(
+      tenantId,
+      p.instanceId,
+      p.delivery.rowId,
+      responder.responderBoundAt,
+      responderBot,
+      p.delivery.conversationId,
+      p.delivery.messageId === null
+        ? null
+        : { id: p.delivery.messageId, column: "inbound" },
+      p.delivery.emittedAt,
+      base,
+    );
+    if (!covered && responder.enabled)
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        armHeldConversations(db, {
+          tenantId,
+          inboxId: responder.inboxId,
+        }),
+      );
+    // An agent that is off answers nothing: this route opens the conversation, as the inbox's would.
+    if (covered || responder.enabled) return "other-route";
+  }
+  const mustMove =
+    responder === null
+      ? // Without an agent on the inbox, only the holder's own route gets here; a message nobody holds
+        // is an inbox to bind (`emitUnroutedMessage`), and waits for it.
+        heldBy !== null && heldBy === p.routeBotId
+      : !responder.enabled ||
+        (heldBy !== null && heldBy !== responderBot) ||
+        (await runScopedOn(base, sysCtx(tenantId), (db) =>
+          owesOpening(db, conversationDbId),
+        ));
+  if (!mustMove) return null;
+  // Another vendor's bot has it by the payload's word. The mirror can still name ours (an assignment
+  // event late or lost), and what it says must not free the conversation for our agent.
+  if (
+    heldBy !== null &&
+    !(
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        ourBotIds(db, p.instanceId),
+      )
+    ).has(heldBy)
+  )
+    return null;
+  try {
+    await releaseHeldConversation({
+      tenantId,
+      conversationDbId,
+      base,
+      makeClient: p.makeClient,
+      announceAs: responderBot ?? p.routeBotId,
+    });
+  } catch (err) {
+    logger.warn(
+      "chatwoot: a conversation its agent does not answer could not be moved, leaving it to the background pass: %s",
+      errMsg(err),
+    );
+    // With its own retries, and it answers this message if the conversation goes to an agent.
+    await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const conv = await db.conversation.findUnique({
+        where: { id: conversationDbId },
+        select: { inboxId: true },
+      });
+      if (conv?.inboxId != null)
+        await armHeldConversations(db, {
+          tenantId,
+          inboxId: conv.inboxId,
+        });
+    });
+    // An agent that is on owes this message an answer, so the delivery stays open for the sweep too,
+    // rather than being settled as one nobody will answer.
+    if (responder?.enabled) throw err;
+    return null;
+  }
+  const now = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUniqueOrThrow({
+      where: { id: conversationDbId },
+      select: { status: true, assigneeType: true, assigneeId: true },
+    }),
+  );
+  return now.status === holder.status &&
+    now.assigneeType === holder.assigneeType &&
+    now.assigneeId === holder.assigneeId
+    ? null
+    : now;
+}
+
 export interface ProcessChatwootParams {
   tenantId: bigint;
   instanceId: bigint;
@@ -1771,6 +1943,8 @@ export interface ProcessChatwootParams {
   // the append. `act` itself stays as derived, so a fact that silences the reply never hides in the
   // word meaning "the bot holds this conversation".
   owesMemoryOnly?: boolean;
+  // The recovery of a tap the customer has written past (`handleProactiveTap`, `passed`).
+  passedTap?: boolean;
   // How wide that pass would have settled, from the ledger's `settleScopedToThisDelivery`. The scope
   // derives from who held the conversation (this delivery beside another AgentBot, the whole
   // conversation behind a person or gate); re-derived on a replay after ownership came back, it would
@@ -3213,6 +3387,22 @@ async function maybeConsumeCommandOrGate(params: {
     }
   };
 
+  // What this gate writes about the commands, in the account's language. Asked only when something is
+  // about to be posted; an account that cannot be read answers in Portuguese.
+  const answers = async () => {
+    let locale: string | null = null;
+    try {
+      locale = await (await personaClient()).getAccountLocale();
+    } catch (err) {
+      logger.warn(
+        "chatwoot: could not read the account's language (conv=%s): %s",
+        String(conversationId),
+        errMsg(err),
+      );
+    }
+    return commandAnswers(commandLanguage(locale));
+  };
+
   // The shared unit, bound to this gate's conversation, persona and fence.
   const openConversationForHumans = async (
     gate: string,
@@ -3575,14 +3765,15 @@ async function maybeConsumeCommandOrGate(params: {
     }
     await returnParkedEpisodeSiblings();
     await clearTestPark(ctx.conv.id);
+    const teste = await answers();
     await postAcknowledgement(
       testeBlocker === "none"
-        ? "🧪 Modo teste ativado para esta conversa."
+        ? teste.activated
         : testeBlocker === "ownership"
-          ? "🧪 Modo teste ativado para esta conversa. Mas ela não está com este agente, então ele ainda não vai responder. Envie /reset para devolvê-la ao agente."
+          ? teste.activatedNotHeld
           : // NOTE: No command is named: /reset returns a conversation and this agent is
             // switched off, so it would be the same wrong instruction.
-            "🧪 Modo teste ativado para esta conversa. Mas este agente está desativado, então ele não vai responder.",
+            teste.activatedDisabled,
     );
     logger.info("chatwoot: /teste activated (conv=%s)", String(conversationId));
     return true;
@@ -3625,11 +3816,11 @@ async function maybeConsumeCommandOrGate(params: {
     // Each cleanup gets its OWN try, so one failure never skips the rest. `failed` collects the
     // PT-BR name of what did not clear, so the confirmation stops claiming a full reset; `label` is what
     // the ack names, `what` the English log wording.
-    const failed: string[] = [];
+    const failed: ResetPart[] = [];
     const failedSteps: string[] = [];
     const step = async <T>(
       what: string,
-      label: string,
+      label: ResetPart,
       run: () => Promise<T>,
     ): Promise<T | null> => {
       try {
@@ -4073,26 +4264,24 @@ async function maybeConsumeCommandOrGate(params: {
     // separate reason, not a variety of ownership: a disabled agent that owns the conversation would
     // otherwise read as a clean reset.
     const leftWithSomebodyElse = !(await stillOursOrUnknown());
-    const heldBack =
+    const heldBack: ResetHeldBack | null =
       resetBlocker === "disabled"
         ? leftWithSomebodyElse
-          ? " Este agente está desativado, então ele não vai responder e a conversa continua com quem a atendia."
-          : " Este agente está desativado, então ele não vai responder."
+          ? "disabled-held"
+          : "disabled"
         : !leftWithSomebodyElse
-          ? ""
+          ? null
           : turnStillRunning
             ? // NOTE: Never attempted, for a reason the operator can act on: the
               // conversation is with the same person, and the hand-back is a retry away.
-              " Uma resposta anterior ao reset ainda está sendo gerada, então a conversa continua com quem a atendia. Digite /reset de novo quando ela terminar."
+              "still-replying"
             : handBack === null
               ? // NOTE: Attempted and threw. `failed` already names the assignment,
                 // and explaining it twice reads as two problems.
-                ""
-              : " Alguém assumiu a conversa durante o reset, então ela continua com essa pessoa.";
+                null
+              : "taken-over";
     await postAcknowledgement(
-      distinctFailed.length === 0
-        ? `🔄 Memória, preferência de áudio e etiquetas/atributos desta conversa foram limpos.${heldBack}`
-        : `⚠️ Reset parcial: não consegui limpar ${distinctFailed.join(", ")}. O restante foi limpo.${heldBack}`,
+      (await answers()).reset(distinctFailed, heldBack),
       // NOTE: Named, because this row marks where the command's cleanup ends (constants.ts).
       commandMessageId === null ? undefined : resetAckSendId(commandMessageId),
     );
@@ -4329,6 +4518,17 @@ async function maybeConsumeCommandOrGate(params: {
             { stage: "handoff", status: "ok", detail: now.closed },
           );
         }
+        // A change of agent during the call: nothing ran for this message, so the new agent answers it.
+        await runScopedOn(base, sysCtx(tenantId), (db) =>
+          passCutTurnOn(db, {
+            tenantId,
+            instanceId,
+            conversationId,
+            agentId,
+            acted: false,
+            silenced: false,
+          }),
+        );
         logger.info(
           "chatwoot: contact-auth allowed but the conversation is no longer the bot's (conv=%s reason=%s)",
           String(conversationId),
@@ -4374,19 +4574,7 @@ async function maybeConsumeCommandOrGate(params: {
     const parked = park === "parked";
     if (
       ctx.conv.testNoticeSentAt === null &&
-      (await postPrivateNote(
-        noticeBlocker === "none"
-          ? parked
-            ? "🧪 Este agente está em modo teste e não responde automaticamente nesta conversa, então ela foi aberta para a equipe. Envie /teste para que o agente passe a responder aqui."
-            : "🧪 Este agente está em modo teste. Ele não responde automaticamente nesta conversa. Envie /teste para ativar as respostas aqui."
-          : noticeBlocker === "ownership"
-            ? // NOTE: /reset needs `testActivatedAt`, so pointing at it alone is a no-op
-              // path the one-shot watermark then locks in: both commands, in working order.
-              "🧪 Este agente está em modo teste e esta conversa não está com ele, então ele não vai responder. Envie /teste para ativar as respostas aqui e, em seguida, /reset para devolver a conversa ao agente."
-            : parked
-              ? "🧪 Este agente está desativado, então ele não vai responder nesta conversa. Ela foi aberta para a equipe."
-              : "🧪 Este agente está desativado, então ele não vai responder nesta conversa.",
-      ))
+      (await postPrivateNote((await answers()).silence(noticeBlocker, parked)))
     ) {
       try {
         await runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -5478,21 +5666,60 @@ async function processDelivery(
     { assigneeType: mirror.assigneeType, assigneeId: mirror.assigneeId },
     { ourAgentBotId: params.agentBotId },
   );
-  const effectiveAssigneeType = effective.assigneeType;
-  const effectiveAssigneeId = effective.assigneeId;
+  let effectiveAssigneeType = effective.assigneeType;
+  let effectiveAssigneeId = effective.assigneeId;
   // The status the MIRROR settled on, not the one the payload proposed: `mirror` is the row after
   // this event, holding whichever won (a reopening message reads `pending`, a refused status reads the
   // one that outranked it). Every payload is a snapshot of an earlier instant. Not `mirror.applied`:
   // that is the event overall, while status is ordered on its own axis.
-  const effectiveStatus = mirror.status ?? n.status;
-  const act = shouldBotHandle(
-    {
-      assigneeType: effectiveAssigneeType,
-      status: effectiveStatus,
-      assigneeId: effectiveAssigneeId,
-    },
-    { ourAgentBotId: params.agentBotId },
-  );
+  let effectiveStatus = mirror.status ?? n.status;
+  // A conversation held by a bot of ours that does not answer this inbox, or whose agent is off
+  // (../conversations/held.ts). Chatwoot sends the message to the inbox's bot AND to the holder's, so
+  // one route decides: the inbox's own, or the holder's when the inbox has no agent any more.
+  const heldAnswer =
+    isNewIncoming && observer === null && !commandActive
+      ? await answerHeldConversation({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          routeBotId: params.agentBotId,
+          conversationDbId: mirror.conversationRowId,
+          responder: rt,
+          delivery: {
+            rowId: params.deliveryRowId,
+            conversationId: n.conversationId,
+            messageId: n.message?.id ?? null,
+            emittedAt:
+              n.lastActivityAt == null
+                ? null
+                : new Date(n.lastActivityAt * 1000),
+          },
+          holder: {
+            status: effectiveStatus,
+            assigneeType: effectiveAssigneeType,
+            assigneeId: effectiveAssigneeId,
+          },
+          base,
+          makeClient: params.deps?.makeClient,
+        })
+      : null;
+  // The previous holder's route: the inbox's own decides about the message, answers it and settles it.
+  // This one only mirrored it, and must leave no mark that would read as an answer.
+  const formerHolderRoute = heldAnswer === "other-route";
+  if (heldAnswer !== null && heldAnswer !== "other-route") {
+    effectiveStatus = heldAnswer.status;
+    effectiveAssigneeType = heldAnswer.assigneeType;
+    effectiveAssigneeId = heldAnswer.assigneeId;
+  }
+  const act =
+    !formerHolderRoute &&
+    shouldBotHandle(
+      {
+        assigneeType: effectiveAssigneeType,
+        status: effectiveStatus,
+        assigneeId: effectiveAssigneeId,
+      },
+      { ourAgentBotId: params.agentBotId },
+    );
   // A MONITORING agent owns the reply path nowhere, nor does any agent on an OBSERVER's route.
   // `act` keeps meaning "the bot holds it" for its other readers, but arms nothing: no gate, command,
   // debounce or turn; the message is ingested and the watermark advances, so a later flip to
@@ -5627,8 +5854,11 @@ async function processDelivery(
   // answer. On a REPLAY absence is evidence (the sweep waited half an hour), and holding the mark
   // would make a newly bound responder answer the observed backlog, so coverage decides there.
   const responderMayAnswer =
-    (params.claimFrom === "DEAD" ? responderCovers : watchingBesideResponder) &&
-    responderRt?.enabled === true;
+    formerHolderRoute ||
+    ((params.claimFrom === "DEAD"
+      ? responderCovers
+      : watchingBesideResponder) &&
+      responderRt?.enabled === true);
   // Set by the direct turn when it stood down under an agent that observes NOW: the message is
   // then the observer's to remember.
   let handedToObserver = false;
@@ -5666,7 +5896,7 @@ async function processDelivery(
   // replay ele é a resposta dada quando era verdade; undefined é a entrega ao vivo.
   const settleScopedHere =
     params.settleScopedToThisDelivery ??
-    (heldByAnotherBot || observer !== null);
+    (heldByAnotherBot || observer !== null || formerHolderRoute);
   const convLabel = n.conversationId === null ? "?" : String(n.conversationId);
 
   // THE WATCHERS OF A CONVERSATION on this delivery's route, asked by the final verdict and the note
@@ -5913,6 +6143,7 @@ async function processDelivery(
   const tapCandidate =
     isNewIncoming &&
     !observing &&
+    !formerHolderRoute &&
     command === null &&
     rt !== null &&
     n.conversationId !== null
@@ -5924,7 +6155,7 @@ async function processDelivery(
   // verdict would hand the recovery a memory-only duty, and the tap would never run. The tap's own
   // row keeps that recovery from running an action twice.
   const owesMemoryOnlyNow =
-    isNewIncoming && !act && !commandActive && !observing;
+    isNewIncoming && !act && !commandActive && !observing && !formerHolderRoute;
   if (owesMemoryOnlyNow && tapCandidate === null) await recordOwesMemoryOnly();
 
   // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
@@ -6046,6 +6277,7 @@ async function processDelivery(
   let mediaAwaitsGate = false;
   if (
     rt?.enabled &&
+    !formerHolderRoute &&
     ((isNewIncoming && (ingestsContinuously(rt.mode) || observer !== null)) ||
       (hasLateMedia &&
         (ingestsContinuously(rt.mode) ||
@@ -6371,6 +6603,7 @@ async function processDelivery(
       },
       tap,
       heldByPerson: n.assigneeType === "User",
+      passed: params.passedTap,
       base,
       deps: {
         ...params.tapDeps,
@@ -6386,6 +6619,11 @@ async function processDelivery(
             },
           }),
       },
+    }).catch((err) => {
+      // Nothing of it ran, so a later process answers it.
+      if (err instanceof TapNotStarted)
+        throw new TurnOwedToRecovery(convLabel, err, "shutdown");
+      throw err;
     });
     if (verdict === "consumed") {
       consumed = true;
@@ -6976,6 +7214,9 @@ async function processDelivery(
       isNewIncoming &&
       rt?.enabled &&
       !observing &&
+      !formerHolderRoute &&
+      // The release already wrote its own line, with where the conversation went.
+      heldAnswer === null &&
       mirror.conversationRowId !== null
     ) {
       emitFlowEvent(
@@ -7024,7 +7265,8 @@ async function processDelivery(
     !observerHolds;
   // NOTE: Again for a gate's consumption, decided only now and still before the election and the arm
   // that can fail (`recordOwesMemoryOnly`).
-  if (settlesHere && !owesMemoryOnlyRecorded) await recordOwesMemoryOnly();
+  if (settlesHere && !owesMemoryOnlyRecorded && !formerHolderRoute)
+    await recordOwesMemoryOnly();
   // Consumed after the pass waited for the gate: memory reads the media only on its yes. After the
   // writes that decide the message (the dispensal, the memory-only duty), which no read may delay.
   if (consumed && mediaAwaitsGate) {
@@ -7180,6 +7422,7 @@ async function processDelivery(
   // settles at once, or every such delivery would strand and go DEAD.
   const settleAwaitsIngest =
     settlesHere &&
+    !formerHolderRoute &&
     (routeRemembers || readerConsumed || params.owesMemoryOnly === true);
   if (settlesHere && !settleAwaitsIngest) {
     await markHandledAndSettle({ onWatermarkFailure: "settle" });
@@ -7307,6 +7550,7 @@ async function processDelivery(
   // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
   const routeIngests =
     rt !== null &&
+    !formerHolderRoute &&
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||

@@ -2,7 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
+import { defaultBatchSize } from "@/modules/memory/worker";
 import {
+  heldSlots,
   JOB_DEATH_LEVEL,
   JOB_DELETE_ON_DONE,
   JOB_LANE,
@@ -15,6 +17,7 @@ import {
 import {
   claimDueCompactionJobs,
   claimDueDebounceJobs,
+  claimDueHeldJobs,
   claimDueJobs,
   claimDueObserveJobs,
   claimDueTrafficJobs,
@@ -101,6 +104,7 @@ const EXPECTED_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   OCCURRENCE_SWEEP: "shared",
   DASHBOARD_LOG_FACTS_BACKFILL: "shared",
   LEDGER_SUMS: "shared",
+  HELD_CONVERSATIONS: "shared",
   // A lane of its own, drained by the scheduler's fast tick: on the traffic share it would wait
   // behind every ingestion row armed before it, five rows a tick for the whole install.
   OBSERVE: "observe",
@@ -153,6 +157,7 @@ const EXPECTED_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   OCCURRENCE_SWEEP: false,
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
+  HELD_CONVERSATIONS: true,
   OBSERVE: true,
   MEDIA_TEXT_FALLBACK: false,
   KNOWLEDGE_SOURCE_SYNC: false,
@@ -204,6 +209,7 @@ const EXPECTED_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   OCCURRENCE_SWEEP: false,
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
+  HELD_CONVERSATIONS: false,
   // One row per observed CONVERSATION, the same shape as DEBOUNCE's and the same answer: with a lane
   // of its own, no claim that holds a fixed-rate kind ever holds it.
   OBSERVE: false,
@@ -251,6 +257,7 @@ const EXPECTED_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   OCCURRENCE_SWEEP: false,
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
+  HELD_CONVERSATIONS: false,
   OBSERVE: false,
   MEDIA_TEXT_FALLBACK: false,
   KNOWLEDGE_SOURCE_SYNC: false,
@@ -302,6 +309,7 @@ const EXPECTED_DEATH_LEVEL: Record<
   OCCURRENCE_SWEEP: "warn",
   DASHBOARD_LOG_FACTS_BACKFILL: "warn",
   LEDGER_SUMS: "warn",
+  HELD_CONVERSATIONS: "error",
   OBSERVE: "warn",
   MEDIA_TEXT_FALLBACK: "error",
   KNOWLEDGE_SOURCE_SYNC: "warn",
@@ -372,6 +380,11 @@ describe.skipIf(!dbUp)("scheduler lanes", () => {
     record(
       "shared",
       await claimDueTrafficJobs(50, appDb, new Date(), tenantId),
+    );
+    // The pass over held conversations is in the shared lane too, claimed by a drain of its own.
+    record(
+      "shared",
+      await claimDueHeldJobs(50, 50, appDb, new Date(), tenantId),
     );
     record(
       "debounce",
@@ -715,6 +728,24 @@ describe.skipIf(!dbUp)("scheduler lanes", () => {
     }
     expect(sharedProviderConcurrency(20)).toBe(5);
     expect(sharedProviderConcurrency(1)).toBe(1);
+    // The held conversations' drain: one tenant never has every slot while there are two.
+    expect(heldSlots(20)).toEqual({ slots: 6, perTenant: 5 });
+    expect(heldSlots(8)).toEqual({ slots: 3, perTenant: 2 });
+    expect(heldSlots(6)).toEqual({ slots: 3, perTenant: 2 });
+    expect(heldSlots(5)).toEqual({ slots: 2, perTenant: 1 });
+    // Two, though no call is left then: with one, a tenant that hangs holds every other's.
+    expect(heldSlots(4)).toEqual({ slots: 2, perTenant: 1 });
+    expect(heldSlots(3)).toEqual({ slots: 1, perTenant: 1 });
+    // Too small to share or to reserve: one at a time, as the shared lane.
+    expect(heldSlots(2)).toEqual({ slots: 1, perTenant: 1 });
+    expect(heldSlots(1)).toEqual({ slots: 1, perTenant: 1 });
+    // With the shared lane's work and the compaction's, a call is left for a live reply from five on.
+    for (let budget = 5; budget <= 60; budget++)
+      expect(
+        heldSlots(budget).slots +
+          sharedProviderConcurrency(budget) +
+          defaultBatchSize(budget),
+      ).toBeLessThan(budget);
   });
 
   test("the tick claims only its fenced tenant's jobs", async () => {

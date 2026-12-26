@@ -311,6 +311,8 @@ const ERROR_COLUMN_LINES: Record<string, [number, ErrorSite | string]> = {
   "src/modules/playground/service.ts": [1, "flow-event"],
   // An upload row's own failure in the console, which never reaches a column.
   "src/client/pages/resources/useKnowledgeManager.tsx": [1, "unrelated"],
+  // The read shape of a credential's token: a code, a status and an identifier, never an error's text.
+  "src/modules/vault/access-token.ts": [1, "read"],
   // The line that decides a row an unconfirmed send left DEAD: a fixed sentence.
   "src/modules/chatwoot/delivery-sweep.ts": [1, "flow-event"],
   // The reconcile sweep's headline: a fixed sentence and a count, through writeFlowEvent.
@@ -350,7 +352,7 @@ const ERROR_COLUMN_LINES: Record<string, [number, ErrorSite | string]> = {
   "src/modules/other-inboxes/context.ts": [1, "flow-event"],
   // The follow-up sweep's re-arm reads the column to tell the scheduler's failure backoff from a row
   // that stood down: a select and the type it is handed as.
-  "src/modules/scheduler/service.ts": [6, "guarded + cleared + read"],
+  "src/modules/scheduler/service.ts": [5, "guarded + cleared + read"],
   // The model a captured call could not be priced for, named in a flow event.
   "src/modules/pricing/unpriced-alert.ts": [1, "flow-event"],
   "src/modules/proactive-limit/service.ts": [2, "flow-event"],

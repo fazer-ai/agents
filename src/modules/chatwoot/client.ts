@@ -476,6 +476,9 @@ export interface ChatwootConversationRef {
   customAttributes?: Record<string, unknown> | null;
   // Chatwoot's `last_activity_at` (epoch seconds on the wire), null when the payload carries none.
   lastActivityAt?: Date | null;
+  // The source id of the contact-inbox pairing the conversation belongs to (on WhatsApp, the customer's
+  // number), which Chatwoot names only on the conversation's last message. Null when it has none.
+  sourceId?: string | null;
 }
 
 // One conversation of an inbox listing, as the reconciliation sweep reads it: who holds it and when
@@ -512,13 +515,6 @@ function parseInboxConversation(
 // is the full address, and only substrings of it can match.
 const CONTACT_SEARCH_MAX_PAGES = 5;
 
-// A positive integer `id` on a JSON object, or null.
-function idOf(raw: unknown): number | null {
-  if (!raw || typeof raw !== "object") return null;
-  const id = Number((raw as { id?: unknown }).id);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
 function parseContact(raw: unknown): ChatwootContact | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -550,6 +546,14 @@ function epochSecondsToDate(v: unknown): Date | null {
     : null;
 }
 
+function sourceIdOf(messages: unknown): string | null {
+  const last = (Array.isArray(messages) ? messages.at(-1) : null) as {
+    conversation?: { contact_inbox?: { source_id?: unknown } | null } | null;
+  } | null;
+  const id = last?.conversation?.contact_inbox?.source_id;
+  return typeof id === "string" && id !== "" ? id : null;
+}
+
 function parseConversationRef(raw: unknown): ChatwootConversationRef | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -566,6 +570,7 @@ function parseConversationRef(raw: unknown): ChatwootConversationRef | null {
       o.custom_attributes && typeof o.custom_attributes === "object"
         ? (o.custom_attributes as Record<string, unknown>)
         : null,
+    sourceId: sourceIdOf(o.messages),
   };
 }
 
@@ -1118,6 +1123,53 @@ export class ChatwootClient {
     if (typeof res !== "object" || res === null || res.id !== agentBotId)
       return null;
     return res.bot_type !== undefined ? "bot" : "user";
+  }
+
+  // The same assignment, applied only while the conversation still is what the caller read: checked and
+  // written under the conversation's lock. A conversation that changed raises
+  // ChatwootStatusConflictError and nothing is written. False when this Chatwoot has no such route: it
+  // answers 404 having written nothing, and so does a conversation that is gone, so the conversation is
+  // read to tell them apart and that read's own 404 is what the caller gets.
+  async transferToAgentBot(
+    conversationId: number,
+    agentBotId: number,
+    expected: {
+      status: string;
+      assigneeType: string | null;
+      assigneeId: number | null;
+    },
+  ): Promise<boolean> {
+    let res: unknown;
+    try {
+      res = await this.request(
+        this.config.adminToken,
+        "POST",
+        `/conversations/${conversationId}/agent_bot_transfer`,
+        {
+          agent_bot_id: agentBotId,
+          expected_status: expected.status,
+          expected_assignee_type: expected.assigneeType,
+          expected_assignee_id: expected.assigneeId,
+        },
+      );
+    } catch (err) {
+      if (!(err instanceof ChatwootApiError)) throw err;
+      if (err.status === 409)
+        throw new ChatwootStatusConflictError(conversationId);
+      if (err.status !== 404) throw err;
+      await this.getConversation(conversationId);
+      return false;
+    }
+    const now = res as {
+      current_assignee_type?: unknown;
+      current_assignee_id?: unknown;
+    } | null;
+    if (
+      now?.current_assignee_type !== "AgentBot" ||
+      now.current_assignee_id !== agentBotId
+    )
+      throw new ChatwootStatusConflictError(conversationId);
+    return true;
   }
 
   // `expectedStatus` is the status the caller read before deciding: the fork applies the change only while
@@ -1744,6 +1796,14 @@ export class ChatwootClient {
       : null;
   }
 
+  // The account's language as Chatwoot spells it (`pt_BR`, `en`), from the same read.
+  async getAccountLocale(): Promise<string | null> {
+    const res = (await this.request(this.config.adminToken, "GET", "")) as {
+      locale?: unknown;
+    } | null;
+    return typeof res?.locale === "string" ? res.locale : null;
+  }
+
   // Inbox list for the mirror sync. Response is `{ payload: [{ id, name, channel_type, … }] }`
   // (confirmed against the chatwoot-pro fork's InboxPolicy/inbox index serializer).
   listInboxes(): Promise<unknown> {
@@ -2203,12 +2263,12 @@ export class ChatwootClient {
 
   // Creates a contact with its pairing on `inboxId` (admin token), the pairing Chatwoot keys a
   // WhatsApp contact by (its number without the `+`). The fork answers
-  // `{ payload: { contact, contact_inbox } }`; the pairing's id is null when the answer has none.
+  // `{ payload: { contact, contact_inbox } }`, where the pairing has a source id and no id.
   async createContactInInbox(p: {
     inboxId: number;
     phone: string;
     name?: string | null;
-  }): Promise<{ contactId: number; contactInboxId: number | null }> {
+  }): Promise<number> {
     const res = (await this.request(
       this.config.adminToken,
       "POST",
@@ -2219,29 +2279,10 @@ export class ChatwootClient {
         ...(p.name ? { name: p.name } : {}),
       },
     )) as { payload?: unknown } | null;
-    const payload = res?.payload as
-      | { contact?: unknown; contact_inbox?: unknown }
-      | undefined;
+    const payload = res?.payload as { contact?: unknown } | undefined;
     const c = parseContact(payload?.contact ?? payload);
     if (!c) throw new ChatwootApiError(502, "POST /contacts: missing id");
-    return { contactId: c.id, contactInboxId: idOf(payload?.contact_inbox) };
-  }
-
-  // The contact's pairing on an inbox, created when it has none. Chatwoot finds an existing pairing by
-  // its source id, so a call for a pairing that exists answers that one. Null when the answer names
-  // no id.
-  async ensureContactInbox(p: {
-    contactId: number;
-    inboxId: number;
-    sourceId: string;
-  }): Promise<number | null> {
-    const res = await this.request(
-      this.config.adminToken,
-      "POST",
-      `/contacts/${p.contactId}/contact_inboxes`,
-      { inbox_id: p.inboxId, source_id: p.sourceId },
-    );
-    return idOf(res);
+    return c.id;
   }
 
   // Whether the inbox keeps one conversation per contact (`lock_to_single_conversation`), which is
@@ -2344,6 +2385,27 @@ export class ChatwootClient {
       ids.add(id);
     }
     return ids;
+  }
+
+  // The source ids of the contact's pairings on an inbox: more than one after two contacts were merged.
+  async listContactSourceIds(
+    contactId: number,
+    inboxId: number,
+  ): Promise<string[]> {
+    const res = (await this.request(
+      this.config.adminToken,
+      "GET",
+      `/contacts/${contactId}`,
+    )) as { payload?: { contact_inboxes?: unknown } } | null;
+    const rows = res?.payload?.contact_inboxes;
+    if (!Array.isArray(rows))
+      throw new ChatwootApiError(502, "GET /contacts: missing contact_inboxes");
+    return rows.flatMap(
+      (row: { source_id?: unknown; inbox?: { id?: unknown } } | null) =>
+        typeof row?.source_id === "string" && Number(row.inbox?.id) === inboxId
+          ? [row.source_id]
+          : [],
+    );
   }
 
   // The contact's conversations as `{ id: display_id, inboxId, status }`.

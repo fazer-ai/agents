@@ -18,12 +18,14 @@ export interface GrantState {
     | "MCP"
     | "INTEGRATION"
     | "DOCUMENT"
-    | "CODE";
+    | "CODE"
+    | "DATA_TABLE";
   toolDefinitionId?: string | null;
   mcpServerConnectionId?: string | null;
   integrationInstanceId?: string | null;
   documentTemplateId?: string | null;
   codeToolDefinitionId?: string | null;
+  dataTableId?: string | null;
   knowledgeBaseIds?: string[];
   enabledTools?: string[];
 }

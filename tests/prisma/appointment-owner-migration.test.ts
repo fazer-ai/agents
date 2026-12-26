@@ -8,10 +8,10 @@ import { dbProbeFailed } from "@/tests/db-gate";
 
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 const MIGRATION =
-  "prisma/migrations/20261220180000_appointment_owner_and_google_mcp_calls/migration.sql";
+  "prisma/migrations/20261226010000_appointment_owner_and_google_mcp_calls/migration.sql";
 // The account and legacy-reset columns, and the marking, come in the migration after it.
 const MARKING =
-  "prisma/migrations/20261221120000_appointment_google_account_and_legacy_reset/migration.sql";
+  "prisma/migrations/20261226010100_appointment_google_account_and_legacy_reset/migration.sql";
 
 let dbUp = false;
 let marking = "";
@@ -46,10 +46,10 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
     const files = [
       MIGRATION,
       MARKING,
-      "prisma/migrations/20261222120000_google_tool_approvals/migration.sql",
-      "prisma/migrations/20261222180000_calendar_create_attempts/migration.sql",
-      "prisma/migrations/20261223120000_appointment_google_path/migration.sql",
-      "prisma/migrations/20261223200000_appointment_ended_at/migration.sql",
+      "prisma/migrations/20261226010200_google_tool_approvals/migration.sql",
+      "prisma/migrations/20261226010300_calendar_create_attempts/migration.sql",
+      "prisma/migrations/20261226010400_appointment_google_path/migration.sql",
+      "prisma/migrations/20261226010500_appointment_ended_at/migration.sql",
     ];
     const held: Record<string, string[][]> = {};
     for (const file of files) {
@@ -75,28 +75,28 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
       ]);
     }
     expect(held).toEqual({
-      "20261220180000_appointment_owner_and_google_mcp_calls": [
+      "20261226010000_appointment_owner_and_google_mcp_calls": [
         ["appointments"],
         ["appointments"],
         [],
         ["tenants"],
         ["vault_entries"],
       ],
-      "20261221120000_appointment_google_account_and_legacy_reset": [
+      "20261226010100_appointment_google_account_and_legacy_reset": [
         ["appointments"],
       ],
-      "20261222120000_google_tool_approvals": [
+      "20261226010200_google_tool_approvals": [
         [],
         ["tenants"],
         ["vault_entries"],
       ],
-      "20261222180000_calendar_create_attempts": [["tenants"]],
-      "20261223120000_appointment_google_path": [["appointments"]],
-      "20261223200000_appointment_ended_at": [["appointments"]],
+      "20261226010300_calendar_create_attempts": [["tenants"]],
+      "20261226010400_appointment_google_path": [["appointments"]],
+      "20261226010500_appointment_ended_at": [["appointments"]],
     });
   });
 
-  // Additive on top of 20261220180000: run again over a schema that already has its columns, the
+  // Additive on top of 20261226010000: run again over a schema that already has its columns, the
   // column statements change nothing and raise nothing.
   test("the account, subject and mark columns are added only where missing", async () => {
     const adds = marking
@@ -133,12 +133,12 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
         if (finished === "row") {
           await db.query(
             `UPDATE _prisma_migrations SET finished_at = now() - interval '3 days'
-              WHERE migration_name = '20261220180000_appointment_owner_and_google_mcp_calls'`,
+              WHERE migration_name = '20261226010000_appointment_owner_and_google_mcp_calls'`,
           );
         } else {
           await db.query(
             `DELETE FROM _prisma_migrations
-              WHERE migration_name = '20261220180000_appointment_owner_and_google_mcp_calls'`,
+              WHERE migration_name = '20261226010000_appointment_owner_and_google_mcp_calls'`,
           );
         }
         for (const [id, closedAgo] of [
@@ -210,7 +210,7 @@ describe.skipIf(!dbUp)("migration: the appointment owner columns", () => {
       // The ownership migration finished an hour ago: closes before it are the previous release's.
       await db.query(
         `UPDATE _prisma_migrations SET finished_at = now() - interval '1 hour'
-          WHERE migration_name = '20261220180000_appointment_owner_and_google_mcp_calls'`,
+          WHERE migration_name = '20261226010000_appointment_owner_and_google_mcp_calls'`,
       );
       for (const [label, provider, at, closed] of rows) {
         await db.query(

@@ -97,7 +97,8 @@ export type SchedulerJobKind =
   | "INGEST_FALLBACK"
   | "OTHER_INBOX_SUMMARY"
   | "DASHBOARD_LOG_FACTS_BACKFILL"
-  | "LEDGER_SUMS";
+  | "LEDGER_SUMS"
+  | "HELD_CONVERSATIONS";
 
 export interface ClaimedJob {
   id: bigint;
@@ -363,7 +364,7 @@ export function dedupeKeyStartsWith(prefix: string): Prisma.Sql {
 
 // The prefix cancel's statement, for `cancelPendingJobsByPrefix` and its episode-fenced sibling, so a
 // test reads the plan it gets under the tenant policy. With `atOrBelowMessageId`, only rows whose
-// numeric `atMessageId` is at or below it.
+// numeric `atMessageId` is at or below it, and with no newer work queued behind them (QUEUED_BEHIND).
 export function cancelPendingByPrefixSql(
   kind: SchedulerJobKind,
   prefix: string,
@@ -379,7 +380,8 @@ export function cancelPendingByPrefixSql(
            atOrBelowMessageId === undefined
              ? Prisma.empty
              : Prisma.sql`AND jsonb_typeof(payload->'atMessageId') = 'number'
-                 AND (payload->>'atMessageId')::numeric <= ${atOrBelowMessageId}`
+                 AND (payload->>'atMessageId')::numeric <= ${atOrBelowMessageId}
+                 AND NOT jsonb_path_exists(payload, ${`$.${QUEUED_BEHIND}[*] ? (@ > $boundary)`}::jsonpath, jsonb_build_object('boundary', ${atOrBelowMessageId}::numeric))`
          }`;
 }
 
@@ -899,6 +901,13 @@ export async function revokeJobsByKeyPrefixOn(
 // a test of tenants sharing one cannot fence to a single tenant). Unset in production.
 export type TenantFence = bigint | readonly bigint[];
 
+// A claim that shares its slots between tenants and leaves none of them more than `perTenant`.
+export interface TenantShare {
+  perTenant: number;
+  // The runs that count towards it. `excludeIds` when left out.
+  holding?: bigint[];
+}
+
 // A claim ordered by kind, then by the row's age (`trafficOrder`). Age is `created_at`, not `run_at`:
 // a row rescheduled into the future (a recovery whose conversation was busy) keeps its place once it
 // is due again, instead of going behind every row armed before its new `run_at`, which under a
@@ -923,8 +932,9 @@ export function claimSql(
   tenantId?: TenantFence,
   excludeIds?: bigint[],
   keyPrefix?: string,
-  // Share the slots between tenants instead of oldest-first. Only the debounce lane asks for it.
-  share?: boolean,
+  // Share the slots between tenants instead of oldest-first, with at most `perTenant` of them in one
+  // tenant's hands. The debounce lane and the held conversations' drain ask for it.
+  share?: boolean | TenantShare,
   // Ignored with `share`.
   order?: ClaimOrder,
 ): Prisma.Sql {
@@ -953,13 +963,19 @@ export function claimSql(
   // then locked (Postgres refuses FOR UPDATE with a window function). The lock step repeats every
   // predicate on `s`, because Postgres re-checks only the locked relation's conditions against a row
   // changed since the snapshot.
+  const shareCap =
+    typeof share === "object"
+      ? Prisma.sql`AND r.share <= ${share.perTenant}`
+      : Prisma.empty;
+  const holding =
+    (typeof share === "object" ? share.holding : undefined) ?? excludeIds;
   const due = share
     ? Prisma.sql`
     inflight AS (
       ${
-        excludeIds && excludeIds.length > 0
+        holding && holding.length > 0
           ? Prisma.sql`SELECT tenant_id, count(*)::int AS n FROM scheduler_jobs
-      WHERE id IN (${Prisma.join(excludeIds)}) AND ${kindFilter} GROUP BY tenant_id`
+      WHERE id IN (${Prisma.join(holding)}) AND ${kindFilter} GROUP BY tenant_id`
           : Prisma.sql`SELECT NULL::bigint AS tenant_id, 0 AS n WHERE false`
       }
     ),
@@ -977,7 +993,7 @@ export function claimSql(
       SELECT s.id, r.share AS k1, r.ranked_run_at AS k2, r.ranked_id AS k3
       FROM scheduler_jobs s JOIN ranked r ON r.ranked_id = s.id
       WHERE status = 'PENDING' ${dueClause} AND ${kindFilter}
-        ${tenantClause} ${excludeClause}
+        ${tenantClause} ${excludeClause} ${shareCap}
       ORDER BY r.share, r.ranked_run_at, r.ranked_id
       FOR UPDATE OF s SKIP LOCKED
       LIMIT ${lim}
@@ -1052,7 +1068,7 @@ async function claimWhere(
   // for the barrier below, and the second is the half that matters: a job deferred for a turn sits
   // with run_at a minute out, and those are precisely the messages a starting turn is missing.
   keyPrefix?: string,
-  share?: boolean,
+  share?: boolean | TenantShare,
   order?: ClaimOrder,
 ): Promise<ClaimedJob[]> {
   // NOTE: a lane claims nothing once the shutdown drain started (src/lib/shutdown.ts). The barrier's
@@ -1086,7 +1102,7 @@ async function selectClaim(
   tenantId: TenantFence | undefined,
   excludeIds: bigint[] | undefined,
   keyPrefix: string | undefined,
-  share: boolean | undefined,
+  share: boolean | TenantShare | undefined,
   order: ClaimOrder | undefined,
 ): Promise<ClaimedJob[]> {
   return asSuperAdminOn(base, async (db) => {
@@ -1190,16 +1206,46 @@ export async function releaseClaim(
   return { applied: count > 0 };
 }
 
-// The main (slow) tick claims everything except debounce, which needs the fast tick to honor the
-// per-agent window. `tenantId` is test-only isolation: the claim is cross-tenant, and concurrent
+// The main (slow) tick claims the shared lane's fixed-rate kinds, less HELD_CONVERSATIONS, which has a
+// drain of its own (claimDueHeldJobs). `tenantId` is test-only isolation: the claim is cross-tenant, and concurrent
 // suites on the shared test database would steal each other's jobs. Unset in production.
 export function claimDueJobs(
   limit: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
 ): Promise<ClaimedJob[]> {
-  return claimWhere(limit, base, now, laneFilter("shared", false), tenantId);
+  return claimWhere(
+    limit,
+    base,
+    now,
+    Prisma.sql`${laneFilter("shared", false)} AND NOT (${HELD_FILTER})`,
+    tenantId,
+  );
+}
+
+const HELD_FILTER = Prisma.sql`kind = 'HELD_CONVERSATIONS'`;
+
+// The passes over what a stopped agent was holding, claimed by their own drain (./worker.ts,
+// runHeldTick). `holding` is that drain's rows with a slot, which count towards their tenant's share.
+export function claimDueHeldJobs(
+  limit: number,
+  perTenant: number,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+  tenantId?: TenantFence,
+  holding: bigint[] = [],
+): Promise<ClaimedJob[]> {
+  return claimWhere(
+    limit,
+    base,
+    now,
+    HELD_FILTER,
+    tenantId,
+    undefined,
+    undefined,
+    { perTenant, holding },
+  );
 }
 
 // The traffic-proportional half of the shared lane, claimed separately and with its own limit. One
@@ -1212,7 +1258,7 @@ export function claimDueTrafficJobs(
   limit: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
   spendCap?: number,
 ): Promise<ClaimedJob[]> {
   return claimWhere(
@@ -1249,7 +1295,7 @@ export function claimDueObserveJobs(
   limit: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
 ): Promise<ClaimedJob[]> {
   return claimWhere(limit, base, now, laneFilter("observe"), tenantId);
 }
@@ -1498,6 +1544,14 @@ export async function rescheduleJob(
   return { applied: count > 0 };
 }
 
+// Work a kind queued on its own row, to run after the attempt in flight (the observer's notes,
+// observe/job.ts). The row that dies with some goes back to PENDING instead, in the statement that
+// would have ended it and marked so the next run only hands that work on: written DEAD first, a crash
+// or an error before the second write would leave it on a row nothing claims.
+export const QUEUED_BEHIND = "queuedNoteIds";
+export const TURN_ENDED = "noteTurnEnded";
+const TURN_ENDED_PATCH = JSON.stringify({ [TURN_ENDED]: true });
+
 // Failure: attempts++, retry with backoff until the cap, then DEAD (at once when `final`: a failure
 // no retry can change, see `failsUntilAccountFixed`). The error goes through
 // `sanitizeErrorMessage`: a character Postgres refuses would fail the whole transition and leave the
@@ -1513,7 +1567,13 @@ export async function failJob(
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
   final = false,
-): Promise<{ deadLettered: boolean; applied: boolean; exhausted: boolean }> {
+): Promise<{
+  deadLettered: boolean;
+  applied: boolean;
+  exhausted: boolean;
+  // The attempt is lost like a dead one, but the row went on to the work queued behind it.
+  handedOn: boolean;
+}> {
   const next = attempts + 1;
   const spent = final || next >= MAX_ATTEMPTS;
   // A never-dead kind past its budget stays PENDING and backs off, capped: the caller announces it
@@ -1521,34 +1581,49 @@ export async function failJob(
   const neverDead = JOB_NEVER_DEAD[kind];
   const dead = spent && !neverDead;
   const delay = backoffMs(next, JOB_RETRY_BASE_MS[kind]);
+  if (dead) {
+    const [row] = await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      (db) =>
+        db.$queryRaw<{ status: string }[]>`
+        UPDATE scheduler_jobs
+           SET status = CASE WHEN NOT jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
+               attempts = CASE WHEN jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 0 ELSE ${next}::int END,
+               payload = CASE WHEN jsonb_exists(payload, ${QUEUED_BEHIND}) THEN payload || ${TURN_ENDED_PATCH}::jsonb ELSE payload END,
+               last_error = ${sanitizeErrorMessage(error)},
+               updated_at = now()
+         WHERE id = ${id} AND tenant_id = ${tenantId} AND status = 'CLAIMED' AND claim_seq = ${claimSeq}
+        RETURNING status::text`,
+    );
+    return {
+      deadLettered: row?.status === "DEAD",
+      applied: row !== undefined,
+      exhausted: false,
+      handedOn: row?.status === "PENDING",
+    };
+  }
   const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.schedulerJob.updateMany({
       where: { id, status: "CLAIMED", claimSeq },
-      data: dead
-        ? {
-            status: "DEAD",
-            attempts: next,
-            lastError: sanitizeErrorMessage(error),
-          }
-        : {
-            status: "PENDING",
-            attempts: next,
-            runAt: new Date(
-              now.getTime() +
-                (neverDead
-                  ? Math.min(delay, NEVER_DEAD_MAX_BACKOFF_MS)
-                  : delay),
-            ),
-            lastError: sanitizeErrorMessage(error),
-          },
+      data: {
+        status: "PENDING",
+        attempts: next,
+        runAt: new Date(
+          now.getTime() +
+            (neverDead ? Math.min(delay, NEVER_DEAD_MAX_BACKOFF_MS) : delay),
+        ),
+        lastError: sanitizeErrorMessage(error),
+      },
     }),
   );
   // NOTE: `applied` is separate because `deadLettered: false` is also a healthy retry, so the caller
   // could not tell a recorded failure from a refused one.
   return {
-    deadLettered: dead && count > 0,
+    deadLettered: false,
     applied: count > 0,
     exhausted: spent && neverDead && count > 0,
+    handedOn: false,
   };
 }
 
@@ -1606,10 +1681,13 @@ export function reapSql(
         : Prisma.sql`AND tenant_id IN (${Prisma.join([...tenantId])})`;
   const kindClause =
     kind != null ? Prisma.sql`AND kind = ${kind}` : Prisma.empty;
+  const dies = Prisma.sql`attempts + 1 >= ${MAX_ATTEMPTS} AND NOT (kind::text = ANY(${NEVER_DEAD_KINDS}))`;
+  const handsOn = Prisma.sql`${dies} AND jsonb_exists(payload, ${QUEUED_BEHIND})`;
   return Prisma.sql`
       UPDATE scheduler_jobs
-      SET status = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} AND NOT (kind::text = ANY(${NEVER_DEAD_KINDS})) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
-          attempts = attempts + 1,
+      SET status = CASE WHEN ${dies} AND NOT jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
+          attempts = CASE WHEN ${handsOn} THEN 0 ELSE attempts + 1 END,
+          payload = CASE WHEN ${handsOn} THEN payload || ${TURN_ENDED_PATCH}::jsonb ELSE payload END,
           claimed_at = NULL,
           updated_at = now()
       WHERE status = 'CLAIMED' AND claimed_at < ${cutoff} ${tenantClause} ${kindClause}
@@ -1621,7 +1699,7 @@ export async function reapStaleJobs(
   staleMs: number,
   base: PrismaClient = basePrisma,
   now: Date = new Date(),
-  tenantId?: bigint,
+  tenantId?: TenantFence,
   // Restrict the reap to one kind. A lane with its own worker reaps its OWN stale claims, because
   // the worker flags are independent: with the scheduler disabled and that lane enabled, nothing
   // else re-pends a row left CLAIMED by a process that died mid-job, and the dedicated tick only

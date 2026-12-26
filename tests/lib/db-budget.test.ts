@@ -64,6 +64,12 @@ describe("connection budget", () => {
     }
   });
 
+  test("the connection that holds a proactive message's customer counts on the main server", () => {
+    expect(
+      poolShares().find((p) => p.note === "proactive message customer hold"),
+    ).toMatchObject({ size: 1, url: config.databaseUrl ?? "" });
+  });
+
   test("a sum equal to what the server accepts fits, one more is refused naming every pool", async () => {
     // 45 + 45 + 4 + 3 = 97 = 100 - 3 reserved
     const fit = await assertConnectionBudget(

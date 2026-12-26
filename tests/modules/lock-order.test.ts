@@ -12,6 +12,10 @@ import {
   updateCodeTool,
 } from "@/modules/code-tools/service";
 import {
+  createDataTable,
+  deleteDataTable,
+} from "@/modules/data-tables/service";
+import {
   createDocumentTemplate,
   deleteDocumentTemplate,
   updateDocumentTemplate,
@@ -189,7 +193,20 @@ describe.skipIf(!dbUp)(
       );
     });
 
-    // NOTE: The fourth path, and the one that takes NO row lock on a tool: it locks the AGENT row, deletes
+    // An edit of a data table takes no tool name, so only its delete is in the order.
+    test("data tables: delete", async () => {
+      const created = await createDataTable(
+        ctx(),
+        { name: `ordem ${uniq()}`, columns: [{ name: "a", type: "text" }] },
+        appDb,
+      );
+      const id = BigInt(created.id);
+      await parksOnTheNamespaceFirst("data_tables", id, () =>
+        deleteDataTable(ctx(), id, appDb),
+      );
+    });
+
+    // NOTE: The last path, and the one that takes NO row lock on a tool: it locks the AGENT row, deletes
     // the selection rows, and only then asks the foreign key for the tool, which is enough to close the
     // cycle against a delete holding the tool row (`tests/modules/grant-target-vanishes.test.ts` forces
     // it). The lock comes first here for the same reason, so the probe asks for the agent's row.

@@ -13,6 +13,7 @@ import {
   ChatwootClient,
   type ChatwootInboxConversation,
 } from "@/modules/chatwoot/client";
+import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   LEDGER_RETENTION_MS,
   RECONCILE_MAX_LOOKBACK_MS,
@@ -27,7 +28,6 @@ import {
   reconcileFromChatwoot,
   reconcileSweepHandler,
 } from "@/modules/chatwoot/reconcile-sweep";
-import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/recover-delivery";
 import { alertSummary } from "@/modules/flowlog/alerts";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";

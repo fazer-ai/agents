@@ -314,7 +314,7 @@ const PROACTIVE_RECORD_KWARG = "fazerProactiveRecord";
 export function proactiveRecordMessage(
   conversationId: number | null,
   text: string,
-  record: { dispatchId: string; answerUntil: Date | null },
+  record: { dispatchId: string; answerUntil: Date | null; tap?: boolean },
   id?: string,
   sentAt?: Date | null,
 ): HumanMessage {
@@ -326,6 +326,7 @@ export function proactiveRecordMessage(
       [PROACTIVE_RECORD_KWARG]: {
         dispatchId: record.dispatchId,
         answerUntil: record.answerUntil?.toISOString() ?? null,
+        ...(record.tap === true ? { tap: true } : {}),
       },
       ...(conversationId === null ? {} : conversationStamp(conversationId)),
       ...sentAtStamp(sentAt),
@@ -335,6 +336,38 @@ export function proactiveRecordMessage(
 
 export function isProactiveRecord(message: BaseMessage): boolean {
   return hasMarker(message, "proactive_record");
+}
+
+// The dispatch a send record answers for. Null for any other message.
+export function proactiveRecordDispatch(message: BaseMessage): string | null {
+  if (!isProactiveRecord(message)) return null;
+  const bag = message.additional_kwargs?.[PROACTIVE_RECORD_KWARG] as
+    | { dispatchId?: unknown }
+    | undefined;
+  return typeof bag?.dispatchId === "string" ? bag.dispatchId : null;
+}
+
+// The send record of a message the channel refused, in the place of the one that said it was received:
+// the same id, attendance and date, with the new text and no answer window. Null when `message` is not
+// that dispatch's send record: the record of a tap on it is not.
+export function refusedProactiveRecord(
+  message: BaseMessage,
+  dispatchId: string,
+  text: string,
+): HumanMessage | null {
+  if (!isProactiveRecord(message)) return null;
+  const bag = message.additional_kwargs?.[PROACTIVE_RECORD_KWARG] as
+    | { dispatchId?: unknown; tap?: unknown }
+    | undefined;
+  if (bag?.dispatchId !== dispatchId || bag.tap === true) return null;
+  return new HumanMessage({
+    ...(message.id === undefined ? {} : { id: message.id }),
+    content: text,
+    additional_kwargs: {
+      ...message.additional_kwargs,
+      [PROACTIVE_RECORD_KWARG]: { dispatchId, answerUntil: null },
+    },
+  });
 }
 
 // Whether a send record still answers for its dispatch at `now`: its window has not closed. A record
@@ -755,21 +788,17 @@ export function isUnranToolResult(message: BaseMessage): boolean {
 // returned because its own fence may answer differently now: the channel-redirect one reads
 // `agent.enabled` on every ask, so an agent switched off and back on during the call would look like
 // an ordinary SILENT turn, and the caller would mark the message handled without rolling back. Read
-// positionally, as the boundary emits it (the refusals, then the empty turn): an OLDER refusal still
-// in the thread cannot sit second to last, because every later invoke appends its own turn after it.
+// off the terminator alone, which the rollback takes away: the refused calls stay, and the message
+// that was owed, answered again by another turn, puts its reply right after them.
 export function turnWasCalledOff(produced: readonly BaseMessage[]): boolean {
-  const beforeLast = produced.at(-2);
   const last = produced.at(-1);
   return (
-    (beforeLast !== undefined && isCalledOffToolResult(beforeLast)) ||
-    (last !== undefined &&
-      typeOf(last) === "ai" &&
-      hasMarker(last, "called_off"))
+    last !== undefined && typeOf(last) === "ai" && hasMarker(last, "called_off")
   );
 }
 
-// The same refusal where no call is left to answer: the empty terminator itself carries the marker,
-// for a turn called off in the agent node (a reply's review awaited while the turn was lost).
+// The empty message a called-off turn ends on, at the tool boundary or in the agent node (a reply's
+// review awaited while the turn was lost).
 export function calledOffTerminator(): AIMessage {
   return new AIMessage({
     content: "",

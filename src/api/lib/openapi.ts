@@ -70,6 +70,7 @@ export function errorDescription(status: number, routeCauses?: string): string {
 function errorSchema(
   status: number,
   description?: string,
+  extra?: Record<string, TSchema>,
 ): typeof ErrorResponse {
   return t.Object(
     {
@@ -81,6 +82,7 @@ function errorSchema(
             "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
         }),
       ),
+      ...extra,
     },
     { description: errorDescription(status, description) },
   );
@@ -90,9 +92,27 @@ function errorSchema(
 // body. The `const` type parameter keeps LITERAL numeric keys: a `Record<number, …>` would tell the
 // Eden treaty client that every status, 200 included, is the error body. A status can come as
 // `[status, description]` when the route's reason for it is worth saying, because what a route
-// refuses and why belongs to the response, not to the route's description.
-type ErrorStatus = number | readonly [number, string];
-type StatusOf<E> = E extends readonly [infer N extends number, string] ? N : E;
+// refuses and why belongs to the response, not to the route's description. The third item is what that
+// answer carries beside the sentence, published and left out of the type.
+type ErrorStatus =
+  | number
+  | readonly [number, string]
+  | readonly [number, string, Record<string, TSchema>];
+type StatusOf<E> = E extends readonly [infer N extends number, ...unknown[]]
+  ? N
+  : E;
+
+// The keys of an open record (`t.Record(t.String(), t.Unknown())`), each with its description, for the
+// published document only. Never a `properties` on the schema itself: Elysia's `normalize` strips
+// what a schema with `properties` does not declare, and these records are open so the service can
+// refuse an unsupported shape with a message of its own. normalizeOpenApiDocument publishes them.
+export const DESCRIBED_KEYS = "x-described-keys";
+
+export function describedKeys(
+  keys: Record<string, string>,
+): Record<typeof DESCRIBED_KEYS, Record<string, string>> {
+  return { [DESCRIBED_KEYS]: keys };
+}
 
 export function errors<const S extends readonly ErrorStatus[]>(
   ...statuses: S
@@ -101,11 +121,12 @@ export function errors<const S extends readonly ErrorStatus[]>(
     [K in StatusOf<S[number]> & number]: typeof ErrorResponse;
   };
   for (const entry of statuses) {
-    const [code, description] =
-      typeof entry === "number" ? [entry, undefined] : entry;
+    const [code, description, extra] =
+      typeof entry === "number" ? [entry] : entry;
     (out as Record<number, typeof ErrorResponse>)[code] = errorSchema(
       code,
       description,
+      extra,
     );
   }
   return out;

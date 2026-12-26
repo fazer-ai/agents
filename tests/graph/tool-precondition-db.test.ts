@@ -203,6 +203,7 @@ describe.skipIf(!dbUp)(
         contactDbId: null,
         conversationDbId,
         contactVoiceReply: null,
+        dataTableSelections: [],
         documentSelections: [],
         handoffConfig: HANDOFF_DEFAULTS,
         kanbanConfig: KANBAN_DEFAULTS,

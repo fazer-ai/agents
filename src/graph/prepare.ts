@@ -108,6 +108,7 @@ import {
   readCrossInboxCaseConfig,
   renderCaseSubject,
 } from "@/modules/cross-inbox-case/settings";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
 import { resolveVariantOverride } from "@/modules/experiments/service";
 import {
   emitFlowEvent,
@@ -188,6 +189,7 @@ import { llmNormalizeForSpeech } from "@/modules/tts/normalize";
 import { resolveNormalizeModel } from "@/modules/tts/normalize-model";
 import { readTtsConfig, type TtsConfig } from "@/modules/tts/settings";
 import {
+  renewInjectableCredential,
   resolveCredentialFields,
   resolveGoogleCredentialAccess,
   resolveInjectableCredential,
@@ -254,6 +256,10 @@ import {
   type PriorityCallReporter,
 } from "./tools/catalog";
 import { buildCodeTools } from "./tools/code";
+import {
+  buildDataTableTools,
+  type DataTableSelection,
+} from "./tools/data-tables";
 import type { BasisRefusalReporter } from "./tools/declared-basis";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
 import { sanitizeToolName } from "./tools/http";
@@ -263,7 +269,11 @@ import {
   type McpLoadDeps,
   type McpSelection,
 } from "./tools/mcp";
-import { claimNames, configNativeNames } from "./tools/name-owners";
+import {
+  claimNames,
+  configNativeNames,
+  selectionsFor,
+} from "./tools/name-owners";
 import { buildRagTools } from "./tools/rag";
 import { logSchemaRefusals } from "./tools/refusal-log";
 import { buildReplyAsTextTool, type ReplyChoice } from "./tools/reply-as-text";
@@ -297,6 +307,8 @@ function readMaxDistance(settings: unknown): number | null {
 
 export interface AgentConfig {
   agentId: bigint;
+  // Whether the agent observes instead of answering (`isMonitoring`).
+  monitoring: boolean;
   // The persona's Chatwoot Agent Bot: numeric id (gate "our bot") + decrypted access token (used to
   // post AS this persona). null when the persona has no bot on this instance yet (e.g. playground).
   agentBotId: number | null;
@@ -354,6 +366,7 @@ export interface AgentConfig {
   mcpSelections: McpSelection[];
   integrationSelections: IntegrationSelection[];
   documentSelections: DocumentSelection[];
+  dataTableSelections: DataTableSelection[];
   ragConfig?: RagConfig;
   langfuseCfg: LangfuseConfig | null;
   // TTS (audio reply) config + the contact's stored preference, for the reply-modality decision.
@@ -607,6 +620,8 @@ export async function loadAgentConfig(
     // The grants to load instead of the saved ones: the editor's unsaved set, for the call-floor
     // estimate of what saving it would send.
     toolSelections?: AgentToolSelections;
+    // The mode those grants are for, in place of the saved one: the editor's unsaved mode.
+    mode?: string;
   } = {},
 ): Promise<AgentConfig | null> {
   const agent = await db.agent.findUnique({
@@ -1006,7 +1021,10 @@ export async function loadAgentConfig(
       crossInboxCaseConfig.subjectTemplate = null;
   }
   const langfuseCfg = await resolveLangfuseConfig(db, args.tenantId);
-  const sel = opts.toolSelections ?? (await loadToolSelections(db, agent.id));
+  const sel = selectionsFor(
+    { mode: opts.mode ?? agent.mode, settings: effSettings },
+    opts.toolSelections ?? (await loadToolSelections(db, agent.id)),
+  );
   // A/B: an active experiment for this agent may override the system prompt for this thread.
   const promptOverride = opts.skipExperiment
     ? null
@@ -1224,6 +1242,7 @@ export async function loadAgentConfig(
   const limits = readLimitsConfig(effSettings);
   return {
     agentId: agent.id,
+    monitoring: isMonitoring(opts.mode ?? agent.mode),
     agentBotId: bot?.chatwootAgentBotId ?? null,
     agentBotToken: bot ? decryptJson<string>(bot.accessToken) : null,
     conversationDbId: conv?.id ?? null,
@@ -1264,6 +1283,7 @@ export async function loadAgentConfig(
     mcpSelections: sel.mcpSelections,
     integrationSelections: sel.integrationSelections,
     documentSelections: sel.documentSelections,
+    dataTableSelections: sel.dataTableSelections,
     ragConfig: sel.ragConfig,
     langfuseCfg,
     ttsConfig: ttsCfg,
@@ -1490,14 +1510,22 @@ export interface ToolsetCtx {
 
 // The flow line a tool's side effect reports. A failure is an `error` line (warn unless the tool asks
 // for info); `status: "ok"` is the record of one that went through, never an error.
-// The names this agent's sensitive HTTP and code tools reach the model under, for a
+// The names this agent's sensitive HTTP and code tools and tables reach the model under, for a
 // caller built before the toolset is (the guardrails' value logging).
 export function sensitiveToolNamesOf(cfg: {
   httpToolDefs: readonly LoadedHttpToolDef[];
   codeToolDefs: readonly LoadedCodeToolDef[];
+  dataTableSelections: readonly DataTableSelection[];
 }): Set<string> {
   return sensitiveDefNames(
-    [...cfg.httpToolDefs, ...cfg.codeToolDefs],
+    [
+      ...cfg.httpToolDefs,
+      ...cfg.codeToolDefs,
+      ...cfg.dataTableSelections.map((d) => ({
+        name: dataTableQueryToolName(d.slug),
+        sensitive: d.sensitive,
+      })),
+    ],
     sanitizeToolName,
   );
 }
@@ -1778,6 +1806,8 @@ export async function buildToolset(
     // the `vault:<id>` ref and returns a fresh access token, refreshing via Google when stale.
     refreshCredential: (tenantId, ref) =>
       resolveInjectableCredential(ctx.base, tenantId, ref),
+    renewCredential: (tenantId, ref, rejected) =>
+      renewInjectableCredential(ctx.base, tenantId, ref, rejected),
     // NOTE: A connection that fails discovery degrades the toolset silently (fail-open). When a flow ctx is
     // present, also surface it as a flowlog `tool` warn → visible in the Logs page and (inbox traffic
     // only) paged to alert channels. Best-effort: the emit is fire-and-forget and never throws.
@@ -2307,6 +2337,8 @@ export async function buildToolset(
             }),
       http: buildHttpTools(cfg.httpToolDefs, {
         resolveCredential,
+        renewCredential: (ref: string, rejected: string) =>
+          renewInjectableCredential(ctx.base, ctx.tenantId, ref, rejected),
         resolveCredentialFields: (ref: string) =>
           resolveCredentialFields(ctx.base, ctx.tenantId, ref),
         emitAck,
@@ -2351,6 +2383,11 @@ export async function buildToolset(
         }),
         proactiveData,
         onSideEffectError,
+      }),
+      table: buildDataTableTools(cfg.dataTableSelections, {
+        tenantId: ctx.tenantId,
+        agentId: cfg.agentId,
+        base: ctx.base,
       }),
       mcp: mcpTools,
       toolpack: toolpackTools,

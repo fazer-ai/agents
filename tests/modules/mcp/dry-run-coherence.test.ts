@@ -6,6 +6,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
+import * as dataTables from "@/modules/mcp/data-tables";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import * as proactiveMessages from "@/modules/mcp/proactive-messages";
 import { buildMcpServer } from "@/modules/mcp/server";
@@ -216,6 +217,42 @@ const TABLE: Record<string, Row> = {
     why: "code tool does not exist",
     pastOwnership:
       "measured, and it DIVERGED: a rename onto a name the tenant already used, an HTTP tool's included, and onto a native's. Covered below, in \"a preview asks what the core asks once it has the row\", with both inverses pinned.",
+  },
+  data_table_create: {
+    args: { name: "t", columns: [] },
+    why: "a table needs a column",
+  },
+  data_table_delete: {
+    args: { table_id: NOPE },
+    why: "table does not exist",
+    pastOwnership:
+      "read: the preview runs the apply's own service call in a transaction rolled back at the end, here and on the six rows below, so past ownership there is no second judgement to diverge.",
+  },
+  data_table_update: {
+    args: { table_id: NOPE, name: "x" },
+    why: "table does not exist",
+    pastOwnership: "read: the same service call, rolled back.",
+  },
+  data_table_rows_add: {
+    args: { table_id: NOPE, rows: [{ a: "1" }] },
+    why: "table does not exist",
+    pastOwnership: "read: the same service call, rolled back.",
+  },
+  data_table_row_update: {
+    args: { table_id: NOPE, row_id: NOPE, version: 1, values: {} },
+    why: "table does not exist",
+    pastOwnership: "read: the same service call, rolled back.",
+  },
+  data_table_import: {
+    args: { table_id: NOPE, csv: "a\n1", mode: "append" },
+    why: "table does not exist",
+    pastOwnership:
+      "read: the same import, rolled back; only a missing revision on a replace is left to the apply, since the preview is what answers it.",
+  },
+  data_table_rows_delete: {
+    args: { table_id: NOPE, row_ids: [NOPE] },
+    why: "table does not exist",
+    pastOwnership: "read: the same service call, rolled back.",
   },
   document_template_create: { args: { name: "" }, why: "empty name" },
   document_template_delete: {
@@ -678,6 +715,7 @@ const FNS = {
   ...writeInstanceHealth,
   ...writeKnowledge,
   ...writeOccurrences,
+  ...dataTables,
   ...proactiveMessages,
   ...writeSettings,
   ...writeWebhooks,

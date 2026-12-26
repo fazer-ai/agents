@@ -14,9 +14,9 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { markUndisclosed, undisclosedMoved } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
 import {
-  documentHoldingToolName,
   isRagToolName,
   lockToolNames,
+  resourceHoldingToolName,
   toolsUnderModelName,
 } from "@/modules/tool-definitions/namespace";
 import {
@@ -252,15 +252,16 @@ async function assertNameFree(
       "name",
     );
   }
-  const [under, document] = await Promise.all([
+  const [under, resource] = await Promise.all([
     // By the name the MODEL sees, not by the stored spelling: a row written before names were
     // canonicalized reaches the model normalized, and two spellings would then be one name there.
     toolsUnderModelName(db, name),
-    // A document template publishes `send_<slug>`, and it is assembled before either tool table.
-    moving ? documentHoldingToolName(db, name) : null,
+    // A document template publishes `send_<slug>` and a data table `query_<slug>`, assembled before
+    // either tool table.
+    moving ? resourceHoldingToolName(db, name) : null,
   ]);
   const own = under.codeIds.filter((id) => id !== exceptId);
-  if (own.length > 0 || under.httpIds.length > 0 || document) {
+  if (own.length > 0 || under.httpIds.length > 0 || resource) {
     throw new ConflictError(
       "tool name already in use",
       "errors.codeToolNameTaken",

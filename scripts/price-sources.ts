@@ -26,6 +26,9 @@ export type Rates = {
   output: number;
 };
 export type Entry = Rates & { tiers?: (Rates & { above: number })[] };
+// A row of the table. `lastListed` is on a model its source no longer lists: the date of the last read
+// that had it, whose rates it keeps.
+export type TableRow = Entry & { lastListed?: string };
 
 // USD per token → USD per million tokens, rounded so float noise does not show up as a price change.
 // OpenRouter states its rates as decimal strings, LiteLLM as numbers; a negative rate is OpenRouter's
@@ -141,17 +144,56 @@ export function openrouterModels(body: unknown): Record<string, Entry> {
   return models;
 }
 
-// How many rows each source holds in a table, so a broken read of one source is told apart from a
-// real change in the other.
+// How many rows each source listed in a table, so a broken read of one source is told apart from a
+// real change in the other. A row kept after its source dropped it is not counted: those only pile up,
+// and counting them would end up refusing a whole read.
 export function countBySource(models: Record<string, unknown>) {
-  let openrouter = 0;
-  for (const k of Object.keys(models))
-    if (k.startsWith(OPENROUTER_PREFIX)) openrouter++;
-  return { litellm: Object.keys(models).length - openrouter, openrouter };
+  const counts = { litellm: 0, openrouter: 0 };
+  for (const [k, row] of Object.entries(models)) {
+    if ((row as TableRow).lastListed !== undefined) continue;
+    counts[k.startsWith(OPENROUTER_PREFIX) ? "openrouter" : "litellm"]++;
+  }
+  return counts;
 }
 
-// The identity of an OpenRouter read: its API has no version, so the rows themselves are hashed.
-export function rowsHash(models: Record<string, Entry>): string {
+// Every key a source lists, priced or not.
+function listedKeys(litellmBody: unknown, openrouterBody: unknown) {
+  const keys = new Set<string>();
+  if (typeof litellmBody === "object" && litellmBody !== null)
+    for (const k of Object.keys(litellmBody))
+      if (!k.startsWith(OPENROUTER_PREFIX)) keys.add(k);
+  const data = (openrouterBody as { data?: unknown } | null)?.data;
+  if (Array.isArray(data))
+    for (const m of data as { id?: unknown }[])
+      if (typeof m?.id === "string") keys.add(`${OPENROUTER_PREFIX}${m.id}`);
+  return keys;
+}
+
+// The next table's rows: what the two sources price now, plus every model of the previous table that
+// its source no longer lists, at its last known rates. A model still listed without a price (a router
+// priced per request) is dropped, since its old rate is not what a call costs now.
+export function nextModels(
+  previous: { readAt: string; models: Record<string, TableRow> },
+  litellmBody: unknown,
+  openrouterBody: unknown,
+): Record<string, TableRow> {
+  const next: Record<string, TableRow> = {
+    ...litellmModels(litellmBody),
+    ...openrouterModels(openrouterBody),
+  };
+  const listed = listedKeys(litellmBody, openrouterBody);
+  for (const [k, row] of Object.entries(previous.models)) {
+    if (Object.hasOwn(next, k) || listed.has(k)) continue;
+    next[k] = { ...row, lastListed: row.lastListed ?? previous.readAt };
+  }
+  return Object.fromEntries(
+    Object.entries(next).sort(([a], [b]) => a.localeCompare(b)),
+  );
+}
+
+// The identity of the table's OpenRouter rows, the kept ones included: its API has no version, so the
+// rows themselves are hashed.
+export function rowsHash(models: Record<string, TableRow>): string {
   const sorted = Object.keys(models)
     .sort()
     .map((k) => [k, models[k]]);

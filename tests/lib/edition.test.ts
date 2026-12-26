@@ -1,14 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import config from "@/config";
 import { IS_FREE } from "@/lib/edition";
 import { ProEditionError } from "@/lib/errors";
 
-// The master (and the test env) run as Full. This guard prevents an accidental flip of the default
-// that would silently gate/strip Pro surfaces in the master and break its tests.
+// Only the tree the editions are derived from carries the derivation. It always runs as Full, flag or
+// not: a flipped default would silently gate and strip the Pro surfaces there and break their tests.
+const derives = existsSync(
+  join(import.meta.dir, "..", "..", "tooling", "derivation"),
+);
+const edition =
+  !derives && process.env.BUN_PUBLIC_EDITION === "free" ? "free" : "full";
+
 describe("edition", () => {
-  test("defaults to the Full edition", () => {
-    expect(config.edition).toBe("full");
-    expect(IS_FREE).toBe(false);
+  test(`runs as the ${edition} edition`, () => {
+    expect(config.edition).toBe(edition);
+    expect(IS_FREE).toBe(edition === "free");
   });
 
   test("ProEditionError is a 403 carrying the user-facing i18n key", () => {

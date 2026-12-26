@@ -4,6 +4,7 @@ import { AppError, NotFoundError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { renewingFetch } from "@/modules/vault/renewing-fetch";
 import { resolveSigningSecret } from "@/modules/vault/service";
 import { OUTBOUND_ENVELOPE_VERSION } from "./events";
 import { type ExtraHeadersResult, resolveWebhookHeaders } from "./headers";
@@ -140,7 +141,13 @@ export async function sendWebhookTest(
   });
 
   try {
-    const res = await fetch(sub.url, {
+    const send = renewingFetch(fetch, extra.renewable ?? [], {
+      beforeResend: async (target) => {
+        await assertSafeOutboundUrl(target);
+        return true;
+      },
+    });
+    const res = await send(sub.url, {
       method: "POST",
       headers,
       body: rawBody,

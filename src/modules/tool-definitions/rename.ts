@@ -17,6 +17,7 @@ import {
 import { normalizeToolName } from "@/graph/tools/toolName";
 import { AppError, phrase, type TranslatedParam } from "@/lib/errors";
 import type { ScopedDb, TenantContext } from "@/lib/tenancy";
+import { dataTableToolNames } from "@/modules/data-tables/slug";
 import {
   isNativeDecisionTool,
   readDecisionsConfig,
@@ -545,12 +546,13 @@ function namesReferenced(settings: unknown): string[] {
 }
 
 async function takenNames(db: ScopedDb): Promise<Set<string>> {
-  const [http, code, agents, renames, templates] = await Promise.all([
+  const [http, code, agents, renames, templates, tables] = await Promise.all([
     db.toolDefinition.findMany({ select: { name: true } }),
     db.codeToolDefinition.findMany({ select: { name: true } }),
     db.agent.findMany({ select: { settings: true } }),
     db.toolRename.findMany({ select: { fromName: true, toName: true } }),
     db.documentTemplate.findMany({ select: { slug: true } }),
+    db.dataTable.findMany({ select: { slug: true } }),
   ]);
   return new Set(
     [
@@ -559,6 +561,7 @@ async function takenNames(db: ScopedDb): Promise<Set<string>> {
       ...agents.flatMap((a) => namesReferenced(a.settings)),
       ...renames.flatMap((r) => [r.fromName, r.toName]),
       ...templates.map((t) => documentToolName(t.slug)),
+      ...tables.flatMap((t) => dataTableToolNames(t.slug)),
       ...NATIVE_TOOL_NAMES,
       ...RAG_TOOL_NAMES,
     ].map(normalizeToolName),
@@ -566,7 +569,7 @@ async function takenNames(db: ScopedDb): Promise<Set<string>> {
 }
 
 // The first `<name>_N` nothing in the tenant answers to or refers to: no tool row of either kind,
-// no document or built-in, no setting of any agent, no recorded rename.
+// no document, data table or built-in, no setting of any agent, no recorded rename.
 export async function freeToolName(
   db: ScopedDb,
   name: string,

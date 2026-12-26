@@ -66,6 +66,16 @@ import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import { renameAgentBots } from "@/modules/chatwoot/provisioning";
 import { invalidateRouteTokenCache } from "@/modules/chatwoot/route-token-cache";
 import { invalidContactAuthRule } from "@/modules/contact-auth/settings";
+import {
+  armHeldByAgent,
+  armSwitchedOn,
+  lockAccountsOfAgent,
+  retireAgent,
+} from "@/modules/conversations/held";
+import { readColumns } from "@/modules/data-tables/columns";
+import { agentColumns } from "@/modules/data-tables/lookup";
+import { dataTableQueryToolName } from "@/modules/data-tables/slug";
+import { tableNotFound } from "@/modules/data-tables/store";
 import { sampleArgsUnfit } from "@/modules/decisions/arguments";
 import { isNativeDecisionTool } from "@/modules/decisions/config";
 import {
@@ -2680,6 +2690,16 @@ export async function updateAgentAndGrants(
       }
       throw new NotFoundError("agent not found");
     }
+    // Switched off: what its bot was holding goes to the team, armed with the switch so neither
+    // happens without the other. Switched on, only what the switch caught in the middle is looked at:
+    // what the team got stays with the team.
+    if (before && ctx.tenantId !== null) {
+      const switched = { tenantId: ctx.tenantId, agentId: id };
+      if (before.enabled && rest.enabled === false)
+        await armHeldByAgent(db, switched);
+      if (!before.enabled && rest.enabled === true)
+        await armSwitchedOn(db, switched);
+    }
     const view =
       grants && tenantId !== null
         ? await writeGrantSet(db, ctx, tenantId, id, grants)
@@ -2993,6 +3013,8 @@ export async function deleteAgent(
     // OF, and after the statement there is nothing left to name it with. Unlocked, a rename that
     // commits between this read and the delete leaves an `agent.update` saying A→B followed by an
     // `agent.delete` claiming A was what went.
+    // The Chatwoot accounts its bots live on come before its own row (see `lockAccountsOfAgent`).
+    await lockAccountsOfAgent(db, id);
     const doomedRows = await db.$queryRaw<Array<{ name: string }>>`
       SELECT name FROM agents WHERE id = ${id} FOR UPDATE`;
     const doomed = doomedRows[0];
@@ -3033,6 +3055,10 @@ export async function deleteAgent(
         "errors.agentClientTurnRunning",
       );
     }
+    // The conversations its bot holds go to the team (modules/conversations/held.ts). Before the
+    // binding and the bot rows go, which are what says where they are.
+    if (ctx.tenantId !== null)
+      await retireAgent(db, { tenantId: ctx.tenantId, agentId: id });
     // Inbox.agentId and Experiment.agentId are plain references (no FK cascade) — null them so a
     // deleted agent leaves no dangling binding. AgentToolSelection cascades via its FK.
     await db.inbox.updateMany({
@@ -3139,6 +3165,7 @@ export async function cloneAgent(
         integrationInstanceId: true,
         documentTemplateId: true,
         codeToolDefinitionId: true,
+        dataTableId: true,
         knowledgeBaseIds: true,
         enabledTools: true,
       },
@@ -3172,6 +3199,7 @@ export async function cloneAgent(
           integrationInstanceId: g.integrationInstanceId,
           documentTemplateId: g.documentTemplateId,
           codeToolDefinitionId: g.codeToolDefinitionId,
+          dataTableId: g.dataTableId,
           knowledgeBaseIds: g.knowledgeBaseIds,
           enabledTools: g.enabledTools,
         })),
@@ -3201,6 +3229,7 @@ const AGENT_TOOL_SOURCES = [
   "INTEGRATION",
   "DOCUMENT",
   "CODE",
+  "DATA_TABLE",
 ] as const;
 type AgentToolSourceLit = (typeof AGENT_TOOL_SOURCES)[number];
 
@@ -3211,6 +3240,7 @@ export interface ToolGrantInput {
   integrationInstanceId?: string | null;
   documentTemplateId?: string | null;
   codeToolDefinitionId?: string | null;
+  dataTableId?: string | null;
   knowledgeBaseIds?: string[];
   enabledTools?: string[];
 }
@@ -3222,6 +3252,7 @@ export interface ToolGrantDto {
   integrationInstanceId: string | null;
   documentTemplateId: string | null;
   codeToolDefinitionId: string | null;
+  dataTableId: string | null;
   knowledgeBaseIds: string[];
   enabledTools: string[];
 }
@@ -3293,6 +3324,17 @@ export interface ToolSelectionView {
       // assembly does, or it draws a tool that is not in the graph.
       available: boolean;
     }[];
+    dataTables: {
+      id: string;
+      name: string;
+      // What the agent calls it by, `query_<slug>`.
+      toolName: string;
+      description: string | null;
+      enabled: boolean;
+      // Whether the agent would get the tool: on, and with a column it may see.
+      available: boolean;
+      rowCount: number;
+    }[];
     knowledgeBases: {
       id: string;
       name: string;
@@ -3315,6 +3357,7 @@ export interface NormalizedGrant {
   integrationInstanceId: bigint | null;
   documentTemplateId: bigint | null;
   codeToolDefinitionId: bigint | null;
+  dataTableId: bigint | null;
   knowledgeBaseIds: bigint[];
   enabledTools: string[];
 }
@@ -3358,6 +3401,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
   const mcpSeen = new Set<string>();
   const intSeen = new Set<string>();
   const docSeen = new Set<string>();
+  const tableSeen = new Set<string>();
   const nativeSet = new Set<string>(NATIVE_TOOL_NAMES);
   const ragSet = new Set<string>(RAG_TOOL_NAMES);
   for (const g of input) {
@@ -3391,6 +3435,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: null,
           documentTemplateId: null,
           codeToolDefinitionId: null,
+          dataTableId: null,
           knowledgeBaseIds: [],
           enabledTools,
         });
@@ -3433,6 +3478,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: null,
           documentTemplateId: null,
           codeToolDefinitionId: null,
+          dataTableId: null,
           knowledgeBaseIds,
           enabledTools: ragTools,
         });
@@ -3456,6 +3502,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: null,
           documentTemplateId: null,
           codeToolDefinitionId: null,
+          dataTableId: null,
           knowledgeBaseIds: [],
           enabledTools: [],
         });
@@ -3479,6 +3526,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: null,
           documentTemplateId: null,
           codeToolDefinitionId: null,
+          dataTableId: null,
           knowledgeBaseIds: [],
           enabledTools,
         });
@@ -3502,6 +3550,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: id,
           documentTemplateId: null,
           codeToolDefinitionId: null,
+          dataTableId: null,
           knowledgeBaseIds: [],
           enabledTools,
         });
@@ -3525,6 +3574,7 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: null,
           documentTemplateId: id,
           codeToolDefinitionId: null,
+          dataTableId: null,
           // NOTE: no enabledTools. A template grant exposes exactly one tool — the one derived from
           // that template — so there is nothing to narrow, and an allowlist here would be a second
           // switch for the grant itself.
@@ -3551,7 +3601,32 @@ export function normalizeGrants(input: ToolGrantInput[]): NormalizedGrant[] {
           integrationInstanceId: null,
           documentTemplateId: null,
           codeToolDefinitionId: id,
+          dataTableId: null,
           // NOTE: one tool per grant, like a document template: nothing to narrow.
+          knowledgeBaseIds: [],
+          enabledTools: [],
+        });
+        break;
+      }
+      case "DATA_TABLE": {
+        const id = bigOrThrow(g.dataTableId, "dataTableId");
+        if (tableSeen.has(String(id))) {
+          throw new AppError(
+            "duplicate DATA_TABLE grant",
+            400,
+            "errors.toolGrantDuplicate",
+            { source: "DATA_TABLE" },
+          );
+        }
+        tableSeen.add(String(id));
+        out.push({
+          source: "DATA_TABLE",
+          toolDefinitionId: null,
+          mcpServerConnectionId: null,
+          integrationInstanceId: null,
+          documentTemplateId: null,
+          codeToolDefinitionId: null,
+          dataTableId: id,
           knowledgeBaseIds: [],
           enabledTools: [],
         });
@@ -3576,6 +3651,7 @@ function toGrantDto(g: {
   integrationInstanceId: bigint | null;
   documentTemplateId: bigint | null;
   codeToolDefinitionId: bigint | null;
+  dataTableId: bigint | null;
   knowledgeBaseIds: bigint[];
   enabledTools: string[];
 }): ToolGrantDto {
@@ -3591,6 +3667,7 @@ function toGrantDto(g: {
       g.documentTemplateId === null ? null : String(g.documentTemplateId),
     codeToolDefinitionId:
       g.codeToolDefinitionId === null ? null : String(g.codeToolDefinitionId),
+    dataTableId: g.dataTableId === null ? null : String(g.dataTableId),
     knowledgeBaseIds: g.knowledgeBaseIds.map((k) => String(k)),
     enabledTools: g.enabledTools,
   };
@@ -3613,6 +3690,7 @@ async function readGrantSet(
       integrationInstanceId: true,
       documentTemplateId: true,
       codeToolDefinitionId: true,
+      dataTableId: true,
       knowledgeBaseIds: true,
       enabledTools: true,
     },
@@ -3634,6 +3712,7 @@ async function buildToolSelectionView(
       integrationInstanceId: true,
       documentTemplateId: true,
       codeToolDefinitionId: true,
+      dataTableId: true,
       knowledgeBaseIds: true,
       enabledTools: true,
     },
@@ -3682,6 +3761,18 @@ async function buildToolSelectionView(
       blocks: true,
       fields: true,
       style: true,
+    },
+    orderBy: { name: "asc" },
+  });
+  const dataTables = await db.dataTable.findMany({
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      description: true,
+      enabled: true,
+      columns: true,
+      _count: { select: { rows: true } },
     },
     orderBy: { name: "asc" },
   });
@@ -3763,6 +3854,15 @@ async function buildToolSelectionView(
         enabled: d.enabled,
         available:
           d.enabled && parseTemplateContent(d.blocks, d.fields, d.style).ok,
+      })),
+      dataTables: dataTables.map((d) => ({
+        id: String(d.id),
+        name: d.name,
+        toolName: dataTableQueryToolName(d.slug),
+        description: d.description,
+        enabled: d.enabled,
+        available: d.enabled && agentColumns(readColumns(d.columns)).length > 0,
+        rowCount: d._count.rows,
       })),
     },
   };
@@ -3887,6 +3987,13 @@ async function assertGrantTargetsExist(
         .map((g) => g.codeToolDefinitionId as bigint),
     ),
   ];
+  const tableIds = [
+    ...new Set(
+      grants
+        .filter((g) => g.source === "DATA_TABLE")
+        .map((g) => g.dataTableId as bigint),
+    ),
+  ];
   const kbIds = [...new Set(grants.flatMap((g) => g.knowledgeBaseIds))];
 
   await assertAllPresent(
@@ -3924,6 +4031,13 @@ async function assertGrantTargetsExist(
     (ids) => db.codeToolDefinition.count({ where: { id: { in: ids } } }),
     () => {
       throw new NotFoundError("code tool not found", "errors.codeToolNotFound");
+    },
+  );
+  await assertAllPresent(
+    tableIds,
+    (ids) => db.dataTable.count({ where: { id: { in: ids } } }),
+    () => {
+      throw tableNotFound();
     },
   );
   // `FOR KEY SHARE`, the lock an FK's referencing insert takes: no foreign key covers the array, so
@@ -4025,6 +4139,7 @@ async function writeGrantSet(
         integrationInstanceId: g.integrationInstanceId,
         documentTemplateId: g.documentTemplateId,
         codeToolDefinitionId: g.codeToolDefinitionId,
+        dataTableId: g.dataTableId,
         knowledgeBaseIds: g.knowledgeBaseIds,
         enabledTools: g.enabledTools,
       })),

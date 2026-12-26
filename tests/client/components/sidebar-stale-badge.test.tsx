@@ -6,7 +6,6 @@ import {
   beforeEach,
   describe,
   expect,
-  mock,
   spyOn,
   test,
 } from "bun:test";
@@ -22,6 +21,7 @@ import { MemoryRouter } from "react-router";
 import * as AuthModule from "@/client/contexts/AuthContext";
 import * as ThemeModule from "@/client/contexts/ThemeContext";
 import * as UpdatesModule from "@/client/contexts/UpdatesContext";
+import { stubClientEnv } from "@/tests/utils/client-env";
 import { stubExports } from "@/tests/utils/module-stub";
 
 // The version line at the foot of the sidebar shows the build this tab runs. After a deploy the
@@ -31,20 +31,11 @@ import { stubExports } from "@/tests/utils/module-stub";
 // NOTE: assertions reduce to a boolean or a string BEFORE expect; a failing expectation holding a
 // DOM node serializes a cyclic happy-dom tree and stalls the runner.
 
-const ENV_DEFAULTS = {
+stubClientEnv({
   IS_FREE: false,
   EDITION: "full",
-  CDN_URL: "",
-  APP_VERSION: "",
-  APP_BUILD_ID: "",
-};
-mock.module("@/client/lib/env", () => ({
-  ...ENV_DEFAULTS,
   APP_VERSION: "9.9.1",
   APP_BUILD_ID: "9.9.1+a",
-}));
-afterAll(() => {
-  mock.module("@/client/lib/env", () => ENV_DEFAULTS);
 });
 
 let update = {

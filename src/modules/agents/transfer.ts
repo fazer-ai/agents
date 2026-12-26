@@ -24,13 +24,18 @@ import { normalizeExpectedStatuses } from "@/graph/tools/http-status";
 import { normalizeToolName } from "@/graph/tools/toolName";
 import { checkCodeToolSyntax } from "@/lib/code-tool-syntax";
 import { parseDbId } from "@/lib/db-id";
-import { AppError, NotFoundError } from "@/lib/errors";
+import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
 import {
   hasSafeStdioCommandChars,
   isMcpStdioLauncher,
   stdioCommandLauncher,
 } from "@/lib/mcp-launchers";
-import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import {
+  runScopedOn,
+  SCOPED_SNAPSHOT_TX_OPTIONS,
+  type ScopedDb,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { auditSafe } from "@/modules/agents/audit-projection";
 import {
@@ -60,6 +65,13 @@ import {
   type ScheduleException,
   type WindowSpec,
 } from "@/modules/business-hours/hours";
+import {
+  type BundledDataTable,
+  bundleDataTables,
+  bundledDataTableSchema,
+  importBundledTable,
+} from "@/modules/data-tables/bundle";
+import { orBusy } from "@/modules/data-tables/store";
 import { withoutRemovedDecisionFields } from "@/modules/decisions/config";
 import { parseDocumentStyle } from "@/modules/documents/blocks";
 import { documentToolName } from "@/modules/documents/slug";
@@ -102,10 +114,10 @@ import {
   unsupportedBodyShape,
 } from "@/modules/tool-definitions/body-shape";
 import {
-  documentHoldingToolName,
   isRagToolName,
   lockToolNames,
   lockToolNamesShared,
+  resourceHoldingToolName,
   toolHoldingName,
   toolsUnderModelName,
   toolUnderModelName,
@@ -130,7 +142,10 @@ import {
   TOOL_LABEL_MAX,
   urlTemplateProblem,
 } from "@/modules/tool-definitions/service";
-import { credentialServes } from "@/modules/vault/secret-types";
+import {
+  credentialServes,
+  secretTypeGrant,
+} from "@/modules/vault/secret-types";
 import {
   assertPendingVaultEntryCreatable,
   ensurePendingVaultEntryOn,
@@ -143,6 +158,10 @@ import {
   VAULT_REF_PREFIX,
   type VaultEntryFacts,
 } from "@/modules/vault/service";
+import {
+  readTokenConfig,
+  type TokenConfigInput,
+} from "@/modules/vault/token-config";
 import {
   keepCallsSystemFields,
   withoutCallsAgentId,
@@ -197,6 +216,8 @@ const exportedGrantSchema = z.discriminatedUnion("source", [
   // the slug the bundle asks for, and the grant lands as a `documentGrantNotFound` warning naming
   // it. No enabledTools: a template grant exposes exactly one tool.
   z.object({ source: z.literal("DOCUMENT"), documentTemplate: z.string() }),
+  // By slug too: it is the tool's name, and here it never changes.
+  z.object({ source: z.literal("DATA_TABLE"), dataTable: z.string() }),
 ]);
 
 // A grant whose SOURCE this build has never heard of (a newer release added it) is dropped with a
@@ -384,6 +405,8 @@ const exportedComponentsSchema = z.object({
   integrations: z.array(exportedIntegrationSchema),
   // Optional for back-compat: an export written before document templates existed simply has none.
   documentTemplates: z.array(exportedDocumentTemplateSchema).optional(),
+  // Optional for back-compat, like the two above.
+  dataTables: z.array(bundledDataTableSchema).optional(),
   knowledgeBases: z.array(exportedKnowledgeBaseSchema),
   businessHours: z.array(exportedBusinessHoursSchema).optional(),
 });
@@ -424,7 +447,17 @@ export const agentExportSchema = z.object({
     // Metadata for unambiguous import: every credential name referenced in modelConfig/settings
     // (and in the component definitions) carries its kind here, so import resolves by (name, kind)
     // — never by bare name.
-    credentials: z.array(z.object({ name: z.string(), kind: z.string() })),
+    credentials: z.array(
+      z.object({
+        name: z.string(),
+        kind: z.string(),
+        // The readable half of a credential that obtains its own token, so the destination's pending
+        // entry asks for the client alone. Judged by the write's own rules on import.
+        baseUrl: z.string().nullable().optional(),
+        paramName: z.string().nullable().optional(),
+        oauth: z.record(z.string(), z.unknown()).nullable().optional(),
+      }),
+    ),
   }),
   // Opt-in full component definitions (HTTP tools / MCP servers / integrations / KB metadata) so an
   // agent imports self-sufficiently. Absent ⇒ import resolves components by name (legacy behavior).
@@ -485,6 +518,8 @@ export type ImportWarningTarget =
   | { kind: "mcp"; name: string }
   | { kind: "integration"; catalogType: string; name: string }
   | { kind: "document"; name: string }
+  // By slug.
+  | { kind: "dataTable"; name: string }
   | { kind: "knowledge"; name: string };
 
 export interface ImportWarning {
@@ -647,6 +682,16 @@ function blankDocumentContent(data: AgentExport): AgentExport {
   // one reaches a code tool, and an export carrying it would hand it to every instance the bundle
   // lands on.
   for (const ct of clone.components?.codeTools ?? []) ct.code = "";
+  // A table's rows are tenant content like a document's text, and its descriptions and options are
+  // prose. Names, slug and types stay scanned.
+  for (const table of clone.components?.dataTables ?? []) {
+    table.description = null;
+    delete table.rows;
+    for (const c of table.columns) {
+      c.description = null;
+      c.options = [];
+    }
+  }
   // A document template's blocks and style are TENANT PROSE, exactly like a knowledge-base
   // document's text, and the scanner cannot tell an operator writing "api_key=abcdef" in a quote's
   // terms from a leaked credential. Left in, that quote makes its own agent unexportable — the
@@ -896,10 +941,14 @@ export async function exportAgent(
   ctx: TenantContext,
   id: bigint,
   base: PrismaClient = basePrisma,
-  opts: { includeComponents?: boolean; includeDocuments?: boolean } = {},
+  opts: {
+    includeComponents?: boolean;
+    includeDocuments?: boolean;
+    includeTableRows?: boolean;
+  } = {},
 ): Promise<AgentExport> {
   requireTenant(ctx);
-  const data = await runScopedOn(base, ctx, async (db) => {
+  const read = async (db: ScopedDb) => {
     const agent = await db.agent.findUnique({
       where: { id },
       select: {
@@ -943,12 +992,14 @@ export async function exportAgent(
         mcpServerConnectionId: true,
         integrationInstanceId: true,
         documentTemplateId: true,
+        dataTableId: true,
         codeToolDefinitionId: true,
         toolDefinition: { select: { name: true } },
         codeToolDefinition: { select: { name: true } },
         mcpServerConnection: { select: { name: true } },
         integrationInstance: { select: { catalogType: true, name: true } },
         documentTemplate: { select: { slug: true } },
+        dataTable: { select: { slug: true } },
       },
     });
 
@@ -1039,6 +1090,11 @@ export async function exportAgent(
             });
           }
           break;
+        case "DATA_TABLE":
+          if (g.dataTable) {
+            tools.push({ source: "DATA_TABLE", dataTable: g.dataTable.slug });
+          }
+          break;
       }
     }
 
@@ -1112,6 +1168,11 @@ export async function exportAgent(
             where: { id: { in: documentTemplateIds } },
           })
         : [];
+      const dataTables = await bundleDataTables(
+        db,
+        grants.flatMap((g) => (g.dataTableId === null ? [] : [g.dataTableId])),
+        opts.includeTableRows === true,
+      );
       const allIntegrationIds = [
         ...new Set([...integrationIds, ...refIntegrationIds]),
       ];
@@ -1288,6 +1349,7 @@ export async function exportAgent(
           requiresApproval: r.requiresApproval,
           approvalTtlHours: r.approvalTtlHours,
         })),
+        dataTables,
         knowledgeBases: kbRows.map((r) => ({
           name: r.name,
           description: r.description,
@@ -1331,6 +1393,14 @@ export async function exportAgent(
     ].filter(isVaultIdRef);
     const nameByRef = new Map<string, string>();
     const kindByRef = new Map<string, string>();
+    const tokenSettingsByRef = new Map<
+      string,
+      {
+        baseUrl: string | null;
+        paramName: string | null;
+        oauth: Record<string, unknown>;
+      }
+    >();
     if (exportIdRefs.length > 0) {
       const ids: bigint[] = [];
       for (const r of exportIdRefs) {
@@ -1340,11 +1410,25 @@ export async function exportAgent(
       }
       const vrows = await db.vaultEntry.findMany({
         where: { id: { in: ids } },
-        select: { id: true, name: true, kind: true },
+        select: {
+          id: true,
+          name: true,
+          kind: true,
+          baseUrl: true,
+          paramName: true,
+          oauth: true,
+        },
       });
       for (const e of vrows) {
         nameByRef.set(formatVaultRef(e.id), e.name);
         kindByRef.set(formatVaultRef(e.id), e.kind);
+        const oauth = readTokenConfig(e.oauth);
+        if (oauth)
+          tokenSettingsByRef.set(formatVaultRef(e.id), {
+            baseUrl: e.baseUrl,
+            paramName: e.paramName,
+            oauth: { ...oauth },
+          });
       }
     }
     const refToName = (ref: string | null): string | null =>
@@ -1389,6 +1473,7 @@ export async function exportAgent(
           // than spread, so a component the rebuild forgets is exported as a grant pointing at
           // nothing and the import can only drop it with a warning.
           documentTemplates: componentsRaw.documentTemplates,
+          dataTables: componentsRaw.dataTables,
           codeTools: componentsRaw.codeTools,
           businessHours: componentsRaw.businessHours,
         }
@@ -1396,7 +1481,7 @@ export async function exportAgent(
 
     // Deduplicated list of (name, kind) for the credentials referenced by this agent + its components.
     const seen = new Set<string>();
-    const credentials: { name: string; kind: string }[] = [];
+    const credentials: AgentExport["agent"]["credentials"] = [];
     for (const ref of exportIdRefs) {
       const name = nameByRef.get(ref);
       const kind = kindByRef.get(ref);
@@ -1404,7 +1489,7 @@ export async function exportAgent(
         const key = `${name}\0${kind}`;
         if (!seen.has(key)) {
           seen.add(key);
-          credentials.push({ name, kind });
+          credentials.push({ name, kind, ...tokenSettingsByRef.get(ref) });
         }
       }
     }
@@ -1438,7 +1523,9 @@ export async function exportAgent(
       },
       ...(components ? { components } : {}),
     } satisfies AgentExport;
-  });
+  };
+  // One snapshot, so the rows of a table are of the columns the file declares.
+  const data = await runScopedOn(base, ctx, read, SCOPED_SNAPSHOT_TX_OPTIONS);
 
   // Belt-and-suspenders: refuse to emit if any concrete secret-shaped value slipped in (a stray
   // apiKey in modelConfig, etc.). credentialRef values are vault NAMES, which the scanner allows.
@@ -1514,7 +1601,7 @@ export async function importAgent(
   });
   const warnings: ImportWarning[] = [];
 
-  const imported = await runScopedOn(base, ctx, async (db) => {
+  const work = runScopedOn(base, ctx, async (db) => {
     // Recreate bundled business-hours schedules FIRST so the agent's hours / follow-up names resolve
     // below (instead of falling back to a same-name match or being left unset).
     if (components?.businessHours?.length) {
@@ -1558,6 +1645,8 @@ export async function importAgent(
       if (prev === undefined) kindByName.set(c.name, c.kind);
       else if (prev !== c.kind) kindByName.set(c.name, null);
     }
+
+    const metaByName = new Map(exp.credentials.map((c) => [c.name, c]));
 
     // Where each credential is referenced on the agent (model/stt/tts/vision) → its editor section, so
     // a missing/ambiguous credential deep-links to the exact field. Names referenced only by component
@@ -1619,13 +1708,33 @@ export async function importAgent(
         // (managed OAuth, or ones needing a baseUrl/paramName the export lacks) and leave the field
         // unset. That is asked BEFORE the write, by the write's own guard, never by catching the write:
         // a failed statement aborts the import's transaction and every statement after it.
-        let creatable = true;
-        try {
-          assertPendingVaultEntryCreatable({ name: storedName, kind });
-        } catch {
-          creatable = false;
-        }
-        if (!creatable) {
+        const meta = metaByName.get(name);
+        const grant = secretTypeGrant(kind);
+        // Kept on its own when the rest is refused: without it the import drops every tool whose URL
+        // starts with "/".
+        const onBase = grant ? { baseUrl: meta?.baseUrl ?? null } : {};
+        const settled = grant
+          ? {
+              ...onBase,
+              paramName: meta?.paramName ?? null,
+              oauth: (meta?.oauth ?? null) as TokenConfigInput | null,
+            }
+          : {};
+        // Settings this instance refuses (an http token URL from a development server) are left for
+        // whoever fills the entry in, rather than costing the field its credential.
+        const entry = [
+          { name: storedName, kind, ...settled },
+          { name: storedName, kind, ...onBase },
+          { name: storedName, kind },
+        ].find((candidate) => {
+          try {
+            assertPendingVaultEntryCreatable(candidate);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        if (!entry) {
           warnings.push({
             code: "credentialNotFound",
             params: { name },
@@ -1642,10 +1751,7 @@ export async function importAgent(
         // INSERT aborts everything, so a second import of the same bundle racing this one would take
         // the whole agent down instead of finding the credential. A row that was already there is
         // one to reuse, and reusing it silently is what `resolution.status === "found"` above does.
-        const pending = await ensurePendingVaultEntryOn(db, ctx, {
-          name: storedName,
-          kind,
-        });
+        const pending = await ensurePendingVaultEntryOn(db, ctx, entry);
         refByName.set(name, pending.ref);
         if (pending.created) {
           warnings.push({
@@ -1759,6 +1865,7 @@ export async function importAgent(
     let renamed: RenamedComponents = {
       httpTools: new Map(),
       codeTools: new Map(),
+      refusedTables: new Set(),
     };
     if (components) {
       const resolveCredName = (
@@ -1767,6 +1874,7 @@ export async function importAgent(
         name && !isVaultIdRef(name) ? (refByName.get(name) ?? null) : null;
       renamed = await createMissingComponents(
         db,
+        ctx,
         tenantId,
         components,
         resolveCredName,
@@ -1944,6 +2052,19 @@ export async function importAgent(
     if (e instanceof DryRunRollback) return e.result;
     throw e;
   });
+  // Creating a table waits for the workspace's other writes to its tables, such as a CSV import. The
+  // code of a wait that used up the transaction is the one of an import too slow for it, so the
+  // sentence covers both.
+  const imported = await (components?.dataTables?.length
+    ? orBusy(
+        work,
+        () =>
+          new ConflictError(
+            "the import ran out of time and nothing was imported: the file may be too large, or another change to this account's tables was still running; try again in a moment, and if it repeats, export the agent without the rows of its tables",
+            "errors.agentImportTimedOut",
+          ),
+      )
+    : work);
   // NOTE: An import can be the moment a tenant first has an inbound surface (every imported
   // integration gets a route token), and the boot arm only reaches tenants that had one then. After
   // the commit and never on a dry run; best-effort, like the arm on `createIntegrationInstance`.
@@ -2427,6 +2548,88 @@ function readBundledTemplate(
 interface RenamedComponents {
   httpTools: Map<string, string>;
   codeTools: Map<string, string>;
+  // The slugs of the bundled tables that were not stored nor matched: a warning already says why,
+  // and no grant goes to whatever table holds the slug here.
+  refusedTables: Set<string>;
+}
+
+// The bundled tables, each created or matched by its slug. Returns the slugs of the refused ones.
+async function importTables(
+  db: ScopedDb,
+  ctx: TenantContext,
+  tenantId: bigint,
+  tables: BundledDataTable[],
+  warnings: ImportWarning[],
+): Promise<Set<string>> {
+  const refused = new Set<string>();
+  for (const table of tables) {
+    const { name, slug } = table;
+    const target = { kind: "dataTable" as const, name: slug };
+    const out = await importBundledTable(db, ctx, tenantId, table);
+    switch (out.kind) {
+      case "reused":
+        warnings.push(
+          out.differs.length > 0
+            ? {
+                code: "dataTableReusedDiffers",
+                params: { name, columns: out.differs.join(", ") },
+                target,
+              }
+            : { code: "dataTableReused", params: { name }, target },
+        );
+        if (out.notSensitive) {
+          warnings.push({
+            code: "dataTableReusedNotSensitive",
+            params: { name },
+            target,
+          });
+        }
+        if (out.off) {
+          warnings.push({
+            code: "dataTableReusedOff",
+            params: { name },
+            target,
+          });
+        }
+        break;
+      case "created":
+        if (out.name !== name.replace(/\s+/g, " ").trim()) {
+          warnings.push({
+            code: "dataTableRenamed",
+            params: { name, renamed: out.name },
+            target,
+          });
+        }
+        if (out.rowsRefused !== null) {
+          warnings.push({
+            code: "dataTableRowsRefused",
+            params: { name: out.name, reason: out.rowsRefused },
+            target,
+          });
+        }
+        break;
+      default:
+        refused.add(slug);
+        warnings.push(
+          out.kind === "incompatible"
+            ? {
+                code: "dataTableIncompatible",
+                params: { name, columns: out.columns.join(", ") },
+                target,
+              }
+            : out.kind === "toolTaken"
+              ? {
+                  code: "dataTableToolNameTaken",
+                  params: { name, tool: out.tool },
+                }
+              : {
+                  code: "dataTableInvalid",
+                  params: { name, reason: out.reason },
+                },
+        );
+    }
+  }
+  return refused;
 }
 
 // Creates the bundled components missing on the target tenant. Existing same-name components are
@@ -2437,6 +2640,7 @@ interface RenamedComponents {
 // re-indexing, surfaced by the editor's live "needs indexing" alert rather than a one-shot warning.
 async function createMissingComponents(
   db: ScopedDb,
+  ctx: TenantContext,
   tenantId: bigint,
   components: ExportedComponents,
   resolveCredName: (name: string | null | undefined) => string | null,
@@ -2447,6 +2651,14 @@ async function createMissingComponents(
   // concurrent tool create could commit into that table between the question and the insert
   // (namespace.ts). One acquisition covers every name this import claims.
   await lockToolNames(db);
+  // Before the tool loops, which then move a bundled tool off any name these tables hold.
+  const refusedTables = await importTables(
+    db,
+    ctx,
+    tenantId,
+    components.dataTables ?? [],
+    warnings,
+  );
   // The `send_<slug>` tools the bundle's own templates will publish, carried by the tool loops
   // because the templates are inserted after them. Only templates that will actually CLAIM one: a
   // template the loop below skips publishes nothing, and a tool renamed off its name would be renamed
@@ -2529,7 +2741,7 @@ async function createMissingComponents(
           // bundle's own templates count too: they are inserted after this loop, so the database
           // cannot be asked about them yet.
           bundledDocumentNames.has(n) ||
-          (await documentHoldingToolName(db, n)) !== null,
+          (await resourceHoldingToolName(db, n)) !== null,
         async (n) => (await toolUnderModelName(db, n, "http")).kind !== "none",
         async (n) => {
           const row = await toolRenamedFrom(db, n, "http");
@@ -2786,7 +2998,7 @@ async function createMissingComponents(
         async (n) =>
           (await toolsUnderModelName(db, n)).httpIds.length > 0 ||
           bundledDocumentNames.has(n) ||
-          (await documentHoldingToolName(db, n)) !== null,
+          (await resourceHoldingToolName(db, n)) !== null,
         async (n) => (await toolUnderModelName(db, n, "code")).kind !== "none",
         async (n) => {
           const row = await toolRenamedFrom(db, n, "code");
@@ -3335,7 +3547,11 @@ async function createMissingComponents(
         await recordImportedToolName(db, { kind, id: row.id, from, to });
     }
   }
-  return { httpTools: renamedHttpTools, codeTools: renamedCodeTools };
+  return {
+    httpTools: renamedHttpTools,
+    codeTools: renamedCodeTools,
+    refusedTables,
+  };
 }
 
 // Cuts `settings.setLabels.protected` down to the ceiling, IN PLACE, and answers how many entries
@@ -3764,6 +3980,32 @@ async function buildGrantRows(
           agentId,
           source: "DOCUMENT",
           documentTemplateId: tpl.id,
+          enabledTools: [],
+          knowledgeBaseIds: [],
+        });
+        break;
+      }
+      case "DATA_TABLE": {
+        if (renamed.refusedTables.has(g.dataTable)) break;
+        const table = await db.dataTable.findFirst({
+          where: { slug: g.dataTable },
+          select: { id: true },
+        });
+        if (!table) {
+          warnings.push({
+            code: "dataTableGrantNotFound",
+            params: { name: g.dataTable },
+            target: { kind: "dataTable", name: g.dataTable },
+          });
+          break;
+        }
+        // NOTE: two grants on one table are one, for the reason the HTTP arm gives.
+        if (rows.some((r) => r.dataTableId === table.id)) break;
+        rows.push({
+          tenantId,
+          agentId,
+          source: "DATA_TABLE",
+          dataTableId: table.id,
           enabledTools: [],
           knowledgeBaseIds: [],
         });

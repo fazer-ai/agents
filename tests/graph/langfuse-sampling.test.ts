@@ -203,6 +203,7 @@ describe("an install that never set a rate", () => {
             baseUrl: "http://lf-fresh.test",
             paramName: null,
             name: "lf",
+            updatedAt: new Date(0),
           }),
         },
       } as unknown as ScopedDb;

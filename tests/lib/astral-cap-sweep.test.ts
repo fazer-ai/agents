@@ -534,6 +534,14 @@ const BARE_SLICES: Record<
   "src/modules/cross-inbox-case/carry-attachments.ts": [2, "array"],
   // The operator's case labels capped as an ARRAY of labels, never a string.
   "src/modules/cross-inbox-case/settings.ts": [1, "array"],
+  // A quoted value, cut over an ARRAY of its code points.
+  "src/modules/data-tables/columns.ts": [1, "array"],
+  // The first problems a refused import answers with.
+  "src/modules/data-tables/csv-transfer.ts": [1, "array"],
+  // The slug, after the name was reduced to [a-z0-9_].
+  "src/modules/data-tables/slug.ts": [2, "ascii"],
+  // How many example values a refusal quotes: an array bound.
+  "src/modules/data-tables/structure.ts": [1, "array"],
   "src/modules/debounce/handler.ts": [2, "array"],
   // The approval page's last messages: an array bound.
   "src/modules/documents/approval-context.ts": [1, "array"],
@@ -601,7 +609,7 @@ const BARE_SLICES: Record<
   "src/modules/memory/cut.ts": [2, "index + array"],
   // Three: the notes window, the label-change window and the note ids a note turn keeps. All slice
   // an ARRAY, so none can land inside a surrogate pair.
-  "src/modules/observe/job.ts": [5, "array"],
+  "src/modules/observe/job.ts": [3, "array"],
   // The conversations kept for the block: an array of conversation refs.
   "src/modules/other-inboxes/context.ts": [1, "array"],
   "src/modules/other-inboxes/read.ts": [1, "array"],

@@ -12,9 +12,10 @@ on:
   workflow_dispatch:
 
 # A newer push on the same ref supersedes the run in progress: with 10-20 pushes a day per PR, the
-# superseded runs were 4-9% of the bill for a verdict nobody reads.
+# superseded runs were 4-9% of the bill for a verdict nobody reads. A push to main is a group of its
+# own, so a merge never cancels the run of a Sync, which the master's mirror waits for.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -114,7 +115,7 @@ jobs:
         # Pinned to one build of the tag deployments pull (`pg17`, here 17.12), so the suite measures the
         # planner they run: a minor can change a plan tests/modules/scoped-index-plans.test.ts reads. Move
         # it forward when the tag moves, in every workflow at once (tests/tooling/postgres-image-pin.test.ts).
-        image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -139,6 +140,9 @@ jobs:
     env:
       TEST_APP_DATABASE_URL: postgres://fazerai_app:fazerai_app@localhost:5432/agents_ci_test
       TEST_MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/agents_ci_test
+      # The edition the suite runs as. The public repo and its forks carry the Free tree, whose own
+      # runtime branches (the update channel, the upgrade prompts) only run under this flag.
+      BUN_PUBLIC_EDITION: ${{ contains(fromJSON('["fazer-ai/agents-master","fazer-ai/agents-pro"]'), github.repository) && 'full' || 'free' }}
 
     steps:
       - name: Checkout Repository

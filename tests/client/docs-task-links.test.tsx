@@ -1,12 +1,13 @@
 /// <reference lib="dom" />
 
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import * as AuthModule from "@/client/contexts/AuthContext";
 import * as BrandingModule from "@/client/contexts/BrandingContext";
 import * as ThemeModule from "@/client/contexts/ThemeContext";
+import { stubClientEnv } from "@/tests/utils/client-env";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 import { stubExports } from "@/tests/utils/module-stub";
 
@@ -17,22 +18,7 @@ import { stubExports } from "@/tests/utils/module-stub";
 // NOTE: assertions reduce to strings or booleans before expect; a failing expectation holding a DOM
 // node serializes a cyclic happy-dom tree and stalls the runner.
 
-mock.module("@/client/lib/env", () => ({
-  IS_FREE: true,
-  EDITION: "free",
-  CDN_URL: "",
-  APP_VERSION: "",
-  APP_BUILD_ID: "",
-}));
-afterAll(() => {
-  mock.module("@/client/lib/env", () => ({
-    IS_FREE: false,
-    EDITION: "full",
-    CDN_URL: "",
-    APP_VERSION: "",
-    APP_BUILD_ID: "",
-  }));
-});
+stubClientEnv({ IS_FREE: true, EDITION: "free" });
 
 let productLinks = true;
 stubExports(BrandingModule, {

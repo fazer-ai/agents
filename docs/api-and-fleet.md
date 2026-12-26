@@ -143,7 +143,7 @@ A receiver that sits behind an access gateway (Cloudflare Access, an API gateway
 Each entry is `{ name, value }` or `{ name, secretRef }`, exactly one of the two:
 
 - **`value`**: a literal, printable ASCII, up to 4096 characters. Shown back on reads, so it is for what is not secret (a gateway client id, an API version).
-- **`secretRef`**: a vault reference (`vault:<id>`, from `GET /v1/vault`), canonicalized and checked against the tenant's vault on write, like the signing secret. The value is read from the vault at send time and goes out as the credential's type sends it in a header: a `bearer_token` as `Bearer <token>`, a `basic_auth` pair as `Basic <pair>`, anything else (`generic`, `header`) as stored. It is never returned: a read shows `{ name, value: null, secretRef }`.
+- **`secretRef`**: a vault reference (`vault:<id>`, from `GET /v1/vault`), canonicalized and checked against the tenant's vault on write, like the signing secret. The value is read from the vault at send time and goes out as the credential's type sends it in a header: a `bearer_token` as `Bearer <token>`, a `basic_auth` pair as `Basic <pair>`, an `oauth_client_credentials` as the token it obtained with its prefix (and a 401 from the receiver renews that token and sends the delivery once more), anything else (`generic`, `header`) as stored. It is never returned: a read shows `{ name, value: null, secretRef }`.
 
 ```json
 "headers": [

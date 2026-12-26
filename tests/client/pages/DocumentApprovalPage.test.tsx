@@ -452,6 +452,7 @@ test("a message that is only a voice note shows its transcription, and a bare fi
             content: null,
             fromCustomer: true,
             senderName: null,
+            platformSent: false,
             createdAt: null,
             attachments: [
               { fileType: "audio", transcribedText: "três salas, por favor" },
@@ -462,6 +463,7 @@ test("a message that is only a voice note shows its transcription, and a bare fi
             content: null,
             fromCustomer: true,
             senderName: null,
+            platformSent: false,
             createdAt: null,
             attachments: [{ fileType: "image", transcribedText: null }],
           },
@@ -477,6 +479,38 @@ test("a message that is only a voice note shows its transcription, and a bare fi
   mount("/document-approvals/18");
   await screen.findByText("Transcription: três salas, por favor");
   expect(screen.getByText("Image")).toBeTruthy();
+});
+
+test("a message under the platform's mark says it is automatic instead of naming a person as its author", async () => {
+  const said = (id: number, platformSent: boolean) => ({
+    id,
+    content: `m${id}`,
+    fromCustomer: false,
+    senderName: "Ana",
+    platformSent,
+    createdAt: null,
+    attachments: [],
+  });
+  handler = async (url) => {
+    if (url.includes("/preview")) return pdf("p");
+    if (url.includes("/context")) {
+      return json({
+        conversation: null,
+        contact: { name: "Cliente", phone: null, email: null },
+        messages: [said(1, true), said(2, false)],
+        messagesUnavailable: false,
+      });
+    }
+    if (url.includes("/document-approvals/18")) {
+      return json({ request: request("18") });
+    }
+    return json({});
+  };
+  mount("/document-approvals/18");
+  const line = async (text: string) =>
+    (await screen.findByText(text)).closest("li")?.textContent;
+  expect(await line("m1")).toBe("Automatic message, through Ana's accountm1");
+  expect(await line("m2")).toBe("Anam2");
 });
 
 test("a decided request shows who decided, what it came to, and the issued document instead of the draft", async () => {

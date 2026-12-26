@@ -60,6 +60,7 @@ function recordKey(
 function businessMessageId(n: NormalizedChatwootEvent): number | null {
   const m = n.message;
   if (m === undefined || m.id === null) return null;
+  // biome-ignore lint/plugin/one-outbound-reader: drops a repeated delivery, whoever wrote the message
   return m.messageType === "outgoing" || m.messageType === "template"
     ? m.id
     : null;

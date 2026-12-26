@@ -18,6 +18,7 @@ import { RECONCILE_MAX_LOOKBACK_MS } from "./ledger-retention";
 import {
   type ChatwootMessageRow,
   hasAnswerableContent,
+  outboundAuthor,
   parseChatwootMessages,
 } from "./messages";
 import { armDeliveryRecoveryOn, MAX_RECOVERY_AGE_MS } from "./recover-delivery";
@@ -96,18 +97,16 @@ function newestTurn(
       if (m.imported) return "answered";
       return m;
     }
-    if (m.isReaction || m.imported || m.platformSent) continue;
+    if (m.isReaction || m.imported) continue;
+    const by = outboundAuthor(m, null);
+    if (by === null || by === "platform" || by === "unsigned") continue;
     if (
-      m.senderType === "agent_bot" &&
+      by === "agent_bot" &&
       m.senderId !== null &&
       managedBotIds.has(m.senderId)
     )
       continue;
-    if (
-      (m.messageType === "outgoing" || m.messageType === "template") &&
-      m.senderType !== null
-    )
-      return "answered";
+    return "answered";
   }
   return "undecided";
 }

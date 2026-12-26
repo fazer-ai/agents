@@ -894,6 +894,9 @@
               }
             ]
           },
+          "platformSent": {
+            "type": "boolean"
+          },
           "senderName": {
             "anyOf": [
               {
@@ -911,6 +914,7 @@
           "createdAt",
           "fromCustomer",
           "id",
+          "platformSent",
           "senderName"
         ],
         "type": "object"
@@ -3099,6 +3103,9 @@
               }
             ]
           },
+          "platformSent": {
+            "type": "boolean"
+          },
           "private": {
             "type": "boolean"
           },
@@ -3153,6 +3160,7 @@
           "inReplyTo",
           "isReaction",
           "messageType",
+          "platformSent",
           "private",
           "resendOf",
           "senderName",

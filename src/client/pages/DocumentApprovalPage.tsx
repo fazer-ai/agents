@@ -23,6 +23,7 @@ import {
   approvalStatusLabel,
 } from "@/client/lib/approval-status";
 import { mediaFetch } from "@/client/lib/media";
+import { messageSenderLabel } from "@/client/lib/messageSender";
 import { serverNow } from "@/client/lib/serverClock";
 import { useSendingClock } from "@/client/lib/useSendingClock";
 import { DocumentPreview } from "@/client/pages/resources/documents/DocumentPreview";
@@ -578,7 +579,8 @@ function DocumentApprovalRequestPage({ id }: { id: string }) {
                         {m.fromCustomer
                           ? (context.contact?.name ??
                             t("documentApproval.customer", "Customer"))
-                          : (m.senderName ?? t("documentApproval.us", "Agent"))}
+                          : (messageSenderLabel(t, m) ??
+                            t("documentApproval.us", "Agent"))}
                         {m.createdAt ? ` · ${formatTime(m.createdAt)}` : ""}
                       </div>
                       {m.content ? (

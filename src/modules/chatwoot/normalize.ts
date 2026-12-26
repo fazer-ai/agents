@@ -612,15 +612,27 @@ export function inboundTranscriptionOnUpdate(
 // `atendente: 👍` in the attendance's memory. It is a nod, not something the team said. Nor is a
 // message carrying the platform's mark, which Chatwoot files under the token's owner.
 export function isHumanAgentMessage(e: NormalizedChatwootEvent): boolean {
-  return isPublicUserMessage(e) && e.message?.platformSent !== true;
+  return isPublicOutgoing(e) && eventAuthor(e) === "person";
 }
 
-function isPublicUserMessage(e: NormalizedChatwootEvent): boolean {
+function isPublicOutgoing(e: NormalizedChatwootEvent): boolean {
   return (
     e.message?.messageType === "outgoing" &&
     e.message.private !== true &&
-    e.message.isReaction !== true &&
-    e.message.sender?.type === "user"
+    e.message.isReaction !== true
+  );
+}
+
+// `messageAuthor` of the payload alone: with no provider to vouch for it, a phone reply is unsigned
+// here and stays with `deviceReplyShape`.
+function eventAuthor(e: NormalizedChatwootEvent): MessageAuthor | null {
+  if (!e.message) return null;
+  return messageAuthor(
+    {
+      platformSent: e.message.platformSent === true,
+      senderType: e.message.sender?.type ?? null,
+    },
+    null,
   );
 }
 
@@ -636,11 +648,10 @@ export function isNewHumanNote(e: NormalizedChatwootEvent): boolean {
     e.message.private === true &&
     e.message.isReaction !== true &&
     e.message.activityNote !== true &&
-    e.message.platformSent !== true &&
     // Every write of the engine names itself (`fazer_ai_send_id`), on whichever token it went out:
     // a note this engine wrote is never a person asking, even attributed to a user.
     (e.message.sendId ?? null) === null &&
-    e.message.sender?.type === "user"
+    eventAuthor(e) === "person"
   );
 }
 
@@ -653,8 +664,7 @@ export function isNewPersonTemplate(e: NormalizedChatwootEvent): boolean {
     e.message?.messageType === "template" &&
     e.message.private !== true &&
     e.message.isReaction !== true &&
-    e.message.platformSent !== true &&
-    e.message.sender?.type === "user"
+    eventAuthor(e) === "person"
   );
 }
 
@@ -736,6 +746,34 @@ export function phoneReplyMarked(
   return provider === CLOUD_PROVIDER && m.cloudEcho === true;
 }
 
+// Who wrote a message, from what Chatwoot and the platform recorded on it. "platform" first: a send
+// under the platform's mark is filed under the owner of the token that posted it, who typed nothing.
+// "unsigned" is Chatwoot's own (a greeting, an automation, a survey) or a phone reply whose marks this
+// provider cannot vouch for. Every reader asks here (biome-plugins/one-message-author-reader.grit).
+export type MessageAuthor =
+  | "platform"
+  | "person"
+  | "agent_bot"
+  | "other"
+  | "unsigned";
+
+export function messageAuthor(
+  m: {
+    platformSent: boolean;
+    senderType: string | null;
+    externalSenderName?: string | null;
+    cloudEcho?: boolean;
+  },
+  whatsappProvider: string | null,
+): MessageAuthor {
+  if (m.platformSent) return "platform";
+  if (m.senderType === null)
+    return phoneReplyMarked(m, whatsappProvider) ? "person" : "unsigned";
+  // biome-ignore lint/plugin/one-message-author-reader: the one place that names a person
+  if (m.senderType === "user") return "person";
+  return m.senderType === "agent_bot" ? "agent_bot" : "other";
+}
+
 // The person-answering shape by the other route: typed on the phone paired to the inbox's number.
 // The fork stores that echo sender-less, so only `external_sender_name` sees it; a bare "outgoing
 // with no sender" also matches an automation rule, a scheduled message and a CSAT survey.
@@ -813,7 +851,13 @@ export function humanReplyShape(
   e: NormalizedChatwootEvent,
 ): HumanReplyShape | null {
   if (isHumanAgentMessage(e)) return "composer";
-  if (isPublicUserMessage(e)) return "platform";
+  if (
+    isPublicOutgoing(e) &&
+    eventAuthor(e) === "platform" &&
+    // biome-ignore lint/plugin/one-message-author-reader: the mark is read above; this asks whose token
+    e.message?.sender?.type === "user"
+  )
+    return "platform";
   return deviceReplyShape(e);
 }
 

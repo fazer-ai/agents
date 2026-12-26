@@ -60,6 +60,8 @@ const RULES = {
   viewerCookie: "Only the dashboard viewer's controller and module read",
   chatwootTargets:
     "Read the Chatwoot agents and teams through useChatwootTargets",
+  author: "Ask `messageAuthor` who wrote",
+  outbound: "Read what we sent through `outboundAuthor`",
   unusedWaiver: "Suppression comment has no effect",
 } as const;
 type Rule = keyof typeof RULES;
@@ -234,6 +236,18 @@ const PROBES: Record<string, string> = {
     'export const a = { outcome  :  "taken_over" };\n',
   [P("gate-outcome-other.ts")]:
     'export const a = { detail: { outcome: "resolved" } };\n',
+
+  // one-message-author-reader
+  [P("author-user.ts")]:
+    `${ANY}export const a = x.senderType === "user";\nexport const b = x.message.sender?.type !== "user";\nexport const c = "user" === x.sender.type;\n`,
+  [P("author-other.ts")]:
+    `${ANY}export const a = x.senderType === "agent_bot";\nexport const b = x.role === "user";\nexport const c = x.senderType === null;\n`,
+
+  // one-outbound-reader
+  [P("outbound-pair.ts")]:
+    `${ANY}export const a =\n  (x.messageType === "outgoing" ||\n    x.messageType === "template") && !x.private;\nexport const b = x.messageType !== "template" && x.messageType !== "outgoing";\n`,
+  [P("outbound-other.ts")]:
+    `${ANY}export const a = x.messageType === "outgoing" && !x.private;\nexport const b =\n  x.messageType === "incoming" ||\n  x.messageType === "outgoing" ||\n  x.messageType === "template";\n`,
 
   // no-ingest-population-assertion
   [P("ingest-population.ts")]:
@@ -529,6 +543,10 @@ describe("each fence refuses its shape and nothing else", () => {
     ["gate-outcome-tight.ts", { gate: 1 }],
     ["gate-outcome-spaced.ts", { gate: 1 }],
     ["gate-outcome-other.ts", {}],
+    ["author-user.ts", { author: 3 }],
+    ["author-other.ts", {}],
+    ["outbound-pair.ts", { outbound: 2 }],
+    ["outbound-other.ts", {}],
     ["ingest-population.ts", { ingest: 2 }],
     ["ingest-own-row.ts", {}],
     ["playground-context.ts", { playground: 1 }],

@@ -1,0 +1,13 @@
+// Refuses comparing a Chatwoot sender's type with "user". A message the platform sent is filed under
+// the owner of the token that posted it, so the sender alone reads an automatic notice as a person:
+// `messageAuthor` (src/modules/chatwoot/normalize.ts) reads the platform's mark first.
+language js;
+
+JsBinaryExpression(left = $a, right = $b) as $site where {
+    $site <: r"[\s\S]*[!=]==?[\s\S]*",
+    or {
+        and { $a <: r"[\s\S]*(?:senderType|sender\??\.type)", $b <: r"[\x22']user[\x22']" },
+        and { $b <: r"[\s\S]*(?:senderType|sender\??\.type)", $a <: r"[\x22']user[\x22']" }
+    },
+    register_diagnostic(span = $site, message = "Ask `messageAuthor` who wrote a message: a `user` sender is also the owner of the token an automatic message was posted with.")
+}

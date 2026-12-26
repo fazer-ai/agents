@@ -21,9 +21,10 @@ import {
   emailSubjectFrom,
   firstLocationAttachment,
   isVisualFileType,
+  type MessageAuthor,
+  messageAuthor,
   messageTypeOf,
   metaString,
-  phoneReplyMarked,
 } from "./normalize";
 import {
   type AttendantRenderable,
@@ -139,8 +140,9 @@ export interface ChatwootMessageRow {
   // decide. It lets a delivery be proved by identity instead of by matching text.
   sendId: string | null;
   // `CHATWOOT_PLATFORM_SENT_KEY`: the platform sent this on the admin token, so the user Chatwoot
-  // names as sender is not a person typing. Optional because a hand-built row carries no mark.
-  platformSent?: boolean;
+  // names as sender is not a person typing. Required, so a row built without answering it does not
+  // compile: absent would read as a person.
+  platformSent: boolean;
   // `content_attributes.external_error`: what the channel said when it refused this message. Chatwoot
   // writes it only while the message is `failed`, so its presence is the refusal. Optional because a
   // hand-built row carries none.
@@ -484,11 +486,23 @@ export function personWrote(
   r: ChatwootMessageRow,
   opts: { whatsappProvider: string | null },
 ): boolean {
-  if (r.messageType !== "outgoing" && r.messageType !== "template")
-    return false;
-  if (r.private || r.isReaction || r.imported) return false;
-  if (r.senderType === "user") return !r.platformSent;
-  return r.senderType === null && phoneReplyMarked(r, opts.whatsappProvider);
+  if (r.isReaction || r.imported) return false;
+  return outboundAuthor(r, opts.whatsappProvider) === "person";
+}
+
+// Who wrote a public message that went out to the customer, or null when the row is not one. A reader
+// that asks "did anything answer after this" takes the author with the answer, so a message the
+// platform sent is a case it sees instead of one more outgoing row
+// (biome-plugins/one-outbound-reader.grit).
+export function outboundAuthor(
+  r: ChatwootMessageRow,
+  whatsappProvider: string | null,
+): MessageAuthor | null {
+  if (r.private) return null;
+  // biome-ignore lint/plugin/one-outbound-reader: the one place that spells it
+  if (r.messageType === "outgoing" || r.messageType === "template")
+    return messageAuthor(r, whatsappProvider);
+  return null;
 }
 
 // The attendant's counterpart of `toRenderable`, shared by every reader of a page that renders an

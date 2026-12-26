@@ -34,6 +34,7 @@ function row(
     messageType: "incoming",
     private: false,
     sendId: null,
+    platformSent: false,
     emailSubject: null,
     attachmentTypes: [],
     transcribedText: null,

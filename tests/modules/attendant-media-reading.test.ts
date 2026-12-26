@@ -176,6 +176,7 @@ describe("the monitoring transcript", () => {
           location: null,
           inReplyTo: null,
           isReaction: false,
+          platformSent: false,
           emailSubject: null,
           activityType: null,
           senderType: "user",
@@ -214,6 +215,7 @@ describe("the monitoring transcript", () => {
       externalSenderName: null,
       imported: false,
       sendId: null,
+      platformSent: false,
     };
     const lines = transcriptFromRows(
       [
@@ -263,6 +265,7 @@ describe("occurrence analysis waits for a person's media too, not for ours", () 
       location: null,
       inReplyTo: null,
       isReaction: false,
+      platformSent: false,
       emailSubject: null,
       activityType: null,
       senderType: "user",

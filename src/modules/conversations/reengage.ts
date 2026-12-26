@@ -281,15 +281,7 @@ export async function reengageConversation(
   // That pass's job's signal, handed to the turn as a flush's is.
   signal?: AbortSignal,
 ): Promise<ReengageResult> {
-  return answerTail(
-    ctx,
-    conversationDbId,
-    null,
-    deps,
-    base,
-    endsTail,
-    signal,
-  );
+  return answerTail(ctx, conversationDbId, null, deps, base, endsTail, signal);
 }
 
 // The same answer, asked by the agent's schedule opening instead of a person

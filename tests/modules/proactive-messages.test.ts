@@ -4028,6 +4028,35 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       }
     });
 
+    test("a new conversation of a person saved as two contacts goes to the contact of their newest one", async () => {
+      for (const [key, channelType, provider] of [
+        ["t-newest-session", "Channel::Whatsapp", "baileys"],
+        ["t-newest-api", "Channel::Api", null],
+      ] as const) {
+        const { chatwootInboxId } = await textOn(key, channelType, provider);
+        known("+5521999999999", chatwootInboxId, {
+          status: "resolved",
+          sourceId: "5521999999999",
+        });
+        const last = known("+552199999999", chatwootInboxId, {
+          status: "resolved",
+          sourceId: "123456789012345",
+        });
+        await fire(
+          event(`ev-${key}`, {
+            message: key,
+            to: { phone: "+5521999999999" },
+          }),
+        );
+        expect((await dispatchOf(`ev-${key}`)).status).toBe("sent");
+        expect(cw.state.conversations).toHaveLength(3);
+        expect(cw.state.conversations.at(-1)).toMatchObject({
+          contactId: last.contactId,
+          sourceId: "123456789012345",
+        });
+      }
+    });
+
     test("two dispatches at once in the two spellings of a new number open one conversation", async () => {
       await textOn("t-spell", "Channel::Api");
       cw.state.beforeCreate = besides();

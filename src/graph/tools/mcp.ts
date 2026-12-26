@@ -37,9 +37,11 @@ import {
   type McpHeaders,
   renderMcpHeaders,
 } from "@/modules/mcp-connections/headers";
+import { type FetchCall, renewingFetch } from "@/modules/vault/renewing-fetch";
 import {
-  isManagedOAuthKind,
+  handsOutAccessToken,
   resolveSecretInjection,
+  secretTypeGrant,
 } from "@/modules/vault/secret-types";
 
 // MCP-consumed tools. A McpServerConnection's tools are discovered at connect time, then ONLY the
@@ -61,13 +63,21 @@ export interface McpSelection {
   // baseUrl from the vault entry referenced by the connection's credentialRef. Takes precedence
   // over sel.url when present, so a self-hosted credential can carry the server address.
   credentialBaseUrl: string | null;
-  // The credential's vault kind + ref. For `google_oauth` the stored `secret` is a JSON object, so
+  // The credential's vault kind + ref. For a kind that hands out an access token (`google_oauth`,
+  // `oauth_client_credentials`) the stored `secret` is a JSON object, so
   // `secret` is left null at load time and a fresh access token is resolved here (outside the tx)
   // before connecting. null/absent ⇒ `secret` is used as-is (the legacy string-secret path).
   credentialKind?: string | null;
   // Header/query param name for `header`/`query` credential kinds (from VaultEntry.paramName). Used
   // by resolveSecretInjection to name a custom-header / query credential.
   credentialParamName?: string | null;
+  // What the credential's own settings write before its token (resolveSecretInjection).
+  credentialTokenPrefix?: string | null;
+  // Moves when the credential is edited, and not when its token is renewed.
+  credentialRevision?: string | null;
+  // A token other than the one the server just answered 401 to; null when the credential's kind
+  // obtains none by itself.
+  renewCredential?: (rejected: string) => Promise<string | null>;
   credentialRef?: string | null;
   // The connection's declared headers, as templates (modules/mcp-connections/headers.ts). Absent or
   // empty ⇒ no header is added to the call.
@@ -148,6 +158,7 @@ export async function buildConnConfig(
       sel.credentialKind,
       sel.secret,
       sel.credentialParamName,
+      sel.credentialTokenPrefix,
     );
     if (inj?.target === "header") {
       headers = { [inj.name]: inj.value };
@@ -332,6 +343,8 @@ export function buildMcpContextSection(
 
 interface ClientEntry {
   hash: string;
+  // What the client sends now in place of a token its credential renews.
+  live: { token: string };
   // The server's tools (a warm client answers from its cached list), and the teardown.
   tools: () => Promise<StructuredToolInterface[]>;
   close: () => Promise<void>;
@@ -390,15 +403,18 @@ const callHeaders: AsyncLocalStorage<CallHeaders> = (() => {
 
 // A header the transport already set (the credential, the session id, the content type) is kept:
 // a declared header never replaces it.
-function fetchWithCallHeaders(key: string): typeof fetch {
+function fetchWithCallHeaders(
+  key: string,
+  send: FetchCall = (input, init) => fetch(input, init),
+): typeof fetch {
   return ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const call = callHeaders.getStore();
-    if (!call || call.key !== key) return fetch(input, init);
+    if (!call || call.key !== key) return send(input, init);
     const headers = new Headers(init?.headers);
     for (const [name, value] of Object.entries(call.headers)) {
       if (!headers.has(name)) headers.set(name, value);
     }
-    return fetch(input, { ...init, headers });
+    return send(input, { ...init, headers });
   }) as typeof fetch;
 }
 
@@ -548,6 +564,8 @@ async function connectClient(
   sel: McpSelection,
   connConfig: Connection,
   key: string,
+  allowHttp?: boolean,
+  live?: { token: string },
 ): Promise<{ client: Client; tools: StructuredToolInterface[] }> {
   const open = async (
     transport:
@@ -586,9 +604,24 @@ async function connectClient(
     url: string;
     headers?: Record<string, string>;
   };
+  const { secret, renewCredential } = sel;
   const opts = {
     ...(headers ? { requestInit: { headers } } : {}),
-    fetch: fetchWithCallHeaders(key),
+    fetch: fetchWithCallHeaders(
+      key,
+      secret && renewCredential
+        ? renewingFetch(
+            (input, init) => fetch(input, init),
+            [{ token: secret, renew: renewCredential, live }],
+            {
+              beforeResend: async (target) => {
+                await assertSafeOutboundUrl(target, { allowHttp });
+                return true;
+              },
+            },
+          )
+        : undefined,
+    ),
   };
   if (normalizeTransport(sel.transport) === "sse") {
     return open(new SSEClientTransport(new URL(url), opts));
@@ -647,7 +680,9 @@ export async function discoverMcpServer(
 
 // Connects (or reuses a cached client) and returns ALL of the server's tools. The cache key is
 // tenant+connection; the hash over the (secret-bearing) config and the header TEMPLATES invalidates
-// on rotation or edit. The resolved header values never enter it: they differ per conversation and
+// on rotation or edit. A token the credential renews by itself is left out of the hash, where
+// the entry's revision stands for it, and handed to the open client instead: every conversation shares that client, and closing it at each renewal
+// would cut the calls in flight. The resolved header values never enter it: they differ per conversation and
 // ride on each call instead.
 async function defaultConnect(
   sel: McpSelection,
@@ -661,16 +696,25 @@ async function defaultConnect(
   const declared =
     connConfig.transport !== "stdio" &&
     Object.keys(sel.headers ?? {}).length > 0;
+  const renewed = sel.renewCredential && sel.secret ? sel.secret : null;
+  const text = JSON.stringify(connConfig);
   const hash = djb2(
-    JSON.stringify({ connConfig, headers: declared ? sel.headers : null }),
+    JSON.stringify({
+      connConfig: renewed
+        ? text.replaceAll(JSON.stringify(renewed).slice(1, -1), "")
+        : text,
+      credential: renewed ? [sel.credentialRef, sel.credentialRevision] : null,
+      headers: declared ? sel.headers : null,
+    }),
   );
   const cache = clientCache();
   let entry = cache.get(key);
+  if (entry && entry.hash === hash && renewed) entry.live.token = renewed;
   if (!entry || entry.hash !== hash) {
     // Credential/config changed (or first use) → drop any stale client (closes its transport/process).
     if (entry) void entry.close().catch(() => {});
     // The fields are assigned below, synchronously, before any caller can read the entry.
-    const created = { hash } as ClientEntry;
+    const created = { hash, live: { token: renewed ?? "" } } as ClientEntry;
     const evict = () => {
       if (cache.get(key) === created) cache.delete(key);
     };
@@ -682,7 +726,13 @@ async function defaultConnect(
     // Run exactly once; concurrent cold-start callers await this promise and share one transport.
     created.connecting = (async () => {
       try {
-        own = await connectClient(sel, connConfig, key);
+        own = await connectClient(
+          sel,
+          connConfig,
+          key,
+          opts.allowHttp,
+          created.live,
+        );
         // NOTE: a dropped session or exited process is not reused: the next turn opens a new one.
         own.client.onclose = evict;
         const raw = own.client.getInstructions();
@@ -713,6 +763,12 @@ export interface McpLoadDeps {
   // token must be refreshed outside the tx before connecting). Injectable for tests. When absent,
   // a `google_oauth` selection connects without a credential (degrades, never throws into the reply).
   refreshCredential?: (tenantId: bigint, ref: string) => Promise<string | null>;
+  // A token other than the one the server just answered 401 to, for a credential that obtains its own.
+  renewCredential?: (
+    tenantId: bigint,
+    ref: string,
+    rejected: string,
+  ) => Promise<string | null>;
   // Resolves the server's `instructions` for the prompt-context section. Injectable for tests; when
   // absent the default reads what defaultConnect captured from the live server (null otherwise).
   instructionsFor?: (sel: McpSelection) => Promise<string | null>;
@@ -777,14 +833,25 @@ export async function loadMcpToolsForAgent(
       continue;
     }
     try {
-      // Managed-OAuth selections (google_oauth, mcp_oauth) carry no string secret at load time;
-      // refresh the access token here (outside the tx) and inject it as the bearer secret.
+      // A selection whose kind hands out an access token carries no string secret at load time;
+      // resolve the token here (outside the tx) and send it as the secret.
       let effective = sel;
-      if (isManagedOAuthKind(sel.credentialKind) && sel.credentialRef) {
+      const { credentialRef } = sel;
+      if (handsOutAccessToken(sel.credentialKind) && credentialRef) {
         const token = deps.refreshCredential
-          ? await deps.refreshCredential(tenantId, sel.credentialRef)
+          ? await deps.refreshCredential(tenantId, credentialRef)
           : null;
-        effective = { ...sel, secret: token };
+        const { renewCredential } = deps;
+        effective = {
+          ...sel,
+          secret: token,
+          ...(renewCredential && secretTypeGrant(sel.credentialKind)
+            ? {
+                renewCredential: (rejected: string) =>
+                  renewCredential(tenantId, credentialRef, rejected),
+              }
+            : {}),
+        };
       }
       const tools = await connect(effective, opts);
       const allowed = filterAllowed(tools, effective.enabledTools);

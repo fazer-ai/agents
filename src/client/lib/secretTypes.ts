@@ -10,6 +10,7 @@ export const SECRET_TYPE_IDS = [
   "bearer_token",
   "header",
   "basic_auth",
+  "oauth_client_credentials",
   "query",
   "openai",
   "anthropic",
@@ -54,6 +55,9 @@ export interface SecretTypeMeta {
   // operatorFields): the form renders one name + masked value row per field, and an HTTP tool reads
   // each as `{{secret.<field>}}`.
   operatorFields?: boolean;
+  // The credential obtains its own token (mirrors server-side grant): the form also takes the token
+  // settings, the test asks for a token, and the entry reports where its token stands.
+  obtainsToken?: boolean;
 }
 
 export const SECRET_TYPE_META: Record<SecretTypeId, SecretTypeMeta> = {
@@ -62,6 +66,12 @@ export const SECRET_TYPE_META: Record<SecretTypeId, SecretTypeMeta> = {
   bearer_token: { supportsBaseUrl: true },
   header: { needsParamName: true, supportsBaseUrl: true },
   basic_auth: { supportsBaseUrl: true },
+  oauth_client_credentials: {
+    testable: true,
+    supportsBaseUrl: true,
+    obtainsToken: true,
+    fields: [{ key: "clientId" }, { key: "clientSecret", masked: true }],
+  },
   query: { needsParamName: true, supportsBaseUrl: true },
   openai: { service: "openai", testable: true },
   anthropic: { service: "anthropic", testable: true },
@@ -172,6 +182,10 @@ export function secretTypeService(
   id: string | null | undefined,
 ): string | undefined {
   return id ? SECRET_TYPE_META[id as SecretTypeId]?.service : undefined;
+}
+
+export function secretTypeObtainsToken(id: string | null | undefined): boolean {
+  return !!(id && SECRET_TYPE_META[id as SecretTypeId]?.obtainsToken);
 }
 
 export function secretTypeHasOperatorFields(

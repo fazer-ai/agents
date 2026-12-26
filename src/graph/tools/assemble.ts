@@ -9,13 +9,14 @@ import { parseTemplateContent } from "@/modules/documents/validate";
 import { operatorToolRef } from "@/modules/guardrails/settings";
 import type { IntegrationSelection } from "@/modules/integrations/toolpacks";
 import { readMcpHeaders } from "@/modules/mcp-connections/headers";
-import { isManagedOAuthKind } from "@/modules/vault/secret-types";
+import { handsOutAccessToken } from "@/modules/vault/secret-types";
 import {
   dialableBaseUrl,
   formatVaultRef,
   readVaultRefId,
   resolveVaultEntryForTurn,
 } from "@/modules/vault/service";
+import { storedTokenPrefix } from "@/modules/vault/token-config";
 import type { DataTableSelection } from "./data-tables";
 import type { DocumentSelection } from "./documents";
 import { buildHttpTool, type HttpToolDef, type HttpToolDeps } from "./http";
@@ -56,6 +57,7 @@ export interface LoadedHttpToolDef {
   credentialKind: string | null;
   // Header/query param name for `header`/`query` credential kinds (from VaultEntry.paramName).
   credentialParamName: string | null;
+  credentialTokenPrefix: string | null;
   // baseUrl from the vault entry. Used when urlTemplate is relative (starts with /) so the
   // credential carries both the auth secret and the server address.
   credentialBaseUrl: string | null;
@@ -399,6 +401,7 @@ export async function selectionsFromRows(
           credentialRef: td.credentialRef,
           credentialKind: null, // resolved in a single batch after the loop
           credentialParamName: null, // resolved in a single batch after the loop
+          credentialTokenPrefix: null, // resolved in a single batch after the loop
           credentialBaseUrl: null, // resolved in a single batch after the loop
           ackEnabled: td.ackEnabled,
           ackMessage: td.ackMessage,
@@ -423,6 +426,8 @@ export async function selectionsFromRows(
         let credentialBaseUrl: string | null = null;
         let credentialKind: string | null = null;
         let credentialParamName: string | null = null;
+        let credentialTokenPrefix: string | null = null;
+        let credentialRevision: string | null = null;
         let credentialUnreadable = false;
         if (conn.credentialRef) {
           const resolved = await resolveVaultEntryForTurn(
@@ -440,12 +445,14 @@ export async function selectionsFromRows(
           const entry = resolved.state === "ok" ? resolved.entry : null;
           credentialKind = entry?.kind ?? null;
           credentialParamName = entry?.paramName ?? null;
+          credentialTokenPrefix = entry?.tokenPrefix ?? null;
+          credentialRevision = entry?.revision ?? null;
           credentialBaseUrl = entry?.baseUrl ?? null;
-          // Managed-OAuth kinds (google_oauth, mcp_oauth) store a JSON object, not a string; their
-          // access token is refreshed outside the tx in loadMcpToolsForAgent. Other kinds carry a
+          // A kind that hands out an access token stores a JSON object, not a string; the token is
+          // resolved outside the tx in loadMcpToolsForAgent. Other kinds carry a
           // plain string secret.
           secret =
-            !isManagedOAuthKind(credentialKind) &&
+            !handsOutAccessToken(credentialKind) &&
             typeof entry?.secret === "string"
               ? entry.secret
               : null;
@@ -460,6 +467,8 @@ export async function selectionsFromRows(
           credentialBaseUrl,
           credentialKind,
           credentialParamName,
+          credentialTokenPrefix,
+          credentialRevision,
           credentialRef: conn.credentialRef,
           headers: readMcpHeaders(conn.headers),
           enabledTools: row.enabledTools,
@@ -560,18 +569,30 @@ export async function selectionsFromRows(
       ids.length > 0
         ? await db.vaultEntry.findMany({
             where: { id: { in: ids } },
-            select: { id: true, kind: true, paramName: true, baseUrl: true },
+            select: {
+              id: true,
+              kind: true,
+              paramName: true,
+              baseUrl: true,
+              oauth: true,
+            },
           })
         : [];
     const metaByRef = new Map<
       string,
-      { kind: string | null; paramName: string | null; baseUrl: string | null }
+      {
+        kind: string | null;
+        paramName: string | null;
+        baseUrl: string | null;
+        tokenPrefix: string | null;
+      }
     >();
     for (const e of entries) {
       metaByRef.set(formatVaultRef(e.id), {
         kind: e.kind,
         paramName: e.paramName,
         baseUrl: e.baseUrl,
+        tokenPrefix: storedTokenPrefix(e.oauth),
       });
     }
     for (const d of result.httpToolDefs) {
@@ -580,6 +601,7 @@ export async function selectionsFromRows(
         : null;
       d.credentialKind = meta?.kind ?? null;
       d.credentialParamName = meta?.paramName ?? null;
+      d.credentialTokenPrefix = meta?.tokenPrefix ?? null;
       d.credentialBaseUrl = meta
         ? dialableBaseUrl(meta.kind, meta.baseUrl)
         : null;
@@ -590,6 +612,7 @@ export async function selectionsFromRows(
 
 export interface HttpToolBuildDeps {
   resolveCredential: (ref: string) => Promise<string | null>;
+  renewCredential?: HttpToolDeps["renewCredential"];
   // A `multi_field` credential's fields, for `{{secret.<field>}}`. See HttpToolDeps.
   resolveCredentialFields?: HttpToolDeps["resolveCredentialFields"];
   allowHttp?: boolean;
@@ -642,6 +665,7 @@ export function buildHttpTools(
       credentialRef: d.credentialRef,
       credentialKind: d.credentialKind,
       credentialParamName: d.credentialParamName,
+      credentialTokenPrefix: d.credentialTokenPrefix,
       credentialBaseUrl: d.credentialBaseUrl,
       ackMessage: d.ackEnabled ? d.ackMessage : null,
       query: d.query,

@@ -180,6 +180,7 @@ describe("the turn's HTTP builder", () => {
             credentialRef: null,
             credentialKind: null,
             credentialParamName: null,
+            credentialTokenPrefix: null,
             credentialBaseUrl: null,
             ackEnabled: false,
             ackMessage: null,

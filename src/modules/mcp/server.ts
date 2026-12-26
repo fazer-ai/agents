@@ -1837,7 +1837,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "proactive_message_list",
       {
         description:
-          "List an agent's proactive messages: what an external system fires by key through a GENERIC integration's receptor, sent as an approved WhatsApp template.",
+          "List an agent's proactive messages: what an external system fires by key through a GENERIC integration's receptor, as a template or a text.",
         inputSchema: { agent_id: z.string() },
       },
       async (args: { agent_id: string }, eff) =>
@@ -1850,7 +1850,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "proactive_message_inboxes",
       {
         description:
-          "An agent's inboxes for a proactive message: whether each can send a template (official WhatsApp API only), and its templates.",
+          "An agent's inboxes for a proactive message: what each sends, to whom, the ban risk, its templates.",
         inputSchema: { agent_id: z.string() },
       },
       async (args: { agent_id: string }, eff) =>
@@ -4060,6 +4060,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       inbox_id: z.string().optional(),
       description: z.string().optional(),
       template: proactiveTemplateArg.optional(),
+      text: z.string().optional(),
       options: z.array(proactiveOptionArg).optional(),
       answer_window_hours: z
         .number()
@@ -4076,7 +4077,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "proactive_message_create",
       {
         description:
-          "Register a proactive message on an agent. key (unique in the workspace) is what the external system sends as `message`. template names an approved template of inbox_id. body_fields/header_fields map each variable, in order, to a dispatch data field, button_fields one per button (the field ending a dynamic URL, else empty). options: one per quick-reply button, behavior `agent` (default) or `action` (a fixed tool run, no model). Creates NOTHING unless dry_run is false.",
+          "Register a proactive message on an agent. key (unique in the workspace) is what the external system sends as `message`. inbox_id decides template or text (with {{data.<field>}}). template: an approved one, body_fields/header_fields map each variable, in order, to a dispatch data field, button_fields one per button (the field ending a dynamic URL, else empty). options: one per quick-reply button, behavior `agent` (default) or `action` (a fixed tool run, no model). Creates NOTHING unless dry_run is false.",
         inputSchema: { agent_id: z.string(), ...proactiveWriteArgs },
       },
       async (

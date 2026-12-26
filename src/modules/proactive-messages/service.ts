@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { AppError, NotFoundError } from "@/lib/errors";
@@ -10,12 +10,18 @@ import { auditMutation } from "@/modules/audit/service";
 import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import type { TemplateDefinition } from "@/modules/service-window/service";
 import {
+  inboxContentKind,
+  inboxRisksBan,
   inboxSupportsTemplates,
+  inboxTextReach,
   type ProactiveChannel,
+  type ProactiveContentKind,
   type ProactiveInbox,
+  type TextReach,
 } from "./channel";
 import { chatwootProactiveChannel } from "./chatwoot-channel";
 import {
+  contentOf,
   optionKey,
   type ProactiveDefinitionInput,
   type ProactiveDefinitionPatch,
@@ -25,7 +31,8 @@ import {
   proactiveDefinitionPatchSchema,
   proactiveDefinitionWriteSchema,
   readProactiveOptions,
-  readProactiveTemplate,
+  readStoredContents,
+  unknownPlaceholder,
 } from "./definition";
 import { proactiveOptionsProblem, proactiveTemplateProblem } from "./template";
 
@@ -39,10 +46,16 @@ export interface ProactiveDefinitionDto {
   key: string;
   name: string;
   inboxId: string | null;
-  // Whether the inbox can send an approved template. False with no inbox: every dispatch is refused.
+  // Whether the inbox can send an approved template. False with no inbox.
   inboxSupportsTemplates: boolean;
+  // What the inbox sends, null for none: with no inbox, or one no proactive message goes out on.
+  inboxContent: ProactiveContentKind | null;
+  // Whether the inbox sends what this definition holds. False: every dispatch is refused.
+  canSend: boolean;
   description: string;
+  // One of the two, the other null.
   template: ProactiveTemplate | null;
+  text: string | null;
   options: ProactiveOption[];
   answerWindowHours: number;
   createdAt: Date;
@@ -89,6 +102,7 @@ const SELECT = {
   inboxId: true,
   description: true,
   template: true,
+  text: true,
   options: true,
   answerWindowHours: true,
   createdAt: true,
@@ -101,6 +115,9 @@ type Row = Prisma.ProactiveMessageDefinitionGetPayload<{
 }>;
 
 function toDto(r: Row): ProactiveDefinitionDto {
+  const contents = readStoredContents(r);
+  const inboxContent = r.inbox ? inboxContentKind(r.inbox) : null;
+  const content = contentOf(contents);
   return {
     id: String(r.id),
     agentId: String(r.agentId),
@@ -108,8 +125,10 @@ function toDto(r: Row): ProactiveDefinitionDto {
     name: r.name,
     inboxId: r.inboxId === null ? null : String(r.inboxId),
     inboxSupportsTemplates: r.inbox ? inboxSupportsTemplates(r.inbox) : false,
+    inboxContent,
+    canSend: content !== null && content.kind === inboxContent,
     description: r.description,
-    template: readProactiveTemplate(r.template),
+    ...contents,
     options: readProactiveOptions(r.options),
     answerWindowHours: r.answerWindowHours,
     createdAt: r.createdAt,
@@ -126,6 +145,7 @@ function auditProjection(d: ProactiveDefinitionDto) {
     inboxId: d.inboxId,
     description: d.description,
     template: d.template,
+    text: d.text,
     options: d.options,
     answerWindowHours: d.answerWindowHours,
   };
@@ -207,16 +227,75 @@ async function requireAgentInbox(
   return inbox;
 }
 
+// A definition holds one content, a template or a text. A text has no buttons, so no options, and takes
+// only the fields of the dispatch data.
+function assertOneContent(d: ProactiveDefinitionInput): void {
+  const content = contentOf(d);
+  if (content === null)
+    throw new AppError(
+      "a proactive message sends either an approved template or a text: send exactly one of the two",
+      400,
+      "errors.proactiveContentOne",
+      undefined,
+      d.text === null ? "template" : "text",
+    );
+  if (content.kind !== "text") return;
+  if (d.options.length > 0)
+    throw new AppError(
+      "a text has no buttons, so it takes no options",
+      400,
+      "errors.proactiveTextOptions",
+      undefined,
+      "options",
+    );
+  const unknown = unknownPlaceholder(content.text);
+  if (unknown !== null)
+    throw new AppError(
+      `the text has "${unknown}", which is no field of the dispatch data: write a field as {{data.name}}`,
+      400,
+      "errors.proactiveTextPlaceholder",
+      { placeholder: unknown },
+      "text",
+    );
+}
+
+// A text on an inbox that never sends one is refused at the save. The other way around, a template on an
+// inbox that sends texts, is saved and never sent (`canSend`): definitions stored before an inbox could
+// send a text are like that, and stay editable.
+function assertInboxTakesText(
+  d: ProactiveDefinitionInput,
+  inbox: ProactiveInbox,
+): void {
+  if (d.text === null) return;
+  const kind = inboxContentKind(inbox);
+  if (kind === "text") return;
+  throw kind === "template"
+    ? new AppError(
+        "an official WhatsApp API inbox writes first only with an approved template: send a template instead of a text",
+        400,
+        "errors.proactiveTextNeedsTemplate",
+        undefined,
+        "text",
+      )
+    : new AppError(
+        "this inbox sends no proactive messages",
+        400,
+        "errors.proactiveInboxCannotSend",
+        undefined,
+        "inboxId",
+      );
+}
+
 // The template, checked against the inbox's approved ones when the channel answers. An inbox with no
 // templates is let through (the editor warns), and so is a channel that cannot be read right now: a
 // save is not refused for an outage, and the dispatch checks again before it sends.
 async function assertTemplateUsable(
   channel: ProactiveChannel,
   inbox: ProactiveInbox,
-  template: ProactiveTemplate,
+  template: ProactiveTemplate | null,
   options: ProactiveOption[],
 ): Promise<void> {
-  if (!channel.supportsTemplates(inbox)) return;
+  if (!template || !channel.supportsTemplates(inbox)) return;
   let defs: TemplateDefinition[];
   try {
     defs = await channel.templates(inbox);
@@ -413,6 +492,7 @@ export async function assertProactiveDefinitionCreatable(
 ): Promise<ProactiveDefinitionInput> {
   const base = deps.base ?? basePrisma;
   const data = parseInput(proactiveDefinitionWriteSchema, input);
+  assertOneContent(data);
   assertOptionsDistinct(data.options);
   const inbox = await runScopedOn(base, ctx, async (db) => {
     await requireAgent(db, agentId);
@@ -425,6 +505,7 @@ export async function assertProactiveDefinitionCreatable(
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
     return requireAgentInbox(db, agentId, BigInt(data.inboxId));
   });
+  assertInboxTakesText(data, inbox);
   const channel = channelOf(ctx, agentId, deps);
   await assertTemplateUsable(channel, inbox, data.template, data.options);
   return data;
@@ -454,7 +535,8 @@ export async function createProactiveDefinition(
           // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
           inboxId: BigInt(data.inboxId),
           description: data.description,
-          template: data.template as Prisma.InputJsonValue,
+          template: templateColumn(data.template),
+          text: data.text,
           options: data.options as unknown as Prisma.InputJsonValue,
           answerWindowHours: data.answerWindowHours,
         },
@@ -472,6 +554,24 @@ export async function createProactiveDefinition(
     if (isUniqueViolation(err)) throw keyTaken(data.key);
     throw err;
   }
+}
+
+// What a patch that sends one content clears: the other one, and with a text the options of the template
+// it replaces. A field the patch names is the caller's, and wins.
+function replacedContent(
+  patch: Record<string, unknown>,
+): Partial<ProactiveDefinitionInput> {
+  if (typeof patch.text === "string") return { template: null, options: [] };
+  if (patch.template) return { text: null };
+  return {};
+}
+
+function templateColumn(
+  template: ProactiveTemplate | null,
+): Prisma.InputJsonValue | typeof Prisma.DbNull {
+  return template === null
+    ? Prisma.DbNull
+    : (template as unknown as Prisma.InputJsonValue);
 }
 
 export async function assertProactiveDefinitionUpdatable(
@@ -502,11 +602,14 @@ export async function assertProactiveDefinitionUpdatable(
     name: current.name,
     inboxId: current.inboxId ?? "",
     description: current.description,
-    template: current.template ?? undefined,
+    template: current.template,
+    text: current.text,
     options: current.options,
     answerWindowHours: current.answerWindowHours,
+    ...replacedContent(data),
     ...data,
   });
+  assertOneContent(merged);
   assertOptionsDistinct(merged.options);
   // biome-ignore lint/plugin/no-bigint-cast: the definition's own agent, read back as a string.
   const agentId = BigInt(current.agentId);
@@ -521,9 +624,15 @@ export async function assertProactiveDefinitionUpdatable(
     await assertActionToolsExist(db, merged.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
     const next = await requireAgentInbox(db, agentId, BigInt(merged.inboxId));
-    await assertTeamsStayInAccount(db, current, data, next);
+    await assertTeamsStayInAccount(
+      db,
+      current,
+      { ...replacedContent(data), ...data },
+      next,
+    );
     return next;
   });
+  assertInboxTakesText(merged, inbox);
   const channel = channelOf(ctx, agentId, deps);
   await assertTemplateUsable(channel, inbox, merged.template, merged.options);
   return { current, next: merged };
@@ -560,7 +669,8 @@ export async function updateProactiveDefinition(
           // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
           inboxId: BigInt(next.inboxId),
           description: next.description,
-          template: next.template as Prisma.InputJsonValue,
+          template: templateColumn(next.template),
+          text: next.text,
           options: next.options as unknown as Prisma.InputJsonValue,
           answerWindowHours: next.answerWindowHours,
         },
@@ -692,13 +802,20 @@ export interface ProactiveInboxOption {
   id: string;
   name: string | null;
   supportsTemplates: boolean;
+  // What the inbox sends, null for one no proactive message goes out on.
+  content: ProactiveContentKind | null;
+  // Who a text reaches from it, null when it sends none. By the channel alone when its reply window could
+  // not be read right now: the dispatch asks again.
+  textReach: TextReach | null;
+  // Writing first to people who never wrote to this number can get it banned.
+  banRisk: boolean;
   // The inbox's approved templates. Empty for an inbox that cannot send one, and for one whose
   // templates could not be read (`templatesRead` false).
   templates: TemplateDefinition[];
   templatesRead: boolean;
 }
 
-// The agent's inboxes as the definition form offers them: each one's capability and its templates.
+// The agent's inboxes as the definition form offers them: what each one sends, to whom, and its templates.
 export async function listProactiveInboxes(
   ctx: TenantContext,
   agentId: bigint,
@@ -737,6 +854,9 @@ export async function listProactiveInboxes(
         id: String(ib.id),
         name: ib.name,
         supportsTemplates: supports,
+        content: inboxContentKind(ib),
+        textReach: await channel.textReach(ib).catch(() => inboxTextReach(ib)),
+        banRisk: inboxRisksBan(ib),
         templates,
         templatesRead: read,
       };

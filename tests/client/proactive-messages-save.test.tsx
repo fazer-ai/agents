@@ -27,6 +27,9 @@ const definition = (over: Record<string, unknown> = {}) => ({
   name: "Aviso",
   inboxId: "3",
   inboxSupportsTemplates: true,
+  inboxContent: "template",
+  canSend: true,
+  text: null,
   description: "Descrição",
   template: {
     name: "aviso",
@@ -46,6 +49,9 @@ const INBOX = {
   id: "3",
   name: "WhatsApp",
   supportsTemplates: true,
+  content: "template",
+  textReach: null,
+  banRisk: false,
   templates: [
     {
       name: "aviso",

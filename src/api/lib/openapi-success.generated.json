@@ -9544,6 +9544,9 @@
         "answerWindowHours": {
           "type": "number"
         },
+        "canSend": {
+          "type": "boolean"
+        },
         "createdAt": {
           "format": "date-time",
           "type": "string"
@@ -9553,6 +9556,20 @@
         },
         "id": {
           "type": "string"
+        },
+        "inboxContent": {
+          "anyOf": [
+            {
+              "enum": [
+                "template",
+                "text"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "inboxId": {
           "anyOf": [
@@ -9589,6 +9606,16 @@
             }
           ]
         },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "updatedAt": {
           "format": "date-time",
           "type": "string"
@@ -9597,15 +9624,18 @@
       "required": [
         "agentId",
         "answerWindowHours",
+        "canSend",
         "createdAt",
         "description",
         "id",
+        "inboxContent",
         "inboxId",
         "inboxSupportsTemplates",
         "key",
         "name",
         "options",
         "template",
+        "text",
         "updatedAt"
       ],
       "type": "object"
@@ -9709,6 +9739,23 @@
     },
     "ProactiveInboxOption": {
       "properties": {
+        "banRisk": {
+          "type": "boolean"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "enum": [
+                "template",
+                "text"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -9733,14 +9780,31 @@
         },
         "templatesRead": {
           "type": "boolean"
+        },
+        "textReach": {
+          "anyOf": [
+            {
+              "enum": [
+                "anyone",
+                "existing_conversation"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
+        "banRisk",
+        "content",
         "id",
         "name",
         "supportsTemplates",
         "templates",
-        "templatesRead"
+        "templatesRead",
+        "textReach"
       ],
       "type": "object"
     },

@@ -8,7 +8,10 @@ import {
   ACTION_RETRY_WINDOW_SECONDS_MAX,
   ACTION_RETRY_WINDOW_SECONDS_MIN,
   type ProactiveActionBehavior,
+  type ProactiveContent,
   type ProactiveOptionBehavior,
+  requiredDataFields,
+  unknownPlaceholder,
 } from "@/modules/proactive-messages/definition";
 
 export interface ProactiveTemplateDef {
@@ -25,7 +28,10 @@ export interface ProactiveTemplateDef {
 export interface ProactiveInboxView {
   id: string;
   name: string | null;
-  supportsTemplates: boolean;
+  // What the inbox sends, null for one no proactive message goes out on.
+  content: "template" | "text" | null;
+  textReach: "anyone" | "existing_conversation" | null;
+  banRisk: boolean;
   templates: ProactiveTemplateDef[];
   templatesRead: boolean;
 }
@@ -51,6 +57,8 @@ export interface ProactiveForm {
   name: string;
   inboxId: string;
   description: string;
+  // Kept while the inbox picked is one that sends a template, and left out of what is saved then.
+  text: string;
   templateKey: string;
   templateName: string;
   templateLanguage: string;
@@ -96,12 +104,13 @@ export function templateVariables(t: ProactiveTemplateDef): {
 export function emptyProactiveForm(
   inboxes: readonly ProactiveInboxView[],
 ): ProactiveForm {
-  const first = inboxes.find((i) => i.supportsTemplates) ?? inboxes[0];
+  const first = inboxes.find((i) => i.content !== null) ?? inboxes[0];
   return {
     key: "",
     name: "",
     inboxId: first?.id ?? "",
     description: "",
+    text: "",
     templateKey: "",
     templateName: "",
     templateLanguage: "",
@@ -161,6 +170,7 @@ export function formFromDefinition(d: {
     headerFields: string[];
     buttonFields: string[];
   } | null;
+  text: string | null;
   options: Array<{
     index: number;
     text: string;
@@ -173,6 +183,7 @@ export function formFromDefinition(d: {
     name: d.name,
     inboxId: d.inboxId ?? "",
     description: d.description,
+    text: d.text ?? "",
     templateKey: d.template ? templateKey(d.template) : "",
     templateName: d.template?.name ?? "",
     templateLanguage: d.template?.language ?? "",
@@ -218,14 +229,17 @@ export function withoutTemplate(form: ProactiveForm): ProactiveForm {
   };
 }
 
-// Whether the form can be saved: a key, a name, an inbox that sends templates, and a template the
-// picker shows as chosen. An inbox that cannot send has no picker, and its warning says why.
+// Whether the form can be saved: a key, a name, and what the inbox sends, a template the picker shows as
+// chosen or a text with no placeholder but the data's. An inbox that sends neither has a warning that
+// says so.
 export function proactiveFormReady(
   form: ProactiveForm,
-  inbox: Pick<ProactiveInboxView, "supportsTemplates"> | null,
+  inbox: Pick<ProactiveInboxView, "content"> | null,
 ): boolean {
   if (!form.key.trim() || !form.name.trim() || !form.inboxId) return false;
-  if (!inbox?.supportsTemplates) return false;
+  if (!inbox?.content) return false;
+  if (inbox.content === "text")
+    return form.text.trim() !== "" && unknownPlaceholder(form.text) === null;
   if (form.options.some((o) => optionProblem(o) !== null)) return false;
   return form.templateKey !== "" && form.templateName !== "";
 }
@@ -358,7 +372,22 @@ function validOr(v: number, min: number, max: number, fallback: number) {
   return Number.isInteger(v) && v >= min && v <= max ? v : fallback;
 }
 
-export function proactiveFormBody(f: ProactiveForm) {
+// The body of a save: what the inbox sends, and nothing of the other content.
+export function proactiveFormBody(
+  f: ProactiveForm,
+  content: "template" | "text" = "template",
+) {
+  if (content === "text")
+    return {
+      key: f.key.trim(),
+      name: f.name.trim(),
+      inboxId: f.inboxId,
+      description: f.description,
+      template: null,
+      text: f.text.trim(),
+      options: [],
+      answerWindowHours: Number(f.answerWindowHours) || 168,
+    };
   return {
     key: f.key.trim(),
     name: f.name.trim(),
@@ -372,6 +401,7 @@ export function proactiveFormBody(f: ProactiveForm) {
       headerFields: f.headerFields.map((x) => x.trim()),
       buttonFields: f.buttonFields.map((x) => x.trim()),
     },
+    text: null,
     options: f.options.map((o) =>
       o.behavior.type === "action"
         ? {
@@ -424,22 +454,14 @@ export function proactiveFormBody(f: ProactiveForm) {
   };
 }
 
-// What the external system posts, with every data field the template needs.
+// What the external system posts, with every data field the message needs.
 export function examplePayload(
   key: string,
-  template: {
-    bodyFields: string[];
-    headerFields: string[];
-    buttonFields: string[];
-  },
+  content: ProactiveContent,
 ): Record<string, unknown> {
-  const data: Record<string, string> = {};
-  for (const f of [
-    ...template.headerFields,
-    ...template.bodyFields,
-    ...template.buttonFields,
-  ])
-    if (f) data[f] = "...";
+  const data = Object.fromEntries(
+    requiredDataFields(content).map((f) => [f, "..."]),
+  );
   return {
     event_id: "unique-id-of-this-send",
     kind: "proactive_message",

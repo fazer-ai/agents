@@ -26,17 +26,22 @@ import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definitio
 import { requestEnded, sendProvenUnwritten } from "@/modules/split/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import {
+  inboxContentKind,
   type LocatedConversation,
   type ProactiveChannel,
   type ProactiveInbox,
   SendNotStartedError,
+  type TextReach,
 } from "./channel";
 import { chatwootProactiveChannel } from "./chatwoot-channel";
 import {
+  contentOf,
   missingDataFields,
   normalizePhone,
+  type ProactiveContent,
   readProactiveOptions,
-  readProactiveTemplate,
+  readStoredContents,
+  renderProactiveText,
   SENT_STATUSES,
 } from "./definition";
 import { publicFailureReason } from "./failure-reason";
@@ -194,32 +199,28 @@ export async function receiveProactive(p: {
             id: true,
             key: true,
             template: true,
+            text: true,
             updatedAt: true,
             inbox: { select: { channelType: true, provider: true } },
           },
         }),
       )
     : null;
-  const template = definition
-    ? readProactiveTemplate(definition.template)
-    : null;
+  const content = definition ? readContent(definition) : null;
 
   // The refusals, in the order a sender fixes them: which message, where it goes, to whom, with what.
   let refusal: string | null = null;
   if (!definition) refusal = "unknown_key";
   else if (
-    !template ||
+    !content ||
     !definition.inbox ||
-    !(
-      definition.inbox.channelType === "Channel::Whatsapp" &&
-      definition.inbox.provider === "whatsapp_cloud"
-    )
+    inboxContentKind(definition.inbox) !== content.kind
   )
     refusal = "unsupported_inbox";
   else if (phone === null) refusal = "invalid_phone";
   else if (dataRaw === null) refusal = "invalid_data";
   else {
-    const missing = missingDataFields(template, dataRaw);
+    const missing = missingDataFields(content, dataRaw);
     if (missing.length > 0) refusal = `missing_field: ${missing.join(", ")}`;
   }
 
@@ -246,6 +247,11 @@ export async function receiveProactive(p: {
     dispatch: view(row.row),
     inboundDeliveryId: deliveryId,
   };
+}
+
+// What a stored definition sends, or null when it holds nothing this version can read.
+function readContent(d: { template: unknown; text: string | null }) {
+  return contentOf(readStoredContents(d));
 }
 
 type DispatchRow = NonNullable<
@@ -471,6 +477,7 @@ function sendSnapshot(
       key: def.key,
       description: def.description,
       template: def.template,
+      text: def.text,
       options: def.options,
       answerWindowHours: def.answerWindowHours,
     },
@@ -506,6 +513,7 @@ function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
             key: true,
             description: true,
             template: true,
+            text: true,
             options: true,
             answerWindowHours: true,
             updatedAt: true,
@@ -925,6 +933,63 @@ async function armRefusedRecord(
   });
 }
 
+// Whether the conversation takes the message now. A template goes out whatever the window. A text needs
+// the channel's yes where only an existing conversation is reached, and elsewhere only the absence of a no.
+function takesContent(
+  kind: "template" | "text",
+  reach: TextReach,
+  canReply: boolean | null,
+): boolean {
+  if (kind === "template") return true;
+  return reach === "existing_conversation"
+    ? canReply === true
+    : canReply !== false;
+}
+
+// The message a dispatch sends: the text the customer reads, and its send. `problem` says why the
+// template cannot go out. The fields are already known to be there.
+async function outgoingMessage(
+  channel: ProactiveChannel,
+  inbox: ProactiveInbox,
+  def: { options: unknown },
+  content: ProactiveContent,
+  data: Record<string, unknown>,
+): Promise<
+  | {
+      text: string;
+      send: (
+        conversation: LocatedConversation,
+        sendId: string,
+      ) => Promise<{ messageId: number | null }>;
+    }
+  | { problem: string }
+> {
+  if (content.kind === "text") {
+    const text = renderProactiveText(content.text, data);
+    if (text === null) return { problem: "a field has no value" };
+    return { text, send: (c, sendId) => channel.sendText(c, text, sendId) };
+  }
+  const { template } = content;
+  const defs = await channel.templates(inbox);
+  const problem = proactiveTemplateProblem(template, defs);
+  if (problem) return { problem: problem.message };
+  // The options against the same templates: a save made while they could not be read went through
+  // unchecked, and a tap on a button whose option reads another button's text would run that one's
+  // action.
+  const optionsProblem = proactiveOptionsProblem(
+    template,
+    readProactiveOptions(def.options),
+    defs,
+  );
+  if (optionsProblem) return { problem: optionsProblem.message };
+  const payload = buildProactivePayload(template, data, defs);
+  if (!payload) return { problem: "a variable has no value" };
+  return {
+    text: payload.content,
+    send: (c, sendId) => channel.sendTemplate(c, payload, sendId),
+  };
+}
+
 async function dispatchClaimed(
   p: {
     tenantId: bigint;
@@ -958,31 +1023,23 @@ async function dispatchClaimed(
   const agent = def.agent;
   const refusal = standingRefusal(agent, def.inbox);
   if (refusal) return end("not_sent", refusal);
-  const template = readProactiveTemplate(def.template);
+  const content = readContent(def);
   const inbox: ProactiveInbox | null = def.inbox;
   const channel = channelFor(base, p.tenantId, agent.id, p.deps);
-  if (!template || !inbox || !channel.supportsTemplates(inbox))
+  if (!content || !inbox || inboxContentKind(inbox) !== content.kind)
     return end("failed", "unsupported_inbox");
+  const missing = missingDataFields(content, p.data);
+  if (missing.length > 0)
+    return end("failed", `missing_field: ${missing.join(", ")}`);
 
-  const defs = await channel.templates(inbox);
-  const problem = proactiveTemplateProblem(template, defs);
-  if (problem) return end("failed", `template_unusable: ${problem.message}`);
-  // The options against the same templates: a save made while they could not be read went through
-  // unchecked, and a tap on a button whose option reads another button's text would run that one's
-  // action.
-  const optionsProblem = proactiveOptionsProblem(
-    template,
-    readProactiveOptions(def.options),
-    defs,
-  );
-  if (optionsProblem)
-    return end("failed", `template_unusable: ${optionsProblem.message}`);
-  const payload = buildProactivePayload(template, p.data, defs);
-  if (!payload)
-    return end(
-      "failed",
-      `missing_field: ${missingDataFields(template, p.data).join(", ")}`,
-    );
+  const message = await outgoingMessage(channel, inbox, def, content, p.data);
+  if ("problem" in message)
+    return end("failed", `template_unusable: ${message.problem}`);
+  // A text goes to a customer with no conversation only where the channel lets the business write first.
+  // Anywhere else nothing is opened, which would only leave an empty conversation behind.
+  const reach =
+    content.kind === "text" ? await channel.textReach(inbox) : "anyone";
+  if (reach === null) return end("failed", "unsupported_inbox");
 
   // The test gate, judged on the conversation the send goes to: a test agent reaches only an existing
   // conversation where the test was switched on, and that same conversation is the one used, never a
@@ -994,6 +1051,7 @@ async function dispatchClaimed(
       inbox,
       phone: p.phone,
       open: false,
+      reach,
     });
     if (!located || isTestSilenced(agent.mode, located.testActivatedAt))
       return end("not_sent", "test_mode");
@@ -1001,11 +1059,17 @@ async function dispatchClaimed(
     located = await channel.locateConversation({
       inbox,
       phone: p.phone,
-      open: true,
+      open: reach === "anyone",
+      reach,
+      forSend: true,
     });
+    if (!located && reach === "existing_conversation")
+      return end("not_sent", "no_conversation");
   }
   if (!located) return end("failed", "conversation_unavailable");
   const conv = located;
+  if (!takesContent(content.kind, reach, conv.canReply))
+    return end("not_sent", "reply_window_closed");
   // The thread the record goes to is the contact-inbox pairing's: a send with no pairing would reach
   // the customer and leave the agent with no record of it, so it does not go out.
   if (conv.contactInboxId === null)
@@ -1065,6 +1129,12 @@ async function dispatchClaimed(
   const progress: SendProgress = { posted: false, answer: null };
   const sendHeld = async (): Promise<DispatchStatus> => {
     if (p.signal?.aborted) return end("not_sent", "deadline");
+    // Again after the wait for a turn, which can outlast what was left of the window.
+    if (
+      content.kind === "text" &&
+      !takesContent("text", reach, await channel.canReply(conv))
+    )
+      return end("not_sent", "reply_window_closed");
     const timezone = await scoped(async (db) => {
       if (agent.businessHoursId === null) return DEFAULT_TIMEZONE;
       const bh = await db.businessHours.findUnique({
@@ -1113,7 +1183,7 @@ async function dispatchClaimed(
           name: def.name,
           key: def.key,
           description: def.description,
-          text: payload.content,
+          text: message.text,
           data: p.data,
           options: readProactiveOptions(def.options),
           answerUntil,
@@ -1156,7 +1226,7 @@ async function dispatchClaimed(
       send: async () => {
         progress.posted = true;
         try {
-          progress.answer = await channel.sendTemplate(conv, payload, sendId);
+          progress.answer = await message.send(conv, sendId);
         } catch (error) {
           const settle = () =>
             settleSending(

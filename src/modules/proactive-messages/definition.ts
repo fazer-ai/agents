@@ -13,6 +13,7 @@ export const PROACTIVE_FIELD_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 export const SENT_STATUSES: string[] = ["sent", "delivered", "read"];
 export const PROACTIVE_NAME_MAX = 120;
 export const PROACTIVE_DESCRIPTION_MAX = 2000;
+export const PROACTIVE_TEXT_MAX = 4000;
 export const PROACTIVE_OPTIONS_MAX = 10;
 export const ANSWER_WINDOW_HOURS_DEFAULT = 168;
 export const ANSWER_WINDOW_HOURS_MIN = 1;
@@ -123,6 +124,9 @@ export const proactiveTemplateSchema = z.object({
     .default([]),
 });
 
+// A field of the dispatch data inside a text.
+const DATA_PLACEHOLDER = /\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}/g;
+
 const ARG_NAME = /^[A-Za-z0-9_]{1,64}$/;
 const FIELD_PATH = /^[A-Za-z0-9_$-]+(\.[A-Za-z0-9_$-]+)*$/;
 
@@ -204,7 +208,9 @@ const definitionFields = {
   name: z.string().trim().min(1).max(PROACTIVE_NAME_MAX),
   inboxId: z.string().regex(/^\d+$/),
   description: z.string().max(PROACTIVE_DESCRIPTION_MAX),
-  template: proactiveTemplateSchema,
+  // Exactly one of the two, by what the inbox sends (`contentOf`).
+  template: proactiveTemplateSchema.nullable(),
+  text: z.string().trim().min(1).max(PROACTIVE_TEXT_MAX).nullable(),
   options: z.array(proactiveOptionSchema).max(PROACTIVE_OPTIONS_MAX),
   answerWindowHours: z
     .number()
@@ -216,6 +222,8 @@ const definitionFields = {
 export const proactiveDefinitionWriteSchema = z.object({
   ...definitionFields,
   description: definitionFields.description.default(""),
+  template: definitionFields.template.default(null),
+  text: definitionFields.text.default(null),
   options: definitionFields.options.default([]),
   answerWindowHours: definitionFields.answerWindowHours.default(
     ANSWER_WINDOW_HOURS_DEFAULT,
@@ -247,17 +255,66 @@ export function readProactiveOptions(raw: unknown): ProactiveOption[] {
   return parsed.success ? parsed.data : [];
 }
 
-// Every data field the template needs, in the order the template reads them, each once.
-export function requiredDataFields(template: ProactiveTemplate): string[] {
-  const out: string[] = [];
-  for (const f of [
-    ...template.headerFields,
-    ...template.bodyFields,
-    ...template.buttonFields,
-  ]) {
-    if (f !== "" && !out.includes(f)) out.push(f);
-  }
-  return out;
+// A stored row's contents. One that holds both was a text when a release that knows only templates saved
+// a template on it (a rollback), so the text is the older one, and it is not read.
+export function readStoredContents(d: {
+  template: unknown;
+  text: string | null;
+}): { template: ProactiveTemplate | null; text: string | null } {
+  return {
+    template: readProactiveTemplate(d.template),
+    text: d.template === null ? d.text : null,
+  };
+}
+
+// What a definition sends: its template or its text.
+export type ProactiveContent =
+  | { kind: "template"; template: ProactiveTemplate }
+  | { kind: "text"; text: string };
+
+// The one content a definition holds, or null when it holds none, or both.
+export function contentOf(d: {
+  template: ProactiveTemplate | null;
+  text: string | null;
+}): ProactiveContent | null {
+  if (d.template && d.text === null)
+    return { kind: "template", template: d.template };
+  if (d.text !== null && !d.template) return { kind: "text", text: d.text };
+  return null;
+}
+
+// Every data field the message needs, in the order it reads them, each once.
+export function requiredDataFields(content: ProactiveContent): string[] {
+  const fields =
+    content.kind === "text"
+      ? [...content.text.matchAll(DATA_PLACEHOLDER)].map((m) => m[1] as string)
+      : [
+          ...content.template.headerFields,
+          ...content.template.bodyFields,
+          ...content.template.buttonFields,
+        ];
+  return [...new Set(fields.filter((f) => f !== ""))];
+}
+
+// The first `{{...}}` or `{%...%}` of a text that is no data field, or null. Chatwoot would render it
+// itself, most often to nothing, so the customer would get a text with a hole in it.
+export function unknownPlaceholder(text: string): string | null {
+  const rest = text.replace(DATA_PLACEHOLDER, " ");
+  const at = /\{\{|\{%/.exec(rest);
+  if (!at) return null;
+  return /^\{[{%][^{}]{0,80}[}%]?\}?/.exec(rest.slice(at.index))?.[0] ?? at[0];
+}
+
+// The text with its fields filled, or null when one is missing: nothing is sent with a hole in it.
+export function renderProactiveText(
+  text: string,
+  data: Record<string, unknown>,
+): string | null {
+  if (missingDataFields({ kind: "text", text }, data).length > 0) return null;
+  return text.replace(
+    DATA_PLACEHOLDER,
+    (_m, field: string) => dataFieldText(data, field) ?? "",
+  );
 }
 
 // The value a data field holds as the text that fills a variable: a string, or a number or boolean
@@ -274,10 +331,10 @@ export function dataFieldText(
 }
 
 export function missingDataFields(
-  template: ProactiveTemplate,
+  content: ProactiveContent,
   data: Record<string, unknown>,
 ): string[] {
-  return requiredDataFields(template).filter(
+  return requiredDataFields(content).filter(
     (f) => dataFieldText(data, f) === null,
   );
 }
@@ -292,7 +349,6 @@ export function normalizePhone(raw: string): string | null {
   return `+${digits}`;
 }
 
-const DATA_PLACEHOLDER = /\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}/g;
 const WHOLE_PLACEHOLDER = /^\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}$/;
 
 // The arguments a fixed action hands its tool, from the dispatch data. A value that is a single

@@ -288,6 +288,7 @@ describe.skipIf(!dbUp)(
       const capture = captureProcessLog();
       try {
         await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: chatwootThreadId(tenantId, instanceId, 9603),
           nudge: { source: "followup", kind: "inactivity", step: 1 },

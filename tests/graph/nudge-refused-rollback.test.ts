@@ -336,6 +336,7 @@ describe.skipIf(!dbUp)(
       const s = stub();
       let wanted = true;
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9251`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -378,6 +379,7 @@ describe.skipIf(!dbUp)(
       const s = stub();
       let wanted = true;
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9252`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -427,6 +429,7 @@ describe.skipIf(!dbUp)(
       let outcome: string;
       try {
         outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9254`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -659,6 +662,7 @@ describe.skipIf(!dbUp)(
       let outcome: string;
       try {
         outcome = await runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:9258`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -706,6 +710,7 @@ describe.skipIf(!dbUp)(
       await seedHistory(checkpointer, graphThreadId);
       const s = stub();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9259`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -748,6 +753,7 @@ describe.skipIf(!dbUp)(
       await seedHistory(checkpointer, graphThreadId);
       const s = stub();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9261`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -787,6 +793,7 @@ describe.skipIf(!dbUp)(
       await seedHistory(checkpointer, graphThreadId);
       const s = stub();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9260`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -816,6 +823,7 @@ describe.skipIf(!dbUp)(
       await seedHistory(checkpointer, graphThreadId);
       const s = stub();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9253`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },

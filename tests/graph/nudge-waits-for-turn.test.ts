@@ -204,6 +204,7 @@ describe.skipIf(!dbUp)(
 
       const s = stub();
       const nudge = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8901`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -287,6 +288,7 @@ describe.skipIf(!dbUp)(
       );
       const s = stub();
       const nudge = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8902`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -332,6 +334,7 @@ describe.skipIf(!dbUp)(
       const a = stub();
       const b = stub();
       const nudgeA = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8905`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -348,6 +351,7 @@ describe.skipIf(!dbUp)(
         },
       });
       const nudgeB = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8906`,
         nudge: { source: "followup", kind: "inactivity", step: 2 },
@@ -413,6 +417,7 @@ describe.skipIf(!dbUp)(
       // FakeListChatModel fica em 0 mesmo quando o modelo respondeu.
       const modelo = new SlowReplyModel("RESP-N", 0);
       const nudge = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8907`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -471,6 +476,7 @@ describe.skipIf(!dbUp)(
       const s = stub();
       const modelo = new SlowReplyModel("RESP-N", 0);
       const nudge = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8931`,
         nudge: {
@@ -508,7 +514,7 @@ describe.skipIf(!dbUp)(
     }, 15_000);
 
     // NOTE: "NÃO DEU PARA VERIFICAR" NÃO É "UMA PESSOA ASSUMIU", e isso atravessa o `.catch` do
-    // portão sem tocá-lo. No modo `requireLiveBotOwnership` a sonda engole a falha por dentro e
+    // portão sem tocá-lo. No modo `ifNotOurs: "stop"` a sonda engole a falha por dentro e
     // responde `unavailable`; dobrar isso em "não é nosso" faria uma indisponibilidade do Chatwoot
     // encerrar o episódio, um fail-closed que entra por uma porta que não lança.
     test("a sonda live indisponível no portão deixa o turno seguir", async () => {
@@ -541,7 +547,7 @@ describe.skipIf(!dbUp)(
         tenantId,
         threadId: `${tenantId}:${instanceId}:8908`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
-        requireLiveBotOwnership: true,
+        ifNotOurs: "stop",
         base: appDb,
         deps: {
           makeModel: () => modelo as never,
@@ -589,6 +595,7 @@ describe.skipIf(!dbUp)(
       try {
         const s = stub();
         const nudge = runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:8912`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -650,6 +657,7 @@ describe.skipIf(!dbUp)(
       const s = stub();
       const modelo = new SlowReplyModel("RESP-N", 0);
       const nudge = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8911`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -690,6 +698,7 @@ describe.skipIf(!dbUp)(
 
       const s = stub();
       const outcome = await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8903`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -752,6 +761,7 @@ describe.skipIf(!dbUp)(
       let reivindicadaDeNovo = false;
       const s = stub();
       const nudge = runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:8904`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },

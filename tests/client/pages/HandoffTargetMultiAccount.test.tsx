@@ -170,6 +170,8 @@ function renderContactAuth(
       setAwayEnabled: noop,
       awayMessage: "",
       setAwayMessage: noop,
+      outOfHours: { action: "answer_at_opening", unconfirmed: false },
+      setOutOfHours: noop,
       followUpHoursId: "",
       setFollowUpHoursId: noop,
       debounce: {

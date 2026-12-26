@@ -745,7 +745,7 @@ export async function snoozedFollowUpHandler(
     postActionsOnly: closesWithoutModel(step, isLast),
     // The follow-up turns' own model, when the agent sets one (settings.followUpModel).
     followUpModel: true,
-    requireLiveBotOwnership: true,
+    ifNotOurs: "stop",
     holder: "snoozed-human",
     signature: ctx.cfg.signature,
     // "Still snoozed by a person, and nobody spoke since the read above", at every boundary, strict

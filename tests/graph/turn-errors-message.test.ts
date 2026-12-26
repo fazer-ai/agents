@@ -430,6 +430,7 @@ describe.skipIf(!dbUp)("the turn-errors message", () => {
   test("a proactive turn posts it too, and its outcome line names it", async () => {
     const cw = chatwoot(Number.POSITIVE_INFINITY);
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:${CONV_NUDGE}`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },

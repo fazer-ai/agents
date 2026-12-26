@@ -555,6 +555,7 @@ describe.skipIf(!dbUp)("the spend ceiling (webhook e2e)", () => {
     const s = stubChatwoot();
     const nudge = (convId: number) =>
       runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:${convId}`,
         nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -586,6 +587,7 @@ describe.skipIf(!dbUp)("the spend ceiling (webhook e2e)", () => {
     // conversation, and a key that carried only the conversation would swallow it.
     expect(
       await runAgentNudge({
+        ifNotOurs: "note",
         tenantId,
         threadId: `${tenantId}:${instanceId}:9410`,
         nudge: {
@@ -629,6 +631,7 @@ describe.skipIf(!dbUp)("the spend ceiling (webhook e2e)", () => {
     });
     const s = stubChatwoot();
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9480`,
       nudge: {
@@ -667,6 +670,7 @@ describe.skipIf(!dbUp)("the spend ceiling (webhook e2e)", () => {
     const s = stubChatwoot();
     let asks = 0;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:9415`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },

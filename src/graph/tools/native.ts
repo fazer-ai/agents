@@ -263,6 +263,10 @@ export interface HandoffTurnState {
   // person taking over.
   ownerChanged?: boolean;
   ownerChangesInFlight?: number;
+  // Whose conversation the immediate close landed on: `true` when the bot still held it, `false` when a
+  // person had taken it (or the read could not tell). Unset when somebody had closed it first, since the
+  // toggle changed nothing. Not `ownerChanged`, which every one of them sets.
+  closedByTool?: boolean;
   // A transfer of this turn is on its way: the reservation, taken before its first write and
   // given back if it fails, so of the transfers of one step only one runs.
   readonly transferring?: boolean;
@@ -2660,12 +2664,9 @@ function resolveConversationTool(ctx: ToolCtx) {
       // `auto_resolve_after` closing meanwhile makes our toggle a silent no-op in Chatwoot, and the
       // stale "open" would credit the agent for their close. After the toggle it is too late — the
       // conversation reads "resolved" either way and the two are indistinguishable.
+      const snapshot = ctx.observed ?? { status: "resolved", statusAt: null };
       const observed = recordable
-        ? await observeBeforeClose(
-            ctx.client,
-            ctx.conversationId,
-            ctx.observed ?? { status: "resolved", statusAt: null },
-          )
+        ? await observeBeforeClose(ctx.client, ctx.conversationId, snapshot)
         : { status: "resolved", statusAt: null };
       // NOTE: ASKED AGAIN HERE, after that read and before the toggle, for the same reason
       // `set_labels` asks again inside its queue: the read above is a WAIT, and the graph's ask at
@@ -2711,6 +2712,12 @@ function resolveConversationTool(ctx: ToolCtx) {
       await ownStatusChange(ctx, () =>
         ctx.client.toggleStatus(ctx.conversationId, "resolved"),
       );
+      // NOTE: The snapshot handed back means the read failed, and it cannot say who holds the conversation.
+      if (ctx.handoffState && observed === snapshot) {
+        ctx.handoffState.closedByTool = false;
+      } else if (ctx.handoffState && observed.status !== "resolved") {
+        ctx.handoffState.closedByTool = observed.status === "pending";
+      }
       // NOTE: Same origin as the deferred path in runtime.ts: the agent judged the request handled.
       if (recordable) {
         await recordResolutionOrigin({

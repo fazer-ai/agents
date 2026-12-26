@@ -61,6 +61,8 @@ import {
   parseToolPreconditionList,
 } from "@/modules/agents/tool-preconditions";
 import { auditMutation } from "@/modules/audit/service";
+import { keepOutOfHoursChoice } from "@/modules/availability/choice";
+import { retimeResumesOfAgents } from "@/modules/availability/resume";
 import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
 import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import { renameAgentBots } from "@/modules/chatwoot/provisioning";
@@ -2573,6 +2575,9 @@ export async function updateAgentAndGrants(
     // that is both partial and carries a bad value has a bigger problem than the value.
     if (beforeRow) assertVoiceAgentMode(beforeRow.kind, rest.mode);
     // NOTE: a declared replace writes exactly the bag it carries, the creation default included.
+    keepOutOfHoursChoice(rest.settings, before?.settings, {
+      replace: opts.settingsMode === "replace",
+    });
     if (opts.settingsMode !== "replace") {
       keepCreationDefaults(rest.settings, before?.settings);
       assertSettingsBlocksKept(rest.settings, before?.settings);
@@ -2731,6 +2736,10 @@ export async function updateAgentAndGrants(
   if (rest.settings !== undefined && ctx.tenantId !== null) {
     if (wantsFollowUpSweep(dto.settings))
       await ensureTenantSweep(ctx.tenantId, base);
+  }
+  // The answers owed from the closed hours follow the schedule the agent has now.
+  if (hasBh && ctx.tenantId !== null) {
+    await retimeResumesOfAgents(ctx.tenantId, [id], base);
   }
   // Keep the persona's Chatwoot bot name(s) in sync on rename (best-effort; no-op if not bound).
   if (rest.name !== undefined && ctx.tenantId !== null) {

@@ -278,6 +278,28 @@ describe("settings", () => {
       ).toBeUndefined();
   });
 
+  test("a new agent is created answering at the opening, unless it names something else", () => {
+    const stored = withNewAgentDefaults({}) as Record<string, unknown>;
+    expect(stored.availability).toEqual({
+      outOfHoursAction: "answer_at_opening",
+    });
+    // The two defaults are stamped apart: naming one block does not cost the other.
+    expect(
+      (
+        withNewAgentDefaults({
+          guardrails: { input: { contextMessages: 0 } },
+        }) as Record<string, unknown>
+      ).availability,
+    ).toEqual({ outOfHoursAction: "answer_at_opening" });
+    expect(
+      (
+        withNewAgentDefaults({
+          availability: { outOfHoursAction: "note_only", awayMessage: "oi" },
+        }) as Record<string, unknown>
+      ).availability,
+    ).toEqual({ outOfHoursAction: "note_only", awayMessage: "oi" });
+  });
+
   test("the new-agent default keeps the rest of the block", () => {
     const s = withNewAgentDefaults({
       guardrails: { enabled: true, input: { action: "handoff" } },

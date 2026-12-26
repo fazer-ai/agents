@@ -242,6 +242,8 @@ export function proactiveSourceLabel(
       return "channel redirect goodbye";
     case "proactive-message":
       return "proactive message";
+    case "availability":
+      return "answer at the opening";
     default:
       return `"${source}"`;
   }

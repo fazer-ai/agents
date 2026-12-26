@@ -55,12 +55,16 @@ import { cancelThreadAppointments } from "@/modules/appointments/reminders";
 import {
   awayMessageDue,
   FATE_BY_SEND_MODE,
+  FATE_SETTLES_MESSAGE,
   type OutOfHoursAction,
   type OutOfHoursFate,
   readAvailabilityConfig,
   renderAwayMessage,
 } from "@/modules/availability/away";
-import { postOutOfHoursNotice } from "@/modules/availability/notice";
+import {
+  markSettledByHours,
+  postOutOfHoursNotice,
+} from "@/modules/availability/notice";
 import {
   armOpenForTeam,
   armResumeAtOpening,
@@ -4825,6 +4829,27 @@ async function maybeConsumeCommandOrGate(params: {
     }
     // ── What happens to the message, done before the note that says it. ──
     const fate = await settleOutOfHours(awayCfg.outOfHoursAction, hours, now);
+    const settledId = isNewIncomingMessage(n) ? (n.message?.id ?? null) : null;
+    if (
+      fate !== null &&
+      FATE_SETTLES_MESSAGE[fate] &&
+      settledId !== null &&
+      ctx.agentId !== null
+    ) {
+      try {
+        await markSettledByHours(
+          { tenantId, conversationRowId: ctx.conv.id },
+          { messageId: settledId, agentId: ctx.agentId },
+          base,
+        );
+      } catch (err) {
+        logger.warn(
+          "chatwoot: could not mark a message as settled by the closed schedule (conv=%s): %s",
+          String(conversationId),
+          errMsg(err),
+        );
+      }
+    }
     if (fate !== null) {
       await postOutOfHoursNotice({
         tenantId,

@@ -13,6 +13,30 @@ function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }
 
+// Records that this agent's closed schedule settled the message (`FATE_SETTLES_MESSAGE`). Forward only,
+// since two deliveries of one conversation run at once.
+export async function markSettledByHours(
+  p: { tenantId: bigint; conversationRowId: bigint },
+  settled: { messageId: number; agentId: bigint },
+  base: PrismaClient,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(p.tenantId), (db) =>
+    db.conversation.updateMany({
+      where: {
+        id: p.conversationRowId,
+        OR: [
+          { outOfHoursMessageId: null },
+          { outOfHoursMessageId: { lt: settled.messageId } },
+        ],
+      },
+      data: {
+        outOfHoursMessageId: settled.messageId,
+        outOfHoursAgentId: settled.agentId,
+      },
+    }),
+  );
+}
+
 // The operator's out-of-hours note, once per closed period (`outOfHoursNoticeDue`). Claimed before it
 // is posted, since two messages of one burst are handled at once and each would post its own, and given
 // back when Chatwoot refuses it, so the next message says it. A stamp that cannot be read or written

@@ -155,6 +155,25 @@ export const FATE_BY_SEND_MODE: Record<ProactiveSendMode, OutOfHoursFate> = {
   note: "window-closed-at-opening",
 };
 
+// Whether the schedule's own rule has the message from here on: something is armed for the opening, or
+// the operator chose that nobody is called. The others are failures, a schedule with no way out, or an
+// agent that is off, and there the pass over a held conversation (../conversations/held-job.ts) still
+// sees that somebody answers.
+export const FATE_SETTLES_MESSAGE: Record<OutOfHoursFate, boolean> = {
+  "answered-at-opening": true,
+  "template-at-opening": true,
+  "window-closed-at-opening": true,
+  "draft-at-opening": true,
+  "not-answered": true,
+  "not-served": true,
+  "test-mode": true,
+  "opened-for-team": false,
+  "not-armed": false,
+  "not-opened": false,
+  "never-opens": false,
+  "agent-disabled": false,
+};
+
 // Each note is a private message on Chatwoot, which renders Markdown: what happened comes first, and
 // each thing the team can do is a paragraph of its own.
 const NOTE_START = "🌙 **Mensagem fora do horário.**";

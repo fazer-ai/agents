@@ -1778,6 +1778,36 @@ describe.skipIf(!dbUp)(
       expect(cw.at(caught).status).toBe("open");
     });
 
+    // Agent A's closed schedule settled the message: it answers nobody but A.
+    async function settledByA(messageId: number) {
+      const id = await caughtNow(messageId);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { outOfHoursMessageId: messageId, outOfHoursAgentId: agentA },
+      });
+      return id;
+    }
+
+    test("a message the previous agent's schedule had settled is answered by the new agent", async () => {
+      const id = await settledByA(704);
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(sends().map((w) => [w.id, w.as])).toEqual([[id, `BOT-${BOT_B}`]]);
+    });
+
+    test("its own agent, now only watching, leaves it to the team", async () => {
+      const id = await settledByA(705);
+      await suDb.agent.update({
+        where: { id: agentA },
+        data: { mode: "monitoring" },
+      });
+      await suDb.$transaction((db) =>
+        armHeldConversations(db as never, { tenantId, inboxId }),
+      );
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
+    });
+
     // The previous agent's turn, with the change landing while it runs.
     async function turnOfA(
       id: number,

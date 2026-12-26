@@ -46,6 +46,7 @@ import {
   runResolutionHooks,
 } from "@/modules/chatwoot/webhook";
 import { heldConversationsKey } from "@/modules/conversations/held";
+import { heldConversationsHandler } from "@/modules/conversations/held-job";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { clearSpendCeilingFlights } from "@/modules/spend-ceiling/notice";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -1450,6 +1451,79 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
     expect(await jobs()).toEqual([]);
     expect(night.cw.toggled).toEqual(["open"]);
     expect(night.cw.notes).toEqual([]);
+  });
+
+  // The look of the pass over a held conversation, armed by a change of the inbox a minute ago.
+  async function look(night: Night) {
+    const now = new Date();
+    const payload = {
+      inboxId: String(world.inboxDbId),
+      answerSince: new Date(now.getTime() - 60_000).toISOString(),
+      answerUntil: now.toISOString(),
+      phase: "look",
+    };
+    // The conversations of the other tests share the inbox, and would fill the page.
+    await suDb.conversation.updateMany({
+      where: { tenantId, id: { not: night.id } },
+      data: { status: "resolved" },
+    });
+    const row = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "HELD_CONVERSATIONS",
+        dedupeKey: heldConversationsKey(world.inboxDbId),
+        status: "CLAIMED",
+        runAt: now,
+        payload,
+      },
+    });
+    await heldConversationsHandler(
+      row as unknown as ClaimedJob,
+      appDb,
+      {
+        makeModel: fakeModel,
+        makeClient: night.cw.make,
+        checkpointer: new MemorySaver(),
+      },
+      () => now,
+    );
+    await suDb.schedulerJob.delete({ where: { id: row.id } });
+  }
+
+  for (const action of ["answer_at_opening", "note_only"] as const)
+    test(`${action}: an inbox bound a minute ago neither opens the conversation while closed nor answers it once open`, async () => {
+      await setHours(closedNow());
+      await setAgent({
+        settings: { availability: { outOfHoursAction: action } },
+      });
+      const night = await silenced([customer(8, "antes")]);
+      for (const id of [43, 44]) {
+        night.cw.messages.push(customer(id, "olá, tem alguém aí?"));
+        await deliver(night, id);
+      }
+      await look(night);
+      expect(night.cw.toggled).toEqual([]);
+
+      await setHours([]);
+      await look(night);
+      expect(night.cw.sent).toEqual([]);
+      expect(night.cw.toggled).toEqual([]);
+
+      // What it writes with the schedule open is the pass's again.
+      night.cw.messages.push(customer(45, "oi?"));
+      await look(night);
+      expect(night.cw.sent).toEqual([REPLY]);
+    });
+
+  test("a message the schedule leaves with nobody still goes to the team by the pass", async () => {
+    await setHours([
+      { date: localDate(-1), dateEnd: localDate(900), label: "x", ranges: [] },
+    ]);
+    const night = await silenced([customer(8, "antes")]);
+    night.cw.messages.push(customer(46, "olá, tem alguém aí?"));
+    await deliver(night, 46);
+    await look(night);
+    expect(night.cw.toggled).toEqual(["open"]);
   });
 
   test("a schedule with no next opening promises nothing", async () => {

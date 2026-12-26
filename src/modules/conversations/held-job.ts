@@ -25,7 +25,7 @@ import {
   type PassPayload,
   unansweredSince,
 } from "./held";
-import { customerWaitingOn, isSigned } from "./held-evidence";
+import { customerWaitingOn, isSigned, settledByHoursOf } from "./held-evidence";
 import {
   agentCannotAnswer,
   forgetIfGone,
@@ -512,6 +512,13 @@ async function look(pass: Pass): Promise<{
       const messageId = await customerWaitingOn(at);
       // Given back by the team, it is theirs to follow.
       if (messageId === null || messageId === conv.openedForTeamMessageId)
+        continue;
+      // Read after Chatwoot, so a message silenced while it was being asked counts. An agent that only
+      // watches now keeps nothing its schedule promised.
+      if (
+        !isMonitoring(responder.mode) &&
+        (await settledByHoursOf(at, messageId, responder.agentId))
+      )
         continue;
       const late = now().getTime() >= due;
       let settled = false;

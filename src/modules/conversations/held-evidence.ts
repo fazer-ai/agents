@@ -94,3 +94,25 @@ export async function customerWaitingOn(p: {
   const provider = conv.inbox?.provider ?? null;
   return page.some((m) => m.id > last && isReply(m, provider)) ? null : last;
 }
+
+// Whether the closed schedule of this agent already settled that message: it is answered at the opening,
+// or the operator chose that nobody is called. Another agent's word on it binds nobody.
+export async function settledByHoursOf(
+  p: { tenantId: bigint; conversationDbId: bigint; base: PrismaClient },
+  messageId: number,
+  agentId: bigint,
+): Promise<boolean> {
+  const count = await runScopedOn(
+    p.base,
+    { tenantId: p.tenantId, userId: null, role: "TENANT_ADMIN" },
+    (db) =>
+      db.conversation.count({
+        where: {
+          id: p.conversationDbId,
+          outOfHoursMessageId: messageId,
+          outOfHoursAgentId: agentId,
+        },
+      }),
+  );
+  return count > 0;
+}

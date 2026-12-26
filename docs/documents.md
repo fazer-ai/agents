@@ -29,12 +29,11 @@ optional `spaceAfter`.
 The set is closed because every block is something the renderer knows how to lay out. What it does
 not cover goes into a `text` block as prose — that is the escape hatch, and it is why there is no
 `html` or `raw` block. `text` understands a small markdown: `**bold**`, `*italic*` / `_italic_`,
-`- ` bullets, and nothing else. **Italic opens at the start of a word and closes at the end of one, and
-a field may stand against one of its outer sides** (`*Nome*{{nome}}`). Signs around the word do not
-count (`(*obs*),`), a slash does. Any other `*` or `_` prints as written, so a calculation, a link, a
-file name, an e-mail, a footnote mark and `im*possí*vel` keep theirs. **Bold opens anywhere but right
-after a letter, a digit or a closing bracket, and closes at the next `**`**, with a space on one inner
-side at most (`**Nome: **{{nome}}`). A run of two underscores or of four asterisks is always text. That
+`- ` bullets, and nothing else. An italic marker beside a space on its inner side, an underscore inside
+a word and a run of underscores are text, so an e-mail, `nota_fiscal_2026.pdf`, `2 * 3 * 4` or a line to
+sign prints as written. Bold takes a space on one inner side (`**Nome: **{{nome}}`), not on both. An
+asterisk with no space beside it still pairs (`2*3*4`, `{{a}}*{{b}}*{{c}}`), and so does an underscore
+after a slash (`/_next_/`): write `\*` or `\_` there. That
 formatting is the TEMPLATE's: a field's value goes in after it is read, as text, so `*urgente*` in a
 value prints with its asterisks and never undoes the bold around the field. The exception is a field
 alone on its line (`{{escopo}}` in the proposal): there the value is the whole text and its own bold,

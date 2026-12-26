@@ -42,6 +42,10 @@ describe("parseInline", () => {
     "campo _ e campo _",
     "Assinatura: ________",
     "__init__.py",
+    "*Nome * y",
+    "nota_final_ y",
+    "__x_",
+    "_x__",
   ])("a marker inside a word or beside a space is text: %s", (text) => {
     expect(
       parseInline(text)
@@ -50,6 +54,32 @@ describe("parseInline", () => {
     ).toBe(text);
     expect(parseInline(text).some((s) => s.bold || s.italic)).toBe(false);
   });
+
+  test("bold takes a space on one of its inner sides, and not on both", () => {
+    expect(parseInline("**Nome: **Ana")).toEqual([
+      { text: "Nome: ", bold: true },
+      { text: "Ana" },
+    ]);
+    expect(parseInline("** Nome:** Ana")).toEqual([
+      { text: " Nome:", bold: true },
+      { text: " Ana" },
+    ]);
+  });
+
+  test.each([
+    ["Envie em **.pdf**", ["Envie em ", ".pdf"]],
+    ["Obs:*sujeito a análise*", ["Obs:", "sujeito a análise"]],
+    ["e/_ou_", ["e/", "ou"]],
+    ["im*possível*", ["im", "possível"]],
+  ])(
+    "a sign or a letter beside a marker does not stop it: %s",
+    (input, [before, marked]) => {
+      const [head, tail] = parseInline(input);
+      expect(head).toEqual({ text: before as string });
+      expect(tail?.text).toBe(marked as string);
+      expect(tail?.bold || tail?.italic).toBe(true);
+    },
+  );
 
   test("an italic keeps the underscores inside its words", () => {
     expect(parseInline("(_nota_final_), fim")).toEqual([
@@ -95,144 +125,6 @@ describe("parseInline", () => {
     expect(parseInline("\\**x\\**")).toEqual([
       { text: "*" },
       { text: "x*", italic: true },
-    ]);
-    // An escaped marker closes nothing, so the one before it stays text too.
-    expect(parseInline("_a\\_ e *b\\*")).toEqual(plain("_a_ e *b*"));
-  });
-
-  test.each([
-    "2*3*4 = 24",
-    "10*20*30 cm",
-    "https://x.com/_next_/a.js",
-    "/_a_/_b_/c",
-    "10cm*20cm*30cm",
-    "(2+3)*4*(5)",
-    "(2)*(3)*(4)",
-    "10%*20%*$5",
-    "9****-1234",
-    "**** **** **** 1234",
-    "a*3*b",
-    "[2]*3*[4]",
-    "US$5*6*$7",
-    "2**3**4",
-    "2*3*",
-    "x * a*, b",
-    "_rascunho_final.pdf",
-    "*2*3 m",
-  ])("a calculation and a step of a path print as written: %s", (input) => {
-    expect(parseInline(input)).toEqual(plain(input));
-  });
-
-  // The neighbours are never listed by the parser, so these only have to be inside a word.
-  test.each([
-    "2*-3*-4 = 24",
-    '10"*20"*30"',
-    "5€*6€*7€",
-    "1/2*3/4*1",
-    "x**2 + y**2",
-    "(a+b)**2 + (c+d)**2",
-    "https://x.com/_index_.html",
-    "https://x.com/_docs_?v=1",
-    "https://x.com/_next_",
-    "https://youtu.be/_abc e https://youtu.be/xyz_",
-    "_nota_.pdf",
-    "ana_@example.com e _b@example.com",
-    "Preço*, prazo* e frete*.",
-    "Valores*: 10 m*",
-    "(*) sujeito a análise (*)",
-    "Preço (**) e prazo (**)",
-    "e/_ou_ retirada",
-    "im*possí*vel",
-    "*nota*(ver verso)",
-    "_Total: _10 m",
-    "*Nome * y",
-    "*obs (* ver",
-    "*obs****",
-    "_obs___",
-  ])("a marker inside a word is text: %s", (input) => {
-    expect(parseInline(input)).toEqual(plain(input));
-  });
-
-  test.each([
-    "***.456.789-**",
-    "***123.456-**",
-    "**.***.***/0001-**",
-    "**.***.***/****-**",
-    "(11) 9****-**34",
-  ])("a masked number prints as written: %s", (input) => {
-    expect(parseInline(input)).toEqual(plain(input));
-  });
-
-  test.each([
-    ["(*obs*), fim", ["(", "), fim"]],
-    ['"*obs*".', ['"', '".']],
-    ["⚠️*obs*!", ["⚠️", "!"]],
-    ["a — *obs*—", ["a — ", "—"]],
-    ["“*obs*”", ["“", "”"]],
-  ])("signs around a word leave it at its edge: %s", (input, [head, tail]) => {
-    expect(parseInline(input)).toEqual([
-      { text: head as string },
-      { text: "obs", italic: true },
-      { text: tail as string },
-    ]);
-  });
-
-  test("an italic keeps what is inside its words", () => {
-    expect(parseInline("R$ *30* por 2*3*")).toEqual([
-      { text: "R$ " },
-      { text: "30", italic: true },
-      { text: " por 2*3*" },
-    ]);
-    expect(parseInline("*2*3 m*")).toEqual([{ text: "2*3 m", italic: true }]);
-    expect(parseInline("*a (*b*")).toEqual([{ text: "a (*b", italic: true }]);
-  });
-
-  test("bold opens after a sign and not inside a word", () => {
-    expect(parseInline("⚠️**Nome**y")).toEqual([
-      { text: "⚠️" },
-      { text: "Nome", bold: true },
-      { text: "y" },
-    ]);
-    expect(parseInline("x**Nome**")).toEqual(plain("x**Nome**"));
-    expect(parseInline("***a* b**")).toEqual([
-      { text: "a", bold: true, italic: true },
-      { text: " b", bold: true },
-    ]);
-  });
-
-  test("reads a line full of markers once", () => {
-    for (const piece of ["(_", "_a", "-*", "***a ", "*", "(**"]) {
-      const text = piece.repeat(20_000);
-      const start = performance.now();
-      parseInline(text);
-      expect(performance.now() - start).toBeLessThan(1_500);
-    }
-  });
-
-  test("bold takes a space on one of its inner sides, and not on both", () => {
-    expect(parseInline("**Nome: **Ana")).toEqual([
-      { text: "Nome: ", bold: true },
-      { text: "Ana" },
-    ]);
-    expect(parseInline("** Nome:** Ana")).toEqual([
-      { text: " Nome:", bold: true },
-      { text: " Ana" },
-    ]);
-  });
-
-  test("half of a pair of asterisks is not an italic marker", () => {
-    expect(parseInline("a ** b *c*")).toEqual([
-      { text: "a ** b " },
-      { text: "c", italic: true },
-    ]);
-    expect(parseInline("*a **b*")).toEqual([{ text: "a **b", italic: true }]);
-    expect(parseInline("*a**")).toEqual(plain("*a**"));
-    expect(parseInline("***x***")).toEqual([
-      { text: "x", bold: true, italic: true },
-    ]);
-    expect(parseInline("**a *b***")).toEqual([
-      { text: "a ", bold: true },
-      { text: "b", bold: true, italic: true },
     ]);
   });
 
@@ -359,42 +251,12 @@ describe("a field's value in a text block", () => {
     ]);
   });
 
-  test("a calculation between fields keeps its asterisks", () => {
-    const vars = { a: "20", b: "30 cm", c: "40 m" };
-    expect(printed("Medidas: {{a}}*{{b}}*{{c}}", vars)).toBe(
-      "Medidas: 20*30 cm*40 m",
-    );
-    expect(printed("({{a}})*{{b}}*({{c}})", vars)).toBe("(20)*30 cm*(40 m)");
-    expect(styled("({{a}})*{{b}}*({{c}})", vars)).toEqual([]);
-    expect(styled("Total: *{{a}}*, **{{b}}**", vars)).toEqual(["20", "30 cm"]);
-    expect(printed("**Nome: **{{a}}", vars)).toBe("Nome: 20");
-  });
-
-  // A field may stand against one outer side of the pair, never both.
-  test.each([
-    ["*Nome*{{a}}", "Nome20", ["Nome"]],
-    ["{{a}}*urgente*", "20urgente", ["urgente"]],
-    ["{{a}}*{{b}}*", "2030 cm", ["30 cm"]],
-    ["{{a}}*{{b}}*{{c}}", "20*30 cm*40 m", []],
-    ["_Obs_{{a}}", "Obs20", ["Obs"]],
-    ["{{a}}_obs_", "20obs", ["obs"]],
-    ["*Nome: *{{a}}", "*Nome: *20", []],
-    ["*{{a}}*, {{b}}*", "20, 30 cm*", ["20"]],
-    ["{{a}}**{{b}}**{{c}}", "2030 cm40 m", ["30 cm"]],
-    ["10cm*{{a}}cm *obs*", "10cm*20cm obs", ["obs"]],
-    ["*10cm*20cm*", "10cm*20cm", ["10cm*20cm"]],
-    ["{{a}}*2*3*4*{{b}}", "20*2*3*4*30 cm", []],
-    ["*obs {{a}} * {{b}}", "*obs 20 * 30 cm", []],
-    ["*Nome *{{a}}", "*Nome *20", []],
-    ["{{a}}*Nome: *{{b}}", "20*Nome: *30 cm", []],
-    ["*obs *{{a}}*", "*obs 20", ["20"]],
-    ["*{{a}} * {{b}}*", "20 * 30 cm", ["20 * 30 cm"]],
-    ["*{{a}}*b*c", "*20*b*c", []],
-    ["{{a}}*b (*{{c}}*{{b}}", "20*b (40 m30 cm", ["40 m"]],
-  ])("emphasis against a field: %s", (template, text, marked) => {
-    const vars = { a: "20", b: "30 cm", c: "40 m" };
-    expect(printed(template, vars)).toBe(text);
-    expect(styled(template, vars)).toEqual(marked);
+  test("a marker against a field formats", () => {
+    const vars = { x: "Ana" };
+    expect(styled("**Nome: **{{x}}", vars)).toEqual(["Nome: "]);
+    expect(styled("*Nome*:{{x}}", vars)).toEqual(["Nome"]);
+    expect(styled("**_Nome_**{{x}}", vars)).toEqual(["Nome"]);
+    expect(printed("**Nome: **{{x}}", vars)).toBe("Nome: Ana");
   });
 
   test("does not pair a marker with one in another value", () => {

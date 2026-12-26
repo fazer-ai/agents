@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { parseInline, parseSimpleMarkdown } from "@/modules/documents/markdown";
+import {
+  parseInline,
+  parseTemplateMarkdown,
+} from "@/modules/documents/markdown";
 
 // The mapper is a CLOSED set, and this table is what proves it stays closed. Every row is either a
 // construct we render or a construct we deliberately do not — and the second kind matters more,
@@ -37,6 +40,8 @@ describe("parseInline", () => {
     "2 * 3 * 4 = 24",
     "a ** b ** c",
     "campo _ e campo _",
+    "Assinatura: ________",
+    "__init__.py",
   ])("a marker inside a word or beside a space is text: %s", (text) => {
     expect(
       parseInline(text)
@@ -106,7 +111,7 @@ describe("parseInline", () => {
       "# heading",
       "`code`",
     ]) {
-      const lines = parseSimpleMarkdown(input);
+      const lines = parseTemplateMarkdown(input, {});
       const rendered = lines
         .map((l) => l.spans.map((s) => s.text).join(""))
         .join("\n");
@@ -118,10 +123,10 @@ describe("parseInline", () => {
   });
 
   test("is total: never throws, on any of the hostile inputs above", () => {
-    // An unmatched marker stays literal; "____" is two closed, empty italic runs, which print nothing.
+    // An unmatched marker stays literal; "____" is a line to sign, and prints.
     const cases: Array<[string, ReturnType<typeof parseInline>]> = [
       ["***", plain("***")],
-      ["____", []],
+      ["____", plain("____")],
       ["*", plain("*")],
       ["\\", plain("\\")],
       ["**a", plain("**a")],
@@ -133,16 +138,16 @@ describe("parseInline", () => {
   });
 });
 
-describe("parseSimpleMarkdown", () => {
+describe("parseTemplateMarkdown", () => {
   test("reads a bullet from any of the three markers", () => {
-    const lines = parseSimpleMarkdown("- a\n* b\n• c");
+    const lines = parseTemplateMarkdown("- a\n* b\n• c", {});
     expect(lines.map((l) => l.kind)).toEqual(["bullet", "bullet", "bullet"]);
     expect(lines.map((l) => l.spans[0]?.text)).toEqual(["a", "b", "c"]);
   });
 
   // The lone "*" of a bullet must not open an italic run: the marker is consumed as the bullet.
   test("a bullet marker is not an italic marker", () => {
-    const [line] = parseSimpleMarkdown("* item *destacado*");
+    const [line] = parseTemplateMarkdown("* item *destacado*", {});
     expect(line?.kind).toBe("bullet");
     expect(line?.spans).toEqual([
       { text: "item " },
@@ -151,8 +156,108 @@ describe("parseSimpleMarkdown", () => {
   });
 
   test("keeps a blank line as a line of its own", () => {
-    const lines = parseSimpleMarkdown("a\n\nb");
+    const lines = parseTemplateMarkdown("a\n\nb", {});
     expect(lines).toHaveLength(3);
     expect(lines[1]?.spans).toEqual([]);
+  });
+});
+
+describe("a field's value in a text block", () => {
+  const printed = (template: string, vars: Record<string, string>) =>
+    parseTemplateMarkdown(template, vars)
+      .map((l) => l.spans.map((s) => s.text).join(""))
+      .join("\n");
+  const styled = (template: string, vars: Record<string, string>) =>
+    parseTemplateMarkdown(template, vars).flatMap((l) =>
+      l.spans.filter((s) => s.bold || s.italic).map((s) => s.text),
+    );
+
+  test.each([
+    "ana_maria_silva@x.com",
+    "https://x.com/a_b_c",
+    "2 * 3 * 4",
+    "*urgente*",
+    "**frágil**",
+    "_interno_",
+    "__init__",
+    "C:\\novo\\_x",
+    "1\\*2",
+    "5* e 6*",
+    "- 5 graus",
+  ])("prints as it was given in the middle of a text: %s", (value) => {
+    expect(printed("Obs: {{x}} fim", { x: value })).toBe(`Obs: ${value} fim`);
+    expect(styled("Obs: {{x}} fim", { x: value })).toEqual([]);
+  });
+
+  test("does not start a list from the beginning of a line that has more text", () => {
+    expect(
+      parseTemplateMarkdown("{{x}} na entrega", { x: "- 5 graus" }),
+    ).toEqual([
+      { kind: "paragraph", spans: [{ text: "- 5 graus na entrega" }] },
+    ]);
+  });
+
+  test("keeps the template's formatting around it, whatever is in it", () => {
+    expect(
+      parseTemplateMarkdown("**{{x}}** total", { x: "Ana ** Souza" }),
+    ).toEqual([
+      {
+        kind: "paragraph",
+        spans: [{ text: "Ana ** Souza", bold: true }, { text: " total" }],
+      },
+    ]);
+    expect(styled("**{{x}}**", { x: "Rua A\nSala 2" })).toEqual([
+      "Rua A",
+      "Sala 2",
+    ]);
+    expect(
+      parseTemplateMarkdown("- {{x}}", { x: "*a*\n- b" }).map((l) => [
+        l.kind,
+        l.spans[0]?.text,
+      ]),
+    ).toEqual([
+      ["bullet", "*a*"],
+      ["paragraph", "- b"],
+    ]);
+  });
+
+  test("does not pair a marker with one in another value", () => {
+    expect(printed("{{a}} e {{b}}", { a: "*Preço", b: "prazo*" })).toBe(
+      "*Preço e prazo*",
+    );
+    expect(printed("{{a}}_{{b}}_{{c}}", { a: "1", b: "-", c: "3" })).toBe(
+      "1_-_3",
+    );
+  });
+
+  test("leaves nothing of the template's markers when it is empty", () => {
+    expect(printed("_{{x}}_ **{{x}}** fim", {})).toBe("  fim");
+    expect(styled("_{{x}} Silva_", {})).toEqual([" Silva"]);
+    // A line with no span is drawn as a blank line, and one with an empty span as nothing.
+    expect(parseTemplateMarkdown("**{{x}}**", {})).toEqual([
+      { kind: "paragraph", spans: [] },
+    ]);
+  });
+
+  test("is cleaned of control characters, as every other value on the page", () => {
+    expect(printed("Obs: {{x}}", { x: "a\u0085b" })).toBe("Obs: a b");
+  });
+
+  // A proposal's scope is a line of its own, where the agent writes its lists and its bold.
+  test("alone on its line it is formatted, and a dash there starts a list", () => {
+    const lines = parseTemplateMarkdown("Escopo\n {{ escopo }} \nFim", {
+      escopo: "**Fase 1**\n- site\n- loja",
+    });
+    expect(lines.map((l) => l.kind)).toEqual([
+      "paragraph",
+      "paragraph",
+      "bullet",
+      "bullet",
+      "paragraph",
+    ]);
+    expect(lines[1]?.spans).toContainEqual({ text: "Fase 1", bold: true });
+    expect(parseTemplateMarkdown("{{x}}", { x: "- 5 graus" })[0]?.kind).toBe(
+      "bullet",
+    );
   });
 });

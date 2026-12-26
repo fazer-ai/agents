@@ -1,3 +1,5 @@
+import { DOCUMENT_TOKEN_RE, sanitizeDocumentValue } from "./tokens";
+
 // The tiny markdown a `text` block understands, and nothing more: **bold**, *italic* / _italic_,
 // line breaks, and `- ` bullets. Deliberately not a markdown library: @react-pdf/renderer has no
 // HTML, and a construct with no layout would print as its own source text, so the set maps 1:1 onto
@@ -20,18 +22,27 @@ const MARKERS: { token: string; key: "bold" | "italic" }[] = [
   { token: "_", key: "italic" },
 ];
 
-const WORD_RE = /[\p{L}\p{N}]/u;
+// Stands for a field's value while the template is read. No text can carry it: a template and a value
+// are both stored where Postgres refuses it.
+const HELD = "\u0000";
+
+// A held value counts as a word, so `{{a}}_{{b}}` keeps its underscore whatever the values are. An
+// underscore beside another counts as one too: a line to sign is text.
+const WORD_RE = /[\p{L}\p{N}_]/u;
+const isWord = (ch = "") => ch === HELD || WORD_RE.test(ch);
 
 // A marker beside a space on its inner side is text ("2 * 3 * 4"), and so is an underscore between two
 // letters or digits: an e-mail, a link or a file name must print as it was written.
 function canOpen(text: string, at: number, token: string): boolean {
-  if (!/\S/.test(text[at + token.length] ?? "")) return false;
-  return token !== "_" || !WORD_RE.test(text[at - 1] ?? "");
+  const inner = text[at + token.length] ?? "";
+  if (!/\S/.test(inner)) return false;
+  return token !== "_" || !(inner === "_" || isWord(text[at - 1]));
 }
 
 function canClose(text: string, at: number, token: string): boolean {
-  if (!/\S/.test(text[at - 1] ?? "")) return false;
-  return token !== "_" || !WORD_RE.test(text[at + token.length] ?? "");
+  const inner = text[at - 1] ?? "";
+  if (!/\S/.test(inner)) return false;
+  return token !== "_" || !(inner === "_" || isWord(text[at + token.length]));
 }
 
 // A marker only opens when its closer exists later on the same line. Without that lookahead, a lone
@@ -103,7 +114,7 @@ export function parseInline(text: string): InlineSpan[] {
 
 const BULLET_RE = /^\s*[-*•]\s+/;
 
-export function parseSimpleMarkdown(text: string): MarkdownLine[] {
+function parseLines(text: string): MarkdownLine[] {
   return text.split("\n").map((raw) => {
     const bullet = BULLET_RE.test(raw);
     const body = bullet ? raw.replace(BULLET_RE, "") : raw;
@@ -112,4 +123,44 @@ export function parseSimpleMarkdown(text: string): MarkdownLine[] {
       spans: parseInline(body),
     };
   });
+}
+
+// A `text` block with its values in it. Only the TEMPLATE is formatted: each token is held as one
+// character while the markers are read, and its value goes in afterwards as text, so a value prints as it
+// was given and cannot undo the bold around it. The exception is a line that is one token and nothing
+// else: there the value is the whole text (a proposal's scope), and its own formatting applies.
+export function parseTemplateMarkdown(
+  template: string,
+  vars: Record<string, string>,
+): MarkdownLine[] {
+  const values: string[] = [];
+  const held = template.replace(DOCUMENT_TOKEN_RE, (_match, name: string) => {
+    values.push(sanitizeDocumentValue(vars[name] ?? ""));
+    return HELD;
+  });
+  let next = 0;
+  const fill = (text: string) =>
+    text.replaceAll(HELD, () => values[next++] ?? "");
+  return held
+    .split("\n")
+    .flatMap((line) =>
+      line.trim() === HELD
+        ? parseLines(fill(line))
+        : parseLines(line).flatMap((parsed) => fillLine(parsed, fill)),
+    );
+}
+
+// A value of several lines breaks the line it is in, and each piece keeps the formatting around it.
+function fillLine(
+  line: MarkdownLine,
+  fill: (text: string) => string,
+): MarkdownLine[] {
+  const lines: MarkdownLine[] = [{ kind: line.kind, spans: [] }];
+  for (const span of line.spans) {
+    for (const [i, text] of fill(span.text).split("\n").entries()) {
+      if (i > 0) lines.push({ kind: "paragraph", spans: [] });
+      if (text) lines.at(-1)?.spans.push({ ...span, text });
+    }
+  }
+  return lines;
 }

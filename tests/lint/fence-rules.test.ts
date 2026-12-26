@@ -49,6 +49,7 @@ const RULES = {
   playground: "The playground takes",
   schedulerRow: "Create a scheduler job row",
   drain: "A scheduler drain without",
+  docValues: "Pass the template as the operator wrote it",
   bareTenant: "not its bare id",
   vault: "Write vault entries through",
   toolRename: "Rename a custom tool through renameCustomTool",
@@ -259,6 +260,16 @@ const PROBES: Record<string, string> = {
   [P("scheduler-innocent.ts")]:
     `${ANY}await db.schedulerJob.updateMany({ where: {}, data: {} });\nawait db.schedulerJob.findFirst({ where: {} });\nawait db.schedulerJob.deleteMany({ where: {} });\nawait db.$executeRaw\`UPDATE scheduler_jobs SET status = 'DONE'\`;\n`,
 
+  // document-values-after-markdown
+  [P("doc-values.tsx")]:
+    `declare function parseTemplateMarkdown(t: string, v: object): string[];
+declare function resolveTokens(t: string, v: object): string;
+declare const text: (t: string) => string;
+declare const block: { text: string };
+export const direct = parseTemplateMarkdown(resolveTokens(block.text, {}), {});
+export const wrapped = parseTemplateMarkdown(text(block.text), {});
+export const apart = parseTemplateMarkdown(block.text, {});
+`,
   // require-tenant-on-scheduler-drain
   [P("drain.ts")]:
     `${ANY}await runSchedulerTick(db, { staleMs: 5, batchSize: 20 });\nawait runSchedulerTick(db, { batchSize: f(g(1)), tenantId: x });\nawait claimDueJobs(50, db, new Date(), x.tenantId);\n`,
@@ -538,6 +549,7 @@ describe("each fence refuses its shape and nothing else", () => {
     ["scheduler-create-many.ts", { schedulerRow: 1 }],
     ["scheduler-insert-sql.ts", { schedulerRow: 1 }],
     ["scheduler-innocent.ts", {}],
+    ["doc-values.tsx", { docValues: 2 }],
     ["drain.ts", { drain: 1 }],
     ["drain-held.ts", { drain: 2 }],
     ["drain-mention.ts", {}],

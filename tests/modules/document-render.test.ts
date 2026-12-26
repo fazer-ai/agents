@@ -681,6 +681,36 @@ describe("footerReserve", () => {
     expect(drawn).toContain("TOLERÂNCIA (µM)");
   });
 
+  // The page itself, not the parser: a value reaches the PDF with every character it was given.
+  test("a value prints its underscores and asterisks", async () => {
+    const email = "ana_maria_silva@exemplo.com";
+    const bytes = await renderDocumentPdf({
+      blocks: [
+        {
+          id: "t",
+          type: "text",
+          text: "Contato: **{{email}}**\n{{medida}} cm",
+        },
+      ],
+      fields: [
+        { name: "email", label: "E-mail", type: "text" },
+        { name: "medida", label: "Medida", type: "text" },
+      ],
+      style: DOCUMENT_STYLE_DEFAULTS,
+      values: { email, medida: "2*3*4" },
+      company: COMPANY,
+      meta: META,
+    } as unknown as Parameters<typeof renderDocumentPdf>[0]);
+    const pdf = await getDocumentProxy(new Uint8Array(bytes));
+    const page = await pdf.getPage(1);
+    const drawn = (await page.getTextContent()).items
+      .filter((item) => "str" in item)
+      .map((item) => (item as { str: string }).str)
+      .join("");
+    expect(drawn).toContain(`Contato: ${email}`);
+    expect(drawn).toContain("2*3*4 cm");
+  });
+
   // The starters' footer joins the company name and the number. With no company name the
   // separator would hang at the start of the line.
   test("a footer whose company name is empty prints no leading separator", async () => {

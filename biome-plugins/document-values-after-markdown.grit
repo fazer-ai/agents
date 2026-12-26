@@ -1,0 +1,10 @@
+// Refuses a text block handed to `parseTemplateMarkdown` with its values already in it. The function
+// reads the template's formatting first and puts the values in as text, so a resolved string would let
+// an asterisk in a customer's value change the document again. Pass the block's own text and the vars.
+language js;
+
+JsCallExpression(callee = $callee, arguments = $args) as $call where {
+    $callee <: r"parseTemplateMarkdown",
+    $args <: contains JsCallExpression(),
+    register_diagnostic(span = $call, message = "Pass the template as the operator wrote it and the values apart: `parseTemplateMarkdown(block.text, vars)`. A text resolved beforehand lets a field's value be read as formatting (docs/documents.md).")
+}

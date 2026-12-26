@@ -513,6 +513,10 @@
       ],
       "plugins": ["./biome-plugins/require-tenant-on-scheduler-drain.grit"]
     },
+    {
+      "includes": ["src/**/*.{ts,tsx}", "tests/lint/.probe-fence-*/**/*.tsx"],
+      "plugins": ["./biome-plugins/document-values-after-markdown.grit"]
+    },
     // A database probe hands its refusal to `dbProbeFailed` (biome-plugins/no-swallowed-db-probe.grit).
     // No file is listed: every probe under tests/ was moved to it with the rule.
     {

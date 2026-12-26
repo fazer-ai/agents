@@ -29,8 +29,14 @@ optional `spaceAfter`.
 The set is closed because every block is something the renderer knows how to lay out. What it does
 not cover goes into a `text` block as prose — that is the escape hatch, and it is why there is no
 `html` or `raw` block. `text` understands a small markdown: `**bold**`, `*italic*` / `_italic_`,
-`- ` bullets, and nothing else. A marker beside a space, or an underscore inside a word, is text, so an
-e-mail, a link or `2 * 3 * 4` prints as written. Anything richer renders as its own source, which is deliberate:
+`- ` bullets, and nothing else. A marker beside a space, an underscore inside a word or a run of
+underscores is text, so an e-mail, a link, `2 * 3 * 4` or a line to sign prints as written. That
+formatting is the TEMPLATE's: a field's value goes in after it is read, as text, so `*urgente*` in a
+value prints with its asterisks and never undoes the bold around the field. The exception is a field
+alone on its line (`{{escopo}}` in the proposal): there the value is the whole text and its own bold,
+italic and bullets apply. The limit of that exception is a plain value that happens to look like
+markdown: `- 5 graus` alone on its line prints as a bullet. Give such a field a label on the same line
+(`Temperatura: {{temperatura}}`) or put it in a `fields` block. Anything richer renders as its own source, which is deliberate:
 a construct the parser half-understands produces layout nobody authored, in a document a customer
 keeps.
 

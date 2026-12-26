@@ -155,6 +155,8 @@ import {
   type SendImageConfig,
 } from "@/modules/images/settings";
 import { ensureConversationRef } from "@/modules/integrations/conversation-ref";
+import { isGoogleCalendar } from "@/modules/integrations/google-calendar-paths";
+import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   buildToolpackTools,
   type IntegrationSelection,
@@ -189,6 +191,7 @@ import { readTtsConfig, type TtsConfig } from "@/modules/tts/settings";
 import {
   renewInjectableCredential,
   resolveCredentialFields,
+  resolveGoogleCredentialAccess,
   resolveInjectableCredential,
 } from "@/modules/vault/injectable";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
@@ -1157,7 +1160,7 @@ export async function loadAgentConfig(
   if (conv && args.conversationId > 0) {
     const canOperate = sel.integrationSelections.some(
       (s) =>
-        s.catalogType === "GOOGLE_CALENDAR" &&
+        isGoogleCalendar(s.catalogType) &&
         s.enabledTools.some((t) =>
           [
             "calendar_update_event",
@@ -1713,6 +1716,7 @@ export async function buildToolset(
     ? appointmentSideEffects({
         tenantId: ctx.tenantId,
         threadId: apptThreadId,
+        contactId: cfg.contactDbId ?? null,
         base: ctx.base,
         report: onSideEffectError,
         // NOTE: A MUTED CLIENT DOES NOT REACH A JOB THAT RUNS LATER. A reminder is armed now and
@@ -1837,6 +1841,8 @@ export async function buildToolset(
     // null on the playground (no mirrored contact) → such tools fail closed.
     contactDbId: cfg.contactDbId,
     resolveCredential,
+    resolveGoogleAccess: (ref: string) =>
+      resolveGoogleCredentialAccess(ctx.base, ctx.tenantId, ref),
     // NOTE: Read at call time, like every other resolver here: a turn that sends no email pays no query.
     resolveContactEmail: async () => {
       const id = cfg.contactDbId;
@@ -1862,6 +1868,10 @@ export async function buildToolset(
     appointmentBooked: appointmentBookedFn,
     cancelAppointment: cancelAppointmentFn,
     onSideEffectError,
+    // NOTE: Fire-and-forget: the count never holds the tool call, and its own failure is logged.
+    onGoogleMcpUsage: (credentialRef, event) => {
+      void recordGoogleMcpUsage(ctx.tenantId, credentialRef, event, ctx.base);
+    },
     ...(ctx.client.muted ? { muted: true } : {}),
     // NOTE: Only a real conversation gets the live handle (mirrors the emitAck gate); the playground
     // builds with conversationId 0 + a stub client, so customer-delivery tools degrade.

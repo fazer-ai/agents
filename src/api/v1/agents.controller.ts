@@ -49,6 +49,7 @@ import {
   guardrailHealthWindowStart,
   readGuardrailHealth,
 } from "@/modules/guardrails/health";
+import { readAgentGoogleIssues } from "@/modules/integrations/google-mcp/agent-health";
 import { listProviderModels } from "@/modules/models/service";
 import { getPlaygroundMedia } from "@/modules/playground/media";
 import {
@@ -536,6 +537,32 @@ export const agentsController = new Elysia({
       detail: doc(
         "Get guardrail health",
         "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, but the other direction may still have screened the turn, and a split output analysis can carry an error from one half and a violation from the other.",
+      ),
+      response: errors(400, 401, 403, 404),
+      requireRole: "TENANT_ADMIN",
+      params: t.Object({
+        id: t.String({
+          description: "Agent id, a BigInt encoded as a decimal string.",
+        }),
+      }),
+    },
+  )
+  // The Google Calendar integrations of this agent whose credential Google refused on its latest
+  // calls, for the editor's warning panel: a missing AI agent flag or a Workspace policy shows up
+  // only as Google's answer to a call, never in the configuration.
+  .get(
+    "/:id/google-health",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      issues: await readAgentGoogleIssues(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      detail: doc(
+        "Get Google credential health",
+        "Lists this agent's Google Calendar integrations whose credential Google refused on its latest calls in seven days, with the cause: token_refused, service_disabled, admin_blocked, access_denied, agent_policy (held for a person's approval) or approval_refused (held after it was approved). approval_expiring and approval_expired go by the approval's estimated end, in expiresAt.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

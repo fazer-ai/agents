@@ -13,6 +13,7 @@ const RESERVED = /\.(example|invalid|test)$/i;
 // A host the product itself fixes cannot be moved by a test, so it answers a fixed public address.
 const PRODUCT_HOSTS: Record<string, string> = {
   "www.googleapis.com": "142.250.0.10",
+  "calendarmcp.googleapis.com": "142.250.0.11",
 };
 // The refusal alone is not enough: a turn or a delivery catches it the way it catches a not-found
 // answer, and the test passes. So each refused lookup is recorded, and the test that made it fails.

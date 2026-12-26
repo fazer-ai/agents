@@ -1,12 +1,18 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import { sensitiveFailureCause } from "@/graph/tools/sensitive";
+import { parseStartMs } from "@/modules/appointments/context";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
+import {
+  recordAppointment,
+  storedAppointmentStart,
+} from "@/modules/appointments/record";
 import {
   appointmentBooked,
   cancelAppointment,
 } from "@/modules/appointments/reminders";
 import { describeShape } from "@/modules/flowlog/shape";
+import type { GoogleCalendarPath } from "@/modules/integrations/google-calendar-paths";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks/types";
 
 // The two closures a TOOL calls to tell the platform that a booking now stands, or no longer does.
@@ -27,6 +33,11 @@ export interface AppointmentBookedNotice {
   calendarId?: string | null;
   startISO: string;
   credentialRef: string | null;
+  // The Google account the credential is connected to, for the record (record.ts).
+  googleAccount?: string | null;
+  googleSubject?: string | null;
+  // Which Google Calendar integration made it, for the record.
+  googlePath?: GoogleCalendarPath;
   reminders: { offsetsHours: number[]; askConfirmationOnLast: boolean } | null;
   summary: string | null;
   calendarLabel: string | null;
@@ -37,12 +48,18 @@ export interface AppointmentSideEffectDeps {
   // The per-conversation thread (`tenant:instance:convId`, the one runAgentNudge parses), never the
   // per-contact-inbox memory thread.
   threadId: string;
+  // The conversation's contact (Contact.id), the owner the Calendar tools check against. Null when
+  // the conversation has none mirrored: the record is written without an owner.
+  contactId?: bigint | null;
   base?: PrismaClient;
   // Absent (playground, tests): the failure stays a stdout log.
   report?: SideEffectErrorReporter;
   // Injectable so a test can make the write fail and check what the REPORT says.
   book?: typeof appointmentBooked;
   cancel?: typeof cancelAppointment;
+  // The record alone, read and written again after a booking that threw.
+  stored?: typeof storedAppointmentStart;
+  record?: typeof recordAppointment;
   // WHETHER A BOOKING MADE ON THIS TURN MAY TOUCH CUSTOMER REMINDERS. Default true (every reactive
   // turn). False for an OBSERVATION: a reminder is a later job with its own client, so the turn's
   // mute never reaches it. The record is kept; reminders are left alone, neither armed nor cancelled.
@@ -50,7 +67,9 @@ export interface AppointmentSideEffectDeps {
 }
 
 export interface AppointmentSideEffects {
-  booked: (a: AppointmentBookedNotice) => Promise<void>;
+  // Resolves to whether the record stands afterwards. The Calendar tools reach a booking only
+  // through it, so a false is a booking this customer can no longer manage, and the tool says so.
+  booked: (a: AppointmentBookedNotice) => Promise<boolean>;
   cancel: (
     eventId: string,
     opts?: { provider?: string; tool?: string; sensitive?: boolean },
@@ -86,6 +105,46 @@ export function appointmentSideEffects(
 ): AppointmentSideEffects {
   const book = deps.book ?? appointmentBooked;
   const drop = deps.cancel ?? cancelAppointment;
+  const stored = deps.stored ?? storedAppointmentStart;
+  const rewrite = deps.record ?? recordAppointment;
+  const provider = (a: AppointmentBookedNotice) =>
+    a.provider ?? GOOGLE_CALENDAR_PROVIDER;
+  // After a failed booking: the record may still stand AT THIS START (the arming failed after it
+  // was written), and when it does not, it is written once more on its own, without touching
+  // reminders. A record at another start is the one a failed move left behind: it still names the
+  // old time, which the prompt, the console and the follow-up pause would go on reading.
+  // Except for a record-only move (an observation): there the failure was the retirement of the
+  // old start's reminders, and the record keeps the old start on purpose so a retry sees the move
+  // and retires them again (appointmentBooked). Rewriting it here would hide the move and leave
+  // reminders for a time the customer no longer has.
+  const recordStands = async (a: AppointmentBookedNotice) => {
+    try {
+      const at = await stored(deps.tenantId, a.eventId, deps.base, provider(a));
+      if (at !== null && at.getTime() === parseStartMs(a.startISO)) {
+        return true;
+      }
+      if (at !== null && deps.armReminders === false) return false;
+      const again = await rewrite({
+        tenantId: deps.tenantId,
+        threadId: deps.threadId,
+        provider: a.provider,
+        externalId: a.eventId,
+        startISO: a.startISO,
+        summary: a.summary,
+        calendarId: a.calendarId,
+        calendarLabel: a.calendarLabel,
+        contactId: deps.contactId ?? null,
+        credentialRef: a.credentialRef ?? null,
+        googleAccount: a.googleAccount ?? null,
+        googleSubject: a.googleSubject ?? null,
+        googlePath: a.googlePath,
+        base: deps.base,
+      });
+      return again === "recorded";
+    } catch {
+      return false;
+    }
+  };
   return {
     async booked(a) {
       const tool = reporter(a.tool);
@@ -100,6 +159,10 @@ export function appointmentSideEffects(
           calendarId: a.calendarId,
           calendarLabel: a.calendarLabel,
           credentialRef: a.credentialRef,
+          googleAccount: a.googleAccount ?? null,
+          googleSubject: a.googleSubject ?? null,
+          googlePath: a.googlePath,
+          contactId: deps.contactId ?? null,
           reminders: a.reminders,
           ...(a.sensitive ? { sensitive: true } : {}),
           // NOTE: NOT `reminders: null`, which means "the policy was switched off, retire what is
@@ -132,6 +195,7 @@ export function appointmentSideEffects(
             ),
           );
         }
+        return res.record === "recorded";
       } catch (e) {
         logger.warn(
           "appointment booked handling failed: %s",
@@ -152,6 +216,7 @@ export function appointmentSideEffects(
             a.sensitive,
           ),
         );
+        return recordStands(a);
       }
     },
     async cancel(eventId, opts) {

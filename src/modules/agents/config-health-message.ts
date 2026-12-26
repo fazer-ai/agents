@@ -20,6 +20,8 @@ export interface ConfigIssueMessageDeps {
   // How a timestamp is rendered for this reader. The console says "3 hours ago" in the operator's
   // language; a caller reading JSON wants the instant. Absent → the raw value.
   formatWhen?: (iso: string) => string;
+  // The same for a calendar date. Absent → the ISO date.
+  formatDate?: (iso: string) => string;
   // A monitoring agent answers no one, so what a broken chat model stops is its reading of the
   // conversations it observes, and the sentence says that instead of "cannot reply".
   watcher?: boolean;
@@ -150,6 +152,71 @@ export function configIssueMessage(
           "editor.configIssueOutOfHoursChatwoot",
           "Chatwoot sends an out-of-hours message on {{inboxes}}, but this agent follows only its own schedule. The customer can be told the business is closed and receive service moments later.",
           { inboxes },
+        );
+  }
+  // Google refused the calls this integration made. Each cause has its own fix, outside this
+  // console, so the sentence names the step; the credential's connection test confirms it.
+  if (issue.key === "googleCredential") {
+    const params = {
+      integration: issue.integrationName ?? "",
+      credential: issue.credentialName ?? "",
+    };
+    switch (issue.googleProblem) {
+      case "service_disabled":
+        return t(
+          "editor.configIssueGoogle.serviceDisabled",
+          "Google refuses the calendar calls of “{{integration}}”: the Calendar MCP API is off in the Google Cloud project of credential “{{credential}}”. Enable calendarmcp.googleapis.com in that project.",
+          params,
+        );
+      case "admin_blocked":
+        return t(
+          "editor.configIssueGoogle.adminBlocked",
+          "A Google Workspace admin policy blocks AI agents, so “{{integration}}” cannot use the calendar. Ask the Workspace admin to allow agents for this account.",
+          params,
+        );
+      case "access_denied":
+        return t(
+          "editor.configIssueGoogle.accessDenied",
+          "Google denies the calendar calls of “{{integration}}”. Reconnect credential “{{credential}}” granting calendar access, and check that the Google Calendar API is enabled in its Cloud project.",
+          params,
+        );
+      case "agent_policy":
+        return t(
+          "editor.configIssueGoogle.agentPolicy",
+          "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. Open the credential and approve it under “Calendar permissions”, or use a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.",
+          params,
+        );
+      case "approval_refused":
+        return t(
+          "editor.configIssueGoogle.approvalRefused",
+          "Google held a calendar write on “{{integration}}” even though it had been approved on credential “{{credential}}”. The permission may have been removed in Google. Open the credential and approve it again.",
+          params,
+        );
+      default:
+        return t(
+          "editor.configIssueGoogle.tokenRefused",
+          "Google refuses credential “{{credential}}” on the calendar calls of “{{integration}}”. Mark its OAuth client as an AI-powered agent in Google Cloud and wait a few minutes, or reconnect the account. The credential's connection test says which.",
+          params,
+        );
+    }
+  }
+  if (issue.key === "googleApproval") {
+    const iso = issue.approvalExpiresAt ?? "";
+    const params = {
+      integration: issue.integrationName ?? "",
+      credential: issue.credentialName ?? "",
+      date: iso ? (deps.formatDate?.(iso) ?? iso.split("T")[0] ?? iso) : "",
+    };
+    return issue.googleProblem === "approval_expired"
+      ? t(
+          "editor.configIssueGoogleApproval.expired",
+          "A calendar permission of credential “{{credential}}” has probably expired (estimated date: {{date}}), so Google may start refusing the agent on “{{integration}}”. Open the credential and approve it again.",
+          params,
+        )
+      : t(
+          "editor.configIssueGoogleApproval.expiring",
+          "A calendar permission of credential “{{credential}}” expires around {{date}}. After that, Google may refuse the agent on “{{integration}}”. The credential shows how to renew it.",
+          params,
         );
   }
   if (issue.key === "decisionsRuleNotGranted") {

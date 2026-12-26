@@ -18,6 +18,9 @@ import {
   AGENT_EXPORT_KIND,
   AGENT_EXPORT_VERSION,
 } from "@/modules/agents/transfer";
+import { readGoogleApprovalStatus } from "@/modules/integrations/google-mcp/approval";
+import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
+import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { agentConfigHealth } from "@/modules/mcp/read";
 import { buildMcpServer } from "@/modules/mcp/server";
@@ -31,6 +34,7 @@ import {
 } from "@/modules/mcp/write-agents";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { encryptedUnderAnotherKey } from "@/tests/utils/foreign-key-blob";
+import { fakeGoogleCalendar } from "../utils/fake-google-calendar-mcp";
 
 // The same warnings the console's editor panel computes, asked for by something that is not a
 // browser. The state under test is the one an onboarding driven through MCP produces: a credential
@@ -1294,3 +1298,404 @@ describe.skipIf(!dbUp)(
     });
   },
 );
+
+// A Google Calendar credential Google refuses is invisible in the configuration: the token is
+// stored and valid, and only the answers to the calls say the OAuth client lacks the AI agent flag
+// or that every write waits for a person's approval. The reading takes it from the recorded calls.
+describe.skipIf(!dbUp)("agent configuration health: Google credentials", () => {
+  let tid = 0n;
+  let agentId = 0n;
+  let calendarRef = "";
+  let instanceId = 0n;
+  const usage = (
+    outcome: "ok" | "unauthorized" | "approval_required",
+    write?: boolean,
+  ) =>
+    recordGoogleMcpUsage(
+      tid,
+      calendarRef,
+      {
+        record: {
+          product: "calendar",
+          endpoint: "v1self",
+          tool: write ? "create_event" : "list_events",
+          outcome,
+        },
+        ...(write
+          ? {
+              write:
+                outcome === "ok"
+                  ? { ok: true as const }
+                  : { ok: false as const, cause: "agent_policy" as const },
+            }
+          : {}),
+      },
+      appDb,
+    );
+  const googleIssues = async () =>
+    (
+      await readAgentConfigHealth(ctx(tid), agentId, {
+        base: appDb,
+        live: false,
+      })
+    ).issues.filter((i) => i.key === "googleCredential");
+
+  beforeAll(async () => {
+    tid = (
+      await suDb.tenant.create({
+        data: { name: "CH-G", slug: `ch-g-${process.pid}` },
+      })
+    ).id;
+    const entry = await suDb.vaultEntry.create({
+      data: {
+        tenantId: tid,
+        name: "agenda-clinica",
+        kind: "google_oauth",
+        secret: encryptJson({ refreshToken: "r" }),
+      },
+    });
+    calendarRef = formatVaultRef(String(entry.id));
+    agentId = (
+      await suDb.agent.create({
+        data: {
+          tenantId: tid,
+          name: "Agenda",
+          systemPrompt: "p",
+          modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        },
+      })
+    ).id;
+    instanceId = (
+      await suDb.integrationInstance.create({
+        data: {
+          tenantId: tid,
+          catalogType: "GOOGLE_CALENDAR_MCP",
+          name: "Agenda da clínica",
+          credentialRef: calendarRef,
+          config: { calendarIds: ["primary"] },
+        },
+      })
+    ).id;
+    await suDb.agentToolSelection.create({
+      data: {
+        tenantId: tid,
+        agentId,
+        source: "INTEGRATION",
+        integrationInstanceId: instanceId,
+        knowledgeBaseIds: [],
+        enabledTools: ["calendar_list_events"],
+      },
+    });
+  });
+
+  afterAll(async () => {
+    if (tid) await suDb.tenant.delete({ where: { id: tid } });
+  });
+
+  test("nothing recorded, nothing reported", async () => {
+    expect(await googleIssues()).toEqual([]);
+  });
+
+  test("a refused token names the integration and the flag, until a call is answered", async () => {
+    await usage("unauthorized");
+    const [issue] = await googleIssues();
+    expect(issue).toMatchObject({
+      severity: "degraded",
+      googleProblem: "token_refused",
+      integrationName: "Agenda da clínica",
+    });
+    expect(issue?.message).toContain("AI-powered agent");
+    expect(issue?.message).toContain("agenda-clinica");
+    const r = await agentConfigHealth(
+      principal(tid),
+      { agent_id: String(agentId) },
+      { base: appDb },
+    );
+    expect(r.ok && JSON.stringify(r.data)).toContain("token_refused");
+    await usage("ok");
+    expect(await googleIssues()).toEqual([]);
+  });
+
+  test("writes held for approval are reported until a write goes through", async () => {
+    await usage("approval_required", true);
+    expect((await googleIssues()).map((i) => i.googleProblem)).toEqual([
+      "agent_policy",
+    ]);
+    await usage("ok", true);
+    expect(await googleIssues()).toEqual([]);
+  });
+
+  // The approval a person gave on the credential, for the account connected to it.
+  const approval = async (over: {
+    daysAgo: number;
+    refusedDaysAgo?: number;
+    account?: string;
+    tools?: string[];
+  }) => {
+    const ago = (d: number) => new Date(Date.now() - d * 86_400_000);
+    const vaultEntryId = BigInt(calendarRef.replace("vault:", ""));
+    await suDb.vaultEntry.update({
+      where: { id: vaultEntryId },
+      data: {
+        secret: encryptJson({
+          clientId: "c",
+          refreshToken: "r",
+          email: "a@example.com",
+        }),
+      },
+    });
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: over.tools ?? ["calendar_create_event"] },
+    });
+    const email = over.account ?? "a@example.com";
+    await suDb.googleToolApproval.deleteMany({ where: { vaultEntryId } });
+    await suDb.googleToolApproval.create({
+      data: {
+        tenantId: tid,
+        vaultEntryId,
+        tool: "create_event",
+        accountKey: `email:${email}`,
+        oauthClientId: "c",
+        googleAccount: email,
+        approvedAt: ago(over.daysAgo),
+        ...(over.refusedDaysAgo !== undefined
+          ? { lastRefusedAt: ago(over.refusedDaysAgo) }
+          : {}),
+      },
+    });
+  };
+  const approvalIssues = async () =>
+    (
+      await readAgentConfigHealth(ctx(tid), agentId, {
+        base: appDb,
+        live: false,
+      })
+    ).issues.filter((i) => i.googleProblem?.startsWith("approval_"));
+
+  test("an integration pointed at a credential that is not Google's reads as before, with no approval of its own", async () => {
+    const plain = await suDb.vaultEntry.create({
+      data: {
+        tenantId: tid,
+        name: "chave-avulsa",
+        kind: "generic",
+        secret: encryptJson("uma-chave"),
+      },
+    });
+    const point = (credentialRef: string) =>
+      suDb.integrationInstance.update({
+        where: { id: instanceId },
+        data: { credentialRef },
+      });
+    await point(formatVaultRef(String(plain.id)));
+    try {
+      expect(await approvalIssues()).toEqual([]);
+    } finally {
+      await point(calendarRef);
+    }
+  });
+
+  test("an approval near its estimated end is an advisory with the date", async () => {
+    await approval({ daysAgo: 70 });
+    expect(await approvalIssues()).toEqual([]);
+    await approval({ daysAgo: 80 });
+    const [soon] = await approvalIssues();
+    expect(soon).toMatchObject({
+      key: "googleApproval",
+      severity: "advisory",
+      googleProblem: "approval_expiring",
+    });
+    const date = new Date(Date.now() + 10 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    expect(soon?.approvalExpiresAt).toStartWith(date);
+    expect(soon?.message).toContain(date);
+    await approval({ daysAgo: 95 });
+    expect((await approvalIssues())[0]).toMatchObject({
+      severity: "advisory",
+      googleProblem: "approval_expired",
+    });
+  });
+
+  test("a refusal after the approval is a fault, whatever the date says", async () => {
+    await approval({ daysAgo: 5, refusedDaysAgo: 1 });
+    expect(await approvalIssues()).toMatchObject([
+      {
+        key: "googleCredential",
+        severity: "degraded",
+        googleProblem: "approval_refused",
+      },
+    ]);
+  });
+
+  test("a refusal with no call for a week stops counting, and the date speaks again", async () => {
+    await approval({ daysAgo: 20, refusedDaysAgo: 6 });
+    expect((await approvalIssues()).map((i) => i.googleProblem)).toEqual([
+      "approval_refused",
+    ]);
+    await approval({ daysAgo: 20, refusedDaysAgo: 8 });
+    expect(await approvalIssues()).toEqual([]);
+    await approval({ daysAgo: 80, refusedDaysAgo: 8 });
+    expect((await approvalIssues()).map((i) => i.googleProblem)).toEqual([
+      "approval_expiring",
+    ]);
+  });
+
+  test("another account's approval, or an agent that does not book, raises nothing", async () => {
+    await approval({ daysAgo: 95, account: "b@example.com" });
+    expect(await approvalIssues()).toEqual([]);
+    await approval({ daysAgo: 95, tools: ["calendar_list_events"] });
+    expect(await approvalIssues()).toEqual([]);
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+  });
+
+  test("a tool still refused is told when another one was accepted since", async () => {
+    await approval({
+      daysAgo: 1,
+      tools: ["calendar_create_event", "calendar_cancel_event"],
+    });
+    const vaultEntryId = BigInt(calendarRef.replace("vault:", ""));
+    const change = await suDb.googleToolApproval.create({
+      data: {
+        tenantId: tid,
+        vaultEntryId,
+        tool: "update_event",
+        accountKey: "email:a@example.com",
+        oauthClientId: "c",
+        googleAccount: "a@example.com",
+        lastRefusedAt: new Date(Date.now() - 3_600_000),
+      },
+    });
+    await usage("ok", true);
+    const told = async () => (await googleIssues()).map((i) => i.googleProblem);
+    expect(await told()).toEqual(["agent_policy"]);
+    // Told once, also while the credential's own warning stands.
+    await usage("approval_required", true);
+    expect(await told()).toEqual(["agent_policy"]);
+    await usage("ok", true);
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: ["calendar_create_event"] },
+    });
+    expect(await told()).toEqual([]);
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: ["calendar_cancel_event"] },
+    });
+    expect(await told()).toEqual(["agent_policy"]);
+    await suDb.googleToolApproval.update({
+      where: { id: change.id },
+      data: { lastRefusedAt: new Date(Date.now() - 8 * 86_400_000) },
+    });
+    expect(await told()).toEqual([]);
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+  });
+
+  test("the connection test neither leaves nor clears a refusal on the approvals", async () => {
+    await approval({ daysAgo: 1, tools: ["calendar_create_event"] });
+    const vaultEntryId = BigInt(calendarRef.replace("vault:", ""));
+    const access = {
+      accessToken: "tok",
+      email: "a@example.com",
+      sub: null,
+      clientId: "c",
+    };
+    const connectionTest = async (held: boolean) => {
+      const fake = fakeGoogleCalendar();
+      fake.refuse = (tool) =>
+        held && tool === "create_event" ? "approval" : null;
+      const r = await testGoogleConnection(
+        ctx(tid),
+        vaultEntryId,
+        { calendarId: "c1@example.com" },
+        appDb,
+        {
+          fetchImpl: fake.fetchImpl,
+          assertSafe: async () => undefined,
+          resolveToken: async () => "tok",
+        },
+      );
+      expect(r.ok).toBe(!held);
+    };
+    const told = async () => (await googleIssues()).map((i) => i.googleProblem);
+    const booking = async () =>
+      (
+        await readGoogleApprovalStatus(
+          ctx(tid),
+          vaultEntryId,
+          { ...access, refreshToken: "r" } as unknown as Parameters<
+            typeof readGoogleApprovalStatus
+          >[2],
+          "en",
+          appDb,
+        )
+      ).tools[0]?.state;
+
+    // Held, fixed at Google, and tested again.
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+    await connectionTest(true);
+    expect(await told()).toEqual(["agent_policy"]);
+    await connectionTest(false);
+    expect([await told(), await booking()]).toEqual([[], "none"]);
+
+    await recordGoogleMcpUsage(
+      tid,
+      calendarRef,
+      {
+        record: {
+          product: "calendar",
+          endpoint: "v1self",
+          tool: "create_event",
+          outcome: "approval_required",
+        },
+        write: { ok: false, cause: "agent_policy" },
+        account: access,
+      },
+      appDb,
+    );
+    await connectionTest(false);
+    expect([await told(), await booking()]).toEqual([["agent_policy"], "held"]);
+
+    await approval({ daysAgo: 1, tools: ["calendar_create_event"] });
+    await connectionTest(true);
+    expect(await booking()).toBe("approved");
+    await connectionTest(false);
+    await suDb.googleToolApproval.deleteMany({ where: { tenantId: tid } });
+  });
+
+  test("a voice agent, which books by the same Calendar tools, is warned too", async () => {
+    await usage("approval_required", true);
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { kind: "voice" },
+    });
+    try {
+      expect((await googleIssues()).map((i) => i.googleProblem)).toEqual([
+        "agent_policy",
+      ]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { kind: "text" },
+      });
+      await usage("ok", true);
+    }
+  });
+
+  test("an integration the agent is not granted is not its problem", async () => {
+    await usage("unauthorized");
+    await suDb.agentToolSelection.updateMany({
+      where: { agentId },
+      data: { enabledTools: [] },
+    });
+    try {
+      expect(await googleIssues()).toEqual([]);
+    } finally {
+      await suDb.agentToolSelection.updateMany({
+        where: { agentId },
+        data: { enabledTools: ["calendar_list_events"] },
+      });
+      await usage("ok");
+    }
+  });
+});

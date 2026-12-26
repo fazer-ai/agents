@@ -514,9 +514,12 @@ describe("settings", () => {
   // The list is derived, never written by hand: a native or pack tool added to the product is in
   // it, and its contract is held by the outcome registry (tests/graph/native-tool-outcomes.test.ts).
   test("a rule may name every native and pack tool but the ones that are no action", () => {
+    // Once each: the two Google Calendar packs answer to the same names.
     const product = [
-      ...NATIVE_TOOL_NAMES,
-      ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+      ...new Set<string>([
+        ...NATIVE_TOOL_NAMES,
+        ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+      ]),
     ];
     expect([...TURN_RULE_EXCUSING_TOOLS].sort()).toEqual(
       product.filter((n) => !TURN_RULE_NON_ACTION_TOOLS.includes(n)).sort(),
@@ -2537,6 +2540,16 @@ describe("the rules in the graph", () => {
     if (method === "GET") return { json: STAMPED };
     return { json: { id: "ev_1", start: { dateTime: CAL_AT("16:00") } } };
   };
+  // The layer around the legacy calendar pack looks for bookings the MCP one made: none here.
+  const noRecords: PrismaClient = {
+    $extends: () => noRecords,
+    $transaction: (fn: (db: unknown) => unknown) =>
+      fn({
+        $executeRaw: async () => 0,
+        $queryRaw: async () => [],
+        appointment: { findMany: async () => [] },
+      }),
+  } as unknown as PrismaClient;
   const calendarTool = (
     name: string,
     o: {
@@ -2582,7 +2595,7 @@ describe("the rules in the graph", () => {
       ],
       {
         tenantId: 1n,
-        base: undefined as unknown as PrismaClient,
+        base: noRecords,
         threadId: "1:1:1",
         contactDbId: 7n,
         resolveCredential: async () => "tok_live",

@@ -40,6 +40,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   followUpModel: "degraded",
   modelFallback: "degraded",
   vision: "degraded",
+  googleCredential: "degraded",
   // A decisions observer without its classifier key decides nothing at all: the same as a language
   // model watcher without its model.
   decisions: "blocking",
@@ -49,6 +50,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   contactAuthUnlockHandoff: "advisory",
   contactAuthSilentRefusal: "advisory",
   outOfHoursBoth: "advisory",
+  googleApproval: "advisory",
   outOfHoursChatwoot: "advisory",
   textCap: "advisory",
 };

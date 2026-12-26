@@ -46,7 +46,9 @@ import {
   rescheduleJob,
 } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { SHARED_CALENDAR } from "../utils/calendar-suite";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { fakeGoogleCalendar } from "../utils/fake-google-calendar-mcp";
 
 describe("normalizeOffsets", () => {
   test("de-dups and rounds", () => {
@@ -553,6 +555,9 @@ if (appUrl && suUrl) {
 }
 const appDb = app as PrismaClient;
 const suDb = su as PrismaClient;
+
+const OLD_EMAIL = "antigo@example.com";
+const NEW_EMAIL = "novo@example.com";
 
 describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
   let tenantId = 0n;
@@ -1443,6 +1448,45 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     expect(row?.lastError).toBe("google: 502 Bad Gateway");
   });
 
+  // The Google exception is Google's alone: an appointment an operator's own tool declared is not
+  // reached by the Calendar tools, so /reset still retires its record and the follow-ups it paused.
+  test("/reset retires another provider's appointment and keeps the one of the Google MCP integration", async () => {
+    const thread = `${tenantId}:${instanceId}:${CONV_ID + 2}`;
+    const startISO = new Date(Date.now() + 86_400_000).toISOString();
+    await recordAppointment({
+      tenantId,
+      threadId: thread,
+      provider: "feegow",
+      externalId: "reset-feegow-1",
+      startISO,
+      base: appDb,
+    });
+    await recordAppointment({
+      tenantId,
+      threadId: thread,
+      externalId: "reset-gcal-1",
+      googlePath: "mcp",
+      startISO,
+      calendarId: "primary",
+      base: appDb,
+    });
+    await cancelThreadAppointments(tenantId, thread, appDb);
+    const rows = await suDb.appointment.findMany({
+      where: { tenantId, threadId: thread },
+      select: { provider: true, cancelledAt: true },
+      orderBy: { provider: "asc" },
+    });
+    expect(
+      rows.map((r) => ({
+        provider: r.provider,
+        standing: r.cancelledAt === null,
+      })),
+    ).toEqual([
+      { provider: "feegow", standing: false },
+      { provider: "google_calendar", standing: true },
+    ]);
+  });
+
   test("an un-cancelled one still reaches the customer", async () => {
     const job = await armed("reminder:evt-2:60");
     const s = stubClient();
@@ -1540,6 +1584,369 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     expect(prompt).not.toContain(snapshot);
     expect(prompt).not.toContain(local(snapshot));
   });
+
+  // The job keeps the calendar id it was armed with, and the id of a primary calendar is the
+  // account's email: after a rename the old one can answer "not found", which drops a reminder.
+  for (const [label, sub, calendar, asked, sends] of [
+    ["the same account, renamed", "S-1", OLD_EMAIL, NEW_EMAIL, true],
+    ["another account id", "S-2", OLD_EMAIL, OLD_EMAIL, false],
+    ["a colleague's calendar", "S-1", "colega@example.com", "", false],
+  ] as const) {
+    test(`a reminder armed on a primary calendar's old id: ${label}`, async () => {
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-renamed-${label.length}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+            email: NEW_EMAIL,
+            sub,
+          }),
+        },
+        select: { id: true },
+      });
+      const startISO = new Date(Date.now() + 2 * 3_600_000).toISOString();
+      const job = await armed(`reminder:evt-renamed-${label.length}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        calendarId: calendar,
+        startISO,
+      });
+      await suDb.appointment.deleteMany({
+        where: { tenantId, externalId: "evt-1" },
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:renamed`,
+        externalId: "evt-1",
+        startISO,
+        calendarId: calendar,
+        credentialRef: `vault:${google.id}`,
+        googleAccount: OLD_EMAIL,
+        googleSubject: "S-1",
+        googlePath: "mcp",
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      fake.addEvent({
+        id: "evt-1",
+        summary: "Consulta",
+        calendarId: NEW_EMAIL,
+        start: startISO,
+        end: new Date(Date.parse(startISO) + 3_600_000).toISOString(),
+      });
+      const s = stubClient();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+          makeClient: s.makeClient,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+        await suDb.appointment.deleteMany({
+          where: { tenantId, externalId: "evt-1" },
+        });
+      }
+      expect({
+        asked: fake.callsTo("get_event").map((c) => c.args.calendarId),
+        sent: s.sent.map(([c]) => c),
+      }).toEqual({ asked: [asked || calendar], sent: sends ? [CONV_ID] : [] });
+    });
+  }
+
+  // The credential was reconnected to another account. A shared calendar's booking is reached again when
+  // that account reads the event there, and so is its reminder.
+  for (const [label, owner, event, sends] of [
+    ["reads the event", "ana", "titled", true],
+    ["sees it without its title", "ana", "untitled", false],
+    ["cannot see it", "ana", "absent", false],
+    ["booked it, its title cleared by the staff", "bob", "untitled", true],
+  ] as const) {
+    test(`a reminder on a shared calendar, under an account that ${label}`, async () => {
+      const eventId = "evt-1";
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-shared-${label.length}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+            email: "bob@example.com",
+            sub: "sub-bob",
+          }),
+        },
+        select: { id: true },
+      });
+      const startISO = new Date(Date.now() + 2 * 3_600_000).toISOString();
+      const endISO = new Date(Date.now() + 3 * 3_600_000).toISOString();
+      const job = await armed(`reminder:evt-shared-${label.length}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        calendarId: SHARED_CALENDAR,
+        startISO,
+      });
+      const clear = () =>
+        suDb.appointment.deleteMany({
+          where: { tenantId, externalId: eventId },
+        });
+      await clear();
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:shared`,
+        externalId: eventId,
+        startISO,
+        calendarId: SHARED_CALENDAR,
+        credentialRef: `vault:${google.id}`,
+        googleAccount: `${owner}@example.com`,
+        googleSubject: `sub-${owner}`,
+        googlePath: "mcp",
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      if (event === "titled")
+        fake.addEvent({
+          id: eventId,
+          summary: "Consulta",
+          calendarId: SHARED_CALENDAR,
+          start: startISO,
+          end: endISO,
+        });
+      else if (event === "untitled")
+        fake.refuse = () => ({
+          answer: {
+            id: eventId,
+            status: "confirmed",
+            start: { dateTime: startISO },
+            end: { dateTime: endISO },
+          },
+        });
+      const s = stubClient();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+          makeClient: s.makeClient,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+        await clear();
+      }
+      expect(s.sent.map(([c]) => c)).toEqual(sends ? [CONV_ID] : []);
+    });
+  }
+
+  // `primary` is whoever asks: under another account the id names that account's copy of the event, which
+  // follows the organizer's changes. What the calendar answers is what the customer hears, whoever booked,
+  // and the recorded time stands in only when Google gave no answer.
+  for (const [label, subject, calendarId, event, said] of [
+    ["another account", "sub-ana", "primary", "moved", "live"],
+    ["the account that booked", "sub-bob", "primary", "moved", "live"],
+    ["a record with no account", null, "primary", "moved", "live"],
+    ["another account", "sub-ana", "sala@example.com", "moved", "live"],
+    ["another account", "sub-ana", "primary", "in place", "recorded"],
+    ["another account", "sub-ana", "primary", "cancelled", "nothing"],
+    ["another account", "sub-ana", "primary", "absent", "nothing"],
+    ["another account", "sub-ana", "primary", "unreadable", "recorded"],
+  ] as const) {
+    test(`a reminder on ${calendarId}, ${label}, event ${event}: ${said}`, async () => {
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-${calendarId}-${subject}-${event}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+            email: "bob@example.com",
+            sub: "sub-bob",
+          }),
+        },
+        select: { id: true },
+      });
+      const recorded = new Date(Date.now() + 2 * 3_600_000).toISOString();
+      const live = new Date(Date.now() + 5 * 3_600_000).toISOString();
+      const job = await armed(
+        `reminder:evt-${calendarId}-${subject}-${event}:60`,
+        {
+          isLast: true,
+          credentialRef: `vault:${google.id}`,
+          calendarId,
+          startISO: recorded,
+          summary: "Consulta",
+        },
+      );
+      const clear = () =>
+        suDb.appointment.deleteMany({
+          where: { tenantId, externalId: "evt-1" },
+        });
+      await clear();
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:primary`,
+        externalId: "evt-1",
+        startISO: recorded,
+        calendarId,
+        credentialRef: `vault:${google.id}`,
+        googleAccount: subject && `${subject.slice(4)}@example.com`,
+        googleSubject: subject,
+        googlePath: "mcp",
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      const eventStart = event === "in place" ? recorded : live;
+      if (event === "unreadable") fake.refuse = () => ({ http: 503 });
+      else if (event !== "absent")
+        fake.addEvent({
+          id: "evt-1",
+          summary:
+            event === "cancelled" ? "[CANCELADO] Consulta" : "Consulta da Ana",
+          calendarId,
+          start: eventStart,
+          end: new Date(Date.parse(eventStart) + 3_600_000).toISOString(),
+        });
+      const s = stubClient();
+      const checkpointer = new MemorySaver();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      let seen = "";
+      class Heard extends BaseChatModel {
+        _llmType(): string {
+          return "heard";
+        }
+        override bindTools() {
+          return this;
+        }
+        async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+          seen = messages.map((m) => String(m.content)).join("\n");
+          return {
+            generations: [{ text: "ok", message: new AIMessage("ok") }],
+          };
+        }
+      }
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new Heard({}),
+          makeClient: s.makeClient,
+          checkpointer,
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+        await clear();
+      }
+      expect(s.sent.map(([c]) => c)).toEqual(
+        said === "nothing" ? [] : [CONV_ID],
+      );
+      if (said === "nothing") return;
+      const [, title, start] =
+        /Upcoming appointment "([^"]*)" starting at (\S+)\.(?=\s)/.exec(seen) ??
+        [];
+      expect({ title, start: Date.parse(start ?? "") }).toEqual({
+        title: event === "unreadable" ? "Consulta" : "Consulta da Ana",
+        start:
+          Math.floor(Date.parse(said === "live" ? live : recorded) / 1000) *
+          1000,
+      });
+    });
+  }
+
+  // get_event of a deleted event answers an error ("could not be found or has been deleted"), not
+  // `status: "cancelled"`, and calendar_cancel_event keeps the event titled "[CANCELADO] …". Both
+  // are gone for the reminder.
+  for (const [label, seed] of [
+    ["deleted by the staff in Google", null],
+    ["cancelled by the tool, kept and marked", "[CANCELADO] Consulta"],
+  ] as const) {
+    test(`an appointment ${label} gets no reminder`, async () => {
+      const google = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `google-gone-${label.length}`,
+          kind: "google_oauth",
+          secret: encryptJson({
+            clientId: "c",
+            clientSecret: "s",
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiresAt: Date.now() + 3_600_000,
+          }),
+        },
+        select: { id: true },
+      });
+      const job = await armed(`reminder:evt-gone-${label.length}:60`, {
+        isLast: true,
+        credentialRef: `vault:${google.id}`,
+        startISO: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+      });
+      await recordAppointment({
+        tenantId,
+        threadId: `${tenantId}:1:gone`,
+        externalId: "evt-1",
+        startISO: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+        calendarId: "primary",
+        googlePath: "mcp",
+        base: appDb,
+      });
+      const fake = fakeGoogleCalendar();
+      if (seed) {
+        fake.addEvent({
+          id: "evt-1",
+          summary: seed,
+          start: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+          end: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        });
+      }
+      const s = stubClient();
+      const realFetch = globalThis.fetch;
+      const privateBefore = config.ssrf.allowPrivateTargets;
+      config.ssrf.allowPrivateTargets = true;
+      globalThis.fetch = fake.fetchImpl;
+      try {
+        await appointmentReminderHandler(job, appDb, {
+          makeModel: () => new FakeListChatModel({ responses: ["Lembrete!"] }),
+          makeClient: s.makeClient,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        config.ssrf.allowPrivateTargets = privateBefore;
+      }
+      await suDb.appointment.deleteMany({
+        where: { tenantId, externalId: "evt-1" },
+      });
+      expect(fake.callsTo("get_event")).toHaveLength(1);
+      expect(s.sent).toEqual([]);
+    });
+  }
 });
 
 describe("appointmentBooked, when a record-only reschedule cannot clean up", () => {

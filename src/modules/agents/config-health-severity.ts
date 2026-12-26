@@ -56,6 +56,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // The one override whose whole purpose is the day the primary fails.
   modelFallback: "degraded",
   vision: "degraded",
+  // The agent still answers; the calendar tools fail, or every booking, move and cancel does.
+  googleCredential: "degraded",
   // Documents are in the base and unsearchable until somebody indexes them.
   knowledge: "degraded",
   // The prerequisite for the line above: indexing cannot run at all.
@@ -75,6 +77,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // Two products answering out of hours, or one announcing a closure the other serves through.
   // Nothing here is broken: half the fix lives on Chatwoot's screen, and the operator decides.
   outOfHoursBoth: "advisory",
+  // The permission lapses by an estimate, and the agent keeps calling Google meanwhile.
+  googleApproval: "advisory",
   outOfHoursChatwoot: "advisory",
   // Text already in the row, past what its reader keeps.
   textCap: "advisory",

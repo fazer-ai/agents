@@ -171,7 +171,26 @@
     },
     "AgentConfigHealthIssue": {
       "properties": {
+        "approvalExpiresAt": {
+          "type": "string"
+        },
         "field": {
+          "type": "string"
+        },
+        "googleProblem": {
+          "enum": [
+            "access_denied",
+            "admin_blocked",
+            "agent_policy",
+            "approval_expired",
+            "approval_expiring",
+            "approval_refused",
+            "service_disabled",
+            "token_refused"
+          ],
+          "type": "string"
+        },
+        "integrationName": {
           "type": "string"
         },
         "key": {
@@ -185,6 +204,8 @@
             "decisionsRuleNotGranted",
             "embedding",
             "followUpModel",
+            "googleApproval",
+            "googleCredential",
             "groundingKey",
             "guardrails",
             "guardrailsBadEndpoint",
@@ -351,6 +372,50 @@
         "systemPrompt",
         "transferWithSummary",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "AgentGoogleCredentialIssue": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "catalogType": {
+          "type": "string"
+        },
+        "credentialName": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "integrationName": {
+          "type": "string"
+        },
+        "problem": {
+          "enum": [
+            "access_denied",
+            "admin_blocked",
+            "agent_policy",
+            "approval_expired",
+            "approval_expiring",
+            "approval_refused",
+            "service_disabled",
+            "token_refused"
+          ],
+          "type": "string"
+        },
+        "vaultId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "catalogType",
+        "credentialName",
+        "integrationName",
+        "problem",
+        "vaultId"
       ],
       "type": "object"
     },
@@ -1453,6 +1518,124 @@
         "id",
         "primary",
         "summary"
+      ],
+      "type": "object"
+    },
+    "CalendarSwitchPlan": {
+      "properties": {
+        "agents": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "bookingsWithoutCustomer": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cancelledStillBlocking": {
+          "type": "number"
+        },
+        "from": {
+          "type": "string"
+        },
+        "integrations": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "missingApproval": {
+          "items": {
+            "properties": {
+              "credentialId": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "credentialId",
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "to": {
+          "type": "string"
+        },
+        "unreadableCalendars": {
+          "items": {
+            "properties": {
+              "calendarId": {
+                "type": "string"
+              },
+              "integration": {
+                "type": "string"
+              },
+              "integrationId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "calendarId",
+              "integration",
+              "integrationId",
+              "label"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agents",
+        "bookingsWithoutCustomer",
+        "cancelledStillBlocking",
+        "from",
+        "integrations",
+        "missingApproval",
+        "to",
+        "unreadableCalendars"
       ],
       "type": "object"
     },
@@ -6311,6 +6494,285 @@
         "tokensDark",
         "tokensLight",
         "version"
+      ],
+      "type": "object"
+    },
+    "GoogleApprovalAnswerResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "properties": {
+            "event": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/GoogleTestEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "approved"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "denied"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GoogleApprovalFailed": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/components/schemas/GoogleTestEvent"
+        },
+        "reason": {
+          "enum": [
+            "admin_blocked",
+            "answer_refused",
+            "changed",
+            "expired",
+            "gone",
+            "no_always",
+            "refused",
+            "unknown",
+            "unproven"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "failed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GoogleApprovalQuestion": {
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "envelope": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "question"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account",
+        "envelope",
+        "expiresAt",
+        "message",
+        "status",
+        "title"
+      ],
+      "type": "object"
+    },
+    "GoogleApprovalRequestResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "$ref": "#/components/schemas/GoogleApprovalQuestion"
+        },
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/components/schemas/GoogleTestEvent"
+            },
+            "status": {
+              "enum": [
+                "not_asked"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GoogleChangeRequestResult": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoogleApprovalFailed"
+        },
+        {
+          "$ref": "#/components/schemas/GoogleApprovalQuestion"
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "not_asked"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GoogleConnectionCheck": {
+      "properties": {
+        "check": {
+          "enum": [
+            "calendar",
+            "invite",
+            "token",
+            "write"
+          ],
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "ok",
+            "skipped"
+          ],
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "admin_policy",
+            "agent_flag",
+            "enable_service",
+            "grant_calendar",
+            "invite_policy",
+            "reconnect",
+            "retry",
+            "write_policy"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GoogleMcpUsageDay": {
+      "properties": {
+        "calls": {
+          "type": "number"
+        },
+        "day": {
+          "type": "string"
+        },
+        "failures": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "calls",
+        "day",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "GoogleTestEvent": {
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account",
+        "handle",
+        "link",
+        "title"
       ],
       "type": "object"
     },
@@ -16934,6 +17396,42 @@
         "type": "object"
       }
     },
+    "GET /v1/agents/{id}/google-health": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/AgentGoogleCredentialIssue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance",
+          "issues"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/agents/{id}/guardrails/health": {
       "200": {
         "properties": {
@@ -19848,6 +20346,12 @@
                 "label": {
                   "type": "string"
                 },
+                "legacy": {
+                  "type": "boolean"
+                },
+                "replacedBy": {
+                  "type": "string"
+                },
                 "requiresInboundAuth": {
                   "type": "boolean"
                 },
@@ -20222,6 +20726,39 @@
         "required": [
           "instance",
           "integration"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/integrations/instances/{id}/switch": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/CalendarSwitchPlan"
+          }
+        },
+        "required": [
+          "instance",
+          "plan"
         ],
         "type": "object"
       }
@@ -23208,6 +23745,120 @@
         "type": "object"
       }
     },
+    "GET /v1/vault/{id}/oauth/google/approval": {
+      "200": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connection": {
+            "type": "string"
+          },
+          "eventTitle": {
+            "type": "string"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "tools": {
+            "items": {
+              "properties": {
+                "approvedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "expiresAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "refusedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "approved",
+                    "expired",
+                    "expiring",
+                    "held",
+                    "none",
+                    "outlasted",
+                    "refused",
+                    "unconfirmed"
+                  ],
+                  "type": "string"
+                },
+                "tool": {
+                  "enum": [
+                    "create_event",
+                    "update_event"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "approvedAt",
+                "expiresAt",
+                "refusedAt",
+                "state",
+                "tool"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "account",
+          "connection",
+          "eventTitle",
+          "instance",
+          "tools"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/vault/{id}/oauth/google/status": {
       "200": {
         "properties": {
@@ -23239,15 +23890,58 @@
             ],
             "type": "object"
           },
+          "needsReconnect": {
+            "type": "boolean"
+          },
           "scopes": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "usedByCalendarMcp": {
+            "type": "boolean"
           }
         },
         "required": [
           "connected",
+          "instance",
+          "usedByCalendarMcp"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/vault/{id}/oauth/google/usage": {
+      "200": {
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/GoogleMcpUsageDay"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "days",
           "instance"
         ],
         "type": "object"
@@ -28554,6 +29248,39 @@
         "type": "object"
       }
     },
+    "POST /v1/integrations/instances/{id}/switch": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/CalendarSwitchPlan"
+          }
+        },
+        "required": [
+          "instance",
+          "plan"
+        ],
+        "type": "object"
+      }
+    },
     "POST /v1/integrations/instances/{id}/test-reception": {
       "200": {
         "properties": {
@@ -29784,6 +30511,105 @@
         ]
       }
     },
+    "POST /v1/vault/{id}/oauth/google/approval/answer": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleApprovalAnswerResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/changes": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleChangeRequestResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/approval/request": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GoogleApprovalRequestResult"
+          }
+        },
+        "required": [
+          "instance",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
     "POST /v1/vault/{id}/oauth/google/authorize": {
       "200": {
         "properties": {
@@ -29852,6 +30678,9 @@
             ],
             "type": "object"
           },
+          "needsReconnect": {
+            "type": "boolean"
+          },
           "scopes": {
             "items": {
               "type": "string"
@@ -29862,6 +30691,65 @@
         "required": [
           "connected",
           "instance"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/vault/{id}/oauth/google/test": {
+      "200": {
+        "properties": {
+          "calendars": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "summary"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/GoogleConnectionCheck"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "calendars",
+          "checks",
+          "instance",
+          "ok"
         ],
         "type": "object"
       }

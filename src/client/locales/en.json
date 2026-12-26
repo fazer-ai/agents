@@ -2082,6 +2082,18 @@
       "vision": "Image/document reading is on but has no API key set."
     },
     "configIssueDecisionsRuleNotGranted": "This agent is not allowed to use {{tools}}, so the rules that run it do not run. Allow it on the Tools tab, or point those rules at another tool.",
+    "configIssueGoogle": {
+      "accessDenied": "Google denies the calendar calls of “{{integration}}”. Reconnect credential “{{credential}}” granting calendar access, and check that the Google Calendar API is enabled in its Cloud project.",
+      "adminBlocked": "A Google Workspace admin policy blocks AI agents, so “{{integration}}” cannot use the calendar. Ask the Workspace admin to allow agents for this account.",
+      "agentPolicy": "The last calendar write through credential “{{credential}}” was held by Google for a person's approval, so the agent may not be able to book, move or cancel on “{{integration}}”. Google holds writes to a calendar shared with anyone. Open the credential and approve it under “Calendar permissions”, or use a calendar shared with no one. On a Google Workspace account, the admin's policy for AI agents also decides.",
+      "approvalRefused": "Google held a calendar write on “{{integration}}” even though it had been approved on credential “{{credential}}”. The permission may have been removed in Google. Open the credential and approve it again.",
+      "serviceDisabled": "Google refuses the calendar calls of “{{integration}}”: the Calendar MCP API is off in the Google Cloud project of credential “{{credential}}”. Enable calendarmcp.googleapis.com in that project.",
+      "tokenRefused": "Google refuses credential “{{credential}}” on the calendar calls of “{{integration}}”. Mark its OAuth client as an AI-powered agent in Google Cloud and wait a few minutes, or reconnect the account. The credential's connection test says which."
+    },
+    "configIssueGoogleApproval": {
+      "expired": "A calendar permission of credential “{{credential}}” has probably expired (estimated date: {{date}}), so Google may start refusing the agent on “{{integration}}”. Open the credential and approve it again.",
+      "expiring": "A calendar permission of credential “{{credential}}” expires around {{date}}. After that, Google may refuse the agent on “{{integration}}”. The credential shows how to renew it."
+    },
     "configIssueGuardrailsFailing": "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. Check “Guardrails model”, “Base URL” and “API key”.",
     "configIssueGuardrailsFailingCause": "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. The last one said: {{error}}",
     "configIssueKnowledge": "Knowledge base \"{{name}}\" has documents that need indexing.",
@@ -3885,6 +3897,27 @@
   "integrations": {
     "add": "New integration",
     "addTitle": "New integration",
+    "calendarSwitch": {
+      "agents": "Agents that use it: {{names}}.",
+      "bookings": "Upcoming appointments the new integration will not find for the customer: {{total}}. They keep their time.",
+      "bookingsUnknown": "We could not check whether the new integration finds every upcoming appointment for its customer. One it does not find keeps its time.",
+      "cancelledBlocking": "Upcoming appointments that the agent cancelled on a calendar that also blocks time on the others: {{total}}. With the legacy integration, their times stay closed on those calendars. To free them, delete these events in Google Calendar.",
+      "confirm": "Switch",
+      "confirmAnyway": "Switch anyway",
+      "done": "Integration switched.",
+      "error": "Could not switch.",
+      "keeps": "The settings, the tools given to each agent and the appointments already booked stay. You can switch back at any time.",
+      "legacyNotice": "Google requires AI agents to use its MCP servers and starts enforcing it on February 1, 2027. Google's quota page describes a limit on the Standard quota.",
+      "loadError": "Could not review the switch.",
+      "missingApproval": "Google may hold what the agent books, because the write permission was not given for: {{names}}. Give it below, or switch anyway.",
+      "movedByTeam": "If the team moved an appointment that went through the new integration to another calendar in Google, the agent may not reschedule, confirm or cancel it after the switch. The team takes care of it.",
+      "saveFirst": "Save or discard your changes before switching.",
+      "testing": "Testing the connection with Google…",
+      "together": "These integrations switch together, because an agent uses more than one of them: {{names}}.",
+      "toLegacy": "Go back to the legacy integration",
+      "toNew": "Switch to the new integration",
+      "unreadable": "The new integration cannot read these calendars, and the agent will not see what is on them: {{names}}. Share them with full event details, or remove them from the settings."
+    },
     "catalog": {
       "ASAAS": {
         "description": "Brazilian payments. Create payment links and PIX charges; when a charge is paid, the agent is woken on the conversation that generated it.",
@@ -3898,7 +3931,12 @@
       },
       "GOOGLE_CALENDAR": {
         "description": "Scheduling over a connected Google account, restricted to an allowlist of calendars.",
-        "hint": "Scheduling on the calendars you allow.",
+        "hint": "The previous integration, over the Calendar API.",
+        "label": "Google Calendar (legacy)"
+      },
+      "GOOGLE_CALENDAR_MCP": {
+        "description": "Scheduling over a connected Google account, through Google's MCP server for AI agents, restricted to an allowlist of calendars.",
+        "hint": "Scheduling on the calendars you allow, over Google's MCP server.",
         "label": "Google Calendar"
       },
       "GOOGLE_DRIVE": {
@@ -6013,7 +6051,68 @@
     "fillTitle": "Fill pending credential",
     "getKeyLink": "Get yours at {{service}}",
     "getKeyPrompt": "Need an API key?",
+    "googleApproval": {
+      "always": "Always allow",
+      "approved": "Approved. Google may take a few seconds to apply it.",
+      "calendar": "Calendar",
+      "calendarHint": "Pick the calendar the agent uses. The next step books a test event on it (yesterday, marked as cancelled, no guests), right away if Google does not ask for approval. It stays there for you to delete.",
+      "changeDenied": "Moving and cancelling was not approved.",
+      "denied": "Nothing was approved.",
+      "deny": "Don't allow",
+      "error": "It could not be done. Try again.",
+      "eventTitle": "Title of the test event: “{{title}}”",
+      "failed": {
+        "admin_blocked": "The administrator of this Google account blocks AI agents from this action, so nothing can be approved here. Only the administrator can change it.",
+        "answer_refused": "Google did not accept the answer. The request may have expired. Open a new one.",
+        "changed": "The test event was changed in Google Calendar, so we sent nothing and moving and cancelling was not approved. Open another request.",
+        "cut": "The connection was cut before the answer, so we do not know whether it went through. Write down the title of the event below, wait a minute and reload this page before you open another request.",
+        "expired": "This request is no longer valid. Nothing was approved with it. Open a new one.",
+        "gone": "Google did not find the test event, so we sent nothing and moving and cancelling was not approved. Open another request.",
+        "no_always": "Google did not offer a permanent permission for this account. The administrator may require a person to approve every action, and the agent cannot wait for that.",
+        "refused": "Google refused the request. The connection test above shows whether something is wrong with the credential.",
+        "unknown": "Google did not answer, so we do not know whether it went through. Nothing was recorded. Open another request to try again.",
+        "unproven": "We could not check the test event in Google Calendar, so we sent nothing and moving and cancelling was not approved. Open another request."
+      },
+      "forAccount": "Google account: {{account}}",
+      "intro": "On a calendar shared with someone, Google may refuse what the agent does (book, move or cancel) until a person approves it. On a Google Workspace account, the administrator's policy for AI agents also decides.",
+      "left": "The test event “{{title}}” stayed in the calendar, marked as cancelled and taking no time. Delete it in Google when you want.",
+      "leftAccount": "Open it signed in to Google as {{account}}.",
+      "leftUnknown": "The test event “{{title}}” may have been created. Look for that title in Google Calendar, on the day before the request, and delete it.",
+      "loadFailed": "Could not load the calendar permissions.",
+      "notAsked": "Google did not ask for approval on this calendar ({{tools}}), so no approval was recorded.",
+      "notAskedSaved": "If Google already has a permission saved for this account, remove it there and approve again to have its date here.",
+      "open": "Open Google's request",
+      "openEvent": "Open the test event",
+      "openPermissions": "Open Google's permissions",
+      "reach": "“Always allow” covers the whole booking tool: the agent can book on any calendar of {{account}} and invite any guest without Google asking again. It expires after 90 days. Google's “allow once” is not shown because it would only cover this test event.",
+      "reachChange": "“Always allow” covers every event, not only this one: the agent can move, cancel and change events on any calendar of {{account}} without Google asking again. It expires after 90 days. Google's narrower options are not shown because they would only cover this test event.",
+      "requestBook": "First request: booking",
+      "requestChange": "Second request: moving and cancelling. To ask for it, the test event is moved by 15 minutes.",
+      "stale": "This may be out of date: the last refresh failed.",
+      "start": "Approve bookings",
+      "startAgain": "Approve again",
+      "startMissing": "Approve what is missing",
+      "startRemoved": "I removed the permission in Google, approve again",
+      "state": {
+        "approved": "Approved on {{approved}}. Expires around {{expires}}.",
+        "expired": "The permission has probably expired (estimated date: {{expires}}). Approve again.",
+        "expiring": "The permission expires around {{expires}}. While it is valid, Google does not ask again, so to renew it now remove the permission in Google and approve again here. Or wait until it expires and approve again.",
+        "held": "Google refused the agent on {{refused}}. A person can approve it here, but on a Google Workspace account the administrator's policy also decides.",
+        "heldPersonal": "Google refused the agent on {{refused}}. Approve to let it through.",
+        "none": "No approval on record. It is only needed if Google is refusing the agent.",
+        "outlasted": "Approved on {{approved}}. The estimated end ({{expires}}) has passed and Google still accepts what the agent does.",
+        "refused": "Google refused the agent on {{refused}}, after the approval of {{approved}}. The permission may have been removed in Google. Approve again.",
+        "unconfirmed": "Approved on {{approved}}, not confirmed yet: Google refused the agent right after the click, before the permission applied. The agent's next change settles it."
+      },
+      "title": "Calendar permissions",
+      "tool": {
+        "create_event": "Booking",
+        "update_event": "Moving and cancelling"
+      }
+    },
     "googleOAuth": {
+      "agentFlagConnected": "If Google refuses the calendar tools, check that the OAuth client is marked \"Use this client for an AI-powered agent\". Saving the mark takes a few minutes to apply and needs no new sign-in.",
+      "agentFlagHint": "The calendar tools need the OAuth client marked \"Use this client for an AI-powered agent\" (Google Auth Platform, Clients) and the Calendar MCP API enabled. The connection test checks both.",
       "authFailed": "Authorization failed: {{message}}",
       "connect": "Sign in with Google",
       "connected": "Connected as {{email}}",
@@ -6029,8 +6128,11 @@
       "extraScopesHint": "One scope per line or space-separated (https://www.googleapis.com/auth/...).",
       "grantedScopes": "Granted scopes",
       "needClientFields": "Enter the Client ID and Client secret to connect.",
+      "needsReconnect": "Disconnected: Google no longer accepts the access of {{email}}, which was revoked or expired. What uses this credential stays stopped until you reconnect the account.",
       "notConnected": "Not connected",
+      "openClients": "Open the clients in Google Cloud",
       "popupBlocked": "The popup was blocked. Allow popups for this site and try again.",
+      "reconnect": "Reconnect with Google",
       "redirectUri": "Redirect URI",
       "redirectUriHint": "Register this URL as an authorized redirect URI in the Google Cloud Console.",
       "scopeCalendar": "Google Calendar",
@@ -6044,7 +6146,36 @@
       "scopeSheets": "Google Sheets",
       "scopesLabel": "Scopes",
       "scopeTasks": "Google Tasks",
-      "sectionTitle": "Google connection"
+      "sectionTitle": "Google connection",
+      "setupDocs": "How to set up the Google connection"
+    },
+    "googleTest": {
+      "calendar": "Test writing on",
+      "calendarHint": "Creates a past event on this calendar and cancels it the way the agent does. Then tries again with a guest at example.com, without sending any email.",
+      "check": {
+        "calendar": "Reading calendars through Google's MCP server",
+        "invite": "Inviting a guest from outside the organization",
+        "token": "Google account token",
+        "write": "Creating and cancelling an event"
+      },
+      "failed": "The test could not run.",
+      "howToFix": "See how to fix it",
+      "learnMore": "Learn more",
+      "onCalendar": " (on {{calendar}})",
+      "run": "Test connection",
+      "runWrite": "Test writing",
+      "step": {
+        "admin_policy": "A Google Workspace admin policy blocks AI agents for this account. The Workspace admin has to allow them.",
+        "agent_flag": "The token is valid, but Google's MCP server refuses it: the OAuth client is not marked for an AI agent. In Google Cloud, open Google Auth Platform, Clients, this client, check \"Use this client for an AI-powered agent\" and save. It takes a few minutes to apply; test again afterwards.",
+        "enable_service": "The Calendar MCP API is off in the Google Cloud project of this OAuth client. Enable calendarmcp.googleapis.com (and the Google Calendar API) in that project, then test again.",
+        "grant_calendar": "Google denies calendar access to this token. Sign in again checking Google Calendar, and check that the Google Calendar API is enabled in the project.",
+        "invite_policy": "Google holds invites to outside guests for a person's approval. The agent books without inviting the customer and tells them so. An approval under “Calendar permissions” below covers invites too, but Google only opens that request on a calendar shared with someone. On a Google Workspace account, the administrator's policy for AI agents also decides.",
+        "reconnect": "Google no longer accepts this account's token. Sign in with Google again on this credential.",
+        "retry": "Google did not answer. Try again in a moment.",
+        "write_policy": "Google holds writes to this calendar for a person's approval, so the agent cannot book, move or cancel on it. A person can approve it under “Calendar permissions” below, or you can use a calendar shared with no one. On a Google Workspace account, the administrator's policy for AI agents also decides."
+      },
+      "title": "Connection test",
+      "usage": "Calls to Google's MCP servers in the last 7 days: {{calls}} ({{failures}} failed). Google's daily quota counts the failed ones too."
     },
     "invalidName": "Letters, digits, . _ - only (max 128).",
     "langfuseEnvError": "Couldn't recognize the format. Expected LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL.",

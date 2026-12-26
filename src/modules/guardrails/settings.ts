@@ -832,8 +832,11 @@ export const TURN_RULE_NON_ACTION_TOOLS: readonly string[] = [
 // is what the rule reads, and a test refuses one in this list that is built without that contract. A
 // pack name excuses only the pack's own tool (`turnRuleExcusers`, ./turn-review.ts).
 export const TURN_RULE_EXCUSING_TOOLS: readonly string[] = [
-  ...NATIVE_TOOL_NAMES,
-  ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+  // Once each: the two Google Calendar packs answer to the same names.
+  ...new Set<string>([
+    ...NATIVE_TOOL_NAMES,
+    ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+  ]),
 ].filter((n) => !TURN_RULE_NON_ACTION_TOOLS.includes(n));
 export const isTurnRuleExcusingTool = (name: unknown): name is string =>
   typeof name === "string" && TURN_RULE_EXCUSING_TOOLS.includes(name);

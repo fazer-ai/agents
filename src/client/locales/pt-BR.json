@@ -2166,6 +2166,18 @@
       "vision": "A leitura de imagens/documentos está ligada, mas sem chave de API definida."
     },
     "configIssueDecisionsRuleNotGranted": "Este agente não tem permissão para usar {{tools}}, então as regras que usam essa ferramenta não rodam. Libere na aba Ferramentas ou aponte essas regras para outra ferramenta.",
+    "configIssueGoogle": {
+      "accessDenied": "O Google nega as chamadas de agenda de “{{integration}}”. Reconecte a credencial “{{credential}}” concedendo acesso à agenda e confira se a Google Calendar API está ativa no projeto do Cloud dela.",
+      "adminBlocked": "Uma política do administrador do Google Workspace bloqueia agentes de IA, então “{{integration}}” não consegue usar a agenda. Peça ao administrador do Workspace para liberar agentes nesta conta.",
+      "agentPolicy": "A última escrita de agenda pela credencial “{{credential}}” ficou retida pelo Google para aprovação de uma pessoa, então o agente pode não conseguir agendar, remarcar nem cancelar em “{{integration}}”. O Google retém escritas em agendas compartilhadas com alguém. Abra a credencial e aprove em “Permissões da agenda”, ou use uma agenda que não seja compartilhada com ninguém. Em conta Google Workspace, a política do administrador para agentes de IA também decide.",
+      "approvalRefused": "O Google reteve uma escrita de agenda em “{{integration}}” mesmo com a permissão aprovada na credencial “{{credential}}”. A permissão pode ter sido removida no Google. Abra a credencial e aprove de novo.",
+      "serviceDisabled": "O Google recusa as chamadas de agenda de “{{integration}}”: a Calendar MCP API está desligada no projeto do Google Cloud da credencial “{{credential}}”. Ative calendarmcp.googleapis.com nesse projeto.",
+      "tokenRefused": "O Google recusa a credencial “{{credential}}” nas chamadas de agenda de “{{integration}}”. Marque o cliente OAuth dela como agente com tecnologia de IA no Google Cloud e espere alguns minutos, ou reconecte a conta. O teste de conexão da credencial diz qual dos dois."
+    },
+    "configIssueGoogleApproval": {
+      "expired": "Uma permissão de agenda da credencial “{{credential}}” provavelmente venceu (data estimada: {{date}}), então o Google pode começar a recusar o agente em “{{integration}}”. Abra a credencial e aprove de novo.",
+      "expiring": "Uma permissão de agenda da credencial “{{credential}}” vence por volta de {{date}}. Depois disso, o Google pode recusar o agente em “{{integration}}”. A credencial mostra como renovar."
+    },
     "configIssueGuardrailsFailing": "Os guardrails estão ligados, mas {{failures}} das Checagens não conseguiram rodar nas últimas {{hours}} horas (a mais recente {{when}}). Uma checagem que não rodou não julgou nada: a mensagem seguiu sem checagem, ou foi segurada se “Quando uma checagem não consegue rodar” estiver em segurar. Confira “Modelo do guardrails”, “Base URL” e “Chave de API”.",
     "configIssueGuardrailsFailingCause": "Os guardrails estão ligados, mas {{failures}} das Checagens não conseguiram rodar nas últimas {{hours}} horas (a mais recente {{when}}). Uma checagem que não rodou não julgou nada: a mensagem seguiu sem checagem, ou foi segurada se “Quando uma checagem não consegue rodar” estiver em segurar. A última respondeu: {{error}}",
     "configIssueKnowledge": "A base de conhecimento \"{{name}}\" tem documentos que precisam ser indexados.",
@@ -4019,6 +4031,27 @@
   "integrations": {
     "add": "Nova integração",
     "addTitle": "Nova integração",
+    "calendarSwitch": {
+      "agents": "Agentes que usam: {{names}}.",
+      "bookings": "Agendamentos futuros que a integração nova não vai encontrar para o cliente: {{total}}. Eles continuam ocupando o horário.",
+      "bookingsUnknown": "Não conseguimos conferir se a integração nova encontra todos os agendamentos futuros para o cliente. Um que ela não encontre continua ocupando o horário.",
+      "cancelledBlocking": "Agendamentos futuros que o agente cancelou em uma agenda que também bloqueia horários nas outras: {{total}}. Na integração legada, esses horários continuam fechados nessas agendas. Para liberar, apague esses eventos no Google Agenda.",
+      "confirm": "Trocar",
+      "confirmAnyway": "Trocar mesmo assim",
+      "done": "Integração trocada.",
+      "error": "Não foi possível trocar.",
+      "keeps": "As configurações, as ferramentas de cada agente e os agendamentos já feitos continuam. Você pode voltar quando quiser.",
+      "legacyNotice": "O Google exige que agentes de IA usem os servidores MCP dele e começa a aplicar a exigência em 1º de fevereiro de 2027. A página de cotas do Google descreve um limite para a cota Standard.",
+      "loadError": "Não foi possível conferir a troca.",
+      "missingApproval": "O Google pode segurar o que o agente agendar, porque falta a permissão de escrita em: {{names}}. Dê a permissão abaixo ou troque mesmo assim.",
+      "movedByTeam": "Se a equipe moveu para outra agenda no Google um agendamento que passou pela integração nova, o agente pode não remarcar, confirmar nem cancelar esse agendamento depois da troca. A equipe cuida dele.",
+      "saveFirst": "Salve ou descarte as alterações antes de trocar.",
+      "testing": "Testando a conexão com o Google…",
+      "together": "Estas integrações trocam juntas, porque um agente usa mais de uma delas: {{names}}.",
+      "toLegacy": "Voltar para a integração legada",
+      "toNew": "Trocar para a integração nova",
+      "unreadable": "A integração nova não consegue ler estas agendas, e o agente não vai ver o que está nelas: {{names}}. Compartilhe com todos os detalhes dos eventos ou tire das configurações."
+    },
     "catalog": {
       "ASAAS": {
         "description": "Pagamentos no Brasil. Gera links de pagamento e cobranças PIX; quando uma cobrança é paga, o agente é acordado na conversa que a gerou.",
@@ -4032,7 +4065,12 @@
       },
       "GOOGLE_CALENDAR": {
         "description": "Agendamento em uma conta Google conectada, restrito a uma lista de agendas permitidas.",
-        "hint": "Agendamento nos calendários que você liberar.",
+        "hint": "A integração anterior, pela API do Calendar.",
+        "label": "Google Calendar (legado)"
+      },
+      "GOOGLE_CALENDAR_MCP": {
+        "description": "Agendamento em uma conta Google conectada, pelo servidor MCP do Google para agentes de IA, restrito a uma lista de agendas permitidas.",
+        "hint": "Agendamento nas agendas que você liberar, pelo servidor MCP do Google.",
         "label": "Google Calendar"
       },
       "GOOGLE_DRIVE": {
@@ -6254,7 +6292,68 @@
     "fillTitle": "Preencher credencial pendente",
     "getKeyLink": "Pegue a sua em {{service}}",
     "getKeyPrompt": "Precisa de uma chave de API?",
+    "googleApproval": {
+      "always": "Sempre permitir",
+      "approved": "Aprovado. O Google pode levar alguns segundos para aplicar.",
+      "calendar": "Agenda",
+      "calendarHint": "Escolha a agenda usada pelo agente. O próximo passo cria nela um evento de teste (ontem, marcado como cancelado, sem convidados), na hora se o Google não pedir aprovação. Ele fica lá para você apagar.",
+      "changeDenied": "Remarcar e cancelar não foi aprovado.",
+      "denied": "Nada foi aprovado.",
+      "deny": "Não permitir",
+      "error": "Não foi possível concluir. Tente de novo.",
+      "eventTitle": "Título do evento de teste: “{{title}}”",
+      "failed": {
+        "admin_blocked": "O administrador desta conta Google bloqueia esta ação para agentes de IA, então não há o que aprovar aqui. Só o administrador pode mudar isso.",
+        "answer_refused": "O Google não aceitou a resposta. O pedido pode ter vencido. Abra outro.",
+        "changed": "O evento de teste foi alterado no Google Agenda, então não enviamos nada e remarcar e cancelar não foi aprovado. Abra outro pedido.",
+        "cut": "A conexão caiu antes da resposta, então não sabemos se valeu. Anote o título do evento abaixo, espere um minuto e recarregue esta página antes de abrir outro pedido.",
+        "expired": "Este pedido não vale mais. Nada foi aprovado com ele. Abra outro.",
+        "gone": "O Google não encontrou o evento de teste, então não enviamos nada e remarcar e cancelar não foi aprovado. Abra outro pedido.",
+        "no_always": "O Google não ofereceu uma permissão permanente para esta conta. O administrador pode exigir que uma pessoa aprove cada ação, e o agente não tem como esperar por isso.",
+        "refused": "O Google recusou o pedido. O teste de conexão, logo acima, mostra se há algo errado com a credencial.",
+        "unknown": "O Google não respondeu, então não sabemos se valeu. Nada foi registrado. Abra outro pedido para tentar de novo.",
+        "unproven": "Não conseguimos conferir o evento de teste no Google Agenda, então não enviamos nada e remarcar e cancelar não foi aprovado. Abra outro pedido."
+      },
+      "forAccount": "Conta Google: {{account}}",
+      "intro": "Numa agenda compartilhada com alguém, o Google pode recusar o que o agente faz (agendar, remarcar ou cancelar) até uma pessoa aprovar. Em conta Google Workspace, a política do administrador para agentes de IA também decide.",
+      "left": "O evento de teste “{{title}}” ficou na agenda, marcado como cancelado e sem ocupar horário. Apague no Google quando quiser.",
+      "leftAccount": "Abra com a conta Google {{account}}.",
+      "leftUnknown": "O evento de teste “{{title}}” pode ter sido criado. Procure esse título no Google Agenda, no dia anterior ao pedido, e apague.",
+      "loadFailed": "Não foi possível carregar as permissões da agenda.",
+      "notAsked": "O Google não pediu aprovação nesta agenda ({{tools}}), então nenhuma aprovação foi registrada.",
+      "notAskedSaved": "Se o Google já tiver uma permissão salva para esta conta, remova por lá e aprove de novo para ter a data aqui.",
+      "open": "Abrir pedido do Google",
+      "openEvent": "Abrir o evento de teste",
+      "openPermissions": "Abrir as permissões no Google",
+      "reach": "“Sempre permitir” vale para a ferramenta de agendar inteira: o agente pode agendar em qualquer agenda de {{account}} e convidar qualquer pessoa sem o Google perguntar de novo. Vence em 90 dias. O “permitir uma vez” do Google não aparece porque só valeria para este evento de teste.",
+      "reachChange": "“Sempre permitir” vale para todos os eventos, não só para este: o agente pode remarcar, cancelar e alterar eventos em qualquer agenda de {{account}} sem o Google perguntar de novo. Vence em 90 dias. As opções mais restritas do Google não aparecem porque só valeriam para este evento de teste.",
+      "requestBook": "Primeiro pedido: agendar",
+      "requestChange": "Segundo pedido: remarcar e cancelar. Para o Google perguntar, o evento de teste muda de horário em 15 minutos.",
+      "stale": "Isto pode estar desatualizado: a última atualização falhou.",
+      "start": "Aprovar agendamentos",
+      "startAgain": "Aprovar de novo",
+      "startMissing": "Aprovar o que falta",
+      "startRemoved": "Removi a permissão no Google, aprovar de novo",
+      "state": {
+        "approved": "Aprovada em {{approved}}. Vence por volta de {{expires}}.",
+        "expired": "A permissão provavelmente venceu (data estimada: {{expires}}). Aprove de novo.",
+        "expiring": "A permissão vence por volta de {{expires}}. Enquanto ela vale, o Google não pergunta de novo. Para renovar agora, remova a permissão no Google e aprove outra vez aqui. Ou espere vencer e aprove de novo.",
+        "held": "O Google recusou o agente em {{refused}}. Uma pessoa pode aprovar aqui, mas em conta Google Workspace a política do administrador também decide.",
+        "heldPersonal": "O Google recusou o agente em {{refused}}. Aprove para liberar.",
+        "none": "Nenhuma aprovação registrada. Ela só é necessária se o Google estiver recusando o agente.",
+        "outlasted": "Aprovada em {{approved}}. O fim estimado ({{expires}}) já passou e o Google continua aceitando o que o agente faz.",
+        "refused": "O Google recusou o agente em {{refused}}, depois da aprovação de {{approved}}. A permissão pode ter sido removida no Google. Aprove de novo.",
+        "unconfirmed": "Aprovada em {{approved}}, ainda não confirmada: o Google recusou o agente logo depois do clique, antes de a permissão valer. A próxima alteração do agente resolve."
+      },
+      "title": "Permissões da agenda",
+      "tool": {
+        "create_event": "Agendar",
+        "update_event": "Remarcar e cancelar"
+      }
+    },
     "googleOAuth": {
+      "agentFlagConnected": "Se o Google recusar as ferramentas de agenda, confira se o cliente OAuth está marcado como \"Usar este cliente para um agente com tecnologia de IA\". A marca leva alguns minutos para valer depois de salva e não exige entrar de novo.",
+      "agentFlagHint": "As ferramentas de agenda exigem o cliente OAuth marcado como \"Usar este cliente para um agente com tecnologia de IA\" (Google Auth Platform, Clientes) e a Calendar MCP API ativa. O teste de conexão confere os dois.",
       "authFailed": "Falha na autorização: {{message}}",
       "connect": "Entrar com Google",
       "connected": "Conectado como {{email}}",
@@ -6270,8 +6369,11 @@
       "extraScopesHint": "Um escopo por linha ou separados por espaço (https://www.googleapis.com/auth/...).",
       "grantedScopes": "Escopos concedidos",
       "needClientFields": "Preencha o Client ID e o Client secret para conectar.",
+      "needsReconnect": "Desconectada: o Google não aceita mais o acesso de {{email}}, que foi revogado ou expirou. O que usa esta credencial fica parado até você reconectar a conta.",
       "notConnected": "Não conectado",
+      "openClients": "Abrir os clientes no Google Cloud",
       "popupBlocked": "O popup foi bloqueado. Permita popups para este site e tente de novo.",
+      "reconnect": "Reconectar com o Google",
       "redirectUri": "Redirect URI",
       "redirectUriHint": "Cadastre esta URL como redirect URI autorizada no Google Cloud Console.",
       "scopeCalendar": "Google Calendar",
@@ -6285,7 +6387,36 @@
       "scopeSheets": "Google Sheets",
       "scopesLabel": "Escopos",
       "scopeTasks": "Google Tasks",
-      "sectionTitle": "Conexão Google"
+      "sectionTitle": "Conexão Google",
+      "setupDocs": "Como configurar a conexão com o Google"
+    },
+    "googleTest": {
+      "calendar": "Testar escrita em",
+      "calendarHint": "Cria um evento no passado nesta agenda e cancela do jeito que o agente cancela. Depois tenta de novo com um convidado em example.com, sem enviar e-mail.",
+      "check": {
+        "calendar": "Leitura das agendas pelo servidor MCP do Google",
+        "invite": "Convidar alguém de fora da organização",
+        "token": "Token da conta Google",
+        "write": "Criar e cancelar um evento"
+      },
+      "failed": "O teste não conseguiu rodar.",
+      "howToFix": "Ver como resolver",
+      "learnMore": "Saiba mais",
+      "onCalendar": " (em {{calendar}})",
+      "run": "Testar conexão",
+      "runWrite": "Testar escrita",
+      "step": {
+        "admin_policy": "Uma política do administrador do Google Workspace bloqueia agentes de IA nesta conta. O administrador do Workspace precisa liberar.",
+        "agent_flag": "O token é válido, mas o servidor MCP do Google recusa: o cliente OAuth não está marcado para agente de IA. No Google Cloud, abra Google Auth Platform, Clientes, este cliente, marque \"Usar este cliente para um agente com tecnologia de IA\" e salve. Leva alguns minutos para valer: teste de novo depois.",
+        "enable_service": "A Calendar MCP API está desligada no projeto do Google Cloud deste cliente OAuth. Ative calendarmcp.googleapis.com (e a Google Calendar API) nesse projeto e teste de novo.",
+        "grant_calendar": "O Google nega acesso à agenda para este token. Entre de novo marcando Google Agenda e confira se a Google Calendar API está ativa no projeto.",
+        "invite_policy": "O Google segura convites a pessoas de fora para aprovação de uma pessoa. O agente agenda sem convidar o cliente e avisa isso a ele. A aprovação em “Permissões da agenda”, logo abaixo, vale também para convites, mas o Google só abre esse pedido numa agenda compartilhada com alguém. Em conta Google Workspace, a política do administrador para agentes de IA também decide.",
+        "reconnect": "O Google não aceita mais o token desta conta. Entre com o Google de novo nesta credencial.",
+        "retry": "O Google não respondeu. Tente de novo daqui a pouco.",
+        "write_policy": "O Google segura as escritas nesta agenda para aprovação de uma pessoa, então o agente não consegue agendar, remarcar nem cancelar nela. Uma pessoa pode aprovar em “Permissões da agenda”, logo abaixo, ou você pode usar uma agenda que não seja compartilhada com ninguém. Em conta Google Workspace, a política do administrador para agentes de IA também decide."
+      },
+      "title": "Teste de conexão",
+      "usage": "Chamadas aos servidores MCP do Google nos últimos 7 dias: {{calls}} ({{failures}} com falha). A cota diária do Google conta as que falharam também."
     },
     "invalidName": "Apenas letras, dígitos, . _ - (máx. 128).",
     "langfuseEnvError": "Não foi possível reconhecer o formato. Esperado LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY e LANGFUSE_BASE_URL.",

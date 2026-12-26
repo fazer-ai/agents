@@ -107,6 +107,7 @@ import {
   withTurnReviewJudgeInPlace,
 } from "@/modules/guardrails/settings";
 import { getCatalogEntry } from "@/modules/integrations/catalog";
+import { assertOneCalendarPath } from "@/modules/integrations/one-calendar-path";
 import {
   getToolpackToolNames,
   getToolpackToolViews,
@@ -3949,6 +3950,7 @@ async function assertAllPresent(
 async function assertGrantTargetsExist(
   db: ScopedDb,
   grants: NormalizedGrant[],
+  agentId?: bigint,
 ): Promise<void> {
   const tdIds = [
     ...new Set(
@@ -4056,6 +4058,7 @@ async function assertGrantTargetsExist(
     },
   );
   if (intIds.length > 0) {
+    await assertOneCalendarPath(db, intIds, agentId);
     // This one GATHERS rather than counts (the catalog type of each instance is the next rule's
     // input), so its short-circuit is the same comparison one chunk at a time.
     const instances: Array<{ id: bigint; catalogType: string }> = [];
@@ -4103,9 +4106,12 @@ export async function assertAgentToolGrantsResolvable(
   ctx: TenantContext,
   input: ToolGrantInput[],
   base: PrismaClient = basePrisma,
+  agentId?: bigint,
 ): Promise<void> {
   const grants = normalizeGrants(input);
-  await runScopedOn(base, ctx, (db) => assertGrantTargetsExist(db, grants));
+  await runScopedOn(base, ctx, (db) =>
+    assertGrantTargetsExist(db, grants, agentId),
+  );
 }
 
 // The grant set replaced inside a transaction that already holds the tool-name lock and the agent
@@ -4117,7 +4123,7 @@ async function writeGrantSet(
   agentId: bigint,
   grants: NormalizedGrant[],
 ): Promise<ToolSelectionView> {
-  await assertGrantTargetsExist(db, grants);
+  await assertGrantTargetsExist(db, grants, agentId);
   // The set as it stands, read before the delete-and-recreate replaces it. Same shape the view
   // returns, so the row's two halves are comparable.
   const grantsBefore = await readGrantSet(db, agentId);

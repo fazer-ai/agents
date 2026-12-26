@@ -1,3 +1,7 @@
+import {
+  LEGACY_CALENDAR_TYPE,
+  MCP_CALENDAR_TYPE,
+} from "./google-calendar-paths";
 import type { CatalogEntry } from "./types";
 
 // Pre-seeded integration catalog (data, not code). A tenant enables an entry per-agent and
@@ -30,13 +34,24 @@ export const CATALOG: ReadonlyArray<CatalogEntry> = [
     inboundAuthHeader: "asaas-access-token",
   },
   {
-    catalogType: "GOOGLE_CALENDAR",
+    catalogType: MCP_CALENDAR_TYPE,
     label: "Google Calendar",
     kind: "TOOLPACK",
     description:
-      "Scheduling. Outbound toolpack (list/create/update events + free/busy) over a Google OAuth credential, restricted to an allowlist of calendars.",
+      "Scheduling. Outbound toolpack (list/create/update events + free/busy) through Google's Calendar MCP server, over a Google OAuth credential whose client is marked for AI agents, restricted to an allowlist of calendars.",
     supportsInbound: false,
     defaultInboundAuth: "NONE",
+  },
+  {
+    catalogType: LEGACY_CALENDAR_TYPE,
+    label: "Google Calendar (legacy)",
+    kind: "TOOLPACK",
+    description:
+      "Scheduling. The previous Google Calendar toolpack, with the same tools and config, over the Calendar REST API. Google requires AI agents to use its MCP servers and starts enforcing it on 2027-02-01. Its quota page describes a limit on the Standard quota.",
+    supportsInbound: false,
+    defaultInboundAuth: "NONE",
+    legacy: true,
+    replacedBy: MCP_CALENDAR_TYPE,
   },
   {
     catalogType: "GOOGLE_DRIVE",

@@ -53,27 +53,37 @@ export function isNativeToolName(name: string): name is NativeToolName {
 // without the pack so a reader shared with the browser can tell a pack tool from an operator's. A
 // test holds this equal to every registered pack. A pack's names are NOT reserved: an operator's
 // tool can carry one, so a name alone never says which source built the tool.
+const CALENDAR_TOOLS = [
+  "calendar_list_events",
+  "calendar_check_availability",
+  "calendar_create_event",
+  "calendar_update_event",
+  "calendar_cancel_event",
+  "calendar_confirm_appointment",
+] as const;
 export const TOOLPACK_TOOL_NAMES = {
   ASAAS: [
     "asaas_payment_link_create",
     "asaas_create_pix_charge",
     "asaas_payment_status",
   ],
-  GOOGLE_CALENDAR: [
-    "calendar_list_events",
-    "calendar_check_availability",
-    "calendar_create_event",
-    "calendar_update_event",
-    "calendar_cancel_event",
-    "calendar_confirm_appointment",
-  ],
+  GOOGLE_CALENDAR: CALENDAR_TOOLS,
+  GOOGLE_CALENDAR_MCP: CALENDAR_TOOLS,
   GOOGLE_DRIVE: ["drive_find_file", "drive_send_file"],
   GOOGLE_SHEETS: ["sheets_append_row", "sheets_find_rows", "sheets_update_row"],
   RESEND: ["resend_send_email", "resend_email_status"],
 } as const satisfies Record<string, readonly string[]>;
 export type ToolpackCatalogType = keyof typeof TOOLPACK_TOOL_NAMES;
 
-// The pack that declares this tool name, or null.
+// Whether that pack declares this tool name. Two packs can: both Google Calendar ones do.
+export function packDeclaresTool(pack: unknown, name: string): boolean {
+  return Object.entries(TOOLPACK_TOOL_NAMES).some(
+    ([type, names]) =>
+      type === pack && (names as readonly string[]).includes(name),
+  );
+}
+
+// The first pack that declares this tool name, or null.
 export function toolpackOfToolName(name: string): ToolpackCatalogType | null {
   for (const [type, names] of Object.entries(TOOLPACK_TOOL_NAMES))
     if ((names as readonly string[]).includes(name))

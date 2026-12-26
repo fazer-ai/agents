@@ -1,15 +1,37 @@
-import { Check, Copy, ExternalLink, Loader2, LogOut } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Check,
+  CircleAlert,
+  Copy,
+  ExternalLink,
+  Loader2,
+  LogOut,
+} from "lucide-react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
 import { ConfirmDialog } from "@/client/components/ConfirmDialog";
+import { DocsLink } from "@/client/components/DocsLink";
 import { FormField } from "@/client/components/FormField";
+import { GoogleApproval } from "@/client/components/GoogleApproval";
+import { GoogleConnectionTest } from "@/client/components/GoogleConnectionTest";
 import { Input } from "@/client/components/Input";
 import { useModalController } from "@/client/components/Modal";
 import { useToast } from "@/client/components/Toast";
 import { Tooltip } from "@/client/components/Tooltip";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
+import { DOCS_PATHS } from "@/client/lib/docs";
+import {
+  emailDomain,
+  isPersonalGoogleDomain,
+} from "@/client/lib/google-account";
 import { watchOAuthPopup } from "@/client/lib/oauthPopup";
 
 // Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
@@ -78,8 +100,33 @@ const PREDEFINED_SCOPES: {
   },
 ];
 
+const SCOPE_PREFIX = "https://www.googleapis.com/auth/";
+
+// The scopes the calendar tools can book with. Google's guide for its Calendar MCP server asks for the
+// second.
+const CALENDAR_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar",
+  "https://www.googleapis.com/auth/calendar.events",
+];
+
+// Google's "enable these APIs" flow, which takes a comma-separated list and asks for the project.
+const OAUTH_CLIENTS_URL = "https://console.cloud.google.com/auth/clients";
+const ENABLE_API_URL =
+  "https://console.cloud.google.com/flows/enableapi?apiid=";
 const MARKETPLACE_URL =
   "https://console.cloud.google.com/marketplace/product/google/";
+
+// The page that enables an API in the operator's Google Cloud project. The new calendar integration
+// goes through Google's Calendar MCP server, a service of its own, so it needs both.
+function enableUrl(service: string, calendarMcp: boolean): string {
+  return calendarMcp && service === "calendar-json.googleapis.com"
+    ? `${ENABLE_API_URL}${service},calendarmcp.googleapis.com`
+    : `${MARKETPLACE_URL}${service}`;
+}
+
+// Set where a credential is being chosen for the new calendar integration, before anything saved says
+// it is used by one.
+export const GoogleMcpFlow = createContext(false);
 
 // Per-scope label keys. Magic comments register the dynamic keys for the i18n extractor.
 // t('vault.googleOAuth.scopeCalendar', 'Google Calendar')
@@ -271,6 +318,7 @@ export function GoogleOAuthSection({
 
   // Cancels the in-flight popup watcher on unmount (avoids setState after the modal closes).
   const watcherCancelRef = useRef<(() => void) | null>(null);
+  const prefilledRef = useRef(false);
 
   // Re-reads the server (the source of truth: the callback persists tokens server-side) and reflects
   // it, returning whether the credential is now connected. No skeleton flash — used post-popup. Takes
@@ -284,6 +332,21 @@ export function GoogleOAuthSection({
           .vault({ id })
           .oauth.google.status.get();
         if (data) setStatus(data as OAuthStatus);
+        // Once: this also runs while the consent window is open.
+        if (data?.needsReconnect && !prefilledRef.current) {
+          // Google grants what the new consent asks for, so it asks for what the last one had.
+          const had = (data.scopes ?? []).filter(
+            (s) =>
+              s.startsWith(SCOPE_PREFIX) &&
+              !s.startsWith(`${SCOPE_PREFIX}userinfo.`),
+          );
+          const known = PREDEFINED_SCOPES.filter((p) => had.includes(p.scope));
+          setSelectedScopes(new Set(known.map((p) => p.key)));
+          setExtraScopes(
+            had.filter((s) => !known.some((p) => p.scope === s)).join("\n"),
+          );
+        }
+        if (data) prefilledRef.current = !!data.needsReconnect;
         return !!(data as OAuthStatus | null)?.connected;
       } catch {
         return false;
@@ -329,7 +392,7 @@ export function GoogleOAuthSection({
     }
     for (const raw of extraScopes.split(/[\n\s]+/)) {
       const s = raw.trim();
-      if (s?.startsWith("https://www.googleapis.com/auth/")) scopes.push(s);
+      if (s?.startsWith(SCOPE_PREFIX)) scopes.push(s);
     }
     return scopes;
   }
@@ -459,12 +522,26 @@ export function GoogleOAuthSection({
   }
 
   const isConnected = !!status?.connected;
+  // What only the new calendar integration needs is shown only to who uses it.
+  const calendarMcp = useContext(GoogleMcpFlow) || !!status?.usedByCalendarMcp;
+  const personalAccount = isPersonalGoogleDomain(emailDomain(status?.email));
+  const writesCalendar = !!status?.scopes?.some((s) =>
+    CALENDAR_WRITE_SCOPES.includes(s),
+  );
 
   return (
     <div className="border-border bg-bg-tertiary flex flex-col gap-4 rounded-lg border p-4">
-      <p className="text-text-primary text-sm font-medium">
-        {t("vault.googleOAuth.sectionTitle", "Google connection")}
-      </p>
+      <div className="flex flex-col gap-1">
+        <p className="text-text-primary text-sm font-medium">
+          {t("vault.googleOAuth.sectionTitle", "Google connection")}
+        </p>
+        <DocsLink path={DOCS_PATHS.agentsGoogle} className="self-start">
+          {t(
+            "vault.googleOAuth.setupDocs",
+            "How to set up the Google connection",
+          )}
+        </DocsLink>
+      </div>
 
       {/* Connection status + connect/disconnect actions */}
       {statusLoading ? (
@@ -515,6 +592,41 @@ export function GoogleOAuthSection({
             </div>
           )}
 
+          {calendarMcp && writesCalendar && (
+            <p className="text-text-muted text-xs">
+              {t(
+                "vault.googleOAuth.agentFlagConnected",
+                'If Google refuses the calendar tools, check that the OAuth client is marked "Use this client for an AI-powered agent". Saving the mark takes a few minutes to apply and needs no new sign-in.',
+              )}{" "}
+              <a
+                href={OAUTH_CLIENTS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent hover:underline"
+              >
+                {t(
+                  "vault.googleOAuth.openClients",
+                  "Open the clients in Google Cloud",
+                )}
+              </a>
+            </p>
+          )}
+
+          {calendarMcp && entryId && (
+            <GoogleConnectionTest
+              entryId={entryId}
+              personalAccount={personalAccount}
+              onRefused={() => void refreshStatus()}
+            />
+          )}
+          {calendarMcp && entryId && writesCalendar && (
+            <GoogleApproval
+              entryId={entryId}
+              personalAccount={personalAccount}
+              onRefused={() => void refreshStatus()}
+            />
+          )}
+
           <div className="flex justify-end">
             <Button variant="danger" size="sm" onClick={askDisconnect}>
               <LogOut className="h-4 w-4" aria-hidden="true" />
@@ -524,6 +636,21 @@ export function GoogleOAuthSection({
         </div>
       ) : (
         <div className="flex flex-col gap-4">
+          {status?.needsReconnect && (
+            <div className="flex items-start gap-2 text-sm" role="alert">
+              <CircleAlert
+                className="text-warning mt-0.5 h-4 w-4 shrink-0"
+                aria-hidden="true"
+              />
+              <p className="text-text-secondary min-w-0">
+                {t(
+                  "vault.googleOAuth.needsReconnect",
+                  "Disconnected: Google no longer accepts the access of {{email}}, which was revoked or expired. What uses this credential stays stopped until you reconnect the account.",
+                  { email: status.email ?? "?" },
+                )}
+              </p>
+            </div>
+          )}
           {/* Scope selection checkboxes */}
           <FormField
             label={t("vault.googleOAuth.scopesLabel", "Scopes")}
@@ -558,7 +685,7 @@ export function GoogleOAuthSection({
                           )}
                         >
                           <a
-                            href={`${MARKETPLACE_URL}${item.api}`}
+                            href={enableUrl(item.api, calendarMcp)}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={t(
@@ -634,6 +761,15 @@ export function GoogleOAuthSection({
             />
           </FormField>
 
+          {calendarMcp && (
+            <p className="text-text-muted text-xs">
+              {t(
+                "vault.googleOAuth.agentFlagHint",
+                'The calendar tools need the OAuth client marked "Use this client for an AI-powered agent" (Google Auth Platform, Clients) and the Calendar MCP API enabled. The connection test checks both.',
+              )}
+            </p>
+          )}
+
           {!canConnect && (
             <p className="text-text-muted text-xs">
               {t(
@@ -661,7 +797,9 @@ export function GoogleOAuthSection({
               ) : (
                 <GoogleGLogo className="h-5 w-5" />
               )}
-              {t("vault.googleOAuth.connect", "Sign in with Google")}
+              {status?.needsReconnect
+                ? t("vault.googleOAuth.reconnect", "Reconnect with Google")
+                : t("vault.googleOAuth.connect", "Sign in with Google")}
             </button>
           </div>
         </div>

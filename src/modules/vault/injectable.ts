@@ -3,7 +3,10 @@ import { retryWhileTransactionNeverStarted } from "@/lib/pool-retry";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
 import { ensureAccessToken } from "./access-token";
-import { ensureFreshGoogleAccessToken } from "./google-oauth";
+import {
+  ensureFreshGoogleAccess,
+  ensureFreshGoogleAccessToken,
+} from "./google-oauth";
 import { ensureFreshMcpAccessToken } from "./mcp-oauth";
 import { secretTypeGrant, secretTypeHasOperatorFields } from "./secret-types";
 import { storedOperatorFields, tryResolveVaultEntry } from "./service";
@@ -120,4 +123,37 @@ export async function resolveCredentialFields(
   );
   if (!entry || !secretTypeHasOperatorFields(entry.kind)) return null;
   return storedOperatorFields(entry.secret);
+}
+
+// A `google_oauth` credential's fresh access token and the Google account it is connected to (the
+// consent's verified email, lowercased, null when it holds none), from ONE read of the entry. A
+// reconnect through OAuth can put another account under the same reference, so a booking records
+// the account, and it has to be the account the token belongs to. Null when the entry is missing or
+// of another kind.
+export async function resolveGoogleCredentialAccess(
+  base: PrismaClient,
+  tenantId: bigint,
+  ref: string,
+): Promise<{
+  token: string;
+  account: string | null;
+  subject: string | null;
+  clientId: string;
+} | null> {
+  const entry = await retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(base, sysCtx(tenantId), (db) =>
+        tryResolveVaultEntry(db, ref),
+      ),
+    { label: "vault credential read" },
+  );
+  if (entry?.kind !== "google_oauth") return null;
+  const id = readVaultRefId(ref);
+  if (id === null) return null;
+  const { accessToken, email, sub, clientId } = await ensureFreshGoogleAccess(
+    sysCtx(tenantId),
+    id,
+    base,
+  );
+  return { token: accessToken, account: email, subject: sub, clientId };
 }

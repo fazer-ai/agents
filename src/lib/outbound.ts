@@ -42,6 +42,16 @@ export class OutboundTimeoutError extends Error {
   }
 }
 
+// A request a wrapper refused BEFORE it left (the turn was called off, its time budget already ran
+// out). Its own type, because a caller that counts what it sent to a provider must not count it: the
+// message alone cannot tell it from a transport failure.
+export class RequestNotSentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RequestNotSentError";
+  }
+}
+
 // Read a response body keeping only the first `cap` characters, and counting the rest.
 //
 // `.text()` would buffer the whole thing before the cap is applied, so a provider answering with a

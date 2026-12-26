@@ -194,6 +194,9 @@ model Tenant {
   mcpOAuthRefreshTokens         McpOAuthRefreshToken[]
   mcpOAuthPendingAuthorizations McpOAuthPendingAuthorization[]
   appointments                  Appointment[]
+  calendarCreateAttempts        CalendarCreateAttempt[]
+  googleMcpCallCounts           GoogleMcpCallCount[]
+  googleToolApprovals           GoogleToolApproval[]
   externalUsers                 ExternalUser[]
   detachedThreads               DetachedThread[]
   clientThreadMessages          ClientThreadMessage[]
@@ -2195,8 +2198,10 @@ model VaultEntry {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  accessToken VaultAccessToken?
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  accessToken         VaultAccessToken?
+  googleMcpCallCounts GoogleMcpCallCount[]
+  googleToolApprovals GoogleToolApproval[]
 
   @@unique([tenantId, name, kind])
   @@map("vault_entries")
@@ -2409,22 +2414,22 @@ model McpServerConnection {
 // NULL on rows created before this column existed → the editor offers a rotation instead.
 // The inbound auth secret itself lives in the vault by reference. See docs/integrations.md.
 model IntegrationInstance {
-  id                  BigInt              @id @default(autoincrement())
-  tenantId            BigInt              @map("tenant_id")
-  catalogType         String              @map("catalog_type")
-  name                String
-  enabled             Boolean             @default(true)
-  config              Json                @default("{}")
-  credentialRef       String?             @map("credential_ref")
-  inboundAuthStrategy InboundAuthStrategy @default(NONE) @map("inbound_auth_strategy")
-  inboundSecretRef    String?             @map("inbound_secret_ref")
-  routeTokenHash      String?             @unique @map("route_token_hash")
-  routeToken          String?             @map("route_token")
+  id                   BigInt              @id @default(autoincrement())
+  tenantId             BigInt              @map("tenant_id")
+  catalogType          String              @map("catalog_type")
+  name                 String
+  enabled              Boolean             @default(true)
+  config               Json                @default("{}")
+  credentialRef        String?             @map("credential_ref")
+  inboundAuthStrategy  InboundAuthStrategy @default(NONE) @map("inbound_auth_strategy")
+  inboundSecretRef     String?             @map("inbound_secret_ref")
+  routeTokenHash       String?             @unique @map("route_token_hash")
+  routeToken           String?             @map("route_token")
   // For how many days the content of what it received is kept; null keeps it. See
   // src/modules/webhooks/content-retention.ts.
-  contentRetentionDays Int?            @map("content_retention_days")
-  createdAt           DateTime            @default(now()) @map("created_at")
-  updatedAt           DateTime            @updatedAt @map("updated_at")
+  contentRetentionDays Int?                @map("content_retention_days")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
 
   tenant               Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   toolSelections       AgentToolSelection[]
@@ -2664,29 +2669,29 @@ model ConversionEvent {
 // ──────────────────────────────────────────────── webhooks (out) ──
 
 model WebhookSubscription {
-  id        BigInt   @id @default(autoincrement())
-  tenantId  BigInt   @map("tenant_id")
-  url       String
-  secretRef String?  @map("secret_ref")
-  events    String[]
+  id                   BigInt    @id @default(autoincrement())
+  tenantId             BigInt    @map("tenant_id")
+  url                  String
+  secretRef            String?   @map("secret_ref")
+  events               String[]
   // Extra request headers sent on every delivery, [{ name, value } | { name, secretRef }]. A secret
   // one is a `vault:<id>` reference, read at send time. See src/modules/webhooks/outbound/headers.ts.
-  headers   Json     @default("[]")
-  enabled   Boolean  @default(true)
+  headers              Json      @default("[]")
+  enabled              Boolean   @default(true)
   // When the retries of a delivery end, whichever comes first: this many attempts, or this long since
   // the first one.
-  maxAttempts        Int       @default(8) @map("max_attempts")
-  retryWindowMinutes Int       @default(60) @map("retry_window_minutes")
+  maxAttempts          Int       @default(8) @map("max_attempts")
+  retryWindowMinutes   Int       @default(60) @map("retry_window_minutes")
   // Consecutive 401/403 answers, and until when they paused the subscription. `authEpoch` moves on
   // every resume. See src/modules/webhooks/outbound/pause.ts.
-  authRefusals       Int       @default(0) @map("auth_refusals")
-  authEpoch          Int       @default(0) @map("auth_epoch")
-  pausedUntil        DateTime? @map("paused_until")
+  authRefusals         Int       @default(0) @map("auth_refusals")
+  authEpoch            Int       @default(0) @map("auth_epoch")
+  pausedUntil          DateTime? @map("paused_until")
   // For how many days the payload of a finished delivery is kept; null keeps it. See
   // src/modules/webhooks/content-retention.ts.
-  contentRetentionDays Int?     @map("content_retention_days")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  contentRetentionDays Int?      @map("content_retention_days")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
 
   tenant     Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   deliveries OutboundWebhookDelivery[]
@@ -2696,18 +2701,18 @@ model WebhookSubscription {
 }
 
 model OutboundWebhookDelivery {
-  id             BigInt                @id @default(autoincrement())
-  tenantId       BigInt                @map("tenant_id")
-  subscriptionId BigInt                @map("subscription_id")
-  event          String
-  payload        Json                  @default("{}")
-  status         WebhookDeliveryStatus @default(PENDING)
-  attempts       Int                   @default(0)
-  nextAttemptAt  DateTime?             @map("next_attempt_at")
+  id               BigInt                @id @default(autoincrement())
+  tenantId         BigInt                @map("tenant_id")
+  subscriptionId   BigInt                @map("subscription_id")
+  event            String
+  payload          Json                  @default("{}")
+  status           WebhookDeliveryStatus @default(PENDING)
+  attempts         Int                   @default(0)
+  nextAttemptAt    DateTime?             @map("next_attempt_at")
   // When the first request of the current run went out; a requeue clears it.
-  firstAttemptAt DateTime?             @map("first_attempt_at")
-  deliveredAt    DateTime?             @map("delivered_at")
-  lastError      String?               @map("last_error")
+  firstAttemptAt   DateTime?             @map("first_attempt_at")
+  deliveredAt      DateTime?             @map("delivered_at")
+  lastError        String?               @map("last_error")
   // Set when the delivery went out UNSIGNED although a secret was configured (issue #724): a
   // sentence a person can act on, because "the credential was deleted" and "it was never filled"
   // are different errands. It sits next to `lastError` and not inside it because the delivery
@@ -2715,11 +2720,11 @@ model OutboundWebhookDelivery {
   // Null is the quiet case and covers two of them: the send was signed, or no secret was ever
   // configured. Marking the second would put a warning on every unsigned-by-design subscription,
   // which is the most expensive noise available -- an operator who learns to skip the mark.
-  unsignedReason String?               @map("unsigned_reason")
+  unsignedReason   String?               @map("unsigned_reason")
   // When the content retention cleared `payload`; such a delivery can no longer be requeued.
-  contentClearedAt DateTime?           @map("content_cleared_at")
-  createdAt      DateTime              @default(now()) @map("created_at")
-  updatedAt      DateTime              @updatedAt @map("updated_at")
+  contentClearedAt DateTime?             @map("content_cleared_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
 
   tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   subscription WebhookSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
@@ -2766,7 +2771,38 @@ model Appointment {
   summary       String?
   calendarId    String?   @map("calendar_id")
   calendarLabel String?   @map("calendar_label")
-  // Set when the appointment stops standing (cancelled, or the conversation was /reset). Never
+  // The customer who booked it (Contact.id), from the turn's trusted context, never a model arg. The
+  // Calendar tools decide ownership by this column: an event with no row, or a row of another
+  // contact, is not this customer's (docs/integrations.md, "Google Calendar").
+  contactId     BigInt?   @map("contact_id")
+  // When the customer confirmed attendance (calendar_confirm_appointment).
+  confirmedAt   DateTime? @map("confirmed_at")
+  // The credential (`vault:<id>`) whose Google account holds the event. `primary` names a different
+  // calendar under another account, so the Calendar tools reach a record only through the
+  // credential that booked it. NULL on a record written before the column: reached by any.
+  credentialRef String?   @map("credential_ref")
+  // The Google account (the credential's verified email, lowercased) that booked it. A reconnect can
+  // put another account under the same credential, so the account, when known, decides: a record of
+  // another account is ignored, never retired. NULL: the credential rule above applies.
+  googleAccount String?   @map("google_account")
+  // The same account's stable Google id (the id_token's `sub`), which survives an email rename: the
+  // account is matched by it when the record and the caller both have one.
+  googleSubject String?   @map("google_subject")
+  // Set by the migration that moved ownership to this record, on a Google Calendar record the
+  // previous release had closed while its start was ahead: either a real cancel (the event was
+  // deleted) or a /reset (the event stands). The Calendar tools read the event and reopen the record
+  // only when it still stands as it was booked; a settled record loses the mark.
+  // The legacy integration's /reset sets it as well, since that one closes the record too.
+  legacyResetAt DateTime? @map("legacy_reset_at")
+  // The Google Calendar integration that last wrote it: "mcp", or "rest" (NULL too, the only one there
+  // was). An event of "mcp" may lack the private property the legacy integration finds it by
+  // (toolpacks/google-calendar-legacy.ts).
+  googlePath    String?   @map("google_path")
+  // Google confirmed that the event of a standing record ended or is gone, so the lists stop looking for
+  // it. Cleared when the appointment is booked again or moved, on either integration, and when a closed
+  // record is reopened. NULL: not confirmed yet, whatever the start on the record says.
+  endedAt       DateTime? @map("ended_at")
+  // Set when the appointment stops standing (cancelled, or gone from the calendar). Never
   // deleted: a cancelled appointment has to stay distinguishable from one that never existed.
   cancelledAt   DateTime? @map("cancelled_at")
   createdAt     DateTime  @default(now()) @map("created_at")
@@ -2777,7 +2813,88 @@ model Appointment {
   @@unique([tenantId, provider, externalId])
   // The access path of all four readers: this tenant's conversation, live rows first.
   @@index([tenantId, threadId])
+  @@index([tenantId, contactId])
   @@map("appointments")
+}
+
+// A Calendar create on its way to Google, removed once its answer is recorded (modules/appointments/
+// create-attempts.ts). A row that stays is a create nobody knows the outcome of.
+model CalendarCreateAttempt {
+  id          BigInt   @id @default(autoincrement())
+  tenantId    BigInt   @map("tenant_id")
+  // The calendar, named the same way for every caller. NULL when the caller could not name it.
+  calendarKey String?  @map("calendar_key")
+  startAt     DateTime @map("start_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([startAt])
+  @@index([tenantId, createdAt])
+  @@map("calendar_create_attempts")
+}
+
+// Calls this deployment made to Google's MCP servers with one google_oauth credential, per UTC day.
+// Google bills its quota per call, failed ones included, so every call counts here whatever it
+// answered. Read by the credential screen (docs/integrations.md, "Google Calendar").
+model GoogleMcpCallCount {
+  tenantId        BigInt    @map("tenant_id")
+  vaultEntryId    BigInt    @map("vault_entry_id")
+  day             DateTime  @db.Date
+  calls           Int       @default(0)
+  failures        Int       @default(0)
+  // The last Calendar write Google refused for this credential that day, and why ("agent_policy":
+  // the Workspace agent policy asks for a person's approval this deployment cannot give), and the
+  // last write it accepted. Config health warns while a refusal is newer than an acceptance.
+  writeBlockedAt  DateTime? @map("write_blocked_at")
+  writeBlockCause String?   @map("write_block_cause")
+  writeOkAt       DateTime? @map("write_ok_at")
+  // The last call Google refused before running any tool, and why ("token_refused": the token or
+  // the OAuth client's agent flag; "service_disabled": the MCP service is off in the Cloud
+  // project; "admin_blocked": a Workspace admin policy), and the last call it answered. Config
+  // health warns while a refusal is newer than an answer.
+  accessFailedAt  DateTime? @map("access_failed_at")
+  accessFailure   String?   @map("access_failure")
+  accessOkAt      DateTime? @map("access_ok_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vaultEntry VaultEntry @relation(fields: [vaultEntryId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, vaultEntryId, day])
+  @@map("google_mcp_call_counts")
+}
+
+// A person's "always allow" for one Google MCP tool, answered in the credential's screen. Google
+// keeps the permission itself, per account and OAuth client, and offers no way to read it, so this
+// row is our record of the click and of what Google answered since: the expiry is an estimate (90
+// days), a later refusal beats it, and nothing here ever stops a call. One row per Google account,
+// so reconnecting an earlier account finds its approval again.
+model GoogleToolApproval {
+  id            BigInt    @id @default(autoincrement())
+  tenantId      BigInt    @map("tenant_id")
+  vaultEntryId  BigInt    @map("vault_entry_id")
+  tool          String
+  // Which account answered: `sub:<id>`, or `email:<address>` for a credential connected before the
+  // id was kept.
+  accountKey    String    @map("account_key")
+  // Google saves the permission per OAuth client too, and a credential can change its client.
+  oauthClientId String    @map("oauth_client_id")
+  googleSubject String?   @map("google_subject")
+  googleAccount String?   @map("google_account")
+  // NULL while nobody approved: the row then only says that Google held this tool's call.
+  approvedAt    DateTime? @map("approved_at")
+  approvedBy    BigInt?   @map("approved_by")
+  // The last time Google held this tool's call for approval, and the last time it ran it.
+  lastRefusedAt DateTime? @map("last_refused_at")
+  lastOkAt      DateTime? @map("last_ok_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vaultEntry VaultEntry @relation(fields: [vaultEntryId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, vaultEntryId, tool, oauthClientId, accountKey])
+  @@map("google_tool_approvals")
 }
 
 // ──────────────────────────────────────────────────── scheduler ──

@@ -313,6 +313,14 @@ describe("what the observer reads", () => {
   // reply channel) plus the labels standing and
   // the transcript. The line that keeps a tick cheap is the one telling it to call nothing when
   // nothing changed.
+  test("the observation turn asks for every action in one response, and a note turn does not", () => {
+    const line = "chame na MESMA resposta todas as ferramentas";
+    expect(observeTurnText([], [])).toContain(line);
+    expect(
+      observeTurnText([], [], [], null, ["o cliente pagou?"]),
+    ).not.toContain(line);
+  });
+
   test("the observation turn says there is no reply channel, and carries the labels and the transcript", () => {
     const text = observeTurnText(
       [

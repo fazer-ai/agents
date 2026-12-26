@@ -1,0 +1,96 @@
+import type { PrismaClient } from "@/../generated/prisma/client";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  type LoadChatwootClientDeps,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
+import {
+  type ChatwootMessageRow,
+  parseChatwootMessages,
+} from "@/modules/chatwoot/messages";
+import {
+  parseLiveConversation,
+  phoneReplyMarked,
+} from "@/modules/chatwoot/normalize";
+import { ourBotIds } from "./held";
+
+// Whether a customer is still waiting, asked of Chatwoot. No mark of ours says so: `lastHandledMessageId`
+// also moves when a turn gave up, and a claimed reply may never have gone out. Only what is positive
+// settles it: a public reply that was delivered, a person or another vendor's bot on the conversation, a
+// conversation out of `pending`, or the agent's own `skip_reply` to this very message.
+
+// A customer's message: not a note, not an emoji on an older one.
+const fromCustomer = (m: ChatwootMessageRow): boolean =>
+  m.messageType === "incoming" && !m.private && !m.isReaction && !m.imported;
+
+// A message nobody signed is Chatwoot's own (a greeting, an automation, a survey), unless it came from
+// the phone paired to the number. Nor did anybody sign one a system posted on its own with a person's
+// token, which says so (`platformSent`).
+export const isSigned = (
+  m: ChatwootMessageRow,
+  provider: string | null,
+): boolean =>
+  !m.platformSent && (m.senderType !== null || phoneReplyMarked(m, provider));
+
+// Somebody's reply, a bot's or a person's.
+const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>
+  (m.messageType === "outgoing" || m.messageType === "template") &&
+  !m.private &&
+  !m.isReaction &&
+  !m.imported &&
+  !m.failed &&
+  !m.externalError &&
+  isSigned(m, provider);
+
+// The id of the message the customer waits on, or null. Throws when Chatwoot cannot be asked.
+export async function customerWaitingOn(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<number | null> {
+  const ctx: TenantContext = {
+    tenantId: p.tenantId,
+    userId: null,
+    role: "TENANT_ADMIN",
+  };
+  const conv = await runScopedOn(p.base, ctx, (db) =>
+    db.conversation.findUnique({
+      where: { id: p.conversationDbId },
+      select: {
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+        lastInboundMessageId: true,
+        settledMessageId: true,
+        inbox: { select: { provider: true } },
+      },
+    }),
+  );
+  if (!conv) return null;
+  const client = await loadChatwootClient(p.tenantId, conv.chatwootInstanceId, {
+    base: p.base,
+    ...(p.makeClient ? { makeClient: p.makeClient } : {}),
+  });
+  const live = parseLiveConversation(
+    await client.getConversation(conv.chatwootConversationId),
+  );
+  if (live) {
+    if (live.status !== "pending") return null;
+    if (live.assigneeType !== null && live.assigneeType !== "AgentBot")
+      return null;
+    if (live.assigneeId !== null) {
+      const ours = await runScopedOn(p.base, ctx, (db) =>
+        ourBotIds(db, conv.chatwootInstanceId),
+      );
+      if (!ours.has(live.assigneeId)) return null;
+    }
+  }
+  const page = parseChatwootMessages(
+    await client.getMessages(conv.chatwootConversationId),
+  );
+  // Off the page, it is the one the mirror has.
+  const last = page.findLast(fromCustomer)?.id ?? conv.lastInboundMessageId;
+  if (last === null || last === conv.settledMessageId) return null;
+  const provider = conv.inbox?.provider ?? null;
+  return page.some((m) => m.id > last && isReply(m, provider)) ? null : last;
+}

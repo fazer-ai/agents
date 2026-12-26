@@ -6599,6 +6599,47 @@
         ],
         "type": "object"
       },
+      "HeldPreview": {
+        "properties": {
+          "answers": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "count": {
+            "type": "number"
+          },
+          "failing": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "goesTo": {
+            "enum": [
+              "agent",
+              "none",
+              "team"
+            ],
+            "type": "string"
+          },
+          "toAgent": {
+            "type": "number"
+          },
+          "underway": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "count",
+          "goesTo"
+        ],
+        "type": "object"
+      },
       "ImportWarning": {
         "properties": {
           "code": {
@@ -22660,7 +22701,7 @@
                     "type": "string"
                   },
                   "enabled": {
-                    "description": "Whether the agent is active and may handle conversations.",
+                    "description": "Whether the agent is active and may handle conversations. Switching it off opens the conversations its bot was holding for the team, in the background (GET /v1/agents/{id}/held-conversations says how many), and while it is off a customer's message opens the conversation without a reply. Switching it on takes none of them back.",
                     "type": "boolean"
                   },
                   "mode": {
@@ -22811,7 +22852,7 @@
                     "type": "string"
                   },
                   "enabled": {
-                    "description": "Whether the agent is active and may handle conversations.",
+                    "description": "Whether the agent is active and may handle conversations. Switching it off opens the conversations its bot was holding for the team, in the background (GET /v1/agents/{id}/held-conversations says how many), and while it is off a customer's message opens the conversation without a reply. Switching it on takes none of them back.",
                     "type": "boolean"
                   },
                   "mode": {
@@ -22962,7 +23003,7 @@
                     "type": "string"
                   },
                   "enabled": {
-                    "description": "Whether the agent is active and may handle conversations.",
+                    "description": "Whether the agent is active and may handle conversations. Switching it off opens the conversations its bot was holding for the team, in the background (GET /v1/agents/{id}/held-conversations says how many), and while it is off a customer's message opens the conversation without a reply. Switching it on takes none of them back.",
                     "type": "boolean"
                   },
                   "mode": {
@@ -23168,7 +23209,7 @@
           "Agents"
         ],
         "summary": "Delete agent",
-        "description": "Deletes an agent by id. Requires re-typing the agent name and the current password (step-up).",
+        "description": "Deletes an agent by id. The conversations its bot was holding are opened for the team, in the background. Requires re-typing the agent name and the current password (step-up).",
         "parameters": [
           {
             "name": "id",
@@ -24491,6 +24532,191 @@
           }
         },
         "operationId": "getV1AgentsByIdInboxesOut-of-office"
+      }
+    },
+    "/v1/agents/{id}/held-conversations": {
+      "get": {
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Preview stopping an agent",
+        "description": "How many conversations its bot is holding, which switching the agent off or deleting it opens for the team. Changes nothing.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Agent id, a BigInt encoded as a decimal string.",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "$ref": "#/components/schemas/HeldPreview"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "held",
+                    "instance"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1AgentsByIdHeld-conversations"
+      }
+    },
+    "/v1/agents/{id}/held-conversations/release": {
+      "post": {
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Release a stopped agent's conversations",
+        "description": "Opens for the team the conversations an agent that is already off is still holding, in the background, and answers how many (`held` is null when they could not be counted). Switching an agent off does this by itself.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Agent id, a BigInt encoded as a decimal string.",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/HeldPreview"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "held",
+                    "instance"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The agent is on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The agent is on.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postV1AgentsByIdHeld-conversationsRelease"
       }
     },
     "/v1/agents/{id}/clone": {
@@ -68358,6 +68584,91 @@
         "operationId": "getV1ChatwootCustom-attributesByAgentId"
       }
     },
+    "/v1/chatwoot/inboxes/{id}/held-conversations": {
+      "get": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Preview an agent change on an inbox",
+        "description": "How many conversations in progress move when the inbox's agent changes, and where they go: `agent` when the new agent takes them over, `team` when they are opened for people, `none` when the agent is the one already bound. Changes nothing.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Inbox id (BigInt string).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "agentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The agent about to be bound (BigInt string). Omit it to preview unbinding.",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "held": {
+                      "$ref": "#/components/schemas/HeldPreview"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "held",
+                    "instance"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1ChatwootInboxesByIdHeld-conversations"
+      }
+    },
     "/v1/chatwoot/inboxes/{id}": {
       "patch": {
         "tags": [
@@ -68390,7 +68701,7 @@
                 ],
                 "properties": {
                   "agentId": {
-                    "description": "Agent id (BigInt string) to bind, or null to unbind the inbox.",
+                    "description": "Agent id (BigInt string) to bind, or null to unbind the inbox. The conversations the previous agent was holding go to the new one, or are opened for the team when there is none or it cannot answer, in the background. GET /v1/chatwoot/inboxes/{id}/held-conversations says how many.",
                     "type": [
                       "string",
                       "null"
@@ -68411,7 +68722,7 @@
                 ],
                 "properties": {
                   "agentId": {
-                    "description": "Agent id (BigInt string) to bind, or null to unbind the inbox.",
+                    "description": "Agent id (BigInt string) to bind, or null to unbind the inbox. The conversations the previous agent was holding go to the new one, or are opened for the team when there is none or it cannot answer, in the background. GET /v1/chatwoot/inboxes/{id}/held-conversations says how many.",
                     "type": [
                       "string",
                       "null"
@@ -68432,7 +68743,7 @@
                 ],
                 "properties": {
                   "agentId": {
-                    "description": "Agent id (BigInt string) to bind, or null to unbind the inbox.",
+                    "description": "Agent id (BigInt string) to bind, or null to unbind the inbox. The conversations the previous agent was holding go to the new one, or are opened for the team when there is none or it cannot answer, in the background. GET /v1/chatwoot/inboxes/{id}/held-conversations says how many.",
                     "type": [
                       "string",
                       "null"

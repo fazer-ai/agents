@@ -27,8 +27,8 @@ Falam como gente, agendam, cobram e vendem. Self-hosted, com qualquer modelo.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/playground-pt-dark.png">
-  <img alt="No playground, a agente Lia responde a uma paciente com preço, convênio e parcelamento tirados da base de conhecimento e oferece horários livres para a avaliação." src="docs/readme/playground-pt-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/atendimento-pt-dark.png">
+  <img alt="Helena pede uma avaliação no WhatsApp por texto e áudio. Ao lado, cada etapa até a resposta com o tempo que levou, da transcrição do áudio à regra conferida antes de reservar o horário." src="docs/readme/atendimento-pt-light.png" width="100%">
 </picture>
 </p>
 

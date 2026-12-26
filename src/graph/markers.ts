@@ -788,21 +788,17 @@ export function isUnranToolResult(message: BaseMessage): boolean {
 // returned because its own fence may answer differently now: the channel-redirect one reads
 // `agent.enabled` on every ask, so an agent switched off and back on during the call would look like
 // an ordinary SILENT turn, and the caller would mark the message handled without rolling back. Read
-// positionally, as the boundary emits it (the refusals, then the empty turn): an OLDER refusal still
-// in the thread cannot sit second to last, because every later invoke appends its own turn after it.
+// off the terminator alone, which the rollback takes away: the refused calls stay, and the message
+// that was owed, answered again by another turn, puts its reply right after them.
 export function turnWasCalledOff(produced: readonly BaseMessage[]): boolean {
-  const beforeLast = produced.at(-2);
   const last = produced.at(-1);
   return (
-    (beforeLast !== undefined && isCalledOffToolResult(beforeLast)) ||
-    (last !== undefined &&
-      typeOf(last) === "ai" &&
-      hasMarker(last, "called_off"))
+    last !== undefined && typeOf(last) === "ai" && hasMarker(last, "called_off")
   );
 }
 
-// The same refusal where no call is left to answer: the empty terminator itself carries the marker,
-// for a turn called off in the agent node (a reply's review awaited while the turn was lost).
+// The empty message a called-off turn ends on, at the tool boundary or in the agent node (a reply's
+// review awaited while the turn was lost).
 export function calledOffTerminator(): AIMessage {
   return new AIMessage({
     content: "",

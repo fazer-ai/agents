@@ -6563,6 +6563,47 @@
       ],
       "type": "object"
     },
+    "HeldPreview": {
+      "properties": {
+        "answers": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "count": {
+          "type": "number"
+        },
+        "failing": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "goesTo": {
+          "enum": [
+            "agent",
+            "none",
+            "team"
+          ],
+          "type": "string"
+        },
+        "toAgent": {
+          "type": "number"
+        },
+        "underway": {
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "count",
+        "goesTo"
+      ],
+      "type": "object"
+    },
     "ImportWarning": {
       "properties": {
         "code": {
@@ -16760,6 +16801,39 @@
         "type": "object"
       }
     },
+    "GET /v1/agents/{id}/held-conversations": {
+      "200": {
+        "properties": {
+          "held": {
+            "$ref": "#/components/schemas/HeldPreview"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "held",
+          "instance"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/agents/{id}/inboxes/out-of-office": {
       "200": {
         "properties": {
@@ -18209,6 +18283,39 @@
           "instance",
           "observerStatuses",
           "statuses"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/chatwoot/inboxes/{id}/held-conversations": {
+      "200": {
+        "properties": {
+          "held": {
+            "$ref": "#/components/schemas/HeldPreview"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "held",
+          "instance"
         ],
         "type": "object"
       }
@@ -26138,6 +26245,46 @@
         },
         "required": [
           "agent",
+          "instance"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/agents/{id}/held-conversations/release": {
+      "200": {
+        "properties": {
+          "held": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeldPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "held",
           "instance"
         ],
         "type": "object"

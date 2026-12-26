@@ -75,6 +75,16 @@ import {
   readRefusal,
   settlesRefusal,
 } from "@/client/lib/fieldRefusal";
+import {
+  agentStopPreview,
+  type HeldNotice,
+  type HeldPreview,
+  heldOnSaveText,
+  heldText,
+  releasedText,
+  releaseLabel,
+  stillHeldText,
+} from "@/client/lib/heldConversations";
 import { importWarningMessage } from "@/client/lib/importWarningMessage";
 import { serverNowDate } from "@/client/lib/serverClock";
 import { afterTrapRelease } from "@/client/lib/unsavedGuard";
@@ -864,6 +874,9 @@ const KEY_ISSUES: ReadonlySet<string> = new Set([
   "guardrails",
   "decisions",
 ]);
+
+// How often a move the operator asked for is looked at again.
+const HELD_RECHECK_MS = 10_000;
 
 export function AgentEditorPage() {
   const { id = "" } = useParams();
@@ -4895,17 +4908,19 @@ function AgentEditor() {
       openTab(plan.returnTo);
   }
 
-  function askDelete() {
+  async function askDelete() {
     // Confirm against the PERSISTED name (the backend compares the same), so an unsaved rename can't
     // produce a confirm phrase the operator is unable to match.
     const confirmName = syncedAgentRef.current?.name ?? name;
+    const held = id ? heldText(t, await agentStopPreview(id)) : null;
+    const warning = t(
+      "editor.deleteWarning",
+      'This permanently deletes "{{name}}", including its Agent instructions, tool permissions, and behavior settings. Every inbox is detached. Shared tools, knowledge bases, and integrations remain.',
+      { name: confirmName },
+    );
     strongDelete.open({
       title: t("editor.deleteTitle", "Delete agent"),
-      warning: t(
-        "editor.deleteWarning",
-        'This permanently deletes "{{name}}", including its Agent instructions, tool permissions, and behavior settings. Every inbox is detached. Shared tools, knowledge bases, and integrations remain.',
-        { name: confirmName },
-      ),
+      warning: held === null ? warning : `${warning} ${held}`,
       confirmPhrase: confirmName,
       confirmLabel: t("editor.deleteConfirmLabel", "Type {{name}} to confirm", {
         name: confirmName,
@@ -4930,6 +4945,107 @@ function AgentEditor() {
         navigate("/agents");
       },
     });
+  }
+
+  // Asked when the switch goes off in the form, so the answer is on screen before the save, and for an
+  // agent that is already off, which may hold conversations from before.
+  const savedOn = syncedAgentRef.current?.enabled;
+  const [stopPreview, setStopPreview] = useState<HeldPreview | null>(null);
+  const [heldUnread, setHeldUnread] = useState(false);
+  const [releasing, setReleasing] = useState(false);
+  // What the button was clicked on, while that is being moved.
+  const [released, setReleased] = useState<HeldPreview | null>(null);
+  useEffect(() => {
+    setStopPreview(null);
+    setReleased(null);
+    setHeldUnread(false);
+    if (!id || enabled || savedOn === undefined) return;
+    let alive = true;
+    void agentStopPreview(id).then((preview) => {
+      if (!alive) return;
+      setStopPreview(preview);
+      setHeldUnread(preview === null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [id, enabled, savedOn]);
+  // Asked again while the page says they are being moved, so that does not stay over one that failed or
+  // was left behind.
+  useEffect(() => {
+    if (!id || !released) return;
+    let alive = true;
+    const timer = setInterval(async () => {
+      const preview = await agentStopPreview(id);
+      if (!alive || !preview) return;
+      if (preview.count === 0) clearInterval(timer);
+      else if (preview.failing || !preview.underway) {
+        setStopPreview(preview);
+        setReleased(null);
+      }
+    }, HELD_RECHECK_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [id, released]);
+  async function releaseHeld(held: HeldPreview) {
+    if (!id) return;
+    setReleasing(true);
+    try {
+      const { data, error: err } = await api.api.v1
+        .agents({ id })
+        ["held-conversations"].release.post();
+      if (err) throw err;
+      // Somebody moved them since the number was read: nothing is left to say.
+      if (data?.held?.count === 0) setStopPreview(data.held);
+      else setReleased(held);
+    } catch (e) {
+      showToast(
+        apiErrorMessage(e) ||
+          t("held.releaseError", "Could not release the conversations."),
+        "error",
+      );
+    } finally {
+      setReleasing(false);
+    }
+  }
+  // Only for the agent some inbox has as its own, whatever its mode: with no inbox, or only watching one
+  // another agent answers, its switch opens nothing. Nor does a voice agent's.
+  const offNote =
+    voiceAgent || !stopPreview?.answers
+      ? null
+      : t(
+          "editor.offNote",
+          "While it is off, a customer's message opens the conversation for the team.",
+        );
+  // One notice at a time, and none for an agent that is off and holds nothing.
+  function heldNotice(): HeldNotice | null {
+    if (enabled || savedOn === undefined) return null;
+    if (savedOn) {
+      const text = [
+        stopPreview !== null || heldUnread
+          ? heldOnSaveText(t, stopPreview)
+          : null,
+        offNote,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return text ? { text } : null;
+    }
+    if (released) return { text: releasedText(t, released), done: true };
+    const text = stillHeldText(t, stopPreview);
+    if (text === null || stopPreview === null) return null;
+    // One that is failing is tried again by itself.
+    if (stopPreview.failing) return { text };
+    return {
+      text,
+      action: {
+        label: releaseLabel(t, stopPreview),
+        busy: releasing,
+        run: () => releaseHeld(stopPreview),
+      },
+    };
   }
 
   // Shared onScheduleSaved handler: re-fetches hours then sets the saved id.
@@ -5333,6 +5449,7 @@ function AgentEditor() {
                   setSystemPrompt={setSystemPrompt}
                   enabled={enabled}
                   setEnabled={setEnabled}
+                  heldNotice={heldNotice()}
                   mode={agentMode}
                   setMode={setAgentMode}
                   model={model}

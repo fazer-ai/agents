@@ -145,6 +145,8 @@ export interface ChatwootMessageRow {
   // writes it only while the message is `failed`, so its presence is the refusal. Optional because a
   // hand-built row carries none.
   externalError?: string | null;
+  // Chatwoot has it as `failed`: the customer did not get it. Absent otherwise.
+  failed?: true;
   // `CHATWOOT_REPLY_TEXT_KEY`: the reply a voice note was rendered from, which a resend sends as
   // text. Optional because a hand-built row carries none.
   replyText?: string;
@@ -405,6 +407,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       ...(typeof ca?.external_error === "string" && ca.external_error.trim()
         ? { externalError: ca.external_error }
         : {}),
+      ...(item.status === "failed" ? { failed: true as const } : {}),
       ...(typeof ca?.[CHATWOOT_REPLY_TEXT_KEY] === "string" &&
       (ca[CHATWOOT_REPLY_TEXT_KEY] as string).trim()
         ? { replyText: ca[CHATWOOT_REPLY_TEXT_KEY] as string }

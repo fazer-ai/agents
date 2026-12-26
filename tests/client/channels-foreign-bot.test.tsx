@@ -96,6 +96,9 @@ function serve(opts: { confirmedFails?: boolean } = {}) {
       agentId = body.agentId;
       return json({ inbox: inbox() });
     }
+    // Nothing in progress, so the change asks nothing first (held-conversations.test.tsx covers it).
+    if (path.endsWith("/held-conversations"))
+      return json({ held: { count: 0, goesTo: "none" } });
     if (path.endsWith("/sync-inboxes")) return json({ result: { created: 0 } });
     return json({});
   }) as unknown as typeof fetch;

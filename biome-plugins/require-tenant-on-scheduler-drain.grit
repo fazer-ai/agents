@@ -5,7 +5,7 @@
 language js;
 
 JsCallExpression(callee = $callee, arguments = $args) as $call where {
-    $callee <: r"(?:[\s\S]*\.)?(?:runSchedulerTick|claimDueJobs|claimDueTrafficJobs|claimDueObserveJobs|claimDueDebounceJobs|claimPendingByKeyPrefix|reapStaleJobs)",
+    $callee <: r"(?:[\s\S]*\.)?(?:runSchedulerTick|runHeldTick|claimDueJobs|claimDueHeldJobs|claimDueTrafficJobs|claimDueObserveJobs|claimDueDebounceJobs|claimPendingByKeyPrefix|reapStaleJobs)",
     not $args <: contains r"tenantId",
     register_diagnostic(span = $call, message = "A scheduler drain without `tenantId` claims rows of other test files sharing this database. Pass the tenant this file seeded (TickOptions.tenantId in src/modules/scheduler/worker.ts).")
 }

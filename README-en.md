@@ -27,8 +27,8 @@ They talk like real people, schedule, collect payments and sell. Self-hosted, wi
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/playground-en-dark.png">
-  <img alt="In the playground, the agent Lia answers a patient with a price, an insurance plan and installments taken from the knowledge base, and offers open slots for an evaluation." src="docs/readme/playground-en-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/atendimento-en-dark.png">
+  <img alt="Helena asks for an evaluation on WhatsApp by text and voice note. Next to it, each step up to the reply with the time it took, from transcribing the audio to the rule checked before booking." src="docs/readme/atendimento-en-light.png" width="100%">
 </picture>
 </p>
 

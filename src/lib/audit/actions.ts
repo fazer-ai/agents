@@ -16,6 +16,7 @@ export const AUDIT_ACTIONS = [
   "agent.import",
   "agent.prompt_names_renamed_tool",
   "agent.prompt_set",
+  "agent.release_conversations",
   "agent.settings_set",
   "agent.settings_text_renamed_tool",
   "agent.tools_set",

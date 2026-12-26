@@ -38,6 +38,10 @@ import {
 } from "@/modules/agents/service";
 import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import { listOutOfOfficeInboxes } from "@/modules/chatwoot/management";
+import {
+  previewAgentStop,
+  releaseStoppedAgent,
+} from "@/modules/conversations/held-preview";
 import { DATA_TABLE_LIMITS } from "@/modules/data-tables/limits";
 import { readAgentFullDetailUsage } from "@/modules/flowlog/full-detail";
 import {
@@ -904,7 +908,7 @@ export const agentsController = new Elysia({
         enabled: t.Optional(
           t.Boolean({
             description:
-              "Whether the agent is active and may handle conversations.",
+              "Whether the agent is active and may handle conversations. Switching it off opens the conversations its bot was holding for the team, in the background (GET /v1/agents/{id}/held-conversations says how many), and while it is off a customer's message opens the conversation without a reply. Switching it on takes none of them back.",
           }),
         ),
         // NOTE: derived from the mode set, not spelled out: a hand-written copy here would drift
@@ -969,6 +973,52 @@ export const agentsController = new Elysia({
       }),
     },
   )
+  .get(
+    "/:id/held-conversations",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      held: await previewAgentStop(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Preview stopping an agent",
+        "How many conversations its bot is holding, which switching the agent off or deleting it opens for the team. Changes nothing.",
+      ),
+      params: t.Object({
+        id: t.String({
+          description: "Agent id, a BigInt encoded as a decimal string.",
+        }),
+      }),
+      response: errors(400, 401, 403, 404),
+    },
+  )
+  .post(
+    "/:id/held-conversations/release",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      held: await releaseStoppedAgent(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Release a stopped agent's conversations",
+        "Opens for the team the conversations an agent that is already off is still holding, in the background, and answers how many (`held` is null when they could not be counted). Switching an agent off does this by itself.",
+      ),
+      params: t.Object({
+        id: t.String({
+          description: "Agent id, a BigInt encoded as a decimal string.",
+        }),
+      }),
+      response: errors(400, 401, 403, 404, [409, "The agent is on."]),
+    },
+  )
   // Deleting an agent destroys its brain (prompt, grants, behavior) and detaches its inboxes, HARD
   // gated like the Chatwoot teardown: the operator re-types the agent's name AND confirms with their
   // password (step-up). The bundled components (tools/KB/integrations) are tenant-level and survive.
@@ -992,7 +1042,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Delete agent",
-        "Deletes an agent by id. Requires re-typing the agent name and the current password (step-up).",
+        "Deletes an agent by id. The conversations its bot was holding are opened for the team, in the background. Requires re-typing the agent name and the current password (step-up).",
       ),
       response: errors(400, 401, 403, 404, 422),
       requireRole: "TENANT_ADMIN",

@@ -66,6 +66,12 @@ import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import { renameAgentBots } from "@/modules/chatwoot/provisioning";
 import { invalidateRouteTokenCache } from "@/modules/chatwoot/route-token-cache";
 import { invalidContactAuthRule } from "@/modules/contact-auth/settings";
+import {
+  armHeldByAgent,
+  armSwitchedOn,
+  lockAccountsOfAgent,
+  retireAgent,
+} from "@/modules/conversations/held";
 import { readColumns } from "@/modules/data-tables/columns";
 import { agentColumns } from "@/modules/data-tables/lookup";
 import { dataTableQueryToolName } from "@/modules/data-tables/slug";
@@ -2683,6 +2689,16 @@ export async function updateAgentAndGrants(
       }
       throw new NotFoundError("agent not found");
     }
+    // Switched off: what its bot was holding goes to the team, armed with the switch so neither
+    // happens without the other. Switched on, only what the switch caught in the middle is looked at:
+    // what the team got stays with the team.
+    if (before && ctx.tenantId !== null) {
+      const switched = { tenantId: ctx.tenantId, agentId: id };
+      if (before.enabled && rest.enabled === false)
+        await armHeldByAgent(db, switched);
+      if (!before.enabled && rest.enabled === true)
+        await armSwitchedOn(db, switched);
+    }
     const view =
       grants && tenantId !== null
         ? await writeGrantSet(db, ctx, tenantId, id, grants)
@@ -2996,6 +3012,8 @@ export async function deleteAgent(
     // OF, and after the statement there is nothing left to name it with. Unlocked, a rename that
     // commits between this read and the delete leaves an `agent.update` saying A→B followed by an
     // `agent.delete` claiming A was what went.
+    // The Chatwoot accounts its bots live on come before its own row (see `lockAccountsOfAgent`).
+    await lockAccountsOfAgent(db, id);
     const doomedRows = await db.$queryRaw<Array<{ name: string }>>`
       SELECT name FROM agents WHERE id = ${id} FOR UPDATE`;
     const doomed = doomedRows[0];
@@ -3036,6 +3054,10 @@ export async function deleteAgent(
         "errors.agentClientTurnRunning",
       );
     }
+    // The conversations its bot holds go to the team (modules/conversations/held.ts). Before the
+    // binding and the bot rows go, which are what says where they are.
+    if (ctx.tenantId !== null)
+      await retireAgent(db, { tenantId: ctx.tenantId, agentId: id });
     // Inbox.agentId and Experiment.agentId are plain references (no FK cascade) — null them so a
     // deleted agent leaves no dangling binding. AgentToolSelection cascades via its FK.
     await db.inbox.updateMany({

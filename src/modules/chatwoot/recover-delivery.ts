@@ -163,7 +163,7 @@ export interface RecoverStrandedDeliveryParams {
 // guardrail; unlike `empty`, a re-run reproduces it), `posted-partial` (the turn's CAS already moved
 // the watermark, so a re-run posts nothing; the missing half goes to `notePartialDelivery`) and
 // `taken-over-unread` (the receiver throws when it cannot arm the ingestion, so this alone means the
-// message is kept). Why each: docs/chatwoot.md, "Mirror sync".
+// message is kept) and `agent-changed` (the pass over the inbox owes it). Why each: docs/chatwoot.md, "Mirror sync".
 const TURN_SETTLED = new Set([
   "posted",
   "posted-partial",
@@ -171,6 +171,7 @@ const TURN_SETTLED = new Set([
   "answered-elsewhere",
   "blocked",
   "taken-over-unread",
+  "agent-changed",
 ]);
 
 export async function recoverStrandedDelivery(

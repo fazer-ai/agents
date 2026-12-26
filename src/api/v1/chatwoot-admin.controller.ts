@@ -38,6 +38,7 @@ import {
   unobserveInbox,
   updateChatwootDeployment,
 } from "@/modules/chatwoot/management";
+import { previewInboxChange } from "@/modules/conversations/held-preview";
 import { bindInboxVoiceAgent } from "@/modules/voice-call/inboxes";
 
 // The error catalog this controller's routes answer with. `bun i18n:extract` materialises
@@ -586,6 +587,36 @@ export const chatwootAdminController = new Elysia({
       response: errors(400, 401, 403, 404),
     },
   )
+  .get(
+    "/inboxes/:id/held-conversations",
+    async ({ tenantContext, params, query }) => ({
+      instance: instanceIdentity,
+      held: await previewInboxChange(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        optionalDbId(query.agentId, "agentId") ?? null,
+      ),
+    }),
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Preview an agent change on an inbox",
+        "How many conversations in progress move when the inbox's agent changes, and where they go: `agent` when the new agent takes them over, `team` when they are opened for people, `none` when the agent is the one already bound. Changes nothing.",
+      ),
+      params: t.Object({
+        id: t.String({ description: "Inbox id (BigInt string)." }),
+      }),
+      query: t.Object({
+        agentId: t.Optional(
+          t.String({
+            description:
+              "The agent about to be bound (BigInt string). Omit it to preview unbinding.",
+          }),
+        ),
+      }),
+      response: errors(400, 401, 403, 404),
+    },
+  )
   .patch(
     "/inboxes/:id",
     async ({ tenantContext, params, body }) => {
@@ -618,7 +649,7 @@ export const chatwootAdminController = new Elysia({
       body: t.Object({
         agentId: t.Union([t.String(), t.Null()], {
           description:
-            "Agent id (BigInt string) to bind, or null to unbind the inbox.",
+            "Agent id (BigInt string) to bind, or null to unbind the inbox. The conversations the previous agent was holding go to the new one, or are opened for the team when there is none or it cannot answer, in the background. GET /v1/chatwoot/inboxes/{id}/held-conversations says how many.",
         }),
         replaceForeignBot: t.Optional(
           t.Boolean({

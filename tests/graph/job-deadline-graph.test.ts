@@ -14,6 +14,7 @@ import { CALLED_OFF_TOOL_RESULT } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import * as reminders from "@/modules/appointments/reminders";
 import * as redirect from "@/modules/channel-redirect/followup";
+import * as heldJob from "@/modules/conversations/held-job";
 import * as debounce from "@/modules/debounce/handler";
 import * as approvalOutcome from "@/modules/documents/approval-outcome";
 import * as followups from "@/modules/followups/handlers";
@@ -341,6 +342,12 @@ describe("a job's deadline inside the graph (issue #811)", () => {
       spy: () => spyOn(redirect, "redirectFollowUpHandler"),
       signalOf: (args: unknown[]) =>
         (args[3] as JobContext | undefined)?.signal,
+    },
+    {
+      kind: "HELD_CONVERSATIONS",
+      register: heldJob.registerHeldConversationsHandler,
+      spy: () => spyOn(heldJob, "heldConversationsHandler"),
+      signalOf: (args: unknown[]) => args[4],
     },
     {
       kind: "DEBOUNCE",

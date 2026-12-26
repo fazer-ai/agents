@@ -378,11 +378,16 @@ export function chatwootProactiveChannel(p: {
       inbox.chatwootInboxId,
     );
     const ofNumber = all.flatMap((c) => c.ofNumber);
+    // Where nothing can be opened, one that takes the text now is used over a newer or an open one that
+    // does not, and a resolved one is reached too.
+    const answerable = ofNumber.filter((c) => c.canReply === true);
     const pick =
-      chooseConversation(ofNumber, lock) ??
-      (reach === "existing_conversation"
-        ? chooseConversation(ofNumber, true)
-        : null);
+      reach === "existing_conversation"
+        ? (chooseConversation(answerable, lock) ??
+          chooseConversation(answerable, true) ??
+          chooseConversation(ofNumber, lock) ??
+          chooseConversation(ofNumber, true))
+        : chooseConversation(ofNumber, lock);
     const picked = ofNumber.find((c) => c.id === pick);
     const newest = Math.max(...all.flatMap((c) => c.inInbox.map((v) => v.id)));
     const { contactId, inInbox } = all.find((c) =>

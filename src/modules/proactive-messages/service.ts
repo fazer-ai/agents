@@ -31,7 +31,7 @@ import {
   proactiveDefinitionPatchSchema,
   proactiveDefinitionWriteSchema,
   readProactiveOptions,
-  readProactiveTemplate,
+  readStoredContents,
   unknownPlaceholder,
 } from "./definition";
 import { proactiveOptionsProblem, proactiveTemplateProblem } from "./template";
@@ -115,9 +115,9 @@ type Row = Prisma.ProactiveMessageDefinitionGetPayload<{
 }>;
 
 function toDto(r: Row): ProactiveDefinitionDto {
-  const template = readProactiveTemplate(r.template);
+  const contents = readStoredContents(r);
   const inboxContent = r.inbox ? inboxContentKind(r.inbox) : null;
-  const content = contentOf({ template, text: r.text });
+  const content = contentOf(contents);
   return {
     id: String(r.id),
     agentId: String(r.agentId),
@@ -128,8 +128,7 @@ function toDto(r: Row): ProactiveDefinitionDto {
     inboxContent,
     canSend: content !== null && content.kind === inboxContent,
     description: r.description,
-    template,
-    text: r.text,
+    ...contents,
     options: readProactiveOptions(r.options),
     answerWindowHours: r.answerWindowHours,
     createdAt: r.createdAt,
@@ -625,7 +624,12 @@ export async function assertProactiveDefinitionUpdatable(
     await assertActionToolsExist(db, merged.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
     const next = await requireAgentInbox(db, agentId, BigInt(merged.inboxId));
-    await assertTeamsStayInAccount(db, current, data, next);
+    await assertTeamsStayInAccount(
+      db,
+      current,
+      { ...replacedContent(data), ...data },
+      next,
+    );
     return next;
   });
   assertInboxTakesText(merged, inbox);

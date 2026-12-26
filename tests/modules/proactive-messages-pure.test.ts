@@ -494,4 +494,20 @@ describe("a long send record keeps what the agent needs to read a reply", () => 
     expect(text.split(DATA_FENCE).length - 1).toBe(4);
     expect(text.trimEnd().endsWith("(America/Sao_Paulo).")).toBe(true);
   });
+
+  test("a text at its limit is whole in it, with the data and the description", () => {
+    const text = renderSendRecord({
+      name: "Aviso",
+      key: "aviso",
+      description: "Se o cliente reclamar, passe para uma pessoa.",
+      text: `${"t".repeat(3990)} fim`,
+      data: { pedido: "1042" },
+      options: [],
+      answerUntil: new Date("2026-12-23T17:00:00.000Z"),
+      timezone: "America/Sao_Paulo",
+    });
+    expect(text).toContain(`${"t".repeat(3990)} fim`);
+    expect(text).toContain("| pedido: 1042");
+    expect(text).toContain("Se o cliente reclamar, passe para uma pessoa.");
+  });
 });

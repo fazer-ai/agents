@@ -817,7 +817,6 @@ describe.skipIf(!dbUp)(
       expect(sends().map((w) => w.id)).toEqual(ids);
       expect(cw.notes).toEqual([]);
     });
-    });
 
     // The closed schedule silenced the message, which reads as handled, and promised it something.
     const promised = async (

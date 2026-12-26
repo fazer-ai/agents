@@ -300,6 +300,14 @@ describe("classifying a delivery stranded non-terminal", () => {
       expected: "owed-takeover",
     },
     {
+      // The verdict that arms the memory recovery; the takeover one answers `not-owed` for this shape.
+      name: "a message the platform posted under a user still owes its memory",
+      ageMs: STALE_MS * 3,
+      inboundMessageId: null,
+      humanReplyShape: "platform",
+      expected: "owed-takeover",
+    },
+    {
       // NOTE: the same colleague's reply, on the OBSERVER's route. A takeover steps the
       // RESPONDER off the conversation and an observer was never on it, so arming one here spends a
       // job that answers `not-owed` and reports nothing. What this row owed was the observer's

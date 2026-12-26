@@ -18,6 +18,7 @@ import { RECONCILE_MAX_LOOKBACK_MS } from "./ledger-retention";
 import {
   type ChatwootMessageRow,
   hasAnswerableContent,
+  outboundAuthor,
   parseChatwootMessages,
 } from "./messages";
 import { armDeliveryRecoveryOn, MAX_RECOVERY_AGE_MS } from "./recover-delivery";
@@ -97,17 +98,15 @@ function newestTurn(
       return m;
     }
     if (m.isReaction || m.imported) continue;
+    const by = outboundAuthor(m, null);
+    if (by === null || by === "platform" || by === "unsigned") continue;
     if (
-      m.senderType === "agent_bot" &&
+      by === "agent_bot" &&
       m.senderId !== null &&
       managedBotIds.has(m.senderId)
     )
       continue;
-    if (
-      (m.messageType === "outgoing" || m.messageType === "template") &&
-      m.senderType !== null
-    )
-      return "answered";
+    return "answered";
   }
   return "undecided";
 }
@@ -166,6 +165,7 @@ async function owedOf(
   conversationId: number,
   managedBotIds: ReadonlySet<number>,
   passed: ReadonlySet<number>,
+  since: Date,
 ): Promise<ChatwootMessageRow | null> {
   const seen = new Set<number>();
   let page = readMessagePage(
@@ -180,7 +180,8 @@ async function owedOf(
     const turn = newestTurn(rows, managedBotIds, passed);
     if (turn === "answered") return null;
     if (turn !== "undecided") return turn;
-    if (cursor === null) return null;
+    // Older pages hold only what came before the window, which owes nothing.
+    if (!cursor?.createdAt || cursor.createdAt < since) return null;
     page = readMessagePage(
       await client.getMessages(conversationId, { before: cursor.id }),
       conversationId,
@@ -539,6 +540,7 @@ async function judgeConversation(
       conversationId,
       inbox.managedBotIds,
       passed,
+      since,
     );
     if (!message?.createdAt || message.createdAt < since) return;
     // A message from before the responder was bound was received for another role (an observer

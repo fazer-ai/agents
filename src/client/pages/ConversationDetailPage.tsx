@@ -64,6 +64,7 @@ import { useTenantEvents } from "@/client/hooks/useTenantEvents";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { approvalBreadcrumb } from "@/client/lib/approval-breadcrumb";
+import { messageSenderLabel } from "@/client/lib/messageSender";
 import { isAdminRole } from "@/client/lib/roles";
 import { type TurnFacts, toolLabel } from "@/client/lib/tool-label";
 import { cn, formatRelativeTime } from "@/client/lib/utils";
@@ -241,6 +242,7 @@ function MessageBubble({
   const incoming = m.messageType === 0;
   // A refused reply drops the accent fill for the error tone, so every color on it is the surface's.
   const onAccent = outgoing && !failedDelivery;
+  const sender = messageSenderLabel(t, m);
 
   if (m.private) {
     return (
@@ -248,7 +250,7 @@ function MessageBubble({
         <div className="text-warning mb-1 flex items-center gap-1.5 text-xs">
           <Lock className="h-3 w-3" aria-hidden="true" />
           {t("conversation.privateNote", "Private note")}
-          {m.senderName ? ` · ${m.senderName}` : ""}
+          {sender ? ` · ${sender}` : ""}
         </div>
         {/* Chatwoot renders a private note as Markdown, and the notes the platform writes link with it
             (docs/documents.md, Approval), so the console renders it the same way. */}
@@ -293,14 +295,14 @@ function MessageBubble({
             failedDelivery !== undefined,
         })}
       >
-        {m.senderName && (
+        {sender && (
           <p
             className={cn(
               "mb-0.5 text-xs font-medium",
               onAccent ? "text-accent-foreground/80" : "text-text-muted",
             )}
           >
-            {m.senderName}
+            {sender}
           </p>
         )}
         {m.adReferral && <AdReferralCard referral={m.adReferral} />}
@@ -2256,7 +2258,7 @@ export function ConversationDetailPage() {
                         null
                       : null;
                     const quotedLabel = qm
-                      ? (qm.senderName ??
+                      ? (messageSenderLabel(t, qm) ??
                         (qm.messageType === 1
                           ? t("conversation.quotedAgent", "Agent")
                           : t("conversation.quotedCustomer", "Customer")))

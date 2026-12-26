@@ -25,10 +25,10 @@ import {
 } from "./gate-close";
 import { loadAgentBot, loadChatwootClient } from "./instance";
 import {
-  type HumanReplyRoute,
   heldByAnotherParty,
   parseLiveConversation,
   shouldBotHandle,
+  type TakeoverRoute,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { announceStatusChange } from "./status-announce";
@@ -338,7 +338,7 @@ export interface HumanReplyTakeoverParams {
   conversationId: number;
   // WHICH route the person answered by. Reported, never re-derived: the caller that acted and the
   // line that says why must not be able to disagree.
-  route: HumanReplyRoute;
+  route: TakeoverRoute;
   // The Chatwoot Agent Bot id the ownership question compares against — "our bot", for this caller.
   // The live delivery passes the ROUTE's bot (see the fence below); the recovery has no route and
   // passes the inbox persona's, which is the same identity the token belongs to.

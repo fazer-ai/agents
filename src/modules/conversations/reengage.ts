@@ -20,6 +20,7 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
   type ChatwootMessageRow,
+  outboundAuthor,
   pendingIncoming,
 } from "@/modules/chatwoot/messages";
 import { shouldBotHandle } from "@/modules/chatwoot/normalize";
@@ -79,9 +80,11 @@ function incomingAfterLastOutgoing(
 ): ChatwootMessageRow[] {
   let lastOut = 0;
   for (const m of messages) {
+    const by = outboundAuthor(m, null);
     if (
-      (m.messageType === "outgoing" || m.messageType === "template") &&
-      !m.private &&
+      by !== null &&
+      // An automatic message answers nothing, by the platform's mark.
+      by !== "platform" &&
       // NOTE: An operator's reaction is not a reply either: an emoji on an older message would close
       // the request asked after it. Same exclusion as `foreignReplyBoundary`.
       !m.isReaction &&

@@ -230,6 +230,7 @@ import {
 } from "@/modules/proactive-messages/chatwoot-channel";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import { observeProactiveDelivery } from "@/modules/proactive-messages/dispatch";
+import { platformMessageRecord } from "@/modules/proactive-messages/record";
 import {
   handleProactiveTap,
   type TapDeps,
@@ -304,7 +305,6 @@ import {
   incomingRenderable,
   isIncomingMessage,
   isNewHumanNote,
-  isNewHumanReplyToCustomer,
   isNewIncomingMessage,
   isNewPersonTemplate,
   mayBeNewHumanReply,
@@ -314,6 +314,7 @@ import {
   normalizeChatwootEvent,
   parseLiveConversation,
   shouldBotHandle,
+  takeoverRoute,
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
@@ -2788,33 +2789,43 @@ async function ingestUnhandledMessage(args: {
   const incomingUnhandled =
     (isNewIncomingMessage(n) || lateMediaAnalyzed) &&
     (covered === null ? unhandledByOwnership : !covered);
+  const route = newHumanReplyRoute(n, {
+    whatsappProvider: args.whatsappProvider,
+  });
   const role: IngestRole | null = incomingUnhandled
     ? "customer"
-    : isNewHumanReplyToCustomer(n, {
-          whatsappProvider: args.whatsappProvider,
-        })
-      ? "human_agent"
-      : null;
+    : route === "platform"
+      ? "proactive_record"
+      : route !== null
+        ? "human_agent"
+        : null;
   if (role === null) return "nothing";
   if (role === "customer" && lateTranscriptionHasNothing(n, lateTranscription))
     return "nothing";
   // One renderer per direction (../chatwoot/render.ts). The attendant's names the attachment and
   // carries what the inbox's reader read of it (`readAttendantMedia`); the customer's markers
   // speak from the customer's side, so reused they would have the agent ask its colleague to resend.
-  const text =
-    role === "human_agent"
-      ? renderAttendantMessage(attendantRenderable(n))
+  const words =
+    role !== "customer"
+      ? renderAttendantMessage(
+          attendantRenderable(n),
+          role === "human_agent" ? "atendente" : "sistema",
+        )
       : // NOTE: Asked of `incomingRenderable`, the one mapping every reader
         // shares: a second copy drifts (it dropped subject-only emails).
         renderInboundMessage(incomingRenderable(n));
-  if (!text.trim()) return "nothing";
+  if (!words.trim()) return "nothing";
+  const { text, record } =
+    role === "proactive_record"
+      ? platformMessageRecord(messageId, words)
+      : { text: words, record: undefined };
   // QUEUED, not appended: a turn owning the channel erases anything written beside it, and the
   // append can say "not now" (../../graph/ingest-job.ts). The webhook keeps the RENDERING, which reads
   // eager media the job cannot re-derive. No turn reads a colleague's reply, so it retries like
   // `retryArm`'s cases, asked by ROLE rather than re-spelled at the caller. Spent attempts return
   // "failed", reported below.
   const attempts =
-    args.retryArm || role === "human_agent" ? INGEST_ARM_ATTEMPTS : 1;
+    args.retryArm || role !== "customer" ? INGEST_ARM_ATTEMPTS : 1;
   const sleep =
     args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -2828,6 +2839,7 @@ async function ingestUnhandledMessage(args: {
         messageId,
         text,
         role,
+        ...(record ? { record } : {}),
         sentAt: n.message.createdAt ?? null,
         ...(role === "customer"
           ? {
@@ -7604,8 +7616,9 @@ async function processDelivery(
   const humanReplyBy = newHumanReplyRoute(n, {
     whatsappProvider: rt?.whatsappProvider ?? null,
   });
+  const takenOverBy = takeoverRoute(humanReplyBy);
   if (
-    humanReplyBy !== null &&
+    takenOverBy !== null &&
     act &&
     rt?.mode === "production" &&
     n.conversationId !== null &&
@@ -7616,7 +7629,7 @@ async function processDelivery(
       tenantId: params.tenantId,
       instanceId: params.instanceId,
       conversationId,
-      route: humanReplyBy,
+      route: takenOverBy,
       // NOTE: The ROUTE's bot, the identity `act` asked about: asking the inbox persona instead makes a
       // stricter second gate that neither fanned delivery passes, leaving the answered conversation
       // `pending`. The token stays the inbox persona's: the fence asks whether THIS DELIVERY may act, the

@@ -696,6 +696,8 @@
       "tool": "Using a tool"
     },
     "attachment": "Attachment",
+    "automaticMessage": "Automatic message",
+    "automaticMessageThrough": "Automatic message, through {{name}}'s account",
     "back": "Back to conversations",
     "backToApproval": "Back to the approval",
     "configureAgent": "Configure agent",

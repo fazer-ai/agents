@@ -5,9 +5,9 @@ import { resetLandedAfter } from "@/graph/reset-episode";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   type ChatwootMessageRow,
+  outboundAuthor,
   pendingIncoming,
 } from "@/modules/chatwoot/messages";
-import { phoneReplyMarked } from "@/modules/chatwoot/normalize";
 
 // `Conversation.lastHandledMessageId` marks the last inbound message the bot either answered or
 // deliberately skipped (handoff mid-turn, human-owned period, consumed /commands, guardrail
@@ -614,14 +614,13 @@ export function foreignReplyBoundary(
 ): number {
   let boundary = 0;
   for (const m of page) {
+    // A message under the platform's mark is nobody's answer: its author is "platform", not a person.
+    const by = outboundAuthor(m, opts.whatsappProvider);
     const somebodyElse =
-      m.senderType === "user" ||
-      (m.senderType === "agent_bot" &&
-        (opts.managedBotId === null || m.senderId !== opts.managedBotId)) ||
-      (m.senderType === null && phoneReplyMarked(m, opts.whatsappProvider));
+      by === "person" ||
+      (by === "agent_bot" &&
+        (opts.managedBotId === null || m.senderId !== opts.managedBotId));
     if (
-      (m.messageType === "outgoing" || m.messageType === "template") &&
-      !m.private &&
       // NOTE: a reaction is not a reply. The fork stores an operator's emoji react as a public
       // outgoing `user` message; same exclusion as `isHumanAgentMessage`.
       !m.isReaction &&

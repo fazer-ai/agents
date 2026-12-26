@@ -483,6 +483,43 @@ describe.skipIf(!dbUp)("reconciling from Chatwoot", () => {
     for (const id of [503, 504, 505]) expect(await ledgerFor(id)).toEqual([]);
   });
 
+  // A thread an outside system only posts notices to: hundreds of them, and no question.
+  test("a long thread of marked messages ends the read at the window, and a question behind them is found", async () => {
+    const notice = (id: number, at: Date) => ({
+      ...outgoing(id, at),
+      content_attributes: { fazer_ai_platform_sent: true },
+    });
+    const notices = Array.from({ length: 250 }, (_, i) =>
+      notice(20_000 + i, minutesAgo(20 + 250 - i)),
+    );
+    const s: Scripted = {
+      conversations: new Map([
+        [INBOX, [conv(581, minutesAgo(21)), conv(582, minutesAgo(12))]],
+      ]),
+      messages: new Map<number, unknown[]>([
+        [581, notices],
+        [
+          582,
+          [
+            incoming(30_000, minutesAgo(39)),
+            ...Array.from({ length: 25 }, (_, i) =>
+              notice(30_001 + i, minutesAgo(37 - i)),
+            ),
+          ],
+        ],
+      ]),
+      listed: [],
+    };
+    const counts = await reconcileFromChatwoot({
+      tenantId,
+      base: appDb,
+      now: NOW,
+      makeClient: chatwoot(s),
+    });
+    expect(counts).toMatchObject({ handedToRecovery: 1, inboxesFailed: 0 });
+    expect((await ledgerFor(582))[0]?.inboundMessageId).toBe(30_000);
+  });
+
   test("a conversation that moved recently over a customer message older than the window is not handed over", async () => {
     // A label written now moves the conversation; the message it owes is from before the cursor, and
     // a pass that read it then would have found it. The first pass reads back one recovery ceiling and

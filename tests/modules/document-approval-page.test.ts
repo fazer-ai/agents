@@ -558,7 +558,12 @@ describe.skipIf(!dbUp)(
       const rec = recordingClient([
         { id: 1, content: "oi", message_type: 0, private: false },
         { id: 2, content: "nota da equipe", message_type: 1, private: true },
-        { id: 3, content: "Olá! Como posso ajudar?", message_type: 1 },
+        {
+          id: 3,
+          content: "Olá! Como posso ajudar?",
+          message_type: 1,
+          content_attributes: { fazer_ai_platform_sent: true },
+        },
         { id: 4, content: "quero um orçamento", message_type: 0 },
       ]);
       const context = await getApprovalContext(
@@ -574,10 +579,16 @@ describe.skipIf(!dbUp)(
         phone: "+5511999990000",
         email: "ana@example.com",
       });
-      expect(context.messages.map((m) => [m.content, m.fromCustomer])).toEqual([
-        ["oi", true],
-        ["Olá! Como posso ajudar?", false],
-        ["quero um orçamento", true],
+      expect(
+        context.messages.map((m) => [
+          m.content,
+          m.fromCustomer,
+          m.platformSent,
+        ]),
+      ).toEqual([
+        ["oi", true, false],
+        ["Olá! Como posso ajudar?", false, true],
+        ["quero um orçamento", true, false],
       ]);
       expect(context.messagesUnavailable).toBe(false);
     });

@@ -369,6 +369,17 @@ test("what came after a failed reply names why its resend is skipped", () => {
   expect(after([{ message_type: 1, sender: { type: "user", id: 3 } }])).toBe(
     "a person already sent something newer",
   );
+  // A message under the platform's mark is filed under the token's owner, and nobody wrote it.
+  const marked = {
+    message_type: 1,
+    sender: { type: "user", id: 3 },
+    content_attributes: { fazer_ai_platform_sent: true },
+  };
+  expect(after([marked])).toBeNull();
+  expect(after([{ ...marked, message_type: 3 }])).toBeNull();
+  expect(
+    after([marked, { message_type: 1, sender: { type: "user", id: 3 } }]),
+  ).toBe("a person already sent something newer");
   // The rest of the same reply (the balloon after it, the text after a voice note) is not newer.
   const bot = (sendId: string) => ({
     message_type: 1,
@@ -517,12 +528,14 @@ describe.skipIf(!dbUp)("a channel failure reported to the bot", () => {
       sender: { type: string; id: number } | null;
       private?: boolean;
       sendId?: string;
+      platformSent?: boolean;
     }[];
     // Messages that land only once the job has read the conversation live.
     afterLive?: {
       messageType: number;
       sender: { type: string; id: number } | null;
       reaction?: boolean;
+      platformSent?: boolean;
     }[];
   }) {
     const sent: {
@@ -567,6 +580,7 @@ describe.skipIf(!dbUp)("a channel failure reported to the bot", () => {
             messageType?: number;
             sender?: { type: string; id: number } | null;
             private?: boolean;
+            platformSent?: boolean;
           };
           const thread: Row[] = [
             { id: failedId, sendId: null },
@@ -605,6 +619,7 @@ describe.skipIf(!dbUp)("a channel failure reported to the bot", () => {
               content_attributes: {
                 ...(m.sendId ? { fazer_ai_send_id: m.sendId } : {}),
                 ...("reaction" in m && m.reaction ? { is_reaction: true } : {}),
+                ...(m.platformSent ? { fazer_ai_platform_sent: true } : {}),
               },
             })),
           };
@@ -1466,6 +1481,24 @@ describe.skipIf(!dbUp)("a channel failure reported to the bot", () => {
     });
     await mediaFallbackHandler(await claimed(9014), appDb, quiet.makeClient);
     expect(quiet.sent).toHaveLength(1);
+  });
+
+  // An outside system's notice, filed under the token's owner, lands after the refused reply and again
+  // while the job reads who owns the conversation: the customer still gets the reply.
+  test("a message under the platform's mark does not cancel the resend", async () => {
+    await deliver(updated(9021, { error: "(#131000) x", content: REPLY }));
+    const notice = {
+      messageType: 1,
+      sender: { type: "user", id: 3 },
+      platformSent: true,
+    };
+    const cw = fakeChatwoot({
+      failedId: 9021,
+      after: [notice],
+      afterLive: [notice],
+    });
+    await mediaFallbackHandler(await claimed(9021), appDb, cw.makeClient);
+    expect(cw.sent.map((m) => m.text)).toEqual([REPLY]);
   });
 
   test("a media failure with no text to send says that, and sends nothing", async () => {

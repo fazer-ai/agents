@@ -444,6 +444,16 @@
     },
     {
       "includes": [
+        "src/**/*.{ts,tsx}",
+        "tests/lint/.probe-fence-*/**/*.{ts,tsx}"
+      ],
+      "plugins": [
+        "./biome-plugins/one-message-author-reader.grit",
+        "./biome-plugins/one-outbound-reader.grit"
+      ]
+    },
+    {
+      "includes": [
         "src/modules/playground/**/*.ts",
         "tests/lint/.probe-fence-*/**/*.ts"
       ],

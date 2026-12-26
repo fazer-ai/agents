@@ -714,6 +714,8 @@
       "tool": "Usando uma ferramenta"
     },
     "attachment": "Anexo",
+    "automaticMessage": "Mensagem automática",
+    "automaticMessageThrough": "Mensagem automática, pela conta de {{name}}",
     "back": "Voltar para conversas",
     "backToApproval": "Voltar para a aprovação",
     "configureAgent": "Configurar agente",

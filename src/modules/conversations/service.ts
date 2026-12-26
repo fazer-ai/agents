@@ -47,7 +47,10 @@ import {
   chatwootLinkBase,
 } from "@/modules/chatwoot/client";
 import { consoleWriteMark } from "@/modules/chatwoot/console-write-order";
-import { CHATWOOT_SEND_ID_KEY } from "@/modules/chatwoot/constants";
+import {
+  CHATWOOT_PLATFORM_SENT_KEY,
+  CHATWOOT_SEND_ID_KEY,
+} from "@/modules/chatwoot/constants";
 import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
@@ -465,6 +468,9 @@ export interface ConversationMessage {
   createdAt: number | null;
   senderName: string | null;
   senderType: string | null;
+  // Sent automatically under the platform's mark: `senderName` is the owner of the token that posted
+  // it, who typed nothing.
+  platformSent: boolean;
   attachments: ConversationAttachment[];
   // content_attributes.in_reply_to — the quoted/replied-to message id (the console renders a quote
   // preview by resolving it against the loaded thread). null when this message is not a reply.
@@ -785,6 +791,7 @@ function normalizeMessages(raw: unknown): ConversationMessage[] {
       createdAt: typeof msg.created_at === "number" ? msg.created_at : null,
       senderName: asStr(sender.name),
       senderType: asStr(sender.type),
+      platformSent: ca?.[CHATWOOT_PLATFORM_SENT_KEY] === true,
       attachments,
       inReplyTo,
       isReaction: ca?.is_reaction === true,

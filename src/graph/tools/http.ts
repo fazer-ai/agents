@@ -741,6 +741,23 @@ function interpolate(
   return template.replace(PLACEHOLDER, (_, name: string) => lookup(name) ?? "");
 }
 
+// A raw body. When the template is JSON, a value whose placeholder sits inside a string is escaped, so
+// a quote, a line break or a backslash in it arrives as itself. Every other value goes as it is: one
+// outside quotes may be a number or an object, and a body that is not JSON has its own rules.
+function interpolateRawBody(
+  template: string,
+  lookup: (name: string) => string | undefined,
+): string {
+  if (!parsesAsJson(template.replace(PLACEHOLDER, "0"))) {
+    return interpolate(template, lookup);
+  }
+  const inString = stringMask(template);
+  return template.replace(PLACEHOLDER, (_, name: string, offset: number) => {
+    const value = lookup(name) ?? "";
+    return inString[offset] ? JSON.stringify(value).slice(1, -1) : value;
+  });
+}
+
 function placeholderNames(template: string): Set<string> {
   const names = new Set<string>();
   for (const m of template.matchAll(PLACEHOLDER)) names.add(m[1] as string);
@@ -1347,7 +1364,7 @@ export function buildHttpTool(
       );
       if (!hasContentType) headers["Content-Type"] = "application/json";
       if (bodyCfg.mode === "raw") {
-        body = interpolate(bodyCfg.raw, lookupWithSecret);
+        body = interpolateRawBody(bodyCfg.raw, lookupWithSecret);
       } else if (bodyCfg.mode === "kv") {
         // Explicit key/value rows. A LONE {{aiField}} the model supplied keeps its original
         // type; a known aiField the model OMITTED is skipped (never emit ""); anything else

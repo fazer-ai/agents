@@ -601,6 +601,77 @@ describe("buildHttpTool — n8n model (fixed fields, context, raw body, dynamic 
     });
   });
 
+  describe("a value in a raw JSON body", () => {
+    async function sentBody(
+      raw: string,
+      input: Record<string, unknown> = {},
+      over: Partial<HttpToolDef> = {},
+    ): Promise<string> {
+      const captured: Captured = {};
+      const tool = buildHttpTool(
+        def({
+          method: "POST",
+          inputSchema: { name: { type: "string" }, count: { type: "number" } },
+          body: { mode: "raw", raw },
+          ...over,
+        }),
+        {
+          resolveCredential: async () => 'se"cret',
+          fetchImpl: stubFetch(captured),
+          context: { contact_name: 'Ana "Teste"' },
+        },
+      );
+      await tool.invoke(input);
+      return captured.init?.body as string;
+    }
+
+    test.each(['Ana "Teste"', "Ana\nTeste", "C:\\Users", "C:\\new", "Ana"])(
+      "inside quotes arrives as it was given: %j",
+      async (name) => {
+        const body = await sentBody(
+          '{"properties":{"firstname":"{{name}}","note":"Hi, \\"{{ name }}\\"!"}}',
+          { name },
+        );
+        expect(JSON.parse(body)).toEqual({
+          properties: { firstname: name, note: `Hi, "${name}"!` },
+        });
+      },
+    );
+
+    test("the context, a fixed value and the credential are escaped too", async () => {
+      const body = await sentBody(
+        '{"who":"{{contact_name}}","fixed":"{{greeting}}","key":"{{secret}}"}',
+        {},
+        {
+          inputSchema: {
+            greeting: { source: "fixed", value: "Hi {{contact_name}}" },
+          },
+          credentialRef: "k",
+        },
+      );
+      expect(JSON.parse(body)).toEqual({
+        who: 'Ana "Teste"',
+        fixed: 'Hi Ana "Teste"',
+        key: 'se"cret',
+      });
+    });
+
+    test("outside quotes goes as it is", async () => {
+      expect(
+        await sentBody('{"count":{{count}},"data":{{name}}}', {
+          count: 3,
+          name: '{"a":["b"]}',
+        }),
+      ).toBe('{"count":3,"data":{"a":["b"]}}');
+    });
+
+    test("in a body that is not JSON goes as it is", async () => {
+      expect(await sentBody('<a b="{{name}}"/>', { name: 'x "y"' })).toBe(
+        '<a b="x "y""/>',
+      );
+    });
+  });
+
   test("{{secret}} resolves wherever written (header, URL, body), never in the model return", async () => {
     const captured: Captured = {};
     const tool = buildHttpTool(

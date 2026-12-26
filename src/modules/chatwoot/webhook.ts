@@ -92,6 +92,7 @@ import {
   deliverRedirectClosing,
   followUpDedupeKey,
   isRedirectFollowUpLive,
+  redirectAttended,
   retireRedirectFollowUp,
 } from "@/modules/channel-redirect/followup";
 import { runRedirectGate } from "@/modules/channel-redirect/gate";
@@ -7332,6 +7333,7 @@ async function processDelivery(
         n.conversationId !== null
       ) {
         const redirectCfg = readChannelRedirectConfig(rt.settings);
+        const widgetConversationId = n.conversationId;
         if (redirectCfg.enabled && redirectCfg.widgetInboxId === n.inboxId) {
           try {
             await armRedirectChatFollowUp({
@@ -7347,6 +7349,15 @@ async function processDelivery(
               // NOTE: From the EVENT, not the mirrored row: a mirror write whose ladder retirement was rejected
               // holds the pairing back, and reading the row would stamp the episode being left behind.
               originDisplayId: n.redirectOriginDisplayId,
+              attended: () =>
+                redirectAttended({
+                  tenantId: params.tenantId,
+                  instanceId: params.instanceId,
+                  widgetConversationId,
+                  entryInboxId: redirectCfg.entryInboxId,
+                  base,
+                  deps: params.deps,
+                }),
               cfg: redirectCfg,
               base,
             });

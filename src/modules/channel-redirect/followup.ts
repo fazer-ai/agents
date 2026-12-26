@@ -40,6 +40,7 @@ import {
   type TemplateDefinition,
   type TemplateOccasion,
 } from "@/modules/service-window/service";
+import { readAttended } from "./attended";
 import { episodeOriginQuery, episodeTestActivatedAt } from "./episode";
 import { interpolateLink, resolveRedirectLink } from "./gate";
 import {
@@ -202,6 +203,8 @@ export interface ArmRedirectChatFollowUpParams {
   // The episode this message belongs to, taken from the EVENT. Omitted when the payload said
   // nothing about a pairing, which is every Chatwoot whose fork does not send the origin.
   originDisplayId?: number | null;
+  // Whether a person is attending either conversation now (`redirectAttended`).
+  attended: () => Promise<boolean>;
   cfg: {
     chatFollowupEnabled: boolean;
     chatFollowupDelayValue: number;
@@ -238,6 +241,12 @@ export async function armRedirectChatFollowUp(
     parsed.tenantId !== p.tenantId ||
     parsed.instanceId !== p.instanceId
   ) {
+    return false;
+  }
+  // A message sent while a person attends is theirs to answer: arming here would bring the sequence
+  // back once they leave. What was armed before them is retired with it.
+  if (await p.attended()) {
+    await retireRedirectFollowUp(p.tenantId, p.widgetThreadId, p.base);
     return false;
   }
   const now = p.now ?? new Date();
@@ -375,7 +384,9 @@ export type WhatsAppFollowUpOutcome =
   | "no-sibling"
   | "misconfigured"
   // The sibling already received the agent's proactive limit for the day: the link is not sent.
-  | "over-limit";
+  | "over-limit"
+  // A person is attending one of the two conversations: the sequence ends.
+  | "attended";
 
 // Whether a stage that is about to say something to the customer may still say it. ONE ask covering
 // BOTH reasons it may not — the ladder was retired (/reset, a new inbound), or the agent stopped
@@ -389,6 +400,8 @@ export interface SendWhatsAppFollowUpParams {
   // Asked immediately before the send, after the sibling lookup and the token mint — both of which
   // are round trips a /reset or an operator's switch can land inside. Absent, the answer is "go".
   fence?: () => Promise<LadderVerdict>;
+  // Whether a person is attending either conversation. Asked before the fence, which keeps the last word.
+  attended: () => Promise<boolean>;
   tenantId: bigint;
   instanceId: bigint;
   agentId: bigint;
@@ -459,7 +472,8 @@ export async function sendWhatsAppFollowUp(
       definitions = [];
     }
   }
-  // The link mint above is an HTTP round trip to Chatwoot, so the answer the caller had is older than
+  if (await p.attended()) return "attended";
+  // The reads above are HTTP round trips to Chatwoot, so the answer the caller had is older than
   // this line. Nothing has left yet, which makes this the last free place to stop.
   const verdict = p.fence ? await p.fence() : "go";
   if (verdict !== "go") return verdict;
@@ -748,6 +762,27 @@ export async function redirectFollowUpHandler(
   };
   const entryInboxId = cfg.entryInboxId ?? payload.entryInboxId;
 
+  // A person attending EITHER conversation ends the sequence for good: nothing is sent, neither is
+  // resolved, and the row is left done, so only a new message from the customer arms it again.
+  const attended = async (): Promise<boolean> => {
+    const held = await redirectAttended({
+      tenantId,
+      instanceId: parsed.instanceId,
+      widgetConversationId: parsed.conversationId,
+      entryInboxId,
+      base,
+      deps,
+    });
+    if (held) {
+      logger.info(
+        "channel-redirect: a person is attending, sequence ended (widget thread=%s stage=%s)",
+        payload.widgetThreadId,
+        payload.stage,
+      );
+    }
+    return held;
+  };
+
   // Reschedule this same job to the next stage after its configured delay. The payload is authoritative
   // on re-enqueue, so this advances the ladder on the SAME row (mirrors the two-stage original).
   // Advancing the ladder REPLACES the row's payload (enqueueJob's upsert is authoritative), which
@@ -759,7 +794,7 @@ export async function redirectFollowUpHandler(
     value: number,
     unit: RedirectDelayUnit,
   ): Promise<JobResult> =>
-    (await fence()) !== "go"
+    (await attended()) || (await fence()) !== "go"
       ? { outcome: "done" }
       : {
           outcome: "reschedule",
@@ -777,6 +812,7 @@ export async function redirectFollowUpHandler(
 
   if (payload.stage === "chat") {
     if (cfg.chatFollowupEnabled) {
+      if (await attended()) return { outcome: "done" };
       const outcome = await runAgentNudge({
         signal: ctx?.signal,
         runKey: `job:${job.id}`,
@@ -858,6 +894,7 @@ export async function redirectFollowUpHandler(
     if (cfg.waFollowupEnabled && entryInboxId !== null) {
       const outcome = await sendWhatsAppFollowUp({
         fence,
+        attended,
         tenantId,
         instanceId: parsed.instanceId,
         agentId,
@@ -881,7 +918,8 @@ export async function redirectFollowUpHandler(
       // pointed at an episode nobody is chasing any more: re-enable the agent before that delay
       // expires and the closing messages and resolves BOTH conversations, with no fresh inbound
       // behind it. A customer message re-arms the ladder from stage "chat" the normal way.
-      if (outcome === "stood-down") return { outcome: "done" };
+      if (outcome === "stood-down" || outcome === "attended")
+        return { outcome: "done" };
     }
     if (cfg.closingEnabled) {
       return await rescheduleTo(
@@ -913,6 +951,56 @@ export async function redirectFollowUpHandler(
     if (closing === "delivered") ctx?.commit();
   }
   return { outcome: "done" };
+}
+
+// Whether a person is attending the widget conversation or its WhatsApp half.
+export async function redirectAttended(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  widgetConversationId: number;
+  entryInboxId: number | null;
+  base?: PrismaClient;
+  deps?: Pick<RuntimeDeps, "makeClient">;
+}): Promise<boolean> {
+  const { tenantId, instanceId, widgetConversationId, entryInboxId } = p;
+  const base = p.base ?? basePrisma;
+  const sibling =
+    entryInboxId === null
+      ? null
+      : await resolveWhatsAppSibling(
+          tenantId,
+          instanceId,
+          widgetConversationId,
+          entryInboxId,
+          base,
+        );
+  return eitherAttended({
+    tenantId,
+    instanceId,
+    conversationIds: [
+      widgetConversationId,
+      ...(sibling ? [sibling.chatwootConversationId] : []),
+    ],
+    client: await loadChatwootClient(tenantId, instanceId, {
+      base,
+      makeClient: p.deps?.makeClient,
+    }),
+    base,
+  });
+}
+
+async function eitherAttended(
+  p: Omit<Parameters<typeof readAttended>[0], "conversationId"> & {
+    conversationIds: number[];
+  },
+): Promise<boolean> {
+  const { conversationIds, ...rest } = p;
+  const held = await Promise.all(
+    conversationIds.map((conversationId) =>
+      readAttended({ ...rest, conversationId }),
+    ),
+  );
+  return held.includes(true);
 }
 
 let registered = false;
@@ -1020,7 +1108,9 @@ export type DeliverRedirectClosingOutcome =
   | "already-closed"
   // The agent stopped being live while this run did its reads. Told apart from "already-closed" so
   // the log line names the switch rather than a race that did not happen.
-  | "stood-down";
+  | "stood-down"
+  // A person is attending a conversation this closing would message and resolve.
+  | "attended";
 
 // The single closing entry point, shared by the ladder's terminal "closing" stage and the webhook's
 // widget-resolve detection. The closing is a FIXED message posted on BOTH channels — the website chat and
@@ -1083,6 +1173,36 @@ export async function deliverRedirectClosing(
     if (p.stillWanted && !(await p.stillWanted())) return "retired";
     return "go";
   };
+
+  // Both conversations when the ladder closes both. When the chat was just resolved, only the WhatsApp
+  // one: whoever attended the chat ended it there.
+  const entry = await resolveWhatsAppSibling(
+    p.tenantId,
+    p.instanceId,
+    p.widgetConversationId,
+    p.entryInboxId,
+    base,
+    cx.widget,
+  );
+  const closes = [
+    ...(p.closeChat ? [p.widgetConversationId] : []),
+    ...(entry ? [entry.chatwootConversationId] : []),
+  ];
+  if (
+    await eitherAttended({
+      tenantId: p.tenantId,
+      instanceId: p.instanceId,
+      conversationIds: closes,
+      client,
+      base,
+    })
+  ) {
+    logger.info(
+      "channel-redirect: a person is attending, nothing closed (widget conv=%d)",
+      p.widgetConversationId,
+    );
+    return "attended";
+  }
 
   // The retirement fence and the CLAIM sit together, after every read: claiming earlier would
   // let a ladder retired mid-read burn the at-most-once anchor on a closing it then refuses to

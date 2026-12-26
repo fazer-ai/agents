@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { broadcastConversationEvent } from "@/api/features/realtime/realtime.service";
+import logger from "@/api/lib/logger";
 import { withEntityLock } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { endsTestPark } from "@/modules/agents/test-mode";
@@ -437,4 +438,67 @@ export async function reconcileMirrorFromLive(
     });
   }
   return result;
+}
+
+/** Who a reading of the conversation, live or stored, says it is with. */
+export interface LiveHolder {
+  status: string;
+  assigneeType: string | null;
+  assigneeId: number | null;
+}
+
+/**
+ * The row's own word when the reconcile could not run, read without the conversation's lock: a local
+ * status claim, or a version newer than the live read's, is all the live read cannot show. Null when
+ * the row adds nothing to it. A row that cannot be read either leaves the live read standing, since
+ * Chatwoot answered and the mirror did not.
+ */
+export async function rowOverLive(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  live: LiveConversationState;
+  base: PrismaClient;
+}): Promise<LiveHolder | null> {
+  const row = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId: p.tenantId,
+          chatwootInstanceId: p.instanceId,
+          chatwootConversationId: p.conversationId,
+        },
+      },
+      select: {
+        status: true,
+        assigneeType: true,
+        assigneeId: true,
+        chatwootStatusAt: true,
+        chatwootAssigneeAt: true,
+        statusClaimUntil: true,
+        statusClaimFrom: true,
+        statusClaimStampedAt: true,
+        statusClaimRefusedAt: true,
+      },
+    }),
+  ).catch((err: unknown) => {
+    logger.warn(
+      { err, conversationId: String(p.conversationId) },
+      "chatwoot: mirror row unreadable, deciding on the live read",
+    );
+    return null;
+  });
+  if (!row) return null;
+  const version = p.live.updatedAt;
+  const claimed =
+    statusClaimVerdict(
+      row,
+      { status: p.live.status, reopens: false, version },
+      new Date(),
+    ) !== "apply";
+  const newer = (mark: number | null): boolean =>
+    version !== null && mark !== null && mark > version;
+  return claimed || newer(row.chatwootStatusAt) || newer(row.chatwootAssigneeAt)
+    ? row
+    : null;
 }

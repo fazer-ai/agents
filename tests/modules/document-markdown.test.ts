@@ -123,26 +123,90 @@ describe("parseInline", () => {
     expect(parseInline(input)).toEqual(plain(input));
   });
 
-  test("an asterisk or a slash on one side only still formats", () => {
-    expect(parseInline("e/_ou_ retirada")).toEqual([
-      { text: "e/" },
-      { text: "ou", italic: true },
-      { text: " retirada" },
+  // The neighbours are never listed by the parser, so these only have to be inside a word.
+  test.each([
+    "2*-3*-4 = 24",
+    '10"*20"*30"',
+    "5€*6€*7€",
+    "1/2*3/4*1",
+    "x**2 + y**2",
+    "(a+b)**2 + (c+d)**2",
+    "https://x.com/_index_.html",
+    "https://x.com/_docs_?v=1",
+    "https://x.com/_next_",
+    "https://youtu.be/_abc e https://youtu.be/xyz_",
+    "_nota_.pdf",
+    "ana_@example.com e _b@example.com",
+    "Preço*, prazo* e frete*.",
+    "Valores*: 10 m*",
+    "(*) sujeito a análise (*)",
+    "Preço (**) e prazo (**)",
+    "e/_ou_ retirada",
+    "im*possí*vel",
+    "*nota*(ver verso)",
+    "_Total: _10 m",
+    "*Nome * y",
+    "*obs (* ver",
+    "*obs****",
+    "_obs___",
+  ])("a marker inside a word is text: %s", (input) => {
+    expect(parseInline(input)).toEqual(plain(input));
+  });
+
+  test.each([
+    "***.456.789-**",
+    "***123.456-**",
+    "**.***.***/0001-**",
+    "**.***.***/****-**",
+    "(11) 9****-**34",
+  ])("a masked number prints as written: %s", (input) => {
+    expect(parseInline(input)).toEqual(plain(input));
+  });
+
+  test.each([
+    ["(*obs*), fim", ["(", "), fim"]],
+    ['"*obs*".', ['"', '".']],
+    ["⚠️*obs*!", ["⚠️", "!"]],
+    ["a — *obs*—", ["a — ", "—"]],
+    ["“*obs*”", ["“", "”"]],
+  ])("signs around a word leave it at its edge: %s", (input, [head, tail]) => {
+    expect(parseInline(input)).toEqual([
+      { text: head as string },
+      { text: "obs", italic: true },
+      { text: tail as string },
     ]);
-    expect(parseInline("_e_/ou")).toEqual([
-      { text: "e", italic: true },
-      { text: "/ou" },
-    ]);
+  });
+
+  test("an italic keeps what is inside its words", () => {
     expect(parseInline("R$ *30* por 2*3*")).toEqual([
       { text: "R$ " },
       { text: "30", italic: true },
       { text: " por 2*3*" },
     ]);
     expect(parseInline("*2*3 m*")).toEqual([{ text: "2*3 m", italic: true }]);
-    expect(parseInline("*nota*(ver verso)")).toEqual([
-      { text: "nota", italic: true },
-      { text: "(ver verso)" },
+    expect(parseInline("*a (*b*")).toEqual([{ text: "a (*b", italic: true }]);
+  });
+
+  test("bold opens after a sign and not inside a word", () => {
+    expect(parseInline("⚠️**Nome**y")).toEqual([
+      { text: "⚠️" },
+      { text: "Nome", bold: true },
+      { text: "y" },
     ]);
+    expect(parseInline("x**Nome**")).toEqual(plain("x**Nome**"));
+    expect(parseInline("***a* b**")).toEqual([
+      { text: "a", bold: true, italic: true },
+      { text: " b", bold: true },
+    ]);
+  });
+
+  test("reads a line full of markers once", () => {
+    for (const piece of ["(_", "_a", "-*", "***a ", "*", "(**"]) {
+      const text = piece.repeat(20_000);
+      const start = performance.now();
+      parseInline(text);
+      expect(performance.now() - start).toBeLessThan(1_500);
+    }
   });
 
   test("bold takes a space on one of its inner sides, and not on both", () => {
@@ -306,7 +370,7 @@ describe("a field's value in a text block", () => {
     expect(printed("**Nome: **{{a}}", vars)).toBe("Nome: 20");
   });
 
-  // Only a word or a field on BOTH outer sides makes the pair an expression.
+  // A field may stand against one outer side of the pair, never both.
   test.each([
     ["*Nome*{{a}}", "Nome20", ["Nome"]],
     ["{{a}}*urgente*", "20urgente", ["urgente"]],
@@ -314,18 +378,19 @@ describe("a field's value in a text block", () => {
     ["{{a}}*{{b}}*{{c}}", "20*30 cm*40 m", []],
     ["_Obs_{{a}}", "Obs20", ["Obs"]],
     ["{{a}}_obs_", "20obs", ["obs"]],
-    ["*Nome: *{{a}}", "Nome: 20", ["Nome: "]],
-    ["_Total: _10 m", "Total: 10 m", ["Total: "]],
+    ["*Nome: *{{a}}", "*Nome: *20", []],
+    ["*{{a}}*, {{b}}*", "20, 30 cm*", ["20"]],
     ["{{a}}**{{b}}**{{c}}", "2030 cm40 m", ["30 cm"]],
     ["10cm*{{a}}cm *obs*", "10cm*20cm obs", ["obs"]],
     ["*10cm*20cm*", "10cm*20cm", ["10cm*20cm"]],
     ["{{a}}*2*3*4*{{b}}", "20*2*3*4*30 cm", []],
     ["*obs {{a}} * {{b}}", "*obs 20 * 30 cm", []],
-    ["*Nome *{{a}}", "Nome 20", ["Nome "]],
+    ["*Nome *{{a}}", "*Nome *20", []],
     ["{{a}}*Nome: *{{b}}", "20*Nome: *30 cm", []],
     ["*obs *{{a}}*", "*obs 20", ["20"]],
     ["*{{a}} * {{b}}*", "20 * 30 cm", ["20 * 30 cm"]],
-    ["*{{a}}*b*c", "20b*c", ["20"]],
+    ["*{{a}}*b*c", "*20*b*c", []],
+    ["{{a}}*b (*{{c}}*{{b}}", "20*b (40 m30 cm", ["40 m"]],
   ])("emphasis against a field: %s", (template, text, marked) => {
     const vars = { a: "20", b: "30 cm", c: "40 m" };
     expect(printed(template, vars)).toBe(text);

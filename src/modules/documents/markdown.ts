@@ -20,16 +20,43 @@ export interface MarkdownLine {
 // are both stored where Postgres refuses it.
 const HELD = "\u0000";
 
-const WORD_RE = /[\p{L}\p{N}_]/u;
-const isWord = (ch: string) => WORD_RE.test(ch);
-const isDigit = (ch: string) => /\p{N}/u.test(ch);
-const isInk = (ch: string) => /\S/.test(ch);
-// What a marker can stand against with no space and still be inside an expression rather than at the
-// edge of a word: a word, a field, and what ends or starts an amount ("(2+3)*4*(5)", "10%*20%*$5").
-const endsTerm = (ch: string) =>
-  ch === HELD || isWord(ch) || /[)\]%°]/.test(ch);
-const startsTerm = (ch: string) =>
-  ch === HELD || isWord(ch) || /[([\p{Sc}]/u.test(ch);
+// What may stand between a word's own letters and the space around it: "(*a*),", "⚠️*a*". A slash is not
+// here, so a step of a path is never the edge of a word.
+const BEFORE_WORD_RE = /[\p{Ps}\p{Pi}\p{Pd}\p{So}"'¡¿*_\\]|\u{fe0f}|\u{200d}/u;
+const AFTER_WORD_RE =
+  /[\p{Pe}\p{Pf}\p{Pd}\p{So}"'.,;:!?…*_\\]|\u{fe0f}|\u{200d}/u;
+const INSIDE_RE = /[\p{L}\p{N}\p{Pe}]|(?!\u{fe0f})\p{M}/u;
+const CLOSING_RE = /[\p{Pe}\p{Pf}.,;:!?…]/u;
+const OPENING_RE = /[\p{Ps}\p{Pi}¡¿]/u;
+const isInk = (ch = "") => /\S/.test(ch);
+
+// The positions of a line where a word starts, and where one ends. `stops` keeps where the last search for
+// each kind of closer stopped, so a line full of markers is read once instead of once per marker.
+interface Edges {
+  starts: boolean[];
+  ends: boolean[];
+  stops: Map<string, number>;
+}
+
+function edgesOf(text: string): Edges {
+  const starts: boolean[] = [];
+  const ends: boolean[] = [];
+  let open = true;
+  let at = 0;
+  for (const ch of text) {
+    starts[at] = open;
+    open = !isInk(ch) || (open && BEFORE_WORD_RE.test(ch));
+    at += ch.length;
+  }
+  open = true;
+  ends[text.length] = true;
+  for (const ch of [...text].reverse()) {
+    at -= ch.length;
+    open = !isInk(ch) || (open && AFTER_WORD_RE.test(ch));
+    ends[at] = open;
+  }
+  return { starts, ends, stops: new Map() };
+}
 
 function isEscaped(text: string, at: number): boolean {
   let slashes = 0;
@@ -37,79 +64,87 @@ function isEscaped(text: string, at: number): boolean {
   return slashes % 2 === 1;
 }
 
-// The asterisks standing together at a position. An escaped one is a character of the text and belongs
-// to no run. They are read in pairs, so an italic one is the odd one of its run and never half of a
-// "**", and four or more are a masked number or a rule.
-function starsAt(text: string, at: number): { start: number; end: number } {
+// The run of equal characters a marker belongs to, or null when the one at `at` is text. "***" is a bold
+// and an italic; four asterisks or two underscores are a masked number, a rule or a line to sign.
+function markerAt(
+  text: string,
+  at: number,
+  token: string,
+): { start: number; end: number } | null {
+  const ch = token[0];
+  if (text[at] !== ch || isEscaped(text, at)) return null;
   let start = at;
-  while (text[start - 1] === "*" && !isEscaped(text, start - 1)) start -= 1;
+  while (
+    at - start < 3 &&
+    text[start - 1] === ch &&
+    !isEscaped(text, start - 1)
+  )
+    start -= 1;
   let end = at;
-  while (text[end] === "*") end += 1;
-  return { start, end };
-}
-
-function isMarkerAt(text: string, at: number, token: string): boolean {
-  if (!text.startsWith(token, at) || isEscaped(text, at)) return false;
-  if (token === "_") return text[at - 1] !== "_" && text[at + 1] !== "_";
-  const { start, end } = starsAt(text, at);
-  if (end - start > 3) return false;
-  return token === "**"
-    ? end - start > 1 && at === start
-    : end - start !== 2 && at === end - 1;
+  while (end - at < 4 && text[end] === ch) end += 1;
+  const length = end - start;
+  if (length > (ch === "*" ? 3 : 1)) return null;
+  const mine =
+    token === "**"
+      ? length > 1 && at === start
+      : length !== 2 && at === end - 1;
+  return mine ? { start, end } : null;
 }
 
 // Where the emphasis opened at `at` ends, or -1 when the marker there is text.
 //
-// One rule decides for the italic: a pair with a word or a field against BOTH of its outer sides is in
-// the middle of an expression, and is text ("2*3*4", "10cm*20cm*30cm", "{{a}}*{{b}}*{{c}}",
-// "{{a}}_{{b}}_{{c}}", and "/_next_/" in a link). Against one side only it is emphasis ("*Nome*{{nome}}").
-// Around it: a marker beside a space on its inner side is text ("2 * 3 * 4"), and an underscore takes no
-// letter or digit against either side, since an e-mail or a file name can start or end with one.
-function closerOf(text: string, at: number, token: string): number {
-  if (!isMarkerAt(text, at, token)) return -1;
-  const before = text[at - 1] ?? "";
-  const first = text[at + token.length] ?? "";
-  if (token === "**") {
-    for (let to = at + 2; to < text.length; to += 1) {
-      if (!isMarkerAt(text, to, token)) continue;
-      // A space on one inner side is a loose "**Nome: **Ana"; on both it is "a ** b ** c".
-      const loose = isInk(first) || isInk(text[to - 1] ?? "");
-      const power = isDigit(before) && isDigit(text[to + 2] ?? "");
-      return loose && !power ? to : -1;
-    }
+// Italic opens at the start of a word and closes at the end of one, and a field may stand against ONE of
+// its outer sides. Everything else is inside a word, so a calculation, a link, an e-mail and a footnote
+// mark print as written. Bold is looser, since a label is often glued to what follows ("**Nome: **Ana"):
+// it opens anywhere but after a letter, a digit or a closing bracket, and closes at the next "**".
+function closerOf(
+  text: string,
+  edges: Edges,
+  at: number,
+  token: string,
+): number {
+  const opener = markerAt(text, at, token);
+  if (!opener) return -1;
+  const bold = token === "**";
+  const before = text[opener.start - 1] ?? "";
+  const first = text[opener.end] ?? "";
+  const afterField = before === HELD;
+  if (CLOSING_RE.test(first)) return -1;
+  if (bold) {
+    if (INSIDE_RE.test(before)) return -1;
+    // Of "***", the italic has to close too: "***123.456-**" is a masked number.
+    if (
+      opener.end - opener.start === 3 &&
+      closerOf(text, edges, opener.end - 1, "*") === -1
+    )
+      return -1;
+  } else if (!isInk(first) || !(afterField || edges.starts[opener.start])) {
     return -1;
   }
-  if (!isInk(first) || (token === "_" && isWord(before))) return -1;
-  if (isDigit(before) && isDigit(first)) return -1;
-  // The closer against a word, which stands only when none at the edge of a word comes first.
-  let against = -1;
-  for (let to = at + 1; to < text.length; to += 1) {
-    if (!isMarkerAt(text, to, token)) continue;
-    const last =
-      text[token === "*" ? starsAt(text, to).start - 1 : to - 1] ?? "";
-    const after = text[to + 1] ?? "";
-    if (!isInk(last)) {
-      if (!isInk(after)) continue;
-      // Another marker opens here, unless it is what closes a label: "*Nome: *{{nome}}".
-      const label =
-        after === HELD || text.slice(at, to).trimEnd().endsWith(":");
-      const closes =
-        against === -1 &&
-        !endsTerm(before) &&
-        label &&
-        closerOf(text, to, token) === -1;
-      return closes ? to : against;
+
+  // The first marker that decides the search: a closer, or an opener that proves this one had none.
+  const key = `${token}${afterField}`;
+  let to = edges.stops.get(key) ?? 0;
+  if (to <= opener.end) {
+    for (to = opener.end + 1; to < text.length; to += 1) {
+      const closer = markerAt(text, to, token);
+      if (!closer) continue;
+      const last = text[closer.start - 1] ?? "";
+      const after = text[closer.end] ?? "";
+      if (OPENING_RE.test(last)) continue;
+      if (bold || (!isInk(last) && isInk(after))) break;
+      if (!isInk(last)) continue;
+      if (after === HELD ? !afterField : edges.ends[closer.end]) break;
     }
-    if (token === "_" && isWord(after)) continue;
-    if (before === "/" && after === "/" && token === "_") return -1;
-    if (!startsTerm(after)) return to;
-    if (endsTerm(before)) return -1;
-    if (against === -1 && !(isDigit(last) && isDigit(after))) against = to;
+    edges.stops.set(key, to);
   }
-  return against;
+  if (to >= text.length) return -1;
+  const hasInk = isInk(text[(markerAt(text, to, token)?.start ?? to) - 1]);
+  return hasInk || (bold && isInk(first)) ? to : -1;
 }
 
 export function parseInline(text: string): InlineSpan[] {
+  const edges = edgesOf(text);
   const spans: InlineSpan[] = [];
   let buffer = "";
   // Where the open bold and the open italic end, or -1. While an italic is open the other italic
@@ -150,7 +185,7 @@ export function parseInline(text: string): InlineSpan[] {
       continue;
     }
     if (boldEnd === -1) {
-      const end = closerOf(text, i, "**");
+      const end = closerOf(text, edges, i, "**");
       if (end !== -1) {
         flush();
         boldEnd = end;
@@ -159,7 +194,7 @@ export function parseInline(text: string): InlineSpan[] {
       }
     }
     if (italicEnd === -1 && (ch === "*" || ch === "_")) {
-      const end = closerOf(text, i, ch);
+      const end = closerOf(text, edges, i, ch);
       if (end !== -1) {
         flush();
         italicEnd = end;

@@ -269,6 +269,8 @@ declare const block: { text: string };
 export const direct = parseTemplateMarkdown(resolveTokens(block.text, {}), {});
 export const wrapped = parseTemplateMarkdown(text(block.text), {});
 export const apart = parseTemplateMarkdown(block.text, {});
+declare function buildVars(): object;
+export const built = parseTemplateMarkdown(block.text, buildVars());
 `,
   // require-tenant-on-scheduler-drain
   [P("drain.ts")]:

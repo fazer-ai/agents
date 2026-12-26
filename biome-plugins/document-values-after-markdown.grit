@@ -5,6 +5,8 @@ language js;
 
 JsCallExpression(callee = $callee, arguments = $args) as $call where {
     $callee <: r"parseTemplateMarkdown",
-    $args <: contains JsCallExpression(),
+    $args <: JsCallArguments(args = $list),
+    $list <: [$template, ...],
+    $template <: contains JsCallExpression(),
     register_diagnostic(span = $call, message = "Pass the template as the operator wrote it and the values apart: `parseTemplateMarkdown(block.text, vars)`. A text resolved beforehand lets a field's value be read as formatting (docs/documents.md).")
 }

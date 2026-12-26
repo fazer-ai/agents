@@ -351,8 +351,8 @@ export function chatwootProactiveChannel(p: {
   };
 
   // The conversation of the inbox a message to `phone` goes to, looked for in every contact of the
-  // person, or null for a new one, with the contact a new one is opened for and all it has there: one the
-  // inbox already knows, else the first.
+  // person, or null for a new one, with the contact a new one is opened for and all it has there: the
+  // one of the newest conversation in the inbox, else the first.
   const conversationOf = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
@@ -384,7 +384,10 @@ export function chatwootProactiveChannel(p: {
         ? chooseConversation(ofNumber, true)
         : null);
     const picked = ofNumber.find((c) => c.id === pick);
-    const { contactId, inInbox } = all.find((c) => c.inInbox.length > 0) ?? {
+    const newest = Math.max(...all.flatMap((c) => c.inInbox.map((v) => v.id)));
+    const { contactId, inInbox } = all.find((c) =>
+      c.inInbox.some((v) => v.id === newest),
+    ) ?? {
       contactId: contactIds[0],
       inInbox: [],
     };

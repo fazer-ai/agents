@@ -88,7 +88,15 @@ export interface SecretType {
   // like OAuth DCR + consent). Exempt from validateVaultValue's field/string shape check — only
   // "must be an object" is enforced. The operator never types the secret value directly.
   managedBlob?: boolean;
+  // The kind stores a client and obtains its own short-lived token with this grant (access-token.ts):
+  // the entry carries the readable request settings in `VaultEntry.oauth`, and what it injects is the
+  // token, in the header `paramName` names (Authorization when it names none).
+  grant?: TokenGrant;
 }
+
+// The OAuth 2.0 grants a self-renewing kind can declare. Adding one is a request builder in
+// access-token.ts and a catalog entry here.
+export type TokenGrant = "client_credentials";
 
 // Order is the UI display order. Keep `generic` first (the default); generic mechanisms, then the
 // service-specific types (which carry a logo + a connectivity test).
@@ -113,6 +121,17 @@ export const SECRET_TYPES: SecretType[] = [
     baseUrl: "optional",
   },
   { id: "basic_auth", injection: "basic", baseUrl: "optional" },
+  // OAuth 2.0 client credentials (RFC 6749 §4.4): the client is exchanged at `oauth.tokenUrl` for a
+  // token that expires, and the runtime renews it.
+  {
+    id: "oauth_client_credentials",
+    injection: "bearer",
+    baseUrl: "optional",
+    fields: [{ key: "clientId" }, { key: "clientSecret", masked: true }],
+    grant: "client_credentials",
+    fillHint:
+      "The fill form opens with the token URL and the other readable settings already filled in. Paste the client ID and the client secret of the application, use the test button to confirm the token endpoint accepts them, and save.",
+  },
   // Generic query injection — the operator names the query parameter in VaultEntry.paramName.
   {
     id: "query",
@@ -319,7 +338,7 @@ export function secretTypeNeedsParamName(
 // derived from the same declaration, so a kind added to `SECRET_TYPES` lands on whichever side its
 // own entry puts it, and the refusal below can NAME the alternatives instead of only saying no.
 export const PARAM_NAME_KIND_IDS: string[] = SECRET_TYPES.filter(
-  (s) => s.needsParamName,
+  (s) => s.needsParamName || s.grant,
 ).map((s) => s.id);
 
 // Whether a non-empty `paramName` on this kind must be REFUSED at the write boundary. Not the
@@ -331,7 +350,7 @@ export function secretTypeRefusesParamName(
   id: string | null | undefined,
 ): boolean {
   const type = getSecretType(id);
-  return type != null && !type.needsParamName;
+  return type != null && !type.needsParamName && !type.grant;
 }
 
 // Whether the kind puts the credential on the outbound request BY ITSELF. False for `generic` — the
@@ -400,6 +419,19 @@ export function isManagedOAuthKind(kind: string | null | undefined): boolean {
   return kind != null && MANAGED_OAUTH_KINDS.has(kind);
 }
 
+// The grant a kind obtains its own token with, or null for every other kind.
+export function secretTypeGrant(
+  id: string | null | undefined,
+): TokenGrant | null {
+  return getSecretType(id)?.grant ?? null;
+}
+
+// Whether what this kind sends is an access token resolved at use (`resolveInjectableCredentialEntry`),
+// never the value read off the entry: after a person's consent, or obtained by the credential itself.
+export function handsOutAccessToken(kind: string | null | undefined): boolean {
+  return isManagedOAuthKind(kind) || secretTypeGrant(kind) !== null;
+}
+
 // What a field that names a credential DOES with it, and so what the entry must be able to give:
 //   apiKey        the plain string the request carries (model and its overrides, STT, TTS, vision).
 //   injectable    via `resolveInjectableCredentialEntry`, which mints a FRESH token for managed
@@ -422,9 +454,9 @@ export function secretTypeFits(
   if (!type) return true;
   if (type.neverOutbound) return false;
   if (use === "injectable") {
-    // Mirrors resolveInjectableCredentialEntry: managed OAuth resolves to a token, everything else
-    // has to already be the string.
-    return isManagedOAuthKind(type.id) || yieldsPlainString(type);
+    // Mirrors resolveInjectableCredentialEntry: a kind that hands out a token resolves to it,
+    // everything else has to already be the string.
+    return handsOutAccessToken(type.id) || yieldsPlainString(type);
   }
   // `apiKey` and `embeddingKey` are the same question about the KIND; they differ only in whether
   // the stored VALUE is also held to it (see `valueRuleApplies`). A Basic pair is a plain string
@@ -532,14 +564,28 @@ export function isNonInjectableSecret(
   return getSecretType(kind)?.neverOutbound === true;
 }
 
+// A kind with a `grant` sends its token in the header `paramName` names. `tokenPrefix` is what the
+// entry's settings write before it: null means the convention, `Bearer` in Authorization and nothing
+// in any other header.
 export function resolveSecretInjection(
   kind: string | null | undefined,
   secret: string,
   paramName?: string | null,
+  tokenPrefix?: string | null,
 ): ResolvedInjection | null {
   if (!secret) return null;
   const type = getSecretType(kind);
   if (!type) return null;
+  if (type.grant) {
+    const name = paramName || "Authorization";
+    const prefix =
+      tokenPrefix ?? (name.toLowerCase() === "authorization" ? "Bearer" : "");
+    return {
+      target: "header",
+      name,
+      value: prefix ? `${prefix} ${secret}` : secret,
+    };
+  }
   switch (type.injection) {
     case "bearer":
       return {

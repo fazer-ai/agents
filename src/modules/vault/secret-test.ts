@@ -1,4 +1,5 @@
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
+import type { TokenFailCode } from "./access-token";
 import {
   getSecretType,
   resolveSecretInjection,
@@ -26,12 +27,24 @@ export type SecretTestFailCode =
   | "missing_base_url"
   // Not a connectivity outcome: the write would refuse this value, so the probe says so instead of
   // reporting "Connection OK" for a header kind (fetch strips the padding on the way out).
-  | "surrounding_whitespace";
+  | "surrounding_whitespace"
+  // A kind that obtains its own token (access-token.ts): what became of asking for one.
+  | TokenFailCode
+  // The stored entry is pending: there is nothing to ask with.
+  | "missing_secret";
 
 export type SecretTestResult =
   | { testable: false }
-  | { testable: true; ok: true }
-  | { testable: true; ok: false; code: SecretTestFailCode; status?: number };
+  // `expiresAt`: until when the token just obtained is valid.
+  | { testable: true; ok: true; expiresAt?: string }
+  | {
+      testable: true;
+      ok: false;
+      code: SecretTestFailCode;
+      status?: number;
+      // The token endpoint's OAuth error code (`invalid_client`).
+      oauthError?: string;
+    };
 
 export interface SecretTestInput {
   kind: string;

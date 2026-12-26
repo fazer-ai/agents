@@ -141,7 +141,10 @@ import {
   TOOL_LABEL_MAX,
   urlTemplateProblem,
 } from "@/modules/tool-definitions/service";
-import { credentialServes } from "@/modules/vault/secret-types";
+import {
+  credentialServes,
+  secretTypeGrant,
+} from "@/modules/vault/secret-types";
 import {
   assertPendingVaultEntryCreatable,
   ensurePendingVaultEntryOn,
@@ -154,6 +157,10 @@ import {
   VAULT_REF_PREFIX,
   type VaultEntryFacts,
 } from "@/modules/vault/service";
+import {
+  readTokenConfig,
+  type TokenConfigInput,
+} from "@/modules/vault/token-config";
 import {
   keepCallsSystemFields,
   withoutCallsAgentId,
@@ -439,7 +446,17 @@ export const agentExportSchema = z.object({
     // Metadata for unambiguous import: every credential name referenced in modelConfig/settings
     // (and in the component definitions) carries its kind here, so import resolves by (name, kind)
     // — never by bare name.
-    credentials: z.array(z.object({ name: z.string(), kind: z.string() })),
+    credentials: z.array(
+      z.object({
+        name: z.string(),
+        kind: z.string(),
+        // The readable half of a credential that obtains its own token, so the destination's pending
+        // entry asks for the client alone. Judged by the write's own rules on import.
+        baseUrl: z.string().nullable().optional(),
+        paramName: z.string().nullable().optional(),
+        oauth: z.record(z.string(), z.unknown()).nullable().optional(),
+      }),
+    ),
   }),
   // Opt-in full component definitions (HTTP tools / MCP servers / integrations / KB metadata) so an
   // agent imports self-sufficiently. Absent ⇒ import resolves components by name (legacy behavior).
@@ -1375,6 +1392,14 @@ export async function exportAgent(
     ].filter(isVaultIdRef);
     const nameByRef = new Map<string, string>();
     const kindByRef = new Map<string, string>();
+    const tokenSettingsByRef = new Map<
+      string,
+      {
+        baseUrl: string | null;
+        paramName: string | null;
+        oauth: Record<string, unknown>;
+      }
+    >();
     if (exportIdRefs.length > 0) {
       const ids: bigint[] = [];
       for (const r of exportIdRefs) {
@@ -1384,11 +1409,25 @@ export async function exportAgent(
       }
       const vrows = await db.vaultEntry.findMany({
         where: { id: { in: ids } },
-        select: { id: true, name: true, kind: true },
+        select: {
+          id: true,
+          name: true,
+          kind: true,
+          baseUrl: true,
+          paramName: true,
+          oauth: true,
+        },
       });
       for (const e of vrows) {
         nameByRef.set(formatVaultRef(e.id), e.name);
         kindByRef.set(formatVaultRef(e.id), e.kind);
+        const oauth = readTokenConfig(e.oauth);
+        if (oauth)
+          tokenSettingsByRef.set(formatVaultRef(e.id), {
+            baseUrl: e.baseUrl,
+            paramName: e.paramName,
+            oauth: { ...oauth },
+          });
       }
     }
     const refToName = (ref: string | null): string | null =>
@@ -1441,7 +1480,7 @@ export async function exportAgent(
 
     // Deduplicated list of (name, kind) for the credentials referenced by this agent + its components.
     const seen = new Set<string>();
-    const credentials: { name: string; kind: string }[] = [];
+    const credentials: AgentExport["agent"]["credentials"] = [];
     for (const ref of exportIdRefs) {
       const name = nameByRef.get(ref);
       const kind = kindByRef.get(ref);
@@ -1449,7 +1488,7 @@ export async function exportAgent(
         const key = `${name}\0${kind}`;
         if (!seen.has(key)) {
           seen.add(key);
-          credentials.push({ name, kind });
+          credentials.push({ name, kind, ...tokenSettingsByRef.get(ref) });
         }
       }
     }
@@ -1606,6 +1645,8 @@ export async function importAgent(
       else if (prev !== c.kind) kindByName.set(c.name, null);
     }
 
+    const metaByName = new Map(exp.credentials.map((c) => [c.name, c]));
+
     // Where each credential is referenced on the agent (model/stt/tts/vision) → its editor section, so
     // a missing/ambiguous credential deep-links to the exact field. Names referenced only by component
     // definitions (httpTool/MCP) aren't here, so they fall back to the vault.
@@ -1666,13 +1707,33 @@ export async function importAgent(
         // (managed OAuth, or ones needing a baseUrl/paramName the export lacks) and leave the field
         // unset. That is asked BEFORE the write, by the write's own guard, never by catching the write:
         // a failed statement aborts the import's transaction and every statement after it.
-        let creatable = true;
-        try {
-          assertPendingVaultEntryCreatable({ name: storedName, kind });
-        } catch {
-          creatable = false;
-        }
-        if (!creatable) {
+        const meta = metaByName.get(name);
+        const grant = secretTypeGrant(kind);
+        // Kept on its own when the rest is refused: without it the import drops every tool whose URL
+        // starts with "/".
+        const onBase = grant ? { baseUrl: meta?.baseUrl ?? null } : {};
+        const settled = grant
+          ? {
+              ...onBase,
+              paramName: meta?.paramName ?? null,
+              oauth: (meta?.oauth ?? null) as TokenConfigInput | null,
+            }
+          : {};
+        // Settings this instance refuses (an http token URL from a development server) are left for
+        // whoever fills the entry in, rather than costing the field its credential.
+        const entry = [
+          { name: storedName, kind, ...settled },
+          { name: storedName, kind, ...onBase },
+          { name: storedName, kind },
+        ].find((candidate) => {
+          try {
+            assertPendingVaultEntryCreatable(candidate);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        if (!entry) {
           warnings.push({
             code: "credentialNotFound",
             params: { name },
@@ -1689,10 +1750,7 @@ export async function importAgent(
         // INSERT aborts everything, so a second import of the same bundle racing this one would take
         // the whole agent down instead of finding the credential. A row that was already there is
         // one to reuse, and reusing it silently is what `resolution.status === "found"` above does.
-        const pending = await ensurePendingVaultEntryOn(db, ctx, {
-          name: storedName,
-          kind,
-        });
+        const pending = await ensurePendingVaultEntryOn(db, ctx, entry);
         refByName.set(name, pending.ref);
         if (pending.created) {
           warnings.push({

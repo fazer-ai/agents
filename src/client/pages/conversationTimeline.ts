@@ -126,7 +126,7 @@ function resendState(
 // channel-redirect follow-up, or an inbound integration's event, named when the integration still
 // exists.
 export type FollowUpBadgeInfo = {
-  kind: "followup" | "snoozed" | "redirect" | "event" | "approval";
+  kind: "followup" | "snoozed" | "redirect" | "event" | "approval" | "opening";
   step: number | null;
   total: number;
   integrationName: string | null;
@@ -144,6 +144,9 @@ export function followUpBadgeText(b: FollowUpBadgeInfo, t: TFunction): string {
   }
   if (b.kind === "approval") {
     return t("conversation.followUp.badgeApproval", "Approved document");
+  }
+  if (b.kind === "opening") {
+    return t("conversation.followUp.badgeOpening", "Answer at the opening");
   }
   if (b.kind === "redirect") {
     return t("conversation.followUp.badgeRedirect", "Redirect follow-up");
@@ -212,7 +215,8 @@ export function buildTimeline(
     e.kind === "snoozed" ||
     e.kind === "redirect" ||
     e.kind === "event" ||
-    e.kind === "approval";
+    e.kind === "approval" ||
+    e.kind === "opening";
   const followUpEntries = trail.filter(badgeable);
   const otherEntries = trail.filter((e) => !badgeable(e));
   const followUpBadges = new Map<string, FollowUpBadgeInfo>();

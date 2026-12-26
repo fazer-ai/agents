@@ -101,14 +101,21 @@ export function heldMoves(
   inboxId: bigint,
   bots: Set<number>,
   responder: InboxResponder | null,
+  // `threadsOwedByOthers`: a message the closed schedule silenced reads as handled, but what it was
+  // promised stands down with the agent that promised it, so it is waiting for the team.
+  owed: string[],
 ): Prisma.ConversationWhereInput {
   const where = heldWhere([inboxId], bots);
   if (!responder?.enabled) return where;
   // The agent that answers keeps its own, and answers a conversation nobody holds.
   return {
     ...where,
-    assigneeType: "AgentBot",
-    assigneeId: { not: responder.botId },
+    AND: {
+      OR: [
+        { assigneeType: "AgentBot", assigneeId: { not: responder.botId } },
+        { threadId: { in: owed } },
+      ],
+    },
   };
 }
 

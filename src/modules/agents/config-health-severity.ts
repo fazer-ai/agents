@@ -76,6 +76,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // Nothing here is broken: half the fix lives on Chatwoot's screen, and the operator decides.
   outOfHoursBoth: "advisory",
   outOfHoursChatwoot: "advisory",
+  // The agent works; the operator has not said yet whether this is what they want.
+  outOfHoursUnconfirmed: "advisory",
   // Text already in the row, past what its reader keeps.
   textCap: "advisory",
 };

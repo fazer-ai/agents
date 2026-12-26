@@ -37,6 +37,7 @@ import {
   updateAgentAndGrants,
 } from "@/modules/agents/service";
 import { exportAgent, importAgent } from "@/modules/agents/transfer";
+import { readAvailabilityConfig } from "@/modules/availability/away";
 import { listOutOfOfficeInboxes } from "@/modules/chatwoot/management";
 import {
   previewAgentStop,
@@ -501,13 +502,19 @@ export const agentsController = new Elysia({
       return {
         instance: instanceIdentity,
         agent,
-        effective: { limits: readLimitsConfig(agent.settings) },
+        effective: {
+          limits: readLimitsConfig(agent.settings),
+          availability: {
+            outOfHoursAction: readAvailabilityConfig(agent.settings)
+              .outOfHoursAction,
+          },
+        },
       };
     },
     {
       detail: doc(
         "Get agent",
-        "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective.limits`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60 and `maxProactivePerDay` 10. A stored `0` on the last two means no limit.",
+        "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `limits` (`maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60, `maxProactivePerDay` 10) and `availability.outOfHoursAction` (`answer_at_opening`). A `0` on the last two limits means no limit.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

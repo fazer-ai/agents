@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { isNudgeTurn } from "@/graph/markers";
+import { resumeDedupeKey } from "@/modules/availability/resume";
 import {
   armRedirectChatFollowUp,
   chatFollowupNudge,
@@ -2108,6 +2109,39 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
 
   // The control: the same stage, un-retired, does reach the wire — otherwise the assertion above
   // would pass on a stage that never does anything.
+  test("a chat still owed its answer at the opening is neither chased nor closed", async () => {
+    const answerAt = new Date(Date.now() + 90_000);
+    const owed = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "RESUME_AT_OPENING",
+        dedupeKey: resumeDedupeKey(widgetThread),
+        runAt: answerAt,
+        payload: {},
+      },
+    });
+    const s = stubClient();
+    const delays = { chat: 15, whatsapp: 45, closing: 60 };
+    try {
+      for (const stage of ["chat", "whatsapp", "closing"] as const) {
+        const held = await redirectFollowUpHandler(
+          await claimed(stage),
+          appDb,
+          { ...deps(), makeClient: s.makeClient },
+        );
+        if (held.outcome !== "reschedule") throw new Error("expected a hold");
+        // The stage's own delay, counted from the answer.
+        expect(held.runAt.getTime() - answerAt.getTime()).toBe(
+          delays[stage] * 60_000,
+        );
+        expect(held.payload).toBeUndefined();
+      }
+      expect(s.resolved).toEqual([]);
+    } finally {
+      await suDb.schedulerJob.delete({ where: { id: owed.id } });
+    }
+  });
+
   test("an un-retired WhatsApp stage does escalate", async () => {
     const job = await claimed("whatsapp");
     const s = stubClient();

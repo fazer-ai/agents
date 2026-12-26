@@ -362,7 +362,16 @@ export interface NudgePostActions {
   resolve?: boolean;
 }
 
+// Why a nudge ended before the model with nothing left on the conversation, where the outcome alone
+// reads like the agent's own silence (`silent`) or like a note that was posted (`noted-window`).
+export type NudgeHeldBack =
+  | "not-authorized"
+  | "authorization-unavailable"
+  | "proactive-limit";
+
 export interface RunAgentNudgeParams {
+  // Told when the nudge was held back, for a caller that owes the conversation an explanation.
+  onHeldBack?: (why: NudgeHeldBack) => void;
   // The signal of the scheduler job this nudge runs for. Its deadline aborts the invoke, and every
   // write the nudge would make afterwards is refused through `stillWanted`.
   signal?: AbortSignal;
@@ -1820,6 +1829,11 @@ async function runAgentNudgeBody(
       if (operatorEvent && stillOurs === "not-ours") {
         return noteOperatorEvent();
       }
+      params.onHeldBack?.(
+        auth.outcome === "error"
+          ? "authorization-unavailable"
+          : "not-authorized",
+      );
       return "silent";
     }
     // Allowed, but the ownership probe above ran BEFORE a round trip of up to ten seconds, and a
@@ -1963,6 +1977,7 @@ async function runAgentNudgeBody(
       // NOTE: A person who took the conversation during the reads above is still owed the operator's
       // event, as on the refused contact: the note is for them, and it is no proactive message.
       if (operatorEvent && stillOurs === "not-ours") return noteOperatorEvent();
+      params.onHeldBack?.("proactive-limit");
       return windowNoteOnly ? "noted-window" : "silent";
     }
   }

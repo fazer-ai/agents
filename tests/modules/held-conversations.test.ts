@@ -20,6 +20,10 @@ import { clearFlushHold, markFlushHold } from "@/graph/inflight";
 import { inFlightWork } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
+import {
+  openForTeamDedupeKey,
+  resumeDedupeKey,
+} from "@/modules/availability/resume";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { bindInbox } from "@/modules/chatwoot/management";
 import { ensureAgentBot } from "@/modules/chatwoot/provisioning";
@@ -812,6 +816,89 @@ describe.skipIf(!dbUp)(
       await runPass(inboxId);
       expect(sends().map((w) => w.id)).toEqual(ids);
       expect(cw.notes).toEqual([]);
+    });
+
+    // The closed schedule silenced the message, which reads as handled, and promised it something.
+    const promised = async (
+      messageId: number,
+      openForTeam: boolean,
+      by: { holder: Holder; agent: bigint } = {
+        holder: bot(BOT_A),
+        agent: agentA,
+      },
+    ) => {
+      const id = await held(by.holder, {
+        extra: {
+          lastInboundMessageId: messageId,
+          lastHandledMessageId: messageId,
+          lastInboundAt: new Date(Date.now() - 60 * 60_000),
+        },
+      });
+      customerWrote(id, messageId);
+      const threadId = `heldjob-${process.pid}-${id}`;
+      await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "RESUME_AT_OPENING",
+          dedupeKey: openForTeam
+            ? openForTeamDedupeKey(threadId)
+            : resumeDedupeKey(threadId),
+          runAt: new Date(Date.now() + 60 * 60_000),
+          payload: {
+            threadId,
+            agentId: String(by.agent),
+            sinceMessageId: messageId,
+            ...(openForTeam ? { openForTeam: true } : {}),
+          },
+        },
+      });
+      return id;
+    };
+
+    for (const openForTeam of [false, true])
+      test(`a message from the closed hours, waiting for ${openForTeam ? "the retry of its opening" : "the answer at the opening"}: a change of agent opens it for the team, and the number says so`, async () => {
+        const id = await promised(530, openForTeam);
+        const settled = await held(bot(BOT_A), {
+          extra: {
+            lastInboundMessageId: 531,
+            lastHandledMessageId: 531,
+            lastInboundAt: new Date(Date.now() - 60 * 60_000),
+          },
+        });
+        expect(
+          await previewInboxChange(ctx, inboxId, agentB, appDb),
+        ).toMatchObject({ count: 1, goesTo: "team", toAgent: 1 });
+        await bind(agentB);
+        await runPass(inboxId);
+        expect(cw.at(id)).toMatchObject({ status: "open", assigneeId: null });
+        expect(cw.at(settled)).toMatchObject({
+          status: "pending",
+          assigneeId: BOT_B,
+        });
+        expect(turns).toBe(0);
+      });
+
+    test("a promise in a conversation nobody holds is opened too; the new agent's own promise is kept", async () => {
+      const nobody: Holder = { type: null, id: null };
+      const id = await promised(532, false, { holder: nobody, agent: agentA });
+      // Written again since, and not read yet: still one conversation in the number.
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { lastHandledMessageId: 531 },
+      });
+      const kept = await promised(533, false, {
+        holder: nobody,
+        agent: agentB,
+      });
+      expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
+        count: 1,
+        goesTo: "team",
+      });
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(cw.at(id)).toMatchObject({ status: "open", assigneeId: null });
+      expect(cw.at(kept).status).toBe("pending");
+      expect(turns).toBe(0);
     });
 
     test("a queue that is late, but not by ten minutes: the new agent answers", async () => {
@@ -1688,6 +1775,36 @@ describe.skipIf(!dbUp)(
       await runPass(inboxId);
       expect(turns).toBe(0);
       expect(cw.at(caught).status).toBe("open");
+    });
+
+    // Agent A's closed schedule settled the message: it answers nobody but A.
+    async function settledByA(messageId: number) {
+      const id = await caughtNow(messageId);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: id },
+        data: { outOfHoursMessageId: messageId, outOfHoursAgentId: agentA },
+      });
+      return id;
+    }
+
+    test("a message the previous agent's schedule had settled is answered by the new agent", async () => {
+      const id = await settledByA(704);
+      await bind(agentB);
+      await runPass(inboxId);
+      expect(sends().map((w) => [w.id, w.as])).toEqual([[id, `BOT-${BOT_B}`]]);
+    });
+
+    test("its own agent, now only watching, leaves it to the team", async () => {
+      const id = await settledByA(705);
+      await suDb.agent.update({
+        where: { id: agentA },
+        data: { mode: "monitoring" },
+      });
+      await suDb.$transaction((db) =>
+        armHeldConversations(db as never, { tenantId, inboxId }),
+      );
+      await runPass(inboxId);
+      expect(cw.at(id).status).toBe("open");
     });
 
     // The previous agent's turn, with the change landing while it runs.

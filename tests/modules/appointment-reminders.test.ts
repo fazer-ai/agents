@@ -1757,19 +1757,24 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
     });
   }
 
-  // `primary` is whoever asks: under another account the id may name a copy, or an event of a calendar
-  // that is not the booking's. The reminder still goes out, with the time the platform recorded. An email
-  // names one calendar whoever asks, so the event read there is the booking's.
-  for (const [label, subject, calendarId, said] of [
-    ["another account", "sub-ana", "primary", "recorded"],
-    ["the account that booked", "sub-bob", "primary", "live"],
-    ["another account", "sub-ana", "sala@example.com", "live"],
+  // `primary` is whoever asks: under another account the id names that account's copy of the event, which
+  // follows the organizer's changes. What the calendar answers is what the customer hears, whoever booked,
+  // and the recorded time stands in only when Google gave no answer.
+  for (const [label, subject, calendarId, event, said] of [
+    ["another account", "sub-ana", "primary", "moved", "live"],
+    ["the account that booked", "sub-bob", "primary", "moved", "live"],
+    ["a record with no account", null, "primary", "moved", "live"],
+    ["another account", "sub-ana", "sala@example.com", "moved", "live"],
+    ["another account", "sub-ana", "primary", "in place", "recorded"],
+    ["another account", "sub-ana", "primary", "cancelled", "nothing"],
+    ["another account", "sub-ana", "primary", "absent", "nothing"],
+    ["another account", "sub-ana", "primary", "unreadable", "recorded"],
   ] as const) {
-    test(`a reminder on ${calendarId} read by ${label} announces the ${said} time`, async () => {
+    test(`a reminder on ${calendarId}, ${label}, event ${event}: ${said}`, async () => {
       const google = await suDb.vaultEntry.create({
         data: {
           tenantId,
-          name: `google-${calendarId}-${subject}`,
+          name: `google-${calendarId}-${subject}-${event}`,
           kind: "google_oauth",
           secret: encryptJson({
             clientId: "c",
@@ -1785,13 +1790,16 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
       });
       const recorded = new Date(Date.now() + 2 * 3_600_000).toISOString();
       const live = new Date(Date.now() + 5 * 3_600_000).toISOString();
-      const job = await armed(`reminder:evt-${calendarId}-${subject}:60`, {
-        isLast: true,
-        credentialRef: `vault:${google.id}`,
-        calendarId,
-        startISO: recorded,
-        summary: "Consulta",
-      });
+      const job = await armed(
+        `reminder:evt-${calendarId}-${subject}-${event}:60`,
+        {
+          isLast: true,
+          credentialRef: `vault:${google.id}`,
+          calendarId,
+          startISO: recorded,
+          summary: "Consulta",
+        },
+      );
       const clear = () =>
         suDb.appointment.deleteMany({
           where: { tenantId, externalId: "evt-1" },
@@ -1804,19 +1812,23 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         startISO: recorded,
         calendarId,
         credentialRef: `vault:${google.id}`,
-        googleAccount: `${subject.slice(4)}@example.com`,
+        googleAccount: subject && `${subject.slice(4)}@example.com`,
         googleSubject: subject,
         googlePath: "mcp",
         base: appDb,
       });
       const fake = fakeGoogleCalendar();
-      fake.addEvent({
-        id: "evt-1",
-        summary: "Outra agenda",
-        calendarId,
-        start: live,
-        end: new Date(Date.parse(live) + 3_600_000).toISOString(),
-      });
+      const eventStart = event === "in place" ? recorded : live;
+      if (event === "unreadable") fake.refuse = () => ({ http: 503 });
+      else if (event !== "absent")
+        fake.addEvent({
+          id: "evt-1",
+          summary:
+            event === "cancelled" ? "[CANCELADO] Consulta" : "Consulta da Ana",
+          calendarId,
+          start: eventStart,
+          end: new Date(Date.parse(eventStart) + 3_600_000).toISOString(),
+        });
       const s = stubClient();
       const checkpointer = new MemorySaver();
       const realFetch = globalThis.fetch;
@@ -1850,12 +1862,15 @@ describe.skipIf(!dbUp)("a reminder retired while claimed", () => {
         config.ssrf.allowPrivateTargets = privateBefore;
         await clear();
       }
-      expect(s.sent.map(([c]) => c)).toEqual([CONV_ID]);
+      expect(s.sent.map(([c]) => c)).toEqual(
+        said === "nothing" ? [] : [CONV_ID],
+      );
+      if (said === "nothing") return;
       const [, title, start] =
         /Upcoming appointment "([^"]*)" starting at (\S+)\.(?=\s)/.exec(seen) ??
         [];
       expect({ title, start: Date.parse(start ?? "") }).toEqual({
-        title: said === "live" ? "Outra agenda" : "Consulta",
+        title: event === "unreadable" ? "Consulta" : "Consulta da Ana",
         start:
           Math.floor(Date.parse(said === "live" ? live : recorded) / 1000) *
           1000,

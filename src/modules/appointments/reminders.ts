@@ -27,7 +27,6 @@ import {
   eventHiddenFrom,
   googlePathOf,
   type RecordAppointmentResult,
-  readElsewhere,
   recordAppointment,
   renamedCalendarOf,
   storedAppointmentStart,
@@ -733,15 +732,6 @@ async function fetchEventStatusOverMcp(
   } catch {
     return undefined;
   }
-  // What another account reads at this id may be of another calendar, so its time and title are not
-  // the booking's: the reminder announces the ones it was armed with. Unknown counts as another.
-  const elsewhere = await readElsewhere(
-    tenantId,
-    eventId,
-    calendarId,
-    caller,
-    base,
-  ).catch(() => true);
   const start = (data.start ?? {}) as { dateTime?: unknown; date?: unknown };
   const startStr =
     typeof start.dateTime === "string"
@@ -754,10 +744,8 @@ async function fetchEventStatusOverMcp(
     cancelled:
       data.status === "cancelled" || summary.startsWith(CANCELLED_TITLE_PREFIX),
     startISO:
-      !elsewhere && startStr && !Number.isNaN(parseStartMs(startStr))
-        ? startStr
-        : null,
-    summary: elsewhere ? "" : summary,
+      startStr && !Number.isNaN(parseStartMs(startStr)) ? startStr : null,
+    summary,
   };
 }
 

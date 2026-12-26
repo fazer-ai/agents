@@ -6168,6 +6168,7 @@ function AgentEditor() {
             initialBaseUrl={fillCredModal.payload.baseUrl ?? undefined}
             initialParamName={fillCredModal.payload.paramName ?? undefined}
             initialFieldNames={fillCredModal.payload.fieldNames}
+            initialOauth={fillCredModal.payload.oauth}
             onSaved={() => {
               fillCredModal.close();
               // NOTE: Refresh the pending set so the warning clears once the secret is in.

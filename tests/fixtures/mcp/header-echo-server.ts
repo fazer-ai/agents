@@ -6,7 +6,8 @@ import { z } from "zod";
 
 // A stateful MCP server on an ephemeral port, in its own process (a client and a server in one Bun
 // process do not complete the handshake). It prints one JSON line per HTTP request it receives, and
-// its `whoami` tool answers with the headers of the request that called it.
+// its `whoami` tool answers with the headers of the request that called it. The token `tok-revoked` is
+// refused with a 401.
 
 const sessions = new Map<string, StreamableHTTPServerTransport>();
 
@@ -54,6 +55,10 @@ const http = createServer((req, res) => {
         auth: req.headers.authorization ?? null,
       }),
     );
+    if (req.headers.authorization === "Bearer tok-revoked") {
+      res.writeHead(401).end();
+      return;
+    }
     let transport = sid ? sessions.get(sid) : undefined;
     if (!transport) {
       const created = new StreamableHTTPServerTransport({

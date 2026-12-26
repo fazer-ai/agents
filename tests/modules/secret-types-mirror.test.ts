@@ -21,11 +21,12 @@ describe("secret-types client mirror", () => {
     expect(clientIds).toEqual(serverIds);
   });
 
-  test("client meta (service + testable) matches the server catalog for every type", () => {
+  test("client meta (service, testable, obtainsToken) matches the server catalog for every type", () => {
     for (const type of SECRET_TYPES) {
       const meta = SECRET_TYPE_META[type.id as keyof typeof SECRET_TYPE_META];
       expect(meta?.service).toBe(type.service);
-      expect(!!meta?.testable).toBe(!!type.test);
+      expect(!!meta?.testable).toBe(!!type.test || !!type.grant);
+      expect(!!meta?.obtainsToken).toBe(!!type.grant);
     }
   });
 
@@ -77,7 +78,7 @@ describe("secret-types client mirror", () => {
     expect(
       SERVER_SECRET_TYPE_IDS.filter((id) => clientDialable(id, BASE) === BASE)
         .length,
-    ).toBe(11);
+    ).toBe(12);
   });
 
   test("the client base-URL pair matches the server's single declaration", () => {

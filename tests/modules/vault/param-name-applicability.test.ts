@@ -9,6 +9,7 @@ import {
   getSecretTypeFields,
   PARAM_NAME_KIND_IDS,
   SECRET_TYPE_IDS,
+  secretTypeGrant,
   secretTypeHasOperatorFields,
   secretTypeIsManagedBlob,
   secretTypeNeedsParamName,
@@ -22,14 +23,12 @@ import {
 } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 
-// A `paramName` is only ever read for the kinds whose catalog entry declares `needsParamName`
-// (`resolveSecretInjection` takes the name from there, and from nowhere else). Stored on any other
-// kind, the write says 200 and the console reads the name back while the outbound request carries no
-// credential: a `generic` credential with `paramName: Authorization` gets a 401 and no word why.
+// A `paramName` is only ever read for the kinds whose catalog entry declares `needsParamName`, and for
+// the ones that obtain their own token, where it is optional and names the token's header. Stored on
+// any other kind, the write says 200 and the outbound request carries no credential.
 //
-// The rule is the CATALOG, not a list written here: a kind that declares no use for the field
-// refuses it, and a kind this build does not know keeps passing (the same carve-out
-// `secretTypeFits` makes, so a row written by an older build stays editable).
+// The rule is the CATALOG, not a list written here, and a kind this build does not know keeps passing
+// (the carve-out `secretTypeFits` makes), so a row written by an older build stays editable.
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -86,13 +85,29 @@ const validValue = (kind: string): string | Record<string, string> => {
   if (fields) return Object.fromEntries(fields.map((f) => [f.key, "abc123"]));
   return "abc123TOKEN";
 };
+const validOauth = (kind: string) =>
+  secretTypeGrant(kind)
+    ? { tokenUrl: "https://203.0.113.20/token" }
+    : undefined;
+const takesParamName = (kind: string): boolean =>
+  secretTypeNeedsParamName(kind) || secretTypeGrant(kind) !== null;
 const validBaseUrl = (kind: string): string | null =>
   secretTypeRequiresBaseUrl(kind) ? "https://example.invalid" : null;
 
 describe("the catalog is the rule", () => {
-  test("exactly the kinds that declare needsParamName take one", () => {
-    const takes = SECRET_TYPE_IDS.filter(secretTypeNeedsParamName);
-    expect(takes).toEqual(["header", "query", "mcp_env"]);
+  test("exactly the kinds that need one, or obtain a token, take one", () => {
+    expect(SECRET_TYPE_IDS.filter(secretTypeNeedsParamName)).toEqual([
+      "header",
+      "query",
+      "mcp_env",
+    ]);
+    const takes = SECRET_TYPE_IDS.filter(takesParamName);
+    expect(takes).toEqual([
+      "header",
+      "oauth_client_credentials",
+      "query",
+      "mcp_env",
+    ]);
     expect(PARAM_NAME_KIND_IDS).toEqual(takes);
     // NOTE: The other side of the same count, spelled out so a kind added to the catalog without a
     // decision about this field shows up here instead of silently joining the refusing majority.
@@ -103,9 +118,7 @@ describe("the catalog is the rule", () => {
 
   test("every known kind either takes the field or refuses it, never neither nor both", () => {
     for (const id of SECRET_TYPE_IDS) {
-      expect(secretTypeRefusesParamName(id)).toBe(
-        !secretTypeNeedsParamName(id),
-      );
+      expect(secretTypeRefusesParamName(id)).toBe(!takesParamName(id));
     }
   });
 
@@ -147,7 +160,7 @@ describe.skipIf(!dbUp)("vault: a param name the kind cannot use", () => {
   // instead of sampling is what makes the rule the catalog's — a kind added later is covered the
   // day it is added, on whichever side its own entry puts it.
   for (const kind of SECRET_TYPE_IDS) {
-    const takes = secretTypeNeedsParamName(kind);
+    const takes = takesParamName(kind);
     test(`createVaultEntry ${takes ? "stores" : "refuses"} a param name on ${kind}`, async () => {
       const input = {
         name: `pn-create-${kind}`,
@@ -155,6 +168,7 @@ describe.skipIf(!dbUp)("vault: a param name the kind cannot use", () => {
         kind,
         baseUrl: validBaseUrl(kind),
         paramName: "Authorization",
+        oauth: validOauth(kind),
       };
       if (!takes) {
         const e = await refusal(() =>

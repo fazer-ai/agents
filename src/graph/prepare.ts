@@ -187,6 +187,7 @@ import { llmNormalizeForSpeech } from "@/modules/tts/normalize";
 import { resolveNormalizeModel } from "@/modules/tts/normalize-model";
 import { readTtsConfig, type TtsConfig } from "@/modules/tts/settings";
 import {
+  renewInjectableCredential,
   resolveCredentialFields,
   resolveInjectableCredential,
 } from "@/modules/vault/injectable";
@@ -1801,6 +1802,8 @@ export async function buildToolset(
     // the `vault:<id>` ref and returns a fresh access token, refreshing via Google when stale.
     refreshCredential: (tenantId, ref) =>
       resolveInjectableCredential(ctx.base, tenantId, ref),
+    renewCredential: (tenantId, ref, rejected) =>
+      renewInjectableCredential(ctx.base, tenantId, ref, rejected),
     // NOTE: A connection that fails discovery degrades the toolset silently (fail-open). When a flow ctx is
     // present, also surface it as a flowlog `tool` warn → visible in the Logs page and (inbox traffic
     // only) paged to alert channels. Best-effort: the emit is fire-and-forget and never throws.
@@ -2324,6 +2327,8 @@ export async function buildToolset(
             }),
       http: buildHttpTools(cfg.httpToolDefs, {
         resolveCredential,
+        renewCredential: (ref: string, rejected: string) =>
+          renewInjectableCredential(ctx.base, ctx.tenantId, ref, rejected),
         resolveCredentialFields: (ref: string) =>
           resolveCredentialFields(ctx.base, ctx.tenantId, ref),
         emitAck,

@@ -18,12 +18,15 @@ export class SsrfError extends AppError {
   // Why the URL was refused, without the "Blocked outbound URL" frame: a refusal that quotes it inside
   // its own sentence reads it in the caller's language when it is one of ours (a phrase).
   readonly reason: string | TranslatedParam;
-  constructor(reason: string | TranslatedParam) {
+  // The host has no address, which says nothing about whether the URL is allowed.
+  readonly unresolved: boolean;
+  constructor(reason: string | TranslatedParam, unresolved = false) {
     const english = typeof reason === "string" ? reason : reason.message;
     super(`Blocked outbound URL: ${english}`, 400, "errors.ssrfBlocked", {
       reason: english,
     });
     this.reason = reason;
+    this.unresolved = unresolved;
     if (typeof reason !== "string") this.translatedParams = { reason };
   }
 }
@@ -315,6 +318,7 @@ export async function assertSafeOutboundUrl(
             code,
           },
         ),
+        true,
       );
     }
     throw e;
@@ -322,6 +326,7 @@ export async function assertSafeOutboundUrl(
   if (addresses.length === 0) {
     throw new SsrfError(
       phrase("errors.ssrfDidNotResolve", `${host} did not resolve`, { host }),
+      true,
     );
   }
   for (const { address } of addresses) {

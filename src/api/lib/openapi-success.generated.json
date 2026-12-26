@@ -11856,6 +11856,145 @@
       ],
       "type": "object"
     },
+    "TokenConfig": {
+      "properties": {
+        "clientAuth": {
+          "enum": [
+            "basic",
+            "body"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokenPrefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokenUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "clientAuth",
+        "params",
+        "scope",
+        "tokenPrefix",
+        "tokenUrl"
+      ],
+      "type": "object"
+    },
+    "TokenState": {
+      "properties": {
+        "expiresAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastError": {
+          "anyOf": [
+            {
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "code": {
+                  "enum": [
+                    "token_blocked_url",
+                    "token_invalid_response",
+                    "token_rejected",
+                    "token_timeout",
+                    "token_unreachable"
+                  ],
+                  "type": "string"
+                },
+                "oauthError": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "at",
+                "code",
+                "oauthError",
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "obtainedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "expired",
+            "failed",
+            "none",
+            "valid"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "expiresAt",
+        "lastError",
+        "obtainedAt",
+        "state"
+      ],
+      "type": "object"
+    },
     "ToolArgSpec": {
       "properties": {
         "description": {
@@ -13230,6 +13369,16 @@
         "name": {
           "type": "string"
         },
+        "oauth": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TokenConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "paramName": {
           "anyOf": [
             {
@@ -13246,6 +13395,16 @@
         "status": {
           "type": "string"
         },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TokenState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "valueFitsKind": {
           "type": "boolean"
         }
@@ -13256,9 +13415,11 @@
         "id",
         "kind",
         "name",
+        "oauth",
         "paramName",
         "readable",
         "status",
+        "token",
         "valueFitsKind"
       ],
       "type": "object"
@@ -15728,11 +15889,42 @@
                   "credentials": {
                     "items": {
                       "properties": {
+                        "baseUrl": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "kind": {
                           "type": "string"
                         },
                         "name": {
                           "type": "string"
+                        },
+                        "oauth": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "paramName": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -29460,8 +29652,14 @@
                   "forbidden",
                   "http_error",
                   "missing_base_url",
+                  "missing_secret",
                   "surrounding_whitespace",
                   "timeout",
+                  "token_blocked_url",
+                  "token_invalid_response",
+                  "token_rejected",
+                  "token_timeout",
+                  "token_unreachable",
                   "unauthorized",
                   "unreachable"
                 ],
@@ -29485,6 +29683,9 @@
                   "version"
                 ],
                 "type": "object"
+              },
+              "oauthError": {
+                "type": "string"
               },
               "ok": {
                 "enum": [
@@ -29512,6 +29713,9 @@
           },
           {
             "properties": {
+              "expiresAt": {
+                "type": "string"
+              },
               "instance": {
                 "properties": {
                   "instanceId": {
@@ -29770,8 +29974,14 @@
                   "forbidden",
                   "http_error",
                   "missing_base_url",
+                  "missing_secret",
                   "surrounding_whitespace",
                   "timeout",
+                  "token_blocked_url",
+                  "token_invalid_response",
+                  "token_rejected",
+                  "token_timeout",
+                  "token_unreachable",
                   "unauthorized",
                   "unreachable"
                 ],
@@ -29795,6 +30005,9 @@
                   "version"
                 ],
                 "type": "object"
+              },
+              "oauthError": {
+                "type": "string"
               },
               "ok": {
                 "enum": [
@@ -29822,6 +30035,9 @@
           },
           {
             "properties": {
+              "expiresAt": {
+                "type": "string"
+              },
               "instance": {
                 "properties": {
                   "instanceId": {

@@ -51,8 +51,10 @@ import {
   PLACEHOLDER_NAME_SOURCE,
   secretFieldOf,
 } from "@/modules/tool-definitions/secret-placeholder";
+import { renewingFetch } from "@/modules/vault/renewing-fetch";
 import {
   resolveSecretInjection,
+  secretTypeGrant,
   secretTypeHasOperatorFields,
 } from "@/modules/vault/secret-types";
 import type { NoEffectReporter } from "./effect-free";
@@ -92,6 +94,8 @@ export interface HttpToolDef {
   // Header/query param name for generic `header`/`query` credential kinds (from VaultEntry.paramName).
   // Only relevant when credentialKind is "header" or "query" (needsParamName types).
   credentialParamName?: string | null;
+  // What the credential's own settings write before its token (resolveSecretInjection).
+  credentialTokenPrefix?: string | null;
   // baseUrl from the vault entry (entry.baseUrl). When urlTemplate starts with /, this is prepended
   // to form the effective template. Required for relative templates; ignored for absolute ones.
   credentialBaseUrl?: string | null;
@@ -139,6 +143,9 @@ export interface HttpToolDeps {
   // Resolves a vault secret by reference (a short scoped DB read; no network). Returns null when
   // the credential is missing.
   resolveCredential: (ref: string) => Promise<string | null>;
+  // A token other than the one the API just answered 401 to, for a credential that obtains its own.
+  // Null for any other kind. Absent ⇒ a 401 is always the answer.
+  renewCredential?: (ref: string, rejected: string) => Promise<string | null>;
   // Resolves a `multi_field` credential into its fields, for `{{secret.<field>}}`. Asked INSTEAD of
   // `resolveCredential` when the definition's kind has operator-defined fields, since such an entry
   // has no single string to hand out. Absent ⇒ no field resolves (each one is reported missing).
@@ -1419,6 +1426,7 @@ export function buildHttpTool(
         def.credentialKind,
         secret,
         def.credentialParamName,
+        def.credentialTokenPrefix,
       );
       if (inj?.target === "header") {
         const already = Object.keys(headers).some(
@@ -1431,15 +1439,17 @@ export function buildHttpTool(
     }
 
     // 4. SSRF guard on the FINAL URL, immediately before the fetch.
-    await assertSafeOutboundUrl(url.toString(), {
-      allowHttp: deps.allowHttp,
-      ...(def.allowedHosts.includes(url.hostname)
-        ? {
-            internalTargets:
-              deps.internalTargets ?? config.ssrf.internalTargets,
-          }
-        : {}),
-    });
+    const assertSafe = (target: string) =>
+      assertSafeOutboundUrl(target, {
+        allowHttp: deps.allowHttp,
+        ...(def.allowedHosts.includes(url.hostname)
+          ? {
+              internalTargets:
+                deps.internalTargets ?? config.ssrf.internalTargets,
+            }
+          : {}),
+      });
+    await assertSafe(url.toString());
 
     // NOTE: 5. Fetch, no redirects, with one bound over the WHOLE exchange: `fetchBounded` reads
     // the body under the same timer (a provider can stall mid-body) and caps what it retains.
@@ -1458,6 +1468,39 @@ export function buildHttpTool(
       sentNothing(false);
       return "Could not call the tool (the run's time budget ran out before the request was sent).";
     }
+    // A 401 with a token the credential can renew: sent once more with the new one, past the same
+    // fences, since renewing is one more wait.
+    const { credentialRef } = def;
+    const renew = deps.renewCredential;
+    const obtainsToken = secretTypeGrant(def.credentialKind) !== null;
+    const sentTokens = obtainsToken && secret ? [secret] : [];
+    const send =
+      credentialRef && secret && renew && obtainsToken
+        ? renewingFetch(
+            doFetch,
+            [
+              {
+                token: secret,
+                renew: async (rejected) => {
+                  const token = await renew(credentialRef, rejected);
+                  if (token) sentTokens.push(token);
+                  return token;
+                },
+              },
+            ],
+            {
+              beforeResend: async (target) => {
+                await assertSafe(target);
+                if (
+                  deps.stillWanted &&
+                  !(await deps.stillWanted().catch(() => true))
+                )
+                  return false;
+                return !expiresOn?.aborted;
+              },
+            },
+          )
+        : doFetch;
     sent.request = true;
     const { res, body: responseBody } = await fetchBounded(
       url.toString(),
@@ -1465,16 +1508,18 @@ export function buildHttpTool(
       // controller, so a sent request is cancelled when the budget ends. Not a new option: that
       // timer must also cut the BODY read, and two controllers racing for it lose the body bound.
       { method, headers, body, redirect: "error", signal: expiresOn },
-      { timeoutMs, fetchImpl: doFetch },
+      { timeoutMs, fetchImpl: send },
     );
 
     // Scrubbed BEFORE the projection, the appointment reader and the clip: every reader below gets
-    // the body without the multi-field credential's values. Single-value credentials are left as
-    // they were (an upstream that echoes `{{secret}}` keeps doing so), see docs/tools.md.
-    const text = secretFields
+    // the body without the multi-field credential's values and without a token the credential
+    // obtained. Other single-value credentials are left as they were (an upstream that echoes
+    // `{{secret}}` keeps doing so), see docs/tools.md.
+    const scrubbed = secretFields ? Object.values(secretFields) : sentTokens;
+    const text = scrubbed.length
       ? scrubCredentialValues(
           responseBody.text,
-          Object.values(secretFields),
+          scrubbed,
           responseBody.chars > responseBody.text.length,
         )
       : responseBody.text;

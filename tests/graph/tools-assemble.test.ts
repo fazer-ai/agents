@@ -145,6 +145,7 @@ describe("buildHttpTools — credentialParamName propagation", () => {
           credentialRef: "vault:1",
           credentialKind: "header",
           credentialParamName: "X-Token",
+          credentialTokenPrefix: null,
           credentialBaseUrl: null,
           ackEnabled: false,
           ackMessage: null,

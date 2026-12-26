@@ -11892,6 +11892,145 @@
         ],
         "type": "object"
       },
+      "TokenConfig": {
+        "properties": {
+          "clientAuth": {
+            "enum": [
+              "basic",
+              "body"
+            ],
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokenPrefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokenUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "clientAuth",
+          "params",
+          "scope",
+          "tokenPrefix",
+          "tokenUrl"
+        ],
+        "type": "object"
+      },
+      "TokenState": {
+        "properties": {
+          "expiresAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "properties": {
+                  "at": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "enum": [
+                      "token_blocked_url",
+                      "token_invalid_response",
+                      "token_rejected",
+                      "token_timeout",
+                      "token_unreachable"
+                    ],
+                    "type": "string"
+                  },
+                  "oauthError": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "status": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "at",
+                  "code",
+                  "oauthError",
+                  "status"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "obtainedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "expired",
+              "failed",
+              "none",
+              "valid"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "lastError",
+          "obtainedAt",
+          "state"
+        ],
+        "type": "object"
+      },
       "ToolArgSpec": {
         "properties": {
           "description": {
@@ -13266,6 +13405,16 @@
           "name": {
             "type": "string"
           },
+          "oauth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "paramName": {
             "anyOf": [
               {
@@ -13282,6 +13431,16 @@
           "status": {
             "type": "string"
           },
+          "token": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "valueFitsKind": {
             "type": "boolean"
           }
@@ -13292,9 +13451,11 @@
           "id",
           "kind",
           "name",
+          "oauth",
           "paramName",
           "readable",
           "status",
+          "token",
           "valueFitsKind"
         ],
         "type": "object"
@@ -24919,11 +25080,42 @@
                             "credentials": {
                               "items": {
                                 "properties": {
+                                  "baseUrl": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
                                   "kind": {
                                     "type": "string"
                                   },
                                   "name": {
                                     "type": "string"
+                                  },
+                                  "oauth": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {},
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "paramName": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -45403,7 +45595,7 @@
           "Resources"
         ],
         "summary": "List vault entries",
-        "description": "Returns the tenant's secret names, kinds and reference usage; the secret value is never returned.",
+        "description": "Returns the tenant's secret names, kinds and reference usage; the secret value is never returned. An `oauth_client_credentials` entry also returns its `oauth` settings and `token`, where its token stands.",
         "responses": {
           "200": {
             "description": "OK.",
@@ -45515,6 +45707,55 @@
                   "paramName": {
                     "description": "Parameter name for credential kinds injected as a named query or header field.",
                     "type": "string"
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -45562,6 +45803,55 @@
                   "paramName": {
                     "description": "Parameter name for credential kinds injected as a named query or header field.",
                     "type": "string"
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -45609,6 +45899,55 @@
                   "paramName": {
                     "description": "Parameter name for credential kinds injected as a named query or header field.",
                     "type": "string"
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -45744,6 +46083,55 @@
                   "paramName": {
                     "description": "New parameter name for named-field credential kinds.",
                     "type": "string"
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -45783,6 +46171,55 @@
                   "paramName": {
                     "description": "New parameter name for named-field credential kinds.",
                     "type": "string"
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -45822,6 +46259,55 @@
                   "paramName": {
                     "description": "New parameter name for named-field credential kinds.",
                     "type": "string"
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -46049,7 +46535,7 @@
           "Resources"
         ],
         "summary": "Test a typed secret value",
-        "description": "Runs the SSRF-guarded credential probe against a value supplied in the request, without persisting it; the secret is never echoed back.",
+        "description": "Runs the SSRF-guarded credential probe against a value supplied in the request, without persisting it; the secret is never echoed back. For `oauth_client_credentials` the probe asks the token endpoint for a token.",
         "requestBody": {
           "required": true,
           "content": {
@@ -46066,9 +46552,22 @@
                     "type": "string"
                   },
                   "value": {
-                    "minLength": 1,
-                    "description": "Write-only secret value to probe; never echoed back.",
-                    "type": "string"
+                    "description": "Write-only secret value to probe; never echoed back. A map of named fields for `oauth_client_credentials`.",
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "minProperties": 1,
+                        "type": "object",
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
                   },
                   "baseURL": {
                     "description": "Base http(s) URL to probe, for host-targeted kinds.",
@@ -46083,6 +46582,55 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -46100,9 +46648,22 @@
                     "type": "string"
                   },
                   "value": {
-                    "minLength": 1,
-                    "description": "Write-only secret value to probe; never echoed back.",
-                    "type": "string"
+                    "description": "Write-only secret value to probe; never echoed back. A map of named fields for `oauth_client_credentials`.",
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "minProperties": 1,
+                        "type": "object",
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
                   },
                   "baseURL": {
                     "description": "Base http(s) URL to probe, for host-targeted kinds.",
@@ -46117,6 +46678,55 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -46134,9 +46744,22 @@
                     "type": "string"
                   },
                   "value": {
-                    "minLength": 1,
-                    "description": "Write-only secret value to probe; never echoed back.",
-                    "type": "string"
+                    "description": "Write-only secret value to probe; never echoed back. A map of named fields for `oauth_client_credentials`.",
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "minProperties": 1,
+                        "type": "object",
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
                   },
                   "baseURL": {
                     "description": "Base http(s) URL to probe, for host-targeted kinds.",
@@ -46151,6 +46774,55 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "oauth": {
+                    "description": "How an `oauth_client_credentials` entry obtains its token. Not a secret: returned by the list. Replaced whole.",
+                    "type": "object",
+                    "required": [
+                      "tokenUrl"
+                    ],
+                    "properties": {
+                      "tokenUrl": {
+                        "description": "https URL of the token endpoint.",
+                        "type": "string"
+                      },
+                      "scope": {
+                        "description": "Scope to ask for, when one is.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "params": {
+                        "description": "Extra form parameters of the token request, such as `audience`. Readable, so never a secret.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "patternProperties": {
+                          "^(.*)$": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "clientAuth": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "body",
+                          "basic"
+                        ]
+                      },
+                      "tokenPrefix": {
+                        "description": "Text written before the token in its header. Absent or null is `Bearer` in Authorization and nothing in any other header; an empty string is none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
                   }
                 }
               }
@@ -46172,8 +46844,14 @@
                             "forbidden",
                             "http_error",
                             "missing_base_url",
+                            "missing_secret",
                             "surrounding_whitespace",
                             "timeout",
+                            "token_blocked_url",
+                            "token_invalid_response",
+                            "token_rejected",
+                            "token_timeout",
+                            "token_unreachable",
                             "unauthorized",
                             "unreachable"
                           ],
@@ -46197,6 +46875,9 @@
                             "version"
                           ],
                           "type": "object"
+                        },
+                        "oauthError": {
+                          "type": "string"
                         },
                         "ok": {
                           "enum": [
@@ -46224,6 +46905,9 @@
                     },
                     {
                       "properties": {
+                        "expiresAt": {
+                          "type": "string"
+                        },
                         "instance": {
                           "properties": {
                             "instanceId": {
@@ -46329,7 +47013,7 @@
           "Resources"
         ],
         "summary": "Test a stored secret",
-        "description": "Runs the SSRF-guarded credential probe against a stored vault entry by id; the secret is never echoed back.",
+        "description": "Runs the SSRF-guarded credential probe against a stored vault entry by id; the secret is never echoed back. For `oauth_client_credentials` it obtains a new token and keeps it.",
         "parameters": [
           {
             "name": "id",
@@ -46406,8 +47090,14 @@
                             "forbidden",
                             "http_error",
                             "missing_base_url",
+                            "missing_secret",
                             "surrounding_whitespace",
                             "timeout",
+                            "token_blocked_url",
+                            "token_invalid_response",
+                            "token_rejected",
+                            "token_timeout",
+                            "token_unreachable",
                             "unauthorized",
                             "unreachable"
                           ],
@@ -46431,6 +47121,9 @@
                             "version"
                           ],
                           "type": "object"
+                        },
+                        "oauthError": {
+                          "type": "string"
                         },
                         "ok": {
                           "enum": [
@@ -46458,6 +47151,9 @@
                     },
                     {
                       "properties": {
+                        "expiresAt": {
+                          "type": "string"
+                        },
                         "instance": {
                           "properties": {
                             "instanceId": {

@@ -1,5 +1,19 @@
-import { AlertTriangle, Copy, Megaphone, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Copy,
+  Info,
+  Megaphone,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
@@ -20,11 +34,16 @@ import {
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { readRefusal } from "@/client/lib/fieldRefusal";
+import { cn } from "@/client/lib/utils";
 import { intRange } from "@/lib/number-range";
 import {
   ANSWER_WINDOW_HOURS_MAX,
+  contentOf,
   PROACTIVE_DESCRIPTION_MAX,
   PROACTIVE_NAME_MAX,
+  PROACTIVE_TEXT_MAX,
+  requiredDataFields,
+  unknownPlaceholder,
 } from "@/modules/proactive-messages/definition";
 import {
   ProactiveOptionEditor,
@@ -102,7 +121,7 @@ function editingOf(d: Definition): Editing {
 }
 
 // Agent editor "Proactive messages" tab (docs/proactive-messages.md): the messages an external system
-// fires by key through a GENERIC integration's receptor, each sent as an approved WhatsApp template.
+// fires by key through a GENERIC integration's receptor, each an approved template or a text, by inbox.
 // Self-contained and immediate, like Channels: each definition saves on its own.
 export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   const { t } = useTranslation();
@@ -181,7 +200,10 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
     setError(null);
     update((e) => ({ ...e, stale: false }));
     try {
-      const body = proactiveFormBody(sent.form);
+      const body = proactiveFormBody(
+        sent.form,
+        inboxes.find((i) => i.id === sent.form.inboxId)?.content ?? undefined,
+      );
       const res = sent.id
         ? await api.api.v1["proactive-messages"]({ id: sent.id }).patch({
             ...body,
@@ -296,7 +318,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
           <p className="text-text-secondary text-sm">
             {t(
               "proactive.intro",
-              "Messages your system fires by key and phone number, sent as an approved WhatsApp template. The agent reads a record of each send and handles the replies.",
+              "Messages your system fires by key and phone number: an approved template on an official WhatsApp API inbox, a text on the others. The agent reads a record of each send and handles the replies.",
             )}
           </p>
         </div>
@@ -378,6 +400,28 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   );
 }
 
+// What the operator has to know about the inbox picked: a warning, or who it reaches.
+function InboxNotice({
+  warning = false,
+  children,
+}: {
+  warning?: boolean;
+  children: ReactNode;
+}) {
+  const Icon = warning ? AlertTriangle : Info;
+  return (
+    <p
+      className={cn("flex items-start gap-2 rounded-md p-3 text-sm", {
+        "bg-warning-soft text-warning": warning,
+        "bg-bg-tertiary text-text-secondary": !warning,
+      })}
+    >
+      <Icon className="mt-0.5 size-4 shrink-0" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
 function DefinitionForm({
   agentId,
   form,
@@ -408,6 +452,8 @@ function DefinitionForm({
     templates.find((tp) => templateKey(tp) === form.templateKey) ?? null;
   const variables = chosen ? templateVariables(chosen) : null;
   const choices = useActionChoices(agentId);
+  const badPlaceholder = unknownPlaceholder(form.text);
+  const textFields = requiredDataFields({ kind: "text", text: form.text });
 
   return (
     <Card className="flex flex-col gap-4 p-4">
@@ -458,16 +504,31 @@ function DefinitionForm({
           ))}
         </Select>
       </FormField>
-      {inbox && !inbox.supportsTemplates && (
-        <p className="bg-warning-soft text-warning flex items-start gap-2 rounded-md p-3 text-sm">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+      {inbox && inbox.content === null && (
+        <InboxNotice warning>
           {t(
             "proactive.inboxUnsupported",
-            "This inbox cannot send an approved template. Only an official WhatsApp API inbox can, so every dispatch to this message is refused.",
+            "This inbox does not send proactive messages, so every dispatch of this message is refused.",
           )}
-        </p>
+        </InboxNotice>
       )}
-      {inbox?.supportsTemplates && !inbox.templatesRead && (
+      {inbox?.banRisk && (
+        <InboxNotice warning>
+          {t(
+            "proactive.inboxBanRisk",
+            "This is an unofficial WhatsApp connection. Writing first to people who never talked to this number can get it banned.",
+          )}
+        </InboxNotice>
+      )}
+      {inbox?.textReach === "existing_conversation" && (
+        <InboxNotice>
+          {t(
+            "proactive.inboxOpenConversation",
+            "This inbox only reaches customers who already have a conversation in it, inside the channel's reply window when it has one. For anyone else the dispatch ends as not_sent.",
+          )}
+        </InboxNotice>
+      )}
+      {inbox?.content === "template" && !inbox.templatesRead && (
         <p className="bg-warning-soft text-warning rounded-md p-3 text-sm">
           {t(
             "proactive.templatesUnreadable",
@@ -476,7 +537,46 @@ function DefinitionForm({
         </p>
       )}
 
-      {inbox?.supportsTemplates && (
+      {inbox?.content === "text" && (
+        <FormField
+          label={t("proactive.text", "Text")}
+          hint={t(
+            "proactive.textHint",
+            "Write {{example}} where a field of the dispatch data goes.",
+            { example: "{{data.order}}" },
+          )}
+          error={
+            badPlaceholder
+              ? t(
+                  "proactive.textBadPlaceholder",
+                  "{{placeholder}} is not a field of the data. Write it as {{example}}.",
+                  { placeholder: badPlaceholder, example: "{{data.order}}" },
+                )
+              : undefined
+          }
+          required
+        >
+          <Textarea
+            rows={4}
+            maxLength={PROACTIVE_TEXT_MAX}
+            value={form.text}
+            onChange={(e) => onChange({ ...form, text: e.target.value })}
+            placeholder={t(
+              "proactive.textPlaceholder",
+              "Hi {{name}}, your order {{order}} is on its way.",
+              { name: "{{data.name}}", order: "{{data.order}}" },
+            )}
+          />
+        </FormField>
+      )}
+      {inbox?.content === "text" && textFields.length > 0 && (
+        <p className="text-text-secondary text-sm">
+          {t("proactive.textFields", "Fields every dispatch must send:")}{" "}
+          <code className="text-text-primary">{textFields.join(", ")}</code>
+        </p>
+      )}
+
+      {inbox?.content === "template" && (
         <FormField
           label={t("proactive.template", "Approved template")}
           required
@@ -502,7 +602,7 @@ function DefinitionForm({
         </FormField>
       )}
 
-      {chosen && variables && (
+      {inbox?.content === "template" && chosen && variables && (
         <div className="flex flex-col gap-3">
           {chosen.body && (
             <p className="bg-bg-tertiary text-text-secondary rounded-md p-3 text-sm whitespace-pre-wrap">
@@ -722,10 +822,10 @@ function DefinitionCard({
     };
   }, [integrationId]);
 
-  const payload = useMemo(
-    () => (d.template ? examplePayload(d.key, d.template) : null),
-    [d.key, d.template],
-  );
+  const payload = useMemo(() => {
+    const content = contentOf({ template: d.template, text: d.text });
+    return content && examplePayload(d.key, content);
+  }, [d.key, d.template, d.text]);
 
   return (
     <Card className="flex flex-col gap-3 p-4">
@@ -736,15 +836,20 @@ function DefinitionCard({
             <code className="bg-bg-tertiary text-text-secondary rounded px-1.5 py-0.5 text-xs">
               {d.key}
             </code>
-            {!d.inboxSupportsTemplates && (
+            {!d.canSend && (
               <Badge variant="warning">
-                {t("proactive.cannotSend", "Inbox cannot send templates")}
+                {t("proactive.cannotSend", "Inbox cannot send this message")}
               </Badge>
             )}
           </div>
           {d.template && (
             <span className="text-text-muted text-xs">
               {d.template.name} ({d.template.language})
+            </span>
+          )}
+          {d.text !== null && (
+            <span className="text-text-muted text-xs whitespace-pre-wrap">
+              {d.text}
             </span>
           )}
         </div>

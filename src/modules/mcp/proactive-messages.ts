@@ -139,6 +139,7 @@ export interface ProactiveWriteArgs {
   inbox_id?: string;
   description?: string;
   template?: ProactiveTemplateArg;
+  text?: string;
   options?: ProactiveOptionArg[];
   answer_window_hours?: number;
 }
@@ -158,6 +159,7 @@ function toWrite(a: ProactiveWriteArgs): ProactiveDefinitionPatch {
       headerFields: a.template.header_fields ?? [],
       buttonFields: a.template.button_fields ?? [],
     };
+  if (a.text !== undefined) out.text = a.text;
   if (a.options !== undefined) out.options = a.options.map(toOption);
   if (a.answer_window_hours !== undefined)
     out.answerWindowHours = a.answer_window_hours;
@@ -284,7 +286,7 @@ export async function proactiveMessageUpdate(
   const patch = toWrite(args);
   if (Object.keys(patch).length === 0)
     return err(
-      "no updatable fields provided (key, name, inbox_id, description, template, options, answer_window_hours)",
+      "no updatable fields provided (key, name, inbox_id, description, template, text, options, answer_window_hours)",
     );
   try {
     const target = `proactive_message:${id}`;
@@ -305,6 +307,7 @@ export async function proactiveMessageUpdate(
             inboxId: current.inboxId,
             description: current.description,
             template: current.template,
+            text: current.text,
             options: current.options,
             answerWindowHours: current.answerWindowHours,
           },

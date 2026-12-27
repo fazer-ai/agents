@@ -12,17 +12,20 @@ import {
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
+import { literalForChatwoot } from "@/modules/chatwoot/liquid";
 import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 import type { NormalizedChatwootMessage } from "@/modules/chatwoot/types";
 import { findLandedMessage } from "@/modules/split/service";
 import {
   inboxSupportsTemplates,
+  inboxTextReach,
   type LocatedConversation,
   type ProactiveChannel,
   type ProactiveConversationActions,
   type ProactiveInbox,
   type ProactiveTapSignal,
   SendNotStartedError,
+  type TextReach,
 } from "./channel";
 import { type CustomerHolds, customerHolds } from "./customer-hold";
 
@@ -40,6 +43,33 @@ function numberKey(digits: string): string {
     .replace(/^(55\d{2})9(\d{8})$/, "$1$2")
     .replace(/^549(\d{10})$/, "54$1")
     .replace(/^521(\d{10})$/, "52$1");
+}
+
+// The spellings the same person's number may have on the contact, the one asked for first: a Brazilian
+// mobile with and without its 9, an Argentine one likewise, a Mexican one with and without the 1. A
+// Brazilian number that is a landline without the 9 is another line, so it is not one of them.
+export function phoneSpellings(phone: string): string[] {
+  const pairs: Array<[RegExp, (...m: string[]) => string]> = [
+    [/^\+(55\d{2})9([6-9]\d{7})$/, (_m, a, b) => `+${a}${b}`],
+    [/^\+(55\d{2})([6-9]\d{7})$/, (_m, a, b) => `+${a}9${b}`],
+    [/^\+549(\d{10})$/, (_m, a) => `+54${a}`],
+    [/^\+54([1-8]\d{9})$/, (_m, a) => `+549${a}`],
+    [/^\+521(\d{10})$/, (_m, a) => `+52${a}`],
+    [/^\+52([2-9]\d{9})$/, (_m, a) => `+521${a}`],
+  ];
+  const other = pairs.find(([re]) => re.test(phone));
+  return other ? [phone, phone.replace(other[0], other[1])] : [phone];
+}
+
+// Whether a source id on this channel is the customer's address. On any other it is the channel's own
+// id of the person or a random one, and digits in it are no phone. A session WhatsApp writes to the
+// contact's phone and keys the pairing by WhatsApp's LID, which is digits too.
+function addressedByPhone(inbox: ProactiveInbox): boolean {
+  return (
+    inboxSupportsTemplates(inbox) ||
+    inbox.channelType === "Channel::Sms" ||
+    inbox.channelType === "Channel::TwilioSms"
+  );
 }
 
 // Whether a conversation is proven to be of another number than `phone`: a contact that two were merged
@@ -70,15 +100,18 @@ function numberKeyOf(sourceId: string | null | undefined): string | null {
 async function conversationsForNumber(
   client: ChatwootClient,
   contactId: number,
-  chatwootInboxId: number,
+  inbox: ProactiveInbox,
   phone: string,
 ): Promise<{
   inInbox: ChatwootConversationRef[];
   ofNumber: ChatwootConversationRef[];
 }> {
+  const { chatwootInboxId } = inbox;
   const inInbox = (await client.listContactConversations(contactId)).filter(
     (c) => c.inboxId === chatwootInboxId,
   );
+  // The message goes to the contact there, whose number is the one looked up.
+  if (!addressedByPhone(inbox)) return { inInbox, ofNumber: inInbox };
   const possible = inInbox.filter((c) => !ofAnotherNumber(c.sourceId, phone));
   const proven = possible.filter((c) => numberKeyOf(c.sourceId) !== null);
   if (proven.length === possible.length) return { inInbox, ofNumber: proven };
@@ -237,7 +270,12 @@ export function chatwootProactiveChannel(p: {
   const located = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
-    at: { displayId: number; status: string; opened: boolean },
+    at: {
+      displayId: number;
+      status: string;
+      canReply: boolean | null;
+      opened: boolean;
+    },
   ): Promise<LocatedConversation> => {
     const mirror =
       (await mirrorOf(inbox, at.displayId)) ??
@@ -251,76 +289,209 @@ export function chatwootProactiveChannel(p: {
         (await learnPairing(client, inbox, at.displayId)),
       testActivatedAt: mirror?.testActivatedAt ?? null,
       opened: at.opened,
+      canReply: at.canReply,
     };
   };
 
-  // The contact of a phone, created in the inbox when there is none. Chatwoot refuses the create with
+  // The spellings a phone is looked for by. A session WhatsApp, the bridge behind an API inbox and a
+  // Twilio WhatsApp save the number as WhatsApp writes it. A Twilio inbox that opens conversations is an
+  // SMS one, where the other spelling is another address.
+  const spellingsOn = (
+    inbox: ProactiveInbox,
+    phone: string,
+    reach: TextReach,
+  ): string[] => {
+    const asWhatsAppWrites =
+      inbox.channelType === "Channel::Api" ||
+      (inbox.channelType === "Channel::TwilioSms" &&
+        reach === "existing_conversation") ||
+      (inbox.channelType === "Channel::Whatsapp" &&
+        !inboxSupportsTemplates(inbox));
+    return asWhatsAppWrites ? phoneSpellings(phone) : [phone];
+  };
+
+  // The contacts of a phone in those spellings, the one asked for first. One person may be two of them:
+  // one a system imported and one the WhatsApp side saved.
+  const findContacts = async (
+    client: ChatwootClient,
+    spellings: readonly string[],
+  ): Promise<number[]> => {
+    const ids = new Set<number>();
+    for (const spelling of spellings) {
+      const id = await client.findContactIdByPhone(spelling);
+      if (id !== null) ids.add(id);
+    }
+    return [...ids];
+  };
+
+  // The contacts of a phone, one created in the inbox when there is none. Chatwoot refuses the create with
   // 422 when the phone was taken since the look (the customer's own first message, another inbox's
   // dispatch, a person), and the contact that took it is the one to use.
-  const contactOf = async (
+  const contactsOf = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
     phone: string,
-  ): Promise<number> => {
-    const known = await client.findContactIdByPhone(phone);
-    if (known !== null) return known;
+    spellings: readonly string[],
+  ): Promise<[number, ...number[]]> => {
+    const [known, ...others] = await findContacts(client, spellings);
+    if (known !== undefined) return [known, ...others];
     try {
-      return await client.createContactInInbox({
-        inboxId: inbox.chatwootInboxId,
-        phone,
-      });
+      return [
+        await client.createContactInInbox({
+          inboxId: inbox.chatwootInboxId,
+          phone,
+        }),
+      ];
     } catch (err) {
       if (!(err instanceof ChatwootApiError) || err.status !== 422) throw err;
-      const taken = await client.findContactIdByPhone(phone);
-      if (taken === null) throw err;
-      return taken;
+      const [taken, ...rest] = await findContacts(client, spellings);
+      if (taken === undefined) throw err;
+      return [taken, ...rest];
     }
   };
 
-  // The conversation of the inbox a message to `phone` goes to, null for a new one, and all of the
-  // contact's there.
+  // The conversation of the inbox a message to `phone` goes to, looked for in every contact of the
+  // person, or null for a new one, with the contact a new one is opened for and all it has there: the
+  // one of the newest conversation in the inbox, else the first.
   const conversationOf = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
-    contactId: number,
+    contactIds: readonly [number, ...number[]],
     phone: string,
+    reach: TextReach,
   ): Promise<{
+    contactId: number;
     inInbox: ChatwootConversationRef[];
-    at: { displayId: number; status: string } | null;
+    at: { displayId: number; status: string; canReply: boolean | null } | null;
   }> => {
-    const { inInbox, ofNumber } = await conversationsForNumber(
-      client,
-      contactId,
-      inbox.chatwootInboxId,
-      phone,
-    );
+    const all: Array<{
+      contactId: number;
+      inInbox: ChatwootConversationRef[];
+      ofNumber: ChatwootConversationRef[];
+    }> = [];
+    for (const contactId of contactIds)
+      all.push({
+        contactId,
+        ...(await conversationsForNumber(client, contactId, inbox, phone)),
+      });
     const lock = await client.inboxLocksToSingleConversation(
       inbox.chatwootInboxId,
     );
-    const pick = chooseConversation(ofNumber, lock);
-    if (pick === null) return { inInbox, at: null };
-    return {
-      inInbox,
-      at: {
-        displayId: pick,
-        status: ofNumber.find((c) => c.id === pick)?.status ?? "open",
-      },
+    const ofNumber = all.flatMap((c) => c.ofNumber);
+    // Where nothing can be opened, one that takes the text now is used over a newer or an open one that
+    // does not, and a resolved one is reached too.
+    const answerable = ofNumber.filter((c) => c.canReply === true);
+    const pick =
+      reach === "existing_conversation"
+        ? (chooseConversation(answerable, lock) ??
+          chooseConversation(answerable, true) ??
+          chooseConversation(ofNumber, lock) ??
+          chooseConversation(ofNumber, true))
+        : chooseConversation(ofNumber, lock);
+    const picked = ofNumber.find((c) => c.id === pick);
+    const newest = Math.max(...all.flatMap((c) => c.inInbox.map((v) => v.id)));
+    const { contactId, inInbox } = all.find((c) =>
+      c.inInbox.some((v) => v.id === newest),
+    ) ?? {
+      contactId: contactIds[0],
+      inInbox: [],
     };
+    return {
+      contactId,
+      inInbox,
+      at: picked
+        ? {
+            displayId: picked.id,
+            status: picked.status ?? "open",
+            canReply: picked.canReply ?? null,
+          }
+        : null,
+    };
+  };
+
+  // The pairing a new conversation of a contact keeps where the source id is a random one: without it
+  // Chatwoot draws another, and the agent's thread, which is the pairing's, starts over. The newest
+  // conversation's, else any the contact has on the inbox.
+  const pairingToKeep = async (
+    client: ChatwootClient,
+    inbox: ProactiveInbox,
+    contactId: number,
+    inInbox: ChatwootConversationRef[],
+  ): Promise<string | null> => {
+    const newest = inInbox
+      .filter((c) => c.sourceId)
+      .sort((a, b) => b.id - a.id)[0]?.sourceId;
+    if (newest) return newest;
+    const ids = await client.listContactSourceIds(
+      contactId,
+      inbox.chatwootInboxId,
+    );
+    return ids.at(-1) ?? null;
+  };
+
+  // Posts as the agent's own bot, answering the id Chatwoot gave the message.
+  const sendAsBot = async (
+    conversation: LocatedConversation,
+    post: (client: ChatwootClient) => Promise<unknown>,
+  ): Promise<{ messageId: number | null }> => {
+    const client = await botClient(
+      base,
+      p.tenantId,
+      p.agentId,
+      conversation.chatwootInstanceId,
+      clientDeps,
+    ).catch((err: unknown) => {
+      throw new SendNotStartedError(err);
+    });
+    const res = await post(client);
+    const id = Number((res as { id?: unknown } | null)?.id);
+    return { messageId: Number.isInteger(id) && id > 0 ? id : null };
   };
 
   return {
     supportsTemplates: inboxSupportsTemplates,
 
-    async locateConversation({ inbox, phone, open }) {
+    // An API inbox may set a reply window, and a Twilio one has WhatsApp's when it carries WhatsApp.
+    async textReach(inbox) {
+      const reach = inboxTextReach(inbox);
+      if (
+        inbox.channelType !== "Channel::Api" &&
+        inbox.channelType !== "Channel::TwilioSms"
+      )
+        return reach;
       const client = await admin(inbox.chatwootInstanceId);
-      const known = await client.findContactIdByPhone(phone);
+      const live = (await client.getInbox(inbox.chatwootInboxId)) as {
+        medium?: unknown;
+        additional_attributes?: { agent_reply_time_window?: unknown } | null;
+      } | null;
+      const window = live?.additional_attributes?.agent_reply_time_window;
+      const windowed =
+        inbox.channelType === "Channel::Api"
+          ? window != null && String(window).trim() !== ""
+          : live?.medium === "whatsapp";
+      return windowed ? "existing_conversation" : reach;
+    },
+
+    async locateConversation({ inbox, phone, open, reach, forSend }) {
+      const client = await admin(inbox.chatwootInstanceId);
+      const spellings = spellingsOn(inbox, phone, reach);
+      const [known, ...others] = await findContacts(client, spellings);
       const found =
-        known === null
+        known === undefined
           ? null
-          : (await conversationOf(client, inbox, known, phone)).at;
+          : (
+              await conversationOf(
+                client,
+                inbox,
+                [known, ...others],
+                phone,
+                reach,
+              )
+            ).at;
       if (!open) {
         const at = found;
         if (at === null) return null;
+        if (forSend) return located(client, inbox, { ...at, opened: false });
         // Opens nothing. The pairing is asked for only where the test was switched on, the one place a
         // send can follow.
         const mirror = await mirrorOf(inbox, at.displayId);
@@ -336,39 +507,46 @@ export function chatwootProactiveChannel(p: {
           contactInboxId,
           testActivatedAt: mirror?.testActivatedAt ?? null,
           opened: false,
+          canReply: at.canReply,
         };
       }
       if (found) return located(client, inbox, { ...found, opened: false });
       // Something is missing: one dispatch at a time per customer, from a new look to the write, so the
       // next one finds what this one opened. The wait for the pairing is outside, since by then there is
-      // nothing left to open.
+      // nothing left to open. Every spelling of a number is the same customer.
+      const customer = [...spellings].sort()[0];
       const at = await (p.deps?.holds ?? customerHolds).run(
-        `${inbox.chatwootInstanceId}:${inbox.chatwootInboxId}:${phone}`,
+        `${inbox.chatwootInstanceId}:${inbox.chatwootInboxId}:${customer}`,
         async () => {
-          const contactId = await contactOf(client, inbox, phone);
-          const { inInbox, at: existing } = await conversationOf(
-            client,
-            inbox,
+          const contacts = await contactsOf(client, inbox, phone, spellings);
+          const {
             contactId,
-            phone,
-          );
+            inInbox,
+            at: existing,
+          } = await conversationOf(client, inbox, contacts, phone, reach);
           if (existing) return { ...existing, opened: false };
+          const sourceId = addressedByPhone(inbox)
+            ? null
+            : await pairingToKeep(client, inbox, contactId, inInbox);
           const created = await client.createConversation({
             inboxId: inbox.chatwootInboxId,
             contactId,
+            ...(sourceId === null ? {} : { sourceId }),
             status: "pending",
             customAttributes: { [PROACTIVE_TO_ATTRIBUTE]: phone },
           });
           // An inbox that locks to a single conversation answers the contact's latest one instead, which
           // is one left out above.
           if (
-            ofAnotherNumber(created.sourceId, phone) ||
+            (addressedByPhone(inbox) &&
+              ofAnotherNumber(created.sourceId, phone)) ||
             inInbox.some((c) => c.id === created.id)
           )
             return null;
           return {
             displayId: created.id,
             status: created.status ?? "pending",
+            canReply: created.canReply,
             opened: true,
           };
         },
@@ -381,22 +559,29 @@ export function chatwootProactiveChannel(p: {
       return client.listTemplateDefinitions(inbox.chatwootInboxId);
     },
 
-    async sendTemplate(conversation, payload, sendId) {
-      const client = await botClient(
-        base,
-        p.tenantId,
-        p.agentId,
-        conversation.chatwootInstanceId,
-        clientDeps,
-      ).catch((err: unknown) => {
-        throw new SendNotStartedError(err);
-      });
-      const res = await client.sendTemplate(
+    sendTemplate: (conversation, payload, sendId) =>
+      sendAsBot(conversation, (client) =>
+        client.sendTemplate(conversation.chatwootConversationId, {
+          ...payload,
+          sendId,
+        }),
+      ),
+
+    sendText: (conversation, text, sendId) =>
+      sendAsBot(conversation, (client) =>
+        client.sendMessage(
+          conversation.chatwootConversationId,
+          literalForChatwoot(text),
+          { sendId },
+        ),
+      ),
+
+    async canReply(conversation) {
+      const client = await admin(conversation.chatwootInstanceId);
+      const live = (await client.getConversation(
         conversation.chatwootConversationId,
-        { ...payload, sendId },
-      );
-      const id = Number((res as { id?: unknown } | null)?.id);
-      return { messageId: Number.isInteger(id) && id > 0 ? id : null };
+      )) as { can_reply?: unknown } | null;
+      return typeof live?.can_reply === "boolean" ? live.can_reply : null;
     },
 
     async findSent(conversation, sendId) {

@@ -139,7 +139,7 @@ Consequences worth knowing:
 
 ### Proactive messages on the same receptor
 
-A `GENERIC` receptor also takes `kind: "proactive_message"` (fire a registered message by key to a phone number, sent as an approved WhatsApp template) and `kind: "proactive_message.status"` (ask where one stands), with the instance's own authentication. Their answers add `delivery_id`, `status` and `reason`, and two outcomes: `refused` and `status`. A body of either kind must be what the signature covers, and a test reception ignores it. The whole feature is in [proactive-messages.md](proactive-messages.md).
+A `GENERIC` receptor also takes `kind: "proactive_message"` (fire a registered message by key to a phone number, sent as an approved WhatsApp template or a text, by inbox) and `kind: "proactive_message.status"` (ask where one stands), with the instance's own authentication. Their answers add `delivery_id`, `status` and `reason`, and two outcomes: `refused` and `status`. A body of either kind must be what the signature covers, and a test reception ignores it. The whole feature is in [proactive-messages.md](proactive-messages.md).
 
 ## Mappers (`src/modules/integrations/mappers.ts`)
 

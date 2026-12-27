@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { loadAgentConfig } from "@/graph/prepare";
@@ -15,7 +15,11 @@ import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
-import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
+import {
+  type ClaimedJob,
+  dedupeKeyStartsWith,
+  enqueueJob,
+} from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { proactiveSendMode } from "@/modules/service-window/service";
 import { attachSignature, signatureFor } from "@/modules/signature/service";
@@ -275,7 +279,11 @@ export function mediaFallbackDedupeKey(
   instanceId: bigint,
   messageId: number,
 ): string {
-  return `msg:${instanceId}:${messageId}`;
+  return `${mediaFallbackKeyPrefix(instanceId)}${messageId}`;
+}
+
+function mediaFallbackKeyPrefix(instanceId: bigint): string {
+  return `msg:${instanceId}:`;
 }
 
 // Acts on a failure: arms the text for a media failure that has one, and writes the line in every
@@ -700,6 +708,24 @@ export async function mediaFallbackHandler(
   return { outcome: "done" };
 }
 
+// Retires this conversation's pending fallbacks, or clears the body of every one. The key names the
+// message and not the conversation, so the rows are the instance's by key prefix, which reaches an index
+// under the tenant policy (`dedupeKeyStartsWith`), and the conversation is matched on those alone.
+export function forgetMediaFallbacksSql(
+  step: "retire" | "clear",
+  instanceId: bigint,
+  conversationId: number,
+): Prisma.Sql {
+  return Prisma.sql`
+    UPDATE scheduler_jobs
+       SET ${step === "retire" ? Prisma.sql`status = 'DONE'` : Prisma.sql`payload_secret = NULL`},
+           updated_at = now()
+     WHERE ${dedupeKeyStartsWith(mediaFallbackKeyPrefix(instanceId))}
+       AND kind = 'MEDIA_TEXT_FALLBACK'
+       ${step === "retire" ? Prisma.sql`AND status = 'PENDING'` : Prisma.empty}
+       AND payload->'conversationId' = to_jsonb(${conversationId}::int)`;
+}
+
 // WHAT A `/reset` DOES TO THIS CONVERSATION'S FALLBACKS. A pending one is retired (its reply
 // belongs to the episode the command closed, and the job's own reset fence would stop it anyway), and
 // every one of them, DEAD included, loses the body while keeping its row: the key is the dedupe a
@@ -713,52 +739,14 @@ export async function forgetMediaFallbacks(params: {
   conversationId: number;
   base?: PrismaClient;
 }): Promise<void> {
-  const run = (db: ScopedDb) =>
-    db.schedulerJob.updateMany({
-      where: {
-        kind: "MEDIA_TEXT_FALLBACK",
-        AND: [
-          {
-            payload: {
-              path: ["instanceId"],
-              equals: String(params.instanceId),
-            },
-          },
-          {
-            payload: {
-              path: ["conversationId"],
-              equals: params.conversationId,
-            },
-          },
-        ],
-      },
-      data: { payloadSecret: null },
-    });
-  const retire = (db: ScopedDb) =>
-    db.schedulerJob.updateMany({
-      where: {
-        kind: "MEDIA_TEXT_FALLBACK",
-        status: "PENDING",
-        AND: [
-          {
-            payload: {
-              path: ["instanceId"],
-              equals: String(params.instanceId),
-            },
-          },
-          {
-            payload: {
-              path: ["conversationId"],
-              equals: params.conversationId,
-            },
-          },
-        ],
-      },
-      data: { status: "DONE" },
-    });
+  const { instanceId, conversationId } = params;
   const both = async (db: ScopedDb) => {
-    await retire(db);
-    await run(db);
+    await db.$executeRaw(
+      forgetMediaFallbacksSql("retire", instanceId, conversationId),
+    );
+    await db.$executeRaw(
+      forgetMediaFallbacksSql("clear", instanceId, conversationId),
+    );
   };
   if (params.base)
     await runScopedOn(params.base, sysCtx(params.tenantId), both);

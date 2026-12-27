@@ -2,6 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn } from "@/lib/tenancy";
+import {
+  retireThreadRemindersSql,
+  tombstoneRemindersSql,
+} from "@/modules/appointments/reminders";
+import { owedRowsSql, waitingResumesSql } from "@/modules/availability/resume";
+import { forgetMediaFallbacksSql } from "@/modules/chatwoot/channel-failure";
 import { followUpSweepSelectionSql } from "@/modules/followups/handlers";
 import { snoozedSweepSelectionSql } from "@/modules/followups/snoozed";
 import { syncedDocumentsSql } from "@/modules/rag/source";
@@ -52,8 +58,18 @@ interface PlanNode {
 }
 
 function nodesOn(node: PlanNode, relation: string): PlanNode[] {
-  const own = node["Relation Name"] === relation ? [node] : [];
+  // An UPDATE names its table on the node that writes; the read is the scan under it.
+  const own =
+    node["Relation Name"] === relation && node["Node Type"] !== "ModifyTable"
+      ? [node]
+      : [];
   return [...own, ...(node.Plans ?? []).flatMap((p) => nodesOn(p, relation))];
+}
+
+function bitmapScans(node: PlanNode): PlanNode[] {
+  return (node.Plans ?? []).flatMap((p) =>
+    p["Node Type"] === "Bitmap Index Scan" ? [p] : bitmapScans(p),
+  );
 }
 
 async function planOf(sql: Prisma.Sql): Promise<PlanNode> {
@@ -111,7 +127,11 @@ async function indexColumns(name: string): Promise<string[]> {
 async function expectDedupeLookups(plan: PlanNode): Promise<void> {
   const reads = nodesOn(plan, "scheduler_jobs");
   expect(reads.length).toBeGreaterThan(0);
-  for (const node of reads) {
+  // A bitmap scan names the index and the condition on the nodes under it, one per side of an OR.
+  const lookups = reads.flatMap((node) =>
+    node["Node Type"] === "Bitmap Heap Scan" ? bitmapScans(node) : [node],
+  );
+  for (const node of lookups) {
     expect(node["Node Type"]).not.toBe("Seq Scan");
     const cond = node["Index Cond"] ?? "";
     expect(cond).toContain("dedupe_key");
@@ -176,6 +196,29 @@ describe.skipIf(!dbUp)(
         }),
       );
       await expectDedupeLookups(plan);
+    });
+
+    test("the answers owed at the opening, and those of some agents", async () => {
+      await expectDedupeLookups(await planOf(owedRowsSql()));
+      await expectDedupeLookups(await planOf(waitingResumesSql([1n, 2n])));
+    });
+
+    test("the stamps on an event's and on a conversation's reminders", async () => {
+      await expectDedupeLookups(
+        await planOf(tombstoneRemindersSql(tenantId, "google", "ev_1", true)),
+      );
+      await expectDedupeLookups(
+        await planOf(retireThreadRemindersSql(tenantId, "1:2:3")),
+      );
+    });
+
+    test("a reset's two updates on the media fallbacks", async () => {
+      await expectDedupeLookups(
+        await planOf(forgetMediaFallbacksSql("retire", 7n, 11)),
+      );
+      await expectDedupeLookups(
+        await planOf(forgetMediaFallbacksSql("clear", 7n, 11)),
+      );
     });
 
     test("the portal sync's read of its documents", async () => {

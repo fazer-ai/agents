@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { type AgentNudge, parseThreadId, runAgentNudge } from "@/graph/nudge";
@@ -41,6 +41,7 @@ import { recordGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   type ClaimedJob,
   cancelPendingJobsByPrefix,
+  dedupeKeyStartsWith,
   enqueueJob,
   jobRetired,
   jobRetiredStrict,
@@ -376,22 +377,58 @@ async function retireReminderJobs(
   // running handler already claimed, and only the moved token still stops that stale send. On a
   // cancel the stamp stands alone, and an unmoved token lets the in-flight run's `rescheduleJob` CAS
   // merge its retry counter forward.
-  await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    // LIKE needs its own escaping (Google recurrence ids carry `_`).
-    const likePrefix = `${reminderPrefix(provider, eventId).replace(
-      /[\\%_]/g,
-      "\\$&",
-    )}%`;
-    const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
-    await db.$executeRaw`
-      UPDATE scheduler_jobs
-         SET payload = payload || ${stamp}::jsonb,
-             claim_seq = claim_seq + ${armFollows ? 1 : 0},
-             updated_at = now()
-       WHERE tenant_id = ${tenantId}
-         AND kind = 'APPOINTMENT_REMINDER'
-         AND dedupe_key LIKE ${likePrefix}`;
-  });
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.$executeRaw(
+      tombstoneRemindersSql(tenantId, provider, eventId, armFollows),
+    ),
+  );
+}
+
+// The two stamps below find their rows by key prefix, which reaches an index under the tenant policy
+// (`dedupeKeyStartsWith`): by `kind`, a `LIKE` or the payload alone they walked the tenant's rows.
+export function tombstoneRemindersSql(
+  tenantId: bigint,
+  provider: string,
+  eventId: string,
+  armFollows: boolean,
+): Prisma.Sql {
+  const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
+  return Prisma.sql`
+    UPDATE scheduler_jobs
+       SET payload = payload || ${stamp}::jsonb,
+           claim_seq = claim_seq + ${armFollows ? 1 : 0},
+           updated_at = now()
+     WHERE tenant_id = ${tenantId}
+       AND kind = 'APPOINTMENT_REMINDER'
+       AND ${dedupeKeyStartsWith(reminderPrefix(provider, eventId))}`;
+}
+
+export function retireThreadRemindersSql(
+  tenantId: bigint,
+  threadId: string,
+): Prisma.Sql {
+  const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
+  return Prisma.sql`
+    UPDATE scheduler_jobs
+       SET status = CASE
+                      WHEN status IN ('PENDING', 'CLAIMED')
+                        THEN 'DONE'::"SchedulerJobStatus"
+                      ELSE status
+                    END,
+           payload = payload || ${stamp}::jsonb,
+           claim_seq = claim_seq + 1,
+           updated_at = now()
+     WHERE tenant_id = ${tenantId}
+       AND kind = 'APPOINTMENT_REMINDER'
+       AND ${dedupeKeyStartsWith(REMINDER_KEY_ROOT)}
+       AND payload->>'threadId' = ${threadId}
+       AND NOT EXISTS (
+             SELECT 1 FROM appointments a
+              WHERE a.tenant_id = ${tenantId}
+                AND a.provider = COALESCE(NULLIF(payload->>'provider', ''), ${GOOGLE_CALENDAR_PROVIDER})
+                AND a.external_id = payload->>'eventId'
+                AND a.thread_id = ${threadId}
+                AND a.cancelled_at IS NULL)`;
 }
 
 // Retire the appointment reminders THIS conversation armed, except those of a booking whose record still
@@ -417,29 +454,9 @@ export async function cancelThreadAppointments(
     await calendarPathInUse(tenantId, threadId, base),
     base,
   );
-  return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
-    return db.$executeRaw`
-      UPDATE scheduler_jobs
-         SET status = CASE
-                        WHEN status IN ('PENDING', 'CLAIMED')
-                          THEN 'DONE'::"SchedulerJobStatus"
-                        ELSE status
-                      END,
-             payload = payload || ${stamp}::jsonb,
-             claim_seq = claim_seq + 1,
-             updated_at = now()
-       WHERE tenant_id = ${tenantId}
-         AND kind = 'APPOINTMENT_REMINDER'
-         AND payload->>'threadId' = ${threadId}
-         AND NOT EXISTS (
-               SELECT 1 FROM appointments a
-                WHERE a.tenant_id = ${tenantId}
-                  AND a.provider = COALESCE(NULLIF(payload->>'provider', ''), ${GOOGLE_CALENDAR_PROVIDER})
-                  AND a.external_id = payload->>'eventId'
-                  AND a.thread_id = ${threadId}
-                  AND a.cancelled_at IS NULL)`;
-  });
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.$executeRaw(retireThreadRemindersSql(tenantId, threadId)),
+  );
 }
 
 // True while this conversation (by thread) holds at least one LIVE appointment: a record that has

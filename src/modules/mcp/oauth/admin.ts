@@ -10,8 +10,9 @@ import {
 } from "@/lib/tenancy";
 import { auditMutationOn, projectionMoved } from "@/modules/audit/service";
 import { validateRedirectUris } from "@/modules/mcp/oauth/dcr";
-import { lockGrant } from "@/modules/mcp/oauth/grant-lock";
-import { MCP_SCOPES, revokeAccessToken } from "@/modules/mcp/oauth/tokens";
+import { endCodes } from "@/modules/mcp/oauth/grant";
+import { lockClientShared, lockGrant } from "@/modules/mcp/oauth/grant-lock";
+import { MCP_SCOPES } from "@/modules/mcp/oauth/tokens";
 
 // Admin management of OUR MCP server (the third transport) — OAuth clients + active tokens. The
 // mcp_oauth_* tables are GLOBAL (no RLS), so every query uses basePrisma and the SUPER_ADMIN gate at
@@ -251,7 +252,8 @@ export async function updateClient(
 }
 
 // Deleting a client cascades to its tokens: revoke every access + refresh token first (a denylisted
-// access jti 401s at once; revoked refresh tokens can't mint new ones), then remove the client row.
+// access jti 401s at once; revoked refresh tokens can't mint new ones) and end every code not
+// exchanged yet, then remove the client row.
 export async function deleteClient(
   ctx: TenantContext,
   clientId: string,
@@ -278,6 +280,7 @@ export async function deleteClient(
       where: { clientId, revokedAt: null },
       data: { revokedAt: now },
     });
+    const codes = await endCodes(db, { clientId });
     const res = await db.mcpOAuthClient.deleteMany({ where: { clientId } });
     if (res.count === 0)
       throw new NotFoundError(
@@ -295,6 +298,7 @@ export async function deleteClient(
         ...clientAuditProjection(before),
         revokedAccessTokens: access.count,
         revokedRefreshTokens: refresh.count,
+        endedCodes: codes.length,
       },
     });
   });
@@ -355,8 +359,9 @@ export async function listActiveTokens(
   }));
 }
 
-// Revokes an active access token by jti (immediate denylist) AND every non-revoked refresh token for
-// the same client+user, so the client cannot simply mint a fresh access token from a live refresh.
+// Ends the connection an access token belongs to: revokes every live access token (immediate
+// denylist) and refresh token of the same client+user, and ends the codes not exchanged yet, so the
+// client has nothing left to work with or to mint a fresh access token from.
 export async function revokeToken(
   ctx: TenantContext,
   jti: string,
@@ -373,6 +378,7 @@ export async function revokeToken(
     });
     if (!owner)
       throw new NotFoundError("mcp token not found", "errors.mcpTokenNotFound");
+    await lockClientShared(db, owner.clientId);
     await lockGrant(db, owner.clientId, owner.userId);
     const [locked] = await db.$queryRaw<{ id: bigint }[]>`
       SELECT id FROM mcp_oauth_access_tokens WHERE jti = ${jti} FOR UPDATE`;
@@ -388,10 +394,19 @@ export async function revokeToken(
         revokedAt: true,
       },
     });
-    await revokeAccessToken(jti, db);
+    // Every live access token of the client+user, and not only the `jti` named: an exchange or
+    // a refresh that committed while this waited for the lock issued another one.
+    const access = await db.mcpOAuthAccessToken.updateMany({
+      where: { clientId: row.clientId, userId: row.userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
     const refresh = await db.mcpOAuthRefreshToken.updateMany({
       where: { clientId: row.clientId, userId: row.userId, revokedAt: null },
       data: { revokedAt: new Date() },
+    });
+    const codes = await endCodes(db, {
+      clientId: row.clientId,
+      userId: row.userId,
     });
     // Recorded on every apply, including the token that was already revoked. Revoking is an operator
     // reaching for a live session, not a form being saved, and the same reasoning the conversation
@@ -407,7 +422,11 @@ export async function revokeToken(
         scopes: row.scopes,
         alreadyRevoked: row.revokedAt !== null,
       },
-      after: { revokedRefreshTokens: refresh.count },
+      after: {
+        revokedAccessTokens: access.count,
+        revokedRefreshTokens: refresh.count,
+        endedCodes: codes.length,
+      },
     });
   });
 }

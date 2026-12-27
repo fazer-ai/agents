@@ -144,6 +144,9 @@ def decide(f):
         edge, why = f["edge_mode"], "this server already has the fazer.ai entry point in this mode"
     elif coolify and coolify["can_share_proxy"]:
         edge, why = "coolify", "Coolify's proxy owns 80/443 and can route to our entry point"
+    elif coolify and coolify["proxy"] and f.get("proxy_state") != "running" and not busy:
+        # The ports look free only while it is down. Taking them would keep the sites it serves offline.
+        edge, why = None, "Coolify's proxy is stopped: start it and probe again, or ask the user before taking 80/443"
     elif busy:
         edge, why = "host", "another proxy owns port " + "/".join(busy) + ": it has to forward our domains"
     else:
@@ -234,7 +237,10 @@ def template(rel):
 
 def override(service):
     web = SERVICES[service][1]
-    return (f"services:\n  {web}:\n    networks:\n      default:\n      {NETWORK}:\n"
+    # `name` makes a plain `docker compose` run in the directory reach this project, not a new one with empty
+    # volumes. `up --wait` gives up at the first `unhealthy`, so the migrations of a first boot get a grace period.
+    return (f"name: fazer-ai-{service}\nservices:\n  {web}:\n    healthcheck:\n      start_period: 10m\n"
+            f"    networks:\n      default:\n      {NETWORK}:\n"
             f"        aliases:\n          - fazer-ai-{service}\n"
             f"networks:\n  {NETWORK}:\n    external: true\n")
 
@@ -255,6 +261,10 @@ def caddyfile(mode, hosts, email):
 
 
 def edge_override(mode, hosts, port):
+    return "name: fazer-ai-edge\n" + edge_services(mode, hosts, port)
+
+
+def edge_services(mode, hosts, port):
     if mode == "own":
         return "services:\n  edge:\n    ports:\n      - '80:80'\n      - '443:443'\n      - '443:443/udp'\n"
     if mode == "host":
@@ -308,29 +318,31 @@ def cmd_prepare(args):
     current = state.get("@mode")
     if current and current != args.edge:
         fail(f"the entry point of this server is in mode {current!r}, not {args.edge!r}",
-             hint="changing it moves who answers 80/443: remove /opt/fazer-ai/edge/mode only on purpose")
+             hint="changing it moves who answers 80/443: remove /opt/fazer-ai/edge/mode only on purpose, "
+                  "then prepare agents again, since its .env counts the proxies in front")
     if hosts.get(service) not in (None, host):
         fail(f"{service} was prepared for {hosts[service]}; its .env carries that address")
     taken = [s for s, h in hosts.items() if h == host and s != service]
     if taken:
         fail(f"{host} already belongs to {taken[0]}")
     hosts[service] = host
-    port = int(state.get("@port") or args.edge_port)
+    port = args.edge_port or int(state.get("@port") or 8088)
     email = args.acme_email or state.get("@email", "")
 
     env = ENVS[service](host, args)
     # An empty host port on loopback: Docker picks a free one, so nothing collides and nothing is public.
     env[PORT_VAR[service]] = "127.0.0.1:"
+    # What a repeated prepare still rewrites in a kept .env.
+    moves = {IMAGE_VAR[service]: args.image} if args.image else {}
     if service == "agents":
         # The count of proxies in front of the app (docs/deploy.md): our Caddy, plus the one before it.
-        env["TRUSTED_PROXY_HOPS"] = "1" if args.edge == "own" else "2"
+        env["TRUSTED_PROXY_HOPS"] = moves["TRUSTED_PROXY_HOPS"] = "1" if args.edge == "own" else "2"
     envfile = "".join(f"{k}={v}\n" for k, v in env.items())
     d, e = f"{ROOT}/{service}", f"{ROOT}/edge"
     script = f"mkdir -p {d} {e}\nhad=no; [ -e {d}/.env ] && had=yes\n"
     script += put(f"{d}/.env", envfile, keep=True, mode="600")
-    if args.image:
-        var = IMAGE_VAR[service]
-        script += (f"{{ grep -v '^{var}=' {d}/.env || true; echo '{var}={args.image}'; }} > {d}/.env.new\n"
+    for var, value in moves.items():
+        script += (f"{{ grep -v '^{var}=' {d}/.env || true; echo '{var}={value}'; }} > {d}/.env.new\n"
                    f"chmod 600 {d}/.env.new; mv {d}/.env.new {d}/.env\n")
     script += put(f"{d}/docker-compose.yml", template(SERVICES[service][0]))
     script += put(f"{d}/docker-compose.override.yml", override(service))
@@ -425,7 +437,8 @@ def build_parser():
             p.add_argument("--email", default="", help="langfuse: login of the operator")
             p.add_argument("--keys-out", default="", help="langfuse: local 0600 file for the keys and the login")
             p.add_argument("--acme-email", default="")
-            p.add_argument("--edge-port", type=int, default=8088, help="--edge host: loopback port of the entry point")
+            p.add_argument("--edge-port", type=int, default=None,
+                           help="--edge host: loopback port of the entry point (default: the saved one, or 8088)")
         if name == "up":
             p.add_argument("--wait", type=int, default=900)
         p.set_defaults(fn=fn)

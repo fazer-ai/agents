@@ -16,7 +16,8 @@ python3 scripts/stack.py probe --ssh root@<VPS_IP> --ssh-opts "-i <chave>"
 |---|---|---|
 | `own` | 80 e 443 livres | publica 80/443 e emite os certificados |
 | `coolify` | Coolify com o proxy Traefik dele no ar | não publica porta nenhuma: o Traefik do Coolify chega nele por labels e emite os certificados |
-| `host` | outro proxy (nginx, Caddy, painel) ocupa 80/443 | publica `127.0.0.1:8088` e espera o proxy que já existe encaminhar os três domínios |
+| `host` | outro proxy (nginx, Caddy, painel) ocupa 80/443 | publica `127.0.0.1:8088` (outra porta: `--edge-port`) e espera o proxy que já existe encaminhar os três domínios |
+| `null` | o proxy do Coolify existe, mas está parado | nada ainda: as portas só parecem livres. Peça ao usuário para religar o proxy pelo Coolify e rode o `probe` de novo. Só use `own` se ele disser que o Coolify não volta |
 
 O modo vale para o servidor inteiro e fica gravado em `/opt/fazer-ai/edge/mode`. O `prepare` recusa trocar de modo no meio.
 
@@ -50,8 +51,8 @@ O `up` espera o serviço ficar saudável (o primeiro leva alguns minutos, pelo d
 No modo `coolify` nada é escrito no Coolify: nem no banco, nem em `/data/coolify`, nem pela API. Os nossos serviços não aparecem no painel dele, e isso é esperado: diga ao usuário.
 
 - **Só o ponto de entrada entra na rede `coolify`.** Nunca ligue o Chatwoot, o agents ou o Langfuse nela: lá os nomes `redis` e `postgres` respondem pelo Redis e pelo Postgres **do Coolify**.
-- **Não rode `docker compose pull` nos nossos projetos.** Ele move etiquetas compartilhadas (`redis:alpine`, `postgres:17-alpine`), e os outros serviços da máquina passariam para a imagem nova no próximo reinício. O `up` baixa só o que falta, mais as nossas imagens.
-- **Para parar um serviço, `docker compose stop`, não `down`.** Se a limpeza do Coolify estiver com a opção de apagar volumes sem uso, um volume sem container é apagado. Container parado ainda segura o volume.
+- **Não rode `docker compose pull` sem dizer o serviço.** Ele move etiquetas compartilhadas (`redis:alpine`, `postgres:17-alpine`), e os outros serviços da máquina passariam para a imagem nova no próximo reinício. O `up` baixa só o que falta, mais as nossas imagens.
+- **Para parar um serviço, `docker compose stop`, não `down`.** Rode dentro de `/opt/fazer-ai/<serviço>`. Se a limpeza do Coolify estiver com a opção de apagar volumes sem uso, um volume sem container é apagado. Container parado ainda segura o volume.
 - **O proxy do Coolify não é Traefik** (o `probe` mostra `can_share_proxy: false`): os labels não servem. Ofereça instalar pelo próprio Coolify (Tier A). Não troque o proxy do usuário.
 
 ## 4. Atrás de outro proxy (`host`)
@@ -64,5 +65,5 @@ O `prepare` e o `up` são os mesmos. O que falta é o proxy existente encaminhar
 
 - **O `/setup` do agents não pede token** (`SETUP_TOKEN_REQUIRED=false`): entregue `https://agents.<domínio>/setup`. Rede de segurança: `docker exec fazer-ai-agents-agents-1 bun set-admin <email> <senha>` (ver [`06`](06-setup-and-mcp.md)).
 - **Não declare `command:`** no agents: o CMD da imagem faz `bootstrap → migrate → serve`.
-- **Atualizar** é repetir o `up` do serviço.
+- **Atualizar** o agents ou o Chatwoot é repetir o `up`. No Langfuse, baixe antes só as duas imagens dele, no servidor: `cd /opt/fazer-ai/langfuse && docker compose pull langfuse langfuse-worker`, e depois o `up`.
 - Entregou os 5 itens do [contrato](01c-pick-tier.md) → etapa 6.

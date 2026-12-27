@@ -137,6 +137,13 @@ describe("which entry point fits the server", () => {
     expect(d.edge).toBe("own");
   });
 
+  test("Coolify's proxy being stopped does not hand its ports to us", async () => {
+    const stopped = { ...COOLIFY, proxy_state: "exited" };
+    const free = { port_80: "free", port_443: "free" };
+    expect((await decide({ ...stopped, ...free })).edge).toBeNull();
+    expect((await decide(stopped)).edge).toBe("host");
+  });
+
   test("the mode already in place wins", async () => {
     const d = await decide({ ...COOLIFY, edge_mode: "host" });
     expect(d.edge).toBe("host");
@@ -224,6 +231,34 @@ describe("prepare", () => {
         "coolify",
       );
     }
+  });
+
+  test("the hop count follows a mode changed on purpose, and the secrets stay", async () => {
+    await prepare("agents", "coolify");
+    const before = envOf("agents");
+    rmSync(join(root, "edge/mode"));
+    await prepare("agents", "own");
+    expect(envOf("agents")).toEqual({ ...before, TRUSTED_PROXY_HOPS: "1" });
+  });
+
+  test("an explicit entry point port wins over the saved one, which is kept otherwise", async () => {
+    const published = () => read("edge/docker-compose.override.yml");
+    await prepare("agents", "host");
+    expect(published()).toContain("127.0.0.1:8088:80");
+    await prepare("agents", "host", "--edge-port", "8090");
+    expect(published()).toContain("127.0.0.1:8090:80");
+    await prepare("agents", "host");
+    expect(published()).toContain("127.0.0.1:8090:80");
+  });
+
+  test("each directory names its project, and a first boot has time to migrate", async () => {
+    await prepare("agents");
+    const app = read("agents/docker-compose.override.yml");
+    expect(app).toStartWith("name: fazer-ai-agents\n");
+    expect(app).toContain("start_period: 10m");
+    expect(read("edge/docker-compose.override.yml")).toStartWith(
+      "name: fazer-ai-edge\n",
+    );
   });
 
   test("another host or another mode over an install is refused, and nothing is written", async () => {

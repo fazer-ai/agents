@@ -337,27 +337,42 @@ async function replacedTap(p: {
   return later !== null;
 }
 
-// Whether the customer's last tap on this dispatch chose another option since this one. A repeat of the
-// same button, or a return to it, leaves this choice standing. Throws when it cannot be read.
-async function choseAnother(p: {
+// The customer's newest choice on this dispatch, written as its tap arrives.
+async function noteChoice(p: {
   tenantId: bigint;
   dispatchId: bigint;
   messageId: number;
   optionText: string;
   base: PrismaClient;
-}): Promise<boolean> {
-  const last = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-    db.proactiveTap.findFirst({
-      where: {
-        dispatchId: p.dispatchId,
-        chatwootMessageId: { gt: p.messageId },
-      },
-      orderBy: { chatwootMessageId: "desc" },
-      select: { optionText: true },
-    }),
+}): Promise<void> {
+  await runScopedOn(
+    p.base,
+    sysCtx(p.tenantId),
+    (db) => db.$executeRaw`
+      UPDATE "proactive_dispatches"
+         SET "last_tap_message_id" = ${p.messageId},
+             "last_tap_option" = ${p.optionText}
+       WHERE "id" = ${p.dispatchId}
+         AND ("last_tap_message_id" IS NULL
+              OR "last_tap_message_id" < ${p.messageId})`,
   );
+}
+
+// Whether the customer's last tap on this dispatch is on another option. This one noted itself when it
+// arrived, so the last is this tap or a newer one. A repeat of the same button, or a return to it, leaves
+// this choice standing. Throws when it cannot be read.
+async function choseAnother(
+  db: ScopedDb,
+  p: { dispatchId: bigint; optionText: string },
+): Promise<boolean> {
+  const last = await db.proactiveDispatch.findUnique({
+    where: { id: p.dispatchId },
+    select: { lastTapOption: true },
+  });
   return (
-    last !== null && optionKey(last.optionText) !== optionKey(p.optionText)
+    last !== null &&
+    last.lastTapOption !== null &&
+    optionKey(last.lastTapOption) !== optionKey(p.optionText)
   );
 }
 
@@ -769,6 +784,15 @@ export async function handleProactiveTap(p: TapParams): Promise<TapVerdict> {
   const base = p.base ?? basePrisma;
   const now = p.deps?.now ?? (() => new Date());
   let target = await resolveTap({ ...p, base, now: now() });
+  // Before the wait for a turn: a run of another option that fails meanwhile gives way to this one.
+  if (target)
+    await noteChoice({
+      base,
+      tenantId: p.tenantId,
+      dispatchId: target.dispatch.id,
+      messageId: p.tap.messageId,
+      optionText: target.option.text,
+    });
   if (target?.option.behavior.type !== "action")
     return target ? answerTap(p, target, null) : "none";
   const queued = inDeliverySlot();
@@ -948,6 +972,7 @@ const CUT_RUN_SELECT = {
   answerText: true,
   answerSendId: true,
   closedAt: true,
+  gaveWayAt: true,
 } as const;
 
 type CutRun = {
@@ -959,6 +984,7 @@ type CutRun = {
   answerText: string | null;
   answerSendId: string | null;
   closedAt: Date | null;
+  gaveWayAt: Date | null;
 };
 
 // A run of the option's action, as its row and what follows need it.
@@ -1054,23 +1080,15 @@ async function runTap(
   };
   const stands = tapStands({ ...standingOf, base, standing });
   // Whether a failure still has somebody waiting for it: once a later tap chose another option, its text,
-  // its steps and its next call would run over that choice. Kept once true.
-  let replaced = false;
-  const checkReplaced = async (): Promise<boolean> => {
-    replaced ||= await choseAnother({
-      base,
-      tenantId: p.tenantId,
-      dispatchId: dispatch.id,
-      messageId: p.tap.messageId,
-      optionText: option.text,
+  // its steps and its next call would run over that choice.
+  const replaced = (unread: boolean): Promise<boolean> =>
+    scoped((db) => choseAnother(db, standingOf)).catch((err) => {
+      logger.warn(
+        { err, conversation: p.conversation.chatwootConversationId },
+        "proactive message: could not read whether the customer chose another option since a tap",
+      );
+      return unread;
     });
-    return replaced;
-  };
-  const replacedUnread = (err: unknown) =>
-    logger.warn(
-      { err, conversation: p.conversation.chatwootConversationId },
-      "proactive message: could not read whether the customer chose another option since a tap",
-    );
 
   // From the tool's end on, the same for the run made here and for one a stopped process left: the text,
   // the steps and the row. Answers whether the text went out here, or was already in the conversation.
@@ -1097,10 +1115,20 @@ async function runTap(
       detail: run.detail,
       answerText: run.answerText,
     };
+    // Whether this failure left its text or steps out for another option.
+    let gaveWay = false;
+    let fate: ReplyFate | "landed" = "replaced";
+    let effects: Awaited<ReturnType<typeof afterRun>> = {
+      done: [],
+      closed: false,
+    };
+    const detailOf = (fate: ReplyFate | "landed") =>
+      withFate(run.detail, gaveWay ? "replaced" : fate);
     const ended = (fate: ReplyFate | "landed", closedAt: Date | null) => ({
       ...outcome,
       outcome: run.ok ? "succeeded" : "failed",
-      detail: withFate(run.detail, fate),
+      detail: detailOf(fate),
+      gaveWayAt: gaveWay ? now() : null,
       replyText: fate === "sent" || fate === "landed" ? run.keptText : null,
       closedAt,
       finishedAt: now(),
@@ -1113,19 +1141,39 @@ async function runTap(
           result: run.ok ? "succeeded" : "failed",
           ...(run.attempts === undefined ? {} : { attempts: run.attempts }),
           detail:
-            [withFate(run.detail, fate), ...effects]
-              .filter(Boolean)
-              .join("\n") || null,
+            [detailOf(fate), ...effects].filter(Boolean).join("\n") || null,
           replyText:
             fate === "sent" || fate === "landed" ? run.replyText : null,
         },
         // A record of a tap from before the `/reset` is not written into the memory it cleared, so it
-        // goes in as the later tap's, which is the one the text answers.
+        // goes in as the later tap's, which is the one the text answers. So does a run taken back, whose
+        // own record already said it gave way.
         tapped === p.tap.messageId
           ? (standing.answers ?? tapped)
-          : resetLandedAfter(tapped, conv.resetAtMessageId)
+          : resetLandedAfter(tapped, conv.resetAtMessageId) || cut?.gaveWayAt
             ? p.tap.messageId
             : tapped,
+      );
+
+    // Writes the end, or answers false when it gave way and the customer has come back since. Decided with
+    // the row locked: a tap that comes back after this finds the end written and takes the run over.
+    const finish = (): Promise<boolean> =>
+      // Once more on a failure: a row left `running` holds every later tap on this option to a wait.
+      twice(
+        () =>
+          scoped(async (db) => {
+            if (gaveWay) {
+              await lockTap(db, held.id);
+              if (!(await choseAnother(db, standingOf))) return false;
+            }
+            await write(
+              db,
+              ended(fate, effects.closed ? now() : (cut?.closedAt ?? null)),
+            );
+            return true;
+          }),
+        "a tap's outcome could not be written",
+        p.conversation,
       );
 
     // How the run ended, before anything of it leaves: a process that stops from here on is ended by
@@ -1144,83 +1192,75 @@ async function runTap(
     ).catch(() => true);
     if (!kept) return "lost";
 
-    let fate: ReplyFate | "landed";
-    const before =
-      cut?.answerSendId != null
-        ? await actions
-            .findReply(p.conversation, cut.answerSendId, tapped)
-            .catch(() => null)
-        : false;
-    if (!run.ok) await checkReplaced().catch(replacedUnread);
-    if (before === true) fate = "landed";
-    else if (replaced) fate = "replaced";
-    else {
-      // Withdrawn for good only while no later tap waits for this run, asked with the row locked: that
-      // tap reads this row under the same lock before it decides to wait.
-      if (!(await stands())) {
-        const withdrawn = await scoped(async (db) => {
-          await lockTap(db, held.id);
-          standing.answers = await readStanding(db, standingOf);
-          if (standing.answers !== null) return false;
-          await write(db, ended("withdrawn", null));
-          return true;
-        });
-        if (withdrawn) {
-          await tell("withdrawn", []);
-          return "withdrawn";
-        }
-      }
-      fate = await sendReply(
-        actions,
-        p.conversation,
-        run.replyText,
-        sendId,
-        async () => true,
-      );
-    }
-    const effects = await afterRun(
-      actions,
-      p.conversation,
-      run.ok
-        ? {
-            ...action,
-            resolve:
-              action.resolve && p.passed !== true && cut?.closedAt == null,
+    const landed =
+      cut?.answerSendId != null &&
+      (await actions
+        .findReply(p.conversation, cut.answerSendId, tapped)
+        .catch(() => null)) === true;
+    if (landed) fate = "landed";
+    // Again when the customer came back to this option before the end was written: their tap found the run
+    // still going and waits for it, so what was left out is owed.
+    do {
+      gaveWay = !run.ok && (await replaced(false));
+      if (fate === "replaced" && !gaveWay) {
+        // Withdrawn for good only while no later tap waits for this run, asked with the row locked: that
+        // tap reads this row under the same lock before it decides to wait.
+        if (!(await stands())) {
+          const withdrawn = await scoped(async (db) => {
+            await lockTap(db, held.id);
+            standing.answers = await readStanding(db, standingOf);
+            if (standing.answers !== null) return false;
+            await write(db, ended("withdrawn", null));
+            return true;
+          });
+          if (withdrawn) {
+            await tell("withdrawn", []);
+            return "withdrawn";
           }
-        : { ...action.onFailure, resolve: false },
-      p.heldByPerson === true || conv.assigneeType === "User",
-      run.ok
-        ? stands
-        : async () =>
-            !(await checkReplaced().catch((err) => {
-              replacedUnread(err);
-              return false;
-            })) && (await stands()),
-      () =>
-        answerComing({
-          base,
-          tenantId: p.tenantId,
-          conversation: p.conversation,
-          messageIds: [p.tap.messageId, tapped],
-        }),
-    );
-    // Once more on a failure: a row left `running` holds every later tap on this option to a wait.
-    await twice(
-      () =>
-        scoped((db) =>
-          write(
-            db,
-            ended(fate, effects.closed ? now() : (cut?.closedAt ?? null)),
-          ),
-        ),
-      "a tap's outcome could not be written",
-      p.conversation,
-    );
+        }
+        fate = await sendReply(
+          actions,
+          p.conversation,
+          run.replyText,
+          sendId,
+          async () => true,
+        );
+      }
+      effects = gaveWay
+        ? { done: [], closed: false }
+        : await afterRun(
+            actions,
+            p.conversation,
+            run.ok
+              ? {
+                  ...action,
+                  resolve:
+                    action.resolve &&
+                    p.passed !== true &&
+                    cut?.closedAt == null,
+                }
+              : { ...action.onFailure, resolve: false },
+            p.heldByPerson === true || conv.assigneeType === "User",
+            run.ok
+              ? stands
+              : async () => {
+                  gaveWay ||= await replaced(false);
+                  return !gaveWay && (await stands());
+                },
+            () =>
+              answerComing({
+                base,
+                tenantId: p.tenantId,
+                conversation: p.conversation,
+                messageIds: [p.tap.messageId, tapped],
+              }),
+          );
+    } while (!(await finish()));
     await tell(fate, effects.done);
     return fate;
   };
-  // The end of a run whose process is gone: the answer it had, or the failure's when nobody knows how the
-  // tool ended. The tool is not called again, since the business system may have done it.
+  // The end of a run whose process is gone, or that gave way to an option the customer then left: the
+  // answer it had, or the failure's when nobody knows how the tool ended. The tool is not called again, since the business system may have done it.
   const endCut = (held: HeldTap, cut: CutRun) => {
     const ok = cut.ranOk === true;
     sensitive = cut.sensitive;
@@ -1233,7 +1273,7 @@ async function runTap(
         ok,
         toolName: cut.toolName ?? `${action.tool.kind}:${action.tool.id}`,
         sensitive: cut.sensitive,
-        detail: cut.ranOk === null ? CUT_SHORT : cut.detail,
+        detail: cut.ranOk === null ? CUT_SHORT : withoutFate(cut.detail),
         replyText: text,
         answerText: text,
         keptText: text,
@@ -1325,12 +1365,7 @@ async function runTap(
         }
       : {}),
     // Unread, the choice may be another one by now, and the call is not worth the risk.
-    stands: async () =>
-      (await stands()) &&
-      !(await checkReplaced().catch((err) => {
-        replacedUnread(err);
-        return true;
-      })),
+    stands: async () => (await stands()) && !(await replaced(true)),
   });
   // A turn taken for a call that was then not made.
   turn?.();
@@ -1413,6 +1448,12 @@ function withFate(
 ): string | null {
   if (fate === "sent" || fate === "landed") return detail;
   return [detail, UNSENT[fate]].filter(Boolean).join(" | ");
+}
+
+// The detail of a run that gave way, as it was before the end said so.
+function withoutFate(detail: string | null): string | null {
+  if (detail === UNSENT.replaced) return null;
+  return detail?.replace(` | ${UNSENT.replaced}`, "") ?? null;
 }
 
 type ReplyFate = "sent" | "failed" | "withdrawn" | "replaced";
@@ -1555,8 +1596,10 @@ async function repeatTap(p: {
         const found = await read(db);
         if (found) await lockTap(db, found.id);
         const first = found ? await read(db) : null;
-        if (first?.outcome !== "running") return { first, held: null };
-        if (await tapAbandoned(db, first)) {
+        const gaveWay = first?.outcome === "failed" && first.gaveWayAt !== null;
+        if (!first || (first.outcome !== "running" && !gaveWay))
+          return { first, held: null };
+        if (gaveWay || (await tapAbandoned(db, first))) {
           release = holdTap(first);
           const claimedAt = await takeOverTap(db, first);
           if (claimedAt !== null)
@@ -1584,6 +1627,7 @@ async function repeatTap(p: {
   let first = seen.first;
   if (first?.sensitive) p.markSensitive();
   if (seen.held !== null && first !== null) {
+    const cameBack = first.gaveWayAt !== null;
     let fate: ReplyFate | "landed" | "lost";
     try {
       fate = await p.endCut(seen.held, first);
@@ -1602,8 +1646,9 @@ async function repeatTap(p: {
           sensitive: first?.sensitive ?? false,
           replyText: sent ? (first?.replyText ?? null) : null,
           answerText: first?.answerText ?? null,
-          detail:
-            "ended the first tap's run, which a process that stopped had left",
+          detail: cameBack
+            ? "ended the first tap's run, which had given way to another option"
+            : "ended the first tap's run, which a process that stopped had left",
         }),
       );
       return;

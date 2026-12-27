@@ -133,12 +133,13 @@ const actionBehavior = t.Object(
         description: "Resolve the conversation after a success.",
       }),
     ),
+    // NOTE: no `default` on the fields. Elysia fills it in before the service sees the body, and a field
+    // left out of an update has to stay out to keep the stored value.
     retry: t.Optional(
       t.Object(
         {
           enabled: t.Optional(
             t.Boolean({
-              default: ACTION_RETRY_DEFAULT.enabled,
               description:
                 "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
             }),
@@ -147,7 +148,6 @@ const actionBehavior = t.Object(
             t.Integer({
               minimum: ACTION_RETRY_ATTEMPTS_MIN,
               maximum: ACTION_RETRY_ATTEMPTS_MAX,
-              default: ACTION_RETRY_DEFAULT.attempts,
               description: `Calls in all, the first included. Default ${ACTION_RETRY_DEFAULT.attempts}.`,
             }),
           ),
@@ -155,7 +155,6 @@ const actionBehavior = t.Object(
             t.Integer({
               minimum: ACTION_RETRY_WINDOW_SECONDS_MIN,
               maximum: ACTION_RETRY_WINDOW_SECONDS_MAX,
-              default: ACTION_RETRY_DEFAULT.windowSeconds,
               description: `Seconds from the first call in which a new call may start. Default ${ACTION_RETRY_DEFAULT.windowSeconds}. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.`,
             }),
           ),

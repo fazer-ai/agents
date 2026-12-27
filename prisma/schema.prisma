@@ -2605,6 +2605,10 @@ model ProactiveDispatch {
   recordSecret           String?   @map("record_secret")
   recordArmedAt          DateTime? @map("record_armed_at")
   recordIngestedAt       DateTime? @map("record_ingested_at")
+  // The newest tap on this message and the button it names, written as the tap arrives: a tap's own row
+  // waits for its tool's turn, and a run that fails meanwhile has to know the choice changed.
+  lastTapMessageId       Int?      @map("last_tap_message_id")
+  lastTapOption          String?   @map("last_tap_option")
   createdAt              DateTime  @default(now()) @map("created_at")
   updatedAt              DateTime  @updatedAt @map("updated_at")
 
@@ -2659,6 +2663,9 @@ model ProactiveTap {
   answerSendId       String?   @map("answer_send_id")
   // When the action's closing step closed the conversation, null when it did not.
   closedAt           DateTime? @map("closed_at")
+  // When a failed run ended without its text or steps because the customer had chosen another option. A
+  // later tap on this one takes the run back to give them, and clears it.
+  gaveWayAt          DateTime? @map("gave_way_at")
   createdAt          DateTime  @default(now()) @map("created_at")
   finishedAt         DateTime? @map("finished_at")
 

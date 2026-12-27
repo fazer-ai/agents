@@ -1057,6 +1057,300 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     },
   );
 
+  // Confirmar fails while the customer taps something else, and `moments` say when that happens.
+  async function confirmFails(moments: {
+    during?: (tapOnce: (button: string) => Promise<unknown>) => Promise<void>;
+    onReply?: (tapOnce: (button: string) => Promise<unknown>) => Promise<void>;
+    // As the read of the customer's last choice comes back.
+    onChoiceRead?: (
+      tapOnce: (button: string) => Promise<unknown>,
+      nth: number,
+    ) => Promise<void>;
+  }) {
+    const cancel = {
+      ...actionOption({
+        reply: { success: "Cancelada", failure: "Falhou", field: null },
+      }),
+      index: 1,
+      text: "Cancelar",
+    };
+    const d = await seedDispatch({ options: [escapeOption(), cancel] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    let confirmCalls = 0;
+    const others = {
+      now: clock.now,
+      actions: () => conv.actions,
+      runTool: async () => succeeds(),
+    };
+    const tapOnce = (button: string) =>
+      handleProactiveTap({
+        tenantId,
+        ...tapOn(d, button),
+        base: appDb,
+        deps: others,
+      });
+    let reads = 0;
+    const base = !moments.onChoiceRead
+      ? appDb
+      : ({
+          $extends: (ext: never) => {
+            const real = appDb.$extends(ext) as unknown as typeof appDb;
+            return {
+              $transaction: (
+                fn: (tx: unknown) => Promise<unknown>,
+                o: object,
+              ) => {
+                let read = false;
+                return real
+                  .$transaction((tx) => {
+                    const dispatches = new Proxy(tx.proactiveDispatch, {
+                      get: (t, k) =>
+                        k === "findUnique"
+                          ? (args: never) => {
+                              read = true;
+                              return t.findUnique(args);
+                            }
+                          : Reflect.get(t, k),
+                    });
+                    return fn(
+                      new Proxy(tx, {
+                        get: (t, k) =>
+                          k === "proactiveDispatch"
+                            ? dispatches
+                            : Reflect.get(t, k),
+                      }),
+                    );
+                  }, o)
+                  .then(async (v) => {
+                    if (read) await moments.onChoiceRead?.(tapOnce, ++reads);
+                    return v;
+                  });
+              },
+            };
+          },
+        } as unknown as typeof appDb);
+    const first = tapOn(d);
+    await handleProactiveTap({
+      tenantId,
+      ...first,
+      base,
+      deps: {
+        now: clock.now,
+        sleep: clock.sleep,
+        actions: () => ({
+          ...conv.actions,
+          reply: async (
+            c: Parameters<typeof conv.actions.reply>[0],
+            text: string,
+            id: string,
+          ) => {
+            await moments.onReply?.(tapOnce);
+            return conv.actions.reply(c, text, id);
+          },
+        }),
+        runTool: async () => {
+          confirmCalls += 1;
+          await moments.during?.(tapOnce);
+          return definite();
+        },
+      },
+    });
+    return {
+      conv: conv.state,
+      tapOnce,
+      calls: () => confirmCalls,
+      rows: async () =>
+        (
+          await suDb.proactiveTap.findMany({
+            where: { dispatchId: d.dispatchId },
+            orderBy: { chatwootMessageId: "asc" },
+          })
+        ).map((t) => [t.optionText, t.outcome, t.gaveWayAt !== null]),
+      firstDetail: async () =>
+        (
+          await suDb.proactiveTap.findFirstOrThrow({
+            where: { chatwootMessageId: first.tap.messageId },
+          })
+        ).detail,
+      records: async () =>
+        (await threadRecords(d.contactInboxId)).map((m) => String(m.content)),
+    };
+  }
+
+  test("a return to the first option once its failure gave way gets the failure's text and steps, once, and no new call", async () => {
+    const r = await confirmFails({
+      during: async (tapOnce) => {
+        await tapOnce("Cancelar");
+      },
+    });
+    expect(r.conv.replies).toEqual(["Cancelada"]);
+    expect(r.conv.labels.flat()).not.toContain("pendente");
+    expect(await r.rows()).toEqual([
+      ["Confirmar", "failed", true],
+      ["Cancelar", "succeeded", false],
+    ]);
+    expect(await r.firstDetail()).toContain("chose another option");
+    await r.tapOnce("Confirmar");
+    expect(await r.firstDetail()).not.toContain("chose another option");
+    // The agent reads that the steps were taken, beside the record that said the failure gave way.
+    expect((await r.records()).join("\n")).toContain("pendente");
+    expect(r.conv.replies).toEqual(["Cancelada", FAILURE]);
+    expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
+    expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
+    await r.tapOnce("Confirmar");
+    expect(r.conv.replies).toEqual(["Cancelada", FAILURE, FAILURE]);
+    expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
+    expect(r.calls()).toBe(1);
+    expect(await r.rows()).toEqual([
+      ["Confirmar", "failed", false],
+      ["Cancelar", "succeeded", false],
+      ["Confirmar", "repeated", false],
+      ["Confirmar", "repeated", false],
+    ]);
+  });
+
+  test("a return that lands as the first run is giving way is answered by it", async () => {
+    const r = await confirmFails({
+      during: async (tapOnce) => {
+        await tapOnce("Cancelar");
+      },
+      onChoiceRead: async (tapOnce, nth) => {
+        if (nth === 1) await tapOnce("Confirmar");
+      },
+    });
+    expect(r.conv.replies).toEqual(["Cancelada", FAILURE]);
+    expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
+    expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
+    expect(await r.rows()).toEqual([
+      ["Confirmar", "failed", false],
+      ["Cancelar", "succeeded", false],
+      ["Confirmar", "repeat_unsent", false],
+    ]);
+  });
+
+  test("another option tapped as the failure text goes out leaves its steps out, and a return takes them", async () => {
+    let once = false;
+    const r = await confirmFails({
+      onReply: async (tapOnce) => {
+        if (once) return;
+        once = true;
+        await tapOnce("Cancelar");
+      },
+    });
+    expect(r.conv.replies).toEqual(["Cancelada", FAILURE]);
+    expect(r.conv.labels.flat()).not.toContain("pendente");
+    expect(await r.rows()).toEqual([
+      ["Confirmar", "failed", true],
+      ["Cancelar", "succeeded", false],
+    ]);
+    await r.tapOnce("Confirmar");
+    expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
+    expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
+  });
+
+  test("another option still waiting for its call's turn already counts as the choice", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const cancel = {
+        ...actionOption({
+          reply: { success: "Cancelada", failure: "Falhou", field: null },
+        }),
+        index: 1,
+        text: "Cancelar",
+      };
+      const d = await seedDispatch({ options: [escapeOption(), cancel] });
+      const conv = fakeConversation();
+      const deps = { now: () => NOW, actions: () => conv.actions };
+      let other: Promise<unknown> | undefined;
+      await queuedTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          ...deps,
+          // Holds the only turn while the other tap arrives and waits for it.
+          runTool: async () => {
+            other = queuedTap({
+              tenantId,
+              ...tapOn(d, "Cancelar"),
+              base: appDb,
+              deps: { ...deps, runTool: async () => succeeds() },
+            });
+            for (let i = 0; i < 100; i++) {
+              const [row] = await suDb.$queryRaw<Array<{ o: string | null }>>`
+                SELECT "last_tap_option" AS o FROM "proactive_dispatches"
+                 WHERE "id" = ${d.dispatchId}`;
+              if (row?.o === "Cancelar") break;
+              await Bun.sleep(20);
+            }
+            return definite();
+          },
+        },
+      });
+      await other;
+      expect(conv.state.replies).toEqual(["Cancelada"]);
+      expect(conv.state.labels.flat()).not.toContain("pendente");
+      expect(conv.state.handOffs).not.toContain(22);
+    } finally {
+      resetActionCallsForTest();
+    }
+  });
+
+  test("a customer who leaves and comes back while the failure's end is given reads its text once", async () => {
+    let left = false;
+    let back = false;
+    const r = await confirmFails({
+      onReply: async (tapOnce) => {
+        if (left) return;
+        left = true;
+        await tapOnce("Cancelar");
+      },
+      onChoiceRead: async (tapOnce) => {
+        if (!left || back) return;
+        back = true;
+        await tapOnce("Confirmar");
+      },
+    });
+    expect(back).toBe(true);
+    expect(r.conv.replies).toEqual(["Cancelada", FAILURE]);
+    expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
+    expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
+  });
+
+  test("another option tapped before this one, and delivered late, is not the last choice", async () => {
+    const other = { ...actionOption(), index: 1, text: "Cancelar" };
+    const d = await seedDispatch({ options: [escapeOption(), other] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const older = tapOn(d, "Cancelar");
+    const answers = [transient(), succeeds()];
+    let calls = 0;
+    const deps = {
+      now: clock.now,
+      actions: () => conv.actions,
+      runTool: async () => succeeds(),
+    };
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        ...deps,
+        runTool: async () => {
+          calls += 1;
+          return answers.shift() as ActionRun;
+        },
+        sleep: async (ms: number) => {
+          await handleProactiveTap({ tenantId, ...older, base: appDb, deps });
+          await clock.sleep(ms);
+        },
+      },
+    });
+    expect(calls).toBe(2);
+    expect(conv.state.replies).toEqual([SUCCESS, SUCCESS]);
+  });
+
   test("another option tapped before this one changes nothing", async () => {
     const other = { ...actionOption(), index: 1, text: "Cancelar" };
     const d = await seedDispatch({ options: [escapeOption(), other] });
@@ -1087,18 +1381,17 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     const clock = fakeClock();
     const tool = fakeTool(() => transient());
     let unreadable = 0;
-    // The database, but for the read of the last tap of a dispatch.
+    // The database, but for the read of the last choice on a dispatch.
     const base = {
       $extends: (ext: never) => {
         const real = appDb.$extends(ext) as unknown as typeof appDb;
         return {
           $transaction: (fn: (tx: unknown) => Promise<unknown>, o: object) =>
             real.$transaction((tx) => {
-              const taps = new Proxy(tx.proactiveTap, {
+              const dispatches = new Proxy(tx.proactiveDispatch, {
                 get: (t, k) =>
-                  k === "findFirst"
-                    ? (args: { orderBy?: object }) => {
-                        if (!args.orderBy) return t.findFirst(args as never);
+                  k === "findUnique"
+                    ? () => {
                         unreadable += 1;
                         throw new Error("the read failed");
                       }
@@ -1107,7 +1400,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
               return fn(
                 new Proxy(tx, {
                   get: (t, k) =>
-                    k === "proactiveTap" ? taps : Reflect.get(t, k),
+                    k === "proactiveDispatch" ? dispatches : Reflect.get(t, k),
                 }),
               );
             }, o),

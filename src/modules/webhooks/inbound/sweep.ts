@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
@@ -47,6 +47,36 @@ export function redispatchKey(deliveryId: bigint, attempts: number): string {
   return `inbound-delivery:${deliveryId}:${attempts}`;
 }
 
+// The stranded rows, oldest first. OFFSET 0 keeps the order and the LIMIT out of the read of the
+// table: with them, the planner expects matches everywhere and walks the primary key from its start,
+// the whole table when few rows are stranded, instead of the partial index on the unfinished ones.
+export function strandedInboundSql(tenantId: bigint, cutoff: Date): Prisma.Sql {
+  return Prisma.sql`
+    SELECT d.id, d.attempts
+      FROM (
+        SELECT id, tenant_id, attempts,
+               'inbound-delivery:' || id || ':' || attempts AS redispatch_key
+          FROM inbound_deliveries
+         WHERE tenant_id = ${tenantId}
+           AND (
+                 (status = 'PENDING' AND received_at < ${cutoff})
+              OR (status = 'PROCESSING'
+                  AND (claimed_at < ${cutoff}
+                       OR (claimed_at IS NULL AND received_at < ${cutoff})))
+           )
+        OFFSET 0
+      ) d
+     WHERE NOT EXISTS (
+             SELECT 1 FROM scheduler_jobs j
+              WHERE j.tenant_id = d.tenant_id
+                AND j.kind = 'INBOUND_REDISPATCH'
+                AND j.dedupe_key = d.redispatch_key
+             OFFSET 0
+       )
+     ORDER BY d.id
+     LIMIT ${BATCH}`;
+}
+
 export async function sweepStrandedInbound(params: {
   tenantId: bigint;
   base?: PrismaClient;
@@ -60,24 +90,9 @@ export async function sweepStrandedInbound(params: {
     // re-dispatch died stays stranded, and filtered afterwards enough of them would fill every pass.
     // The stranded rule is `staleClaim` (./service.ts) and the key is `redispatchKey`, both restated
     // in SQL; tests/modules/inbound-sweep.test.ts pins them.
-    const rows = await db.$queryRaw<{ id: bigint; attempts: number }[]>`
-      SELECT d.id, d.attempts
-        FROM inbound_deliveries d
-       WHERE d.tenant_id = ${params.tenantId}
-         AND (
-               (d.status = 'PENDING' AND d.received_at < ${cutoff})
-            OR (d.status = 'PROCESSING'
-                AND (d.claimed_at < ${cutoff}
-                     OR (d.claimed_at IS NULL AND d.received_at < ${cutoff})))
-         )
-         AND NOT EXISTS (
-               SELECT 1 FROM scheduler_jobs j
-                WHERE j.tenant_id = d.tenant_id
-                  AND j.kind = 'INBOUND_REDISPATCH'
-                  AND j.dedupe_key = 'inbound-delivery:' || d.id || ':' || d.attempts
-         )
-       ORDER BY d.id
-       LIMIT ${BATCH}`;
+    const rows = await db.$queryRaw<{ id: bigint; attempts: number }[]>(
+      strandedInboundSql(params.tenantId, cutoff),
+    );
     // One statement for the arms too: a row at a time is a round trip each inside a transaction with
     // a five-second budget, and a backlog big enough to need this sweep is the one that would blow
     // it. `once`, so a concurrent pass (another replica) that armed the same key first wins and this

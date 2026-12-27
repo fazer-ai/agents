@@ -499,11 +499,17 @@ export const chatwootAdminController = new Elysia({
   // is a member of, and `unreadable` the lists Chatwoot did not return.
   .get(
     "/agents-teams/:agentId",
-    async ({ tenantContext, params }) => ({
+    async ({ tenantContext, params, query }) => ({
       instance: instanceIdentity,
       ...(await listAgentsAndTeams(
         ctxOrThrow(tenantContext),
         requireDbId(params.agentId, "agentId"),
+        {
+          inboxId:
+            query.inboxId === undefined
+              ? undefined
+              : requireDbId(query.inboxId, "inboxId"),
+        },
       )),
     }),
     {
@@ -514,6 +520,14 @@ export const chatwootAdminController = new Elysia({
       ),
       params: t.Object({
         agentId: t.String({ description: "Agent id (BigInt string)." }),
+      }),
+      query: t.Object({
+        inboxId: t.Optional(
+          t.String({
+            description:
+              "Only this one of the agent's inboxes, and the teams of its account (BigInt string).",
+          }),
+        ),
       }),
       response: errors(400, 401, 403, 404),
     },

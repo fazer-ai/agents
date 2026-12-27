@@ -70823,6 +70823,15 @@
             }
           },
           {
+            "name": "inboxId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Only this one of the agent's inboxes, and the teams of its account (BigInt string).",
+              "type": "string"
+            }
+          },
+          {
             "$ref": "#/components/parameters/TenantId"
           }
         ],

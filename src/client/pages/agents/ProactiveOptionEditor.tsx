@@ -95,18 +95,21 @@ export type ActionChoices = ReturnType<typeof useActionChoices>;
 // (docs/proactive-messages.md).
 export function ProactiveOptionEditor({
   agentId,
+  inboxId,
   option,
   choices,
   onChange,
 }: {
   agentId: string;
+  // The inbox the message sends from: the teams are those of its account.
+  inboxId: string;
   option: ProactiveOptionView;
   choices: ActionChoices;
   onChange: (o: ProactiveOptionView) => void;
 }) {
   const { t } = useTranslation();
   const b = option.behavior;
-  const targets = useChatwootTargets(agentId, b.type === "action");
+  const targets = useChatwootTargets(agentId, b.type === "action", inboxId);
   const problem = optionProblem(option);
 
   return (
@@ -496,7 +499,7 @@ export function ProactiveOptionEditor({
   );
 }
 
-// A Chatwoot team of the agent's account, or none; a team the list no longer has stays picked by its id.
+// A Chatwoot team of the inbox's account, or none; a team the list no longer has stays picked by its id.
 function TeamSelect({
   value,
   teams,

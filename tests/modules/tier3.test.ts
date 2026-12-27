@@ -740,6 +740,42 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     // The hint still names the inbox nobody is a member of, in any account.
     expect(r2.inboxesWithoutMembers.map((i) => i.name)).toEqual(["a"]);
 
+    // ONE INBOX ASKED FOR: its account alone, so its teams list although the agent serves two. An
+    // inbox that is not this agent's lists nothing.
+    const teamsByAccount = async (inboxId: bigint) =>
+      listAgentsAndTeams(
+        ctx(tenant),
+        multi.id,
+        {
+          inboxId,
+          makeClient: async (cfg) =>
+            ({
+              ...stub,
+              listTeams: async () => [
+                { id: cfg.accountId, name: `Time ${cfg.accountId}` },
+              ],
+            }) as unknown as ChatwootClient,
+        },
+        appDb,
+      );
+    const inboxOf = async (chatwootInboxId: number) =>
+      (
+        await suDb.inbox.findFirstOrThrow({
+          where: { tenantId: tenant, chatwootInboxId },
+          select: { id: true },
+        })
+      ).id;
+    const onB = await teamsByAccount(await inboxOf(202));
+    expect(onB.accounts.map((a) => a.accountId)).toEqual([43]);
+    expect(onB.teams.map((tm) => tm.name)).toEqual(["Time 43"]);
+    const onA = await teamsByAccount(await inboxOf(201));
+    expect(onA.accounts).toHaveLength(1);
+    expect(onA.teams).toHaveLength(1);
+    expect(onA.teams).not.toEqual(onB.teams);
+    const alien = await teamsByAccount(await inboxOf(101));
+    expect(alien.accounts).toEqual([]);
+    expect(alien.teams).toEqual([]);
+
     // A watcher answers no inbox and OBSERVES one: its handoff target is picked from that inbox's
     // account, the same scope its labels and attributes are listed from.
     const watcher = await suDb.agent.create({

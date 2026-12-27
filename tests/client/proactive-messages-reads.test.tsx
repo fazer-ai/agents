@@ -6,12 +6,14 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { ToastProvider } from "@/client/components/Toast";
+import { useChatwootTargets } from "@/client/hooks/useChatwootTargets";
 import { ProactiveMessagesTab } from "@/client/pages/agents/ProactiveMessagesTab";
 import { fetchTracker } from "@/tests/utils/fetch-settle";
 import { withI18n } from "../utils/i18n";
@@ -78,7 +80,7 @@ let integrationsStatus = 200;
 let dispatches: string[] = [];
 let dispatchesStatus = 200;
 let addressStatus = 200;
-let urls: URL[] = [];
+let addressToken = "";
 // The reads of the list, in the order asked, each answered by the test while `hold` is on.
 let hold = false;
 let lists: Array<(r: Reply) => void> = [];
@@ -97,7 +99,7 @@ beforeEach(() => {
   dispatches = [];
   dispatchesStatus = 200;
   addressStatus = 200;
-  urls = [];
+  addressToken = "";
   hold = false;
   lists = [];
   onWrite = () => ({
@@ -152,7 +154,9 @@ beforeEach(() => {
     if (path.includes("/integrations/instances/"))
       return {
         status: addressStatus,
-        body: { integration: { inboundUrl: `https://receptor/${id}` } },
+        body: {
+          integration: { inboundUrl: `https://receptor/${id}${addressToken}` },
+        },
       };
     if (path.includes("/agents-teams/"))
       return {
@@ -176,7 +180,6 @@ beforeEach(() => {
           input instanceof Request ? input.url : String(input),
           "http://localhost",
         );
-        urls.push(url);
         const { body, status = 200 } = await answer(url, init);
         return new Response(JSON.stringify(body), {
           status,
@@ -402,14 +405,42 @@ test("a card keeps the integration picked on it when the list is read again, and
   expect(screen.getByText("POST https://receptor/2")).toBeTruthy();
 });
 
-test("another message deleted leaves the integration picked on a card", async () => {
+test("another message deleted leaves the integration picked on a card, and its own card is gone before the list is read again", async () => {
   await withSecondIntegrationPicked();
+  hold = true;
   fireEvent.click(button("Delete", 1));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(lists).toHaveLength(1));
   await waitFor(() => expect(screen.queryByText("Aviso 8")).toBeNull());
+  expect(screen.queryByText("Loading…")).toBeNull();
+  await release(0, listed(message("7")));
   await fetches.settled();
   expect((cards()[0] as HTMLSelectElement).value).toBe("2");
+});
+
+test("a card reads its address again with the list", async () => {
+  await withSecondIntegrationPicked();
+  addressToken = "/novo";
+  onWrite = (id, body) => ({ body: { proactiveMessage: message(id, body) } });
+  fireEvent.click(button("Edit", 1));
+  fireEvent.click(button("Save"));
+  await screen.findByText("POST https://receptor/2/novo");
+});
+
+test("the teams of the inbox left are not offered while those of the next one are read", async () => {
+  const { result, rerender } = renderHook(
+    ({ inboxId }) => useChatwootTargets("1", true, inboxId),
+    { initialProps: { inboxId: "3" } },
+  );
+  await waitFor(() =>
+    expect(result.current?.teams[0]?.name).toBe("Time do inbox 3"),
+  );
+  rerender({ inboxId: "4" });
+  expect(result.current).toBeNull();
+  await waitFor(() =>
+    expect(result.current?.teams[0]?.name).toBe("Time do inbox 4"),
+  );
 });
 
 test("what a card shows stays when reading it again fails", async () => {

@@ -15,9 +15,13 @@ import {
   minutesFromNow,
   parseRedirectFollowUpPayload,
   redirectFollowUpHandler,
+  redirectSequenceOver,
   retireRedirectFollowUp,
 } from "@/modules/channel-redirect/followup";
-import { CHANNEL_REDIRECT_DEFAULTS } from "@/modules/channel-redirect/service";
+import {
+  CHANNEL_REDIRECT_DEFAULTS,
+  readChannelRedirectConfig,
+} from "@/modules/channel-redirect/service";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import {
   type ClaimedJob,
@@ -157,6 +161,27 @@ describe("minutesFromNow", () => {
 });
 
 describe("armRedirectChatFollowUp", () => {
+  test("arms when who holds the conversations cannot be read: the stages ask again", async () => {
+    const { fn, calls } = fakeEnqueue();
+    const armed = await armRedirectChatFollowUp(
+      {
+        over: async () => {
+          throw new Error("connection reset");
+        },
+        tenantId: 1n,
+        instanceId: 2n,
+        widgetThreadId: "1:2:30",
+        agentId: 7n,
+        entryInboxId: 5,
+        cfg: CHANNEL_REDIRECT_DEFAULTS,
+        base: {} as PrismaClient,
+      },
+      fn,
+    );
+    expect(armed).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
   function fakeEnqueue() {
     const calls: Array<Parameters<typeof enqueueJob>[0]> = [];
     const fn = (async (p: Parameters<typeof enqueueJob>[0]) => {
@@ -177,6 +202,7 @@ describe("armRedirectChatFollowUp", () => {
     const { fn, calls } = fakeEnqueue();
     const armed = await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 2n,
         widgetThreadId: "1:2:30",
@@ -209,6 +235,7 @@ describe("armRedirectChatFollowUp", () => {
     const { fn, calls } = fakeEnqueue();
     await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 2n,
         widgetThreadId: "1:2:30",
@@ -233,6 +260,7 @@ describe("armRedirectChatFollowUp", () => {
     const cleared = fakeEnqueue();
     await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 2n,
         widgetThreadId: "1:2:30",
@@ -249,6 +277,7 @@ describe("armRedirectChatFollowUp", () => {
     const silent = fakeEnqueue();
     await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 2n,
         widgetThreadId: "1:2:30",
@@ -266,6 +295,7 @@ describe("armRedirectChatFollowUp", () => {
     const { fn, calls } = fakeEnqueue();
     const armed = await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 2n,
         widgetThreadId: "1:2:30",
@@ -289,6 +319,7 @@ describe("armRedirectChatFollowUp", () => {
     const { fn, calls } = fakeEnqueue();
     const armed = await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 2n,
         widgetThreadId: "1:2:30",
@@ -312,6 +343,7 @@ describe("armRedirectChatFollowUp", () => {
     const { fn, calls } = fakeEnqueue();
     const wrongTenant = await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 999n,
         instanceId: 2n,
         widgetThreadId: "1:2:30", // tenant 1, not 999
@@ -324,6 +356,7 @@ describe("armRedirectChatFollowUp", () => {
     );
     const wrongInstance = await armRedirectChatFollowUp(
       {
+        over: async () => null,
         tenantId: 1n,
         instanceId: 999n, // thread says instance 2
         widgetThreadId: "1:2:30",
@@ -724,12 +757,14 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
   test("a closing whose anchor is cleared during the sibling lookup sends nothing", async () => {
     await restoreAnchor();
     const s = stubClient();
+    let reads = 0;
     let cleared = false;
     const resetOnSiblingRead = suDb.$extends({
       query: {
         conversation: {
           async findFirst({ args, query }) {
-            if (!cleared) {
+            // NOTE: The first lookup is the question about a person, before the claim.
+            if (++reads === 2) {
               cleared = true;
               await restoreAnchor();
             }
@@ -1602,6 +1637,299 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
     status: "open",
     meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
   });
+  const heldByBot = { status: "pending", assigneeType: null, assigneeId: null };
+  type Row = {
+    status: string;
+    assigneeType: string | null;
+    assigneeId: number | null;
+  };
+  const BOTH = { in: [WIDGET_CONV, ENTRY_CONV] };
+  const heldByPerson: Row = {
+    status: "open",
+    assigneeType: "User",
+    assigneeId: 55,
+  };
+  const freeNow = (c: number) => ({ id: c, status: "pending", meta: {} });
+  const chatDone = (c: number) =>
+    c === WIDGET_CONV ? { ...freeNow(c), status: "resolved" } : freeNow(c);
+  // One stage run with the two conversations as Chatwoot and the mirror each see them. Everything that
+  // leaves is counted, through the injected client and on the wire.
+  const runAttended = async (
+    run: (client: ChatwootClient) => Promise<unknown>,
+    live: (c: number, sent: unknown[]) => unknown,
+    mirror: Partial<Record<number, Row>> = {},
+  ) => {
+    await suDb.agentTurnDelivery.deleteMany({ where: { tenantId } });
+    for (const c of [WIDGET_CONV, ENTRY_CONV])
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: c },
+        data: { ...(mirror[c] ?? heldByBot), redirectClosedAt: null },
+      });
+    const s = stubClient();
+    const client = (await s.makeClient()) as unknown as Record<string, unknown>;
+    client.getConversation = async (c: number) => live(c, s.sent);
+    const posted: string[] = [];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (String(input).includes("/messages") && init?.method === "POST")
+        posted.push(String(init.body));
+      return httpDouble(input);
+    }) as typeof fetch;
+    try {
+      const result = await run(client as unknown as ChatwootClient);
+      const closedAt = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: WIDGET_CONV },
+        select: { redirectClosedAt: true },
+      });
+      return {
+        result,
+        out: { sent: s.sent, resolved: s.resolved, posted },
+        claimed: closedAt.redirectClosedAt !== null,
+      };
+    } finally {
+      globalThis.fetch = originalFetch;
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: BOTH },
+        data: { ...heldByBot, redirectClosedAt: null },
+      });
+    }
+  };
+  const stageRun =
+    (stage: "chat" | "whatsapp" | "closing", base = appDb) =>
+    async (client: ChatwootClient) =>
+      redirectFollowUpHandler(await claimed(stage), base, {
+        ...deps(),
+        makeClient: async () => client,
+      });
+  const NOTHING = { sent: [], resolved: [], posted: [] };
+  // The reconcile's own read is the only one that asks for the test park.
+  const reconcileFails = appDb.$extends({
+    query: {
+      conversation: {
+        async findUnique({ args, query }) {
+          const sel = args.select as Record<string, unknown> | undefined;
+          if (sel?.testParkedOpenAt === true) throw new Error("lock timeout");
+          return query(args);
+        },
+      },
+    },
+  }) as unknown as typeof appDb;
+
+  for (const stage of ["chat", "whatsapp", "closing"] as const) {
+    for (const [where, conv] of [
+      ["the chat", WIDGET_CONV],
+      ["WhatsApp", ENTRY_CONV],
+    ] as const) {
+      test(`${stage}: a person attending ${where} ends the sequence, before the mirror knows`, async () => {
+        const r = await runAttended(stageRun(stage), (c) =>
+          c === conv ? person(c) : freeNow(c),
+        );
+        expect(r.out).toEqual(NOTHING);
+        expect(r.result).toEqual({ outcome: "done" });
+        expect(r.claimed).toBe(false);
+      });
+    }
+
+    test(`${stage}: with Chatwoot not answering, the mirror's person ends it too`, async () => {
+      const r = await runAttended(
+        stageRun(stage),
+        () => {
+          throw new Error("chatwoot 503");
+        },
+        { [ENTRY_CONV]: heldByPerson },
+      );
+      expect(r.out).toEqual(NOTHING);
+      expect(r.result).toEqual({ outcome: "done" });
+    });
+
+    // Chatwoot answered and the mirror could not be written: the answer stands, in both directions.
+    test(`${stage}: a reconcile that fails keeps what Chatwoot said`, async () => {
+      const taken = await runAttended(stageRun(stage, reconcileFails), (c) =>
+        c === ENTRY_CONV ? person(c) : freeNow(c),
+      );
+      expect(taken.out).toEqual(NOTHING);
+      const free = await runAttended(stageRun(stage, reconcileFails), freeNow, {
+        [ENTRY_CONV]: heldByPerson,
+      });
+      expect(free.out.sent.length + free.out.posted.length).toBeGreaterThan(0);
+    });
+
+    test(`${stage}: a person in a mirror newer than the read ends it`, async () => {
+      for (const base of [appDb, reconcileFails]) {
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: ENTRY_CONV },
+          data: { chatwootAssigneeAt: 1_788_000_009.5 },
+        });
+        const r = await runAttended(
+          stageRun(stage, base),
+          (c) => ({ ...freeNow(c), updated_at: 1_788_000_001.5 }),
+          { [ENTRY_CONV]: heldByPerson },
+        ).finally(() =>
+          suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: BOTH },
+            data: { chatwootAssigneeAt: null, chatwootStatusAt: null },
+          }),
+        );
+        expect(r.out).toEqual(NOTHING);
+      }
+    });
+
+    test(`${stage}: nobody attending, it goes on as before`, async () => {
+      const r = await runAttended(stageRun(stage), freeNow);
+      expect(r.out.sent.length + r.out.posted.length).toBeGreaterThan(0);
+      expect((r.result as { outcome: string }).outcome).toBe(
+        stage === "closing" ? "done" : "reschedule",
+      );
+    });
+  }
+
+  // The person who takes it over while the chat message is being written does not wait for the next
+  // stage to be noticed: by then they may have left, and the sequence would come back.
+  test("a person who arrives during a stage ends the sequence instead of the next one", async () => {
+    let asked = 0;
+    const r = await runAttended(stageRun("chat"), (c) => {
+      if (c === ENTRY_CONV) asked++;
+      return c === ENTRY_CONV && asked > 1 ? person(c) : freeNow(c);
+    });
+    expect(r.out.sent).toEqual([[WIDGET_CONV, "Ainda por aí?"]]);
+    expect(r.result).toEqual({ outcome: "done" });
+  });
+
+  test("a person seen by the WhatsApp stage ends it even if they leave right after", async () => {
+    let asked = 0;
+    const r = await runAttended(stageRun("whatsapp"), (c) =>
+      c === ENTRY_CONV && ++asked === 1 ? person(c) : freeNow(c),
+    );
+    expect(r.out).toEqual(NOTHING);
+    expect(r.result).toEqual({ outcome: "done" });
+  });
+
+  // The customer writing in the chat arms the sequence again, and not while a person attends: the
+  // sequence would come back the moment they leave.
+  for (const [who, live, status] of [
+    [
+      "on WhatsApp",
+      (c: number) => (c === ENTRY_CONV ? person(c) : freeNow(c)),
+      "DONE",
+    ],
+    [
+      "in the chat",
+      (c: number) => (c === WIDGET_CONV ? person(c) : freeNow(c)),
+      "DONE",
+    ],
+    ["nowhere, in a chat already resolved,", chatDone, "DONE"],
+    ["nowhere", freeNow, "PENDING"],
+  ] as const)
+    test(`a customer message with a person attending ${who} leaves the sequence ${status}`, async () => {
+      const before = await claimed("whatsapp");
+      const r = await runAttended(
+        (client) =>
+          armRedirectChatFollowUp({
+            tenantId,
+            instanceId,
+            widgetThreadId: widgetThread,
+            agentId,
+            entryInboxId: 110,
+            over: () =>
+              redirectSequenceOver({
+                tenantId,
+                instanceId,
+                widgetConversationId: WIDGET_CONV,
+                entryInboxId: 110,
+                base: appDb,
+                deps: { makeClient: async () => client },
+              }),
+            cfg: readChannelRedirectConfig({
+              channelRedirect: { enabled: true, chatFollowupEnabled: true },
+            }),
+            base: appDb,
+          }),
+        live,
+      );
+      expect(r.result).toBe(status === "PENDING");
+      const row = await suDb.schedulerJob.findUniqueOrThrow({
+        where: { id: before.id },
+        select: { status: true },
+      });
+      expect(row.status).toBe(status);
+    });
+
+  // The live read mirrors the resolution, so its webhook finds no transition and stands nothing down.
+  test("a chat resolved by its own nudge does not go on to WhatsApp", async () => {
+    const r = await runAttended(stageRun("chat"), (c, sent) =>
+      sent.length > 0 ? chatDone(c) : freeNow(c),
+    );
+    expect(r.out.sent).toContainEqual([WIDGET_CONV, "Ainda por aí?"]);
+    expect(r.result).toEqual({ outcome: "done" });
+  });
+
+  for (const stage of ["chat", "whatsapp"] as const)
+    test(`${stage}: a chat already resolved is not chased`, async () => {
+      const r = await runAttended(stageRun(stage), chatDone, {
+        [WIDGET_CONV]: { ...heldByBot, status: "resolved" },
+      });
+      expect(r.out).toEqual(NOTHING);
+      expect(r.result).toEqual({ outcome: "done" });
+    });
+
+  // Once the stage's message is out, a question that cannot be read must not send the job back to it.
+  for (const [stage, afterSend] of [
+    ["chat", 2],
+    ["whatsapp", 3],
+  ] as const)
+    test(`${stage}: a read that fails after the send advances instead of repeating it`, async () => {
+      let lookups = 0;
+      const failing = appDb.$extends({
+        query: {
+          conversation: {
+            async findFirst({ args, query }) {
+              const sel = args.select as Record<string, unknown> | undefined;
+              // NOTE: The lookup of the WhatsApp half is the one that reads the contact and the window.
+              if (sel?.contact && sel.lastInboundAt && ++lookups === afterSend)
+                throw new Error("connection reset");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as typeof appDb;
+      const r = await runAttended(stageRun(stage, failing), freeNow);
+      expect(lookups).toBeGreaterThanOrEqual(afterSend);
+      expect(r.out.sent.length + r.out.posted.length).toBe(1);
+      expect((r.result as { outcome: string }).outcome).toBe("reschedule");
+    });
+
+  const closeAfterChat = (client: ChatwootClient) =>
+    deliverRedirectClosing({
+      tenantId,
+      instanceId,
+      widgetConversationId: WIDGET_CONV,
+      entryInboxId: 110,
+      closingMessage: "Vamos encerrar por aqui.",
+      closeChat: false,
+      base: appDb,
+      deps: { ...deps(), makeClient: async () => client },
+    });
+  const chatEnded = (c: number) =>
+    c === WIDGET_CONV ? { ...person(c), status: "resolved" } : freeNow(c);
+
+  test("a person who ends the chat still closes WhatsApp behind it", async () => {
+    const r = await runAttended(closeAfterChat, chatEnded);
+    expect(r.result).toBe("delivered");
+    expect(r.out.sent).toEqual([[ENTRY_CONV, "Vamos encerrar por aqui."]]);
+    expect(r.out.resolved).toEqual([ENTRY_CONV]);
+  });
+
+  test("a chat that ends leaves WhatsApp alone while a person attends there", async () => {
+    const r = await runAttended(closeAfterChat, (c) =>
+      c === WIDGET_CONV ? chatEnded(c) : person(c),
+    );
+    expect(r.result).toBe("attended");
+    expect(r.out).toEqual(NOTHING);
+    expect(r.claimed).toBe(false);
+  });
+
   const runOwned = async (
     mirror: {
       status: string;
@@ -1643,7 +1971,6 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
     }
     return s.sent;
   };
-  const heldByBot = { status: "pending", assigneeType: null, assigneeId: null };
 
   test("a chat nudge goes out over a mirror still snoozed when Chatwoot says pending", async () => {
     const r = await runOwned(
@@ -1702,7 +2029,7 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
       const escalated = await redirectFollowUpHandler(
         await claimed("chat", 6203),
         appDb,
-        deps(),
+        { ...deps(), makeClient: s.makeClient },
       );
       expect(escalated.outcome).toBe("reschedule");
       if (escalated.outcome === "reschedule") {

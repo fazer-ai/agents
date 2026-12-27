@@ -25,9 +25,12 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
-import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import {
+  type LiveHolder,
+  reconcileMirrorFromLive,
+  rowOverLive,
+} from "@/modules/chatwoot/reconcile";
 import { recordSends } from "@/modules/chatwoot/record-sends";
-import { statusClaimVerdict } from "@/modules/chatwoot/status-claim";
 import { withAuthContextSection } from "@/modules/contact-auth/context";
 import {
   authorizeContact,
@@ -1090,61 +1093,6 @@ async function runAgentNudgeBody(
   // own path.
   const closedByThisTurn = (): boolean =>
     handoffOf?.closedByTool === true && !handoffOf.completed;
-  type LiveHolder = {
-    status: string;
-    assigneeType: string | null;
-    assigneeId: number | null;
-  };
-  // The row's own word when the reconcile could not run, read without the conversation's lock: a local
-  // status claim, or a version newer than the live read's, is all the live read cannot show. Null when
-  // the row adds nothing to it. A row that cannot be read either leaves the live read standing, since
-  // Chatwoot answered and the mirror did not.
-  const rowOverLive = async (
-    live: NonNullable<ReturnType<typeof parseLiveConversation>>,
-  ): Promise<LiveHolder | null> => {
-    const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
-      db.conversation.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_chatwootConversationId: {
-            tenantId,
-            chatwootInstanceId: instanceId,
-            chatwootConversationId: conversationId,
-          },
-        },
-        select: {
-          status: true,
-          assigneeType: true,
-          assigneeId: true,
-          chatwootStatusAt: true,
-          chatwootAssigneeAt: true,
-          statusClaimUntil: true,
-          statusClaimFrom: true,
-          statusClaimStampedAt: true,
-          statusClaimRefusedAt: true,
-        },
-      }),
-    ).catch((err: unknown) => {
-      logger.warn(
-        { err, conversationId: String(conversationId) },
-        "agentNudge: mirror row unreadable, deciding on the live read",
-      );
-      return null;
-    });
-    if (!row) return null;
-    const claimed =
-      statusClaimVerdict(
-        row,
-        { status: live.status, reopens: false, version: live.updatedAt },
-        new Date(),
-      ) !== "apply";
-    const newer = (mark: number | null): boolean =>
-      live.updatedAt !== null && mark !== null && mark > live.updatedAt;
-    return claimed ||
-      newer(row.chatwootStatusAt) ||
-      newer(row.chatwootAssigneeAt)
-      ? row
-      : null;
-  };
   const probeLiveOwnership = async (): Promise<
     "owned" | "not-owned" | "unavailable"
   > => {
@@ -1231,7 +1179,13 @@ async function runAgentNudgeBody(
           { err, conversationId: String(conversationId) },
           "agentNudge: mirror reconcile failed, deciding on the live read",
         );
-        const row = await rowOverLive(live);
+        const row = await rowOverLive({
+          tenantId,
+          instanceId,
+          conversationId,
+          live,
+          base,
+        });
         for (const holder of row ? [live, row] : [live]) {
           const origin = await originOf(holder).catch(() => null);
           if (!botHolds(holder, origin)) return "not-owned";

@@ -4750,9 +4750,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
     // NOTE: [0] is the recovery's own build, before the hold. [1] is the path's, inside the hold and
     // before the turn: the one that is `false` without the mark. [2] and [3] are inside the turn (the
-    // post gate, then again after the first balloon's typing pause), `true` either way, so asserting
+    // post gate, then again after the first balloon's typing pause) and [4] is the redirect ladder asking
+    // who attends before it arms, `true` either way, so asserting
     // "some of them" would prove nothing.
-    expect(held).toEqual([false, true, true, true]);
+    expect(held).toEqual([false, true, true, true, true]);
     // Balanced: a mark left behind would make every reader defer on this conversation forever.
     expect(isTurnInFlight(threadOf(convId))).toBe(false);
   });
@@ -5168,8 +5169,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
     // NOTE: [0] is the recovery's own build, BEFORE the hold, where a reset may run. [1] is inside
     // the hold and before the turn: `false` without the graph key held. [2] and [3] are inside the
-    // turn (the post gate, then again after the first balloon's typing pause).
-    expect(busy).toEqual([false, true, true, true]);
+    // turn (the post gate, then again after the first balloon's typing pause). [4] is the redirect ladder
+    // asking who attends before it arms.
+    expect(busy).toEqual([false, true, true, true, true]);
     // Balanced, or every reset on this thread would refuse for the life of the process.
     expect(
       await runScopedOn(appDb, sysCtx(tenantId), (db) =>

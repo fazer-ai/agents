@@ -82,6 +82,7 @@ import {
   type Schedule,
   scheduleCanClose,
 } from "@/modules/business-hours/hours";
+import { isAttended } from "@/modules/channel-redirect/attended";
 import { linkRedirectConversations } from "@/modules/channel-redirect/cross-link";
 import {
   episodeTestActivatedAt,
@@ -92,6 +93,8 @@ import {
   deliverRedirectClosing,
   followUpDedupeKey,
   isRedirectFollowUpLive,
+  redirectSequenceOver,
+  retireAttendedRedirectFollowUp,
   retireRedirectFollowUp,
 } from "@/modules/channel-redirect/followup";
 import { runRedirectGate } from "@/modules/channel-redirect/gate";
@@ -5644,6 +5647,32 @@ async function processDelivery(
   );
   params.onMirrored?.(mirror.heldBack !== true);
 
+  // A person on either half of a redirect episode ends its follow-up ladder here, not at its next stage:
+  // by then they may have left. Best-effort, since every stage asks again.
+  if (n.conversationId !== null && isAttended(mirror)) {
+    await retireAttendedRedirectFollowUp({
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      conversationId: n.conversationId,
+      base,
+    }).then(
+      (retired) => {
+        if (retired > 0)
+          logger.info(
+            "channel-redirect: a person is attending, sequence ended (conv=%s)",
+            String(n.conversationId),
+          );
+      },
+      (err) => {
+        logger.warn(
+          "channel-redirect: could not end the sequence of an attended conversation (conv=%s): %s",
+          String(n.conversationId),
+          errMsg(err),
+        );
+      },
+    );
+  }
+
   // A person answering the customer moves the follow-up's silence, whoever holds the conversation.
   // Best-effort: a lost stamp leaves the ladder counting from the earlier word.
   const personRepliedAt = personReplyInstant(
@@ -7332,6 +7361,7 @@ async function processDelivery(
         n.conversationId !== null
       ) {
         const redirectCfg = readChannelRedirectConfig(rt.settings);
+        const widgetConversationId = n.conversationId;
         if (redirectCfg.enabled && redirectCfg.widgetInboxId === n.inboxId) {
           try {
             await armRedirectChatFollowUp({
@@ -7347,6 +7377,15 @@ async function processDelivery(
               // NOTE: From the EVENT, not the mirrored row: a mirror write whose ladder retirement was rejected
               // holds the pairing back, and reading the row would stamp the episode being left behind.
               originDisplayId: n.redirectOriginDisplayId,
+              over: () =>
+                redirectSequenceOver({
+                  tenantId: params.tenantId,
+                  instanceId: params.instanceId,
+                  widgetConversationId,
+                  entryInboxId: redirectCfg.entryInboxId,
+                  base,
+                  deps: params.deps,
+                }),
               cfg: redirectCfg,
               base,
             });

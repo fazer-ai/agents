@@ -39,6 +39,11 @@ let instanceId = 0n;
 function stubClient() {
   const statuses: Array<[number, string]> = [];
   const client = {
+    getConversation: async (c: number) => ({
+      id: c,
+      status: "pending",
+      meta: {},
+    }),
     sendMessage: async () => ({}),
     toggleStatus: async (c: number, s: string) => {
       statuses.push([c, s]);
@@ -88,7 +93,7 @@ describe.skipIf(!dbUp)("the redirect closing records its own origin", () => {
         chatwootInstanceId: instanceId,
         inboxId: inbox.id,
         chatwootConversationId: WIDGET_CONV,
-        status: "open",
+        status: "pending",
         threadId: `${tenantId}:${instanceId}:${WIDGET_CONV}`,
         lastInboundAt: new Date(),
       },
@@ -148,7 +153,7 @@ describe.skipIf(!dbUp)("the redirect closing records its own origin", () => {
         inboxId: widgetInbox.id,
         contactId: contact.id,
         chatwootConversationId: WIDGET_CONV_2,
-        status: "open",
+        status: "pending",
         threadId: `${tenantId}:${instanceId}:${WIDGET_CONV_2}`,
         lastInboundAt: new Date(),
         redirectLinkedAt: new Date(Date.now() - 59_000),
@@ -170,7 +175,7 @@ describe.skipIf(!dbUp)("the redirect closing records its own origin", () => {
         inboxId: waInbox.id,
         contactId: contact.id,
         chatwootConversationId: SIBLING_CONV,
-        status: "open",
+        status: "pending",
         chatwootStatusAt: SIBLING_AT,
         threadId: `${tenantId}:${instanceId}:${SIBLING_CONV}`,
         lastInboundAt: new Date(),

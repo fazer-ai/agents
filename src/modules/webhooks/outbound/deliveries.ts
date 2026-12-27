@@ -243,11 +243,15 @@ async function listDeliveriesByStatus(
 ): Promise<ListDeliveriesResult> {
   const { tenantId } = ctx;
   if (tenantId === null) throw new TenantTargetRequiredError();
-  const found = await asSuperAdminOn(base, (db) =>
-    db.$queryRaw<{ id: bigint }[]>(
+  const found = await asSuperAdminOn(base, async (db) => {
+    // With a rare `event` the planner expects one row, and sorts it out of the worker's
+    // `(status, next_attempt_at)`, which holds that status for EVERY tenant. Without a sort, the index
+    // in this order is the only plan.
+    await db.$executeRaw`SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true)`;
+    return db.$queryRaw<{ id: bigint }[]>(
       deliveryIdsByStatusSql(tenantId, status, opts, take + 1),
-    ),
-  );
+    );
+  });
   const hasMore = found.length > take;
   const ids = found.slice(0, take).map((r) => r.id);
   // The rows themselves under the tenant policy, so what leaves here is fenced by the database whatever

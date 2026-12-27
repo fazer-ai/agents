@@ -158,6 +158,10 @@ describe.skipIf(!dbUp)("the delivery list by status reads its page", () => {
       "DELIVERED",
     );
     broken = await seedTenant("wdlc-broken", ["DELIVERED", "PENDING"], "DEAD");
+    await suDb.$executeRaw`
+      UPDATE outbound_webhook_deliveries SET event = 'conversion'
+       WHERE id = (SELECT min(id) FROM outbound_webhook_deliveries
+                    WHERE tenant_id = ${healthy} AND status = 'DEAD')`;
     await suDb.$executeRawUnsafe(`ANALYZE ${TABLE}`);
   });
 
@@ -203,6 +207,16 @@ describe.skipIf(!dbUp)("the delivery list by status reads its page", () => {
     expect(page.items[0]?.id).toBe(String(cursor - 1n));
     expect(page.items).toHaveLength(50);
     expect(read).toBeLessThanOrEqual(PAGE_ROWS);
+  });
+
+  // The other tenant holds nearly every dead row of the instance.
+  test("an event few rows have reads this tenant's rows of the status, not everybody's", async () => {
+    const { page, read } = await rowsReadBy(healthy, {
+      status: "DEAD",
+      event: "conversion",
+    });
+    expect(page.items).toHaveLength(1);
+    expect(read).toBeLessThanOrEqual(RARE + 1);
   });
 
   test("every status the filter accepts is covered above", () => {

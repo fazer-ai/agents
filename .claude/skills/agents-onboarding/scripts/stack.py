@@ -235,6 +235,10 @@ def template(rel):
     fail(f"template {rel} not found")
 
 
+LOCAL = ("# Changes of this install to the compose files go here: prepare rewrites the other two, never this one.\n"
+         "services: {}\n")
+
+
 def override(service):
     web = SERVICES[service][1]
     # `name` makes a plain `docker compose` run in the directory reach this project, not a new one with empty
@@ -295,7 +299,9 @@ def read_state(args):
     text = run(args, f"for d in {ROOT}/*/; do [ -f \"$d/host\" ] && printf '%s\\t%s\\n' \"$(basename \"$d\")\" "
                      f"\"$(cat \"$d/host\")\"; done\n"
                      f"for f in mode port email; do [ -f {ROOT}/edge/$f ] && printf '@%s\\t%s\\n' $f "
-                     f"\"$(cat {ROOT}/edge/$f)\"; done; true\n", "reading the install")
+                     f"\"$(cat {ROOT}/edge/$f)\"; done\n"
+                     f"[ -f {ROOT}/langfuse/.env ] && sed -n 's/^LANGFUSE_INIT_USER_EMAIL=/@operator\\t/p' "
+                     f"{ROOT}/langfuse/.env; true\n", "reading the install")
     pairs = dict(line.split("\t", 1) for line in text.splitlines() if "\t" in line)
     hosts = {k: v for k, v in pairs.items() if k in SERVICES}
     return hosts, pairs
@@ -322,6 +328,11 @@ def cmd_prepare(args):
                   "then prepare agents again, since its .env counts the proxies in front")
     if hosts.get(service) not in (None, host):
         fail(f"{service} was prepared for {hosts[service]}; its .env carries that address")
+    operator = state.get("@operator")
+    if service == "langfuse" and operator not in (None, args.email):
+        fail(f"langfuse was prepared for the login {operator}; its .env carries that e-mail",
+             hint="before the first `up`, delete /opt/fazer-ai/langfuse/.env and prepare again; after it, the login "
+                  "exists in Langfuse and is changed there")
     taken = [s for s, h in hosts.items() if h == host and s != service]
     if taken:
         fail(f"{host} already belongs to {taken[0]}")
@@ -337,15 +348,18 @@ def cmd_prepare(args):
     if service == "agents":
         # The count of proxies in front of the app (docs/deploy.md): our Caddy, plus the one before it.
         env["TRUSTED_PROXY_HOPS"] = moves["TRUSTED_PROXY_HOPS"] = "1" if args.edge == "own" else "2"
+    # Compose reads this from the .env, so a plain `docker compose` here sees the operator's own file as well.
+    env["COMPOSE_FILE"] = "docker-compose.yml:docker-compose.override.yml:docker-compose.local.yml"
     envfile = "".join(f"{k}={v}\n" for k, v in env.items())
     d, e = f"{ROOT}/{service}", f"{ROOT}/edge"
-    script = f"mkdir -p {d} {e}\nhad=no; [ -e {d}/.env ] && had=yes\n"
+    script = f"umask 022; mkdir -p {d} {e}; umask 077\nhad=no; [ -e {d}/.env ] && had=yes\n"
     script += put(f"{d}/.env", envfile, keep=True, mode="600")
     for var, value in moves.items():
         script += (f"{{ grep -v '^{var}=' {d}/.env || true; echo '{var}={value}'; }} > {d}/.env.new\n"
                    f"chmod 600 {d}/.env.new; mv {d}/.env.new {d}/.env\n")
     script += put(f"{d}/docker-compose.yml", template(SERVICES[service][0]))
     script += put(f"{d}/docker-compose.override.yml", override(service))
+    script += put(f"{d}/docker-compose.local.yml", LOCAL, keep=True)
     script += put(f"{d}/host", host)
     script += put(f"{e}/docker-compose.yml", template("edge/docker-compose.yml"))
     script += put(f"{e}/docker-compose.override.yml", edge_override(args.edge, hosts, port))

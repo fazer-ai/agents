@@ -44,6 +44,8 @@ O modo vale para o servidor inteiro e fica gravado em `/opt/fazer-ai/edge/mode`.
 
 O `up` espera o serviço ficar saudável (o primeiro leva alguns minutos, pelo download, então rode em segundo plano) e devolve erro se não ficar. O `prepare` pode ser repetido: o `.env` que já existe **fica**, porque os segredos dele já abrem o banco e cifram dados.
 
+**Ajuste no compose** (uma variável a mais no Chatwoot, o `audio-check`) vai em `/opt/fazer-ai/<serviço>/docker-compose.local.yml`, que o `prepare` cria vazio e nunca reescreve. Os outros dois arquivos ele regrava, e uma edição neles se perde.
+
 **Nome dos containers** (para `chatwoot-admin.py`, `langfuse-set-password.py` e logs): `fazer-ai-chatwoot-chatwoot-1`, `fazer-ai-agents-agents-1`, `fazer-ai-langfuse-postgres-1`. `stack.py status` lista todos.
 
 ## 3. Convivendo com um Coolify
@@ -57,7 +59,7 @@ No modo `coolify` nada é escrito no Coolify: nem no banco, nem em `/data/coolif
 
 ## 4. Atrás de outro proxy (`host`)
 
-O `prepare` e o `up` são os mesmos. O que falta é o proxy existente encaminhar os três domínios para `127.0.0.1:8088`, preservando `Host`, `X-Forwarded-For`, `X-Forwarded-Proto` e o upgrade de WebSocket. É configuração do usuário: escreva o trecho para o proxy dele, mostre e **só aplique com o OK**. Se o proxy roda em container, `127.0.0.1` é o próprio container, então ele precisa alcançar o host ou entrar na rede `fazer-ai` e encaminhar para `edge:80`.
+O `prepare` e o `up` são os mesmos. O que falta é o proxy existente encaminhar os três domínios para `127.0.0.1:8088`, com o `Host` original, o `X-Forwarded-Proto` e o upgrade de WebSocket. No `X-Forwarded-For`, o proxy **acrescenta** o IP de quem conectou (nginx: `$proxy_add_x_forwarded_for`). Nunca repasse o cabeçalho como chegou: o visitante escolheria o próprio IP e escaparia do limite de tentativas de login. É configuração do usuário: escreva o trecho para o proxy dele, mostre e **só aplique com o OK**. Se o proxy roda em container, `127.0.0.1` é o próprio container, então ele precisa alcançar o host ou entrar na rede `fazer-ai` e encaminhar para `edge:80`.
 
 **Painel sem trilha dedicada** (Easypanel, Dokploy, CapRover): o mesmo modo serve. A alternativa é criar os três projetos pelo painel com os composes de `templates/`, anexando um domínio a cada um. O alvo é sempre o [contrato (1c)](01c-pick-tier.md).
 

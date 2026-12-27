@@ -251,6 +251,36 @@ describe("prepare", () => {
     expect(published()).toContain("127.0.0.1:8090:80");
   });
 
+  test("what the operator adds to the compose survives a repeated prepare", async () => {
+    await prepare("chatwoot");
+    const local = join(root, "chatwoot/docker-compose.local.yml");
+    const mine =
+      "services:\n  chatwoot:\n    environment:\n      SAFE_FETCH_ALLOW_PRIVATE_NETWORK: 'true'\n";
+    writeFileSync(local, mine);
+    await prepare("chatwoot");
+    expect(readFileSync(local, "utf8")).toBe(mine);
+    expect(envOf("chatwoot").COMPOSE_FILE).toEndWith(
+      ":docker-compose.local.yml",
+    );
+  });
+
+  test("another Langfuse login over a kept env is refused", async () => {
+    const as = (email: string) =>
+      prepare(
+        "langfuse",
+        "own",
+        "--email",
+        email,
+        "--keys-out",
+        join(dir, "keys.json"),
+      );
+    await as("typo@example.com");
+    const again = await as("me@example.com");
+    expect(again.code).toBe(1);
+    expect(again.out).toContain("typo@example.com");
+    expect(envOf("langfuse").LANGFUSE_INIT_USER_EMAIL).toBe("typo@example.com");
+  });
+
   test("each directory names its project, and a first boot has time to migrate", async () => {
     await prepare("agents");
     const app = read("agents/docker-compose.override.yml");

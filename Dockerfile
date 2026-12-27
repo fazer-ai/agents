@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4-alpine AS base
+FROM oven/bun:1.4.5-alpine AS base
 
 WORKDIR /app
 
@@ -27,7 +27,7 @@ RUN mkdir -p /app/logs && chown -R bun:bun /app/logs
 # copy instead, with the version pinned, so they only rerun when a dependency changes. It also drops
 # the `prepare` script (husky, a devDependency the production install does not have). The runtime
 # image still gets the real package.json through `COPY . .`.
-FROM oven/bun:1.4.4-alpine AS manifest
+FROM oven/bun:1.4.5-alpine AS manifest
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun -e 'const f = Bun.file("package.json"); const p = await f.json(); p.version = "0.0.0"; delete p.scripts?.prepare; await Bun.write("package.json", `${JSON.stringify(p, null, 2)}\n`);'

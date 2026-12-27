@@ -349,7 +349,9 @@ describe.skipIf(!dbUp)("flowlog retention under a backlog", () => {
       const passes: { deleted: number; done: boolean; timeouts: number }[] = [];
       passes.push(await sweepFlowlog(appDb, backlogTenant, { pauseMs: 0 }));
       // The next pass starts from what the table settled on, not from the first size again.
-      expect(sweepBatchSizeForTest(`${backlogTenant}:0`)).toBeLessThan(1_000);
+      expect(
+        sweepBatchSizeForTest(`${backlogTenant}:execution_logs`),
+      ).toBeLessThan(1_000);
       while (passes.length < 6 && !passes.at(-1)?.done)
         passes.push(await sweepFlowlog(appDb, backlogTenant, { pauseMs: 0 }));
       expect(passes.at(-1)?.done).toBe(true);

@@ -1,32 +1,26 @@
-import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
+import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { isPrismaTransactionError, postgresCodeOf } from "@/lib/pg-error";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
-import {
-  ledgerRetentionCutoffs,
-  ledgerRetentionStep,
-} from "@/modules/chatwoot/ledger-retention";
-import { expiredDoneJobs } from "@/modules/scheduler/done-retention";
+import type {
+  SweepClock,
+  SweepPass,
+  SweepPassOf,
+} from "@/modules/retention/sweep-pass";
+import { sweptTables } from "@/modules/retention/tables";
 import {
   type ClaimedJob,
   enqueueJob,
   enqueueJobUnlessClaimed,
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
-import {
-  clearDispatchContent,
-  clearInboundContent,
-  clearOutboundContent,
-  dispatchContentLeft,
-  outboundContentLeft,
-} from "@/modules/webhooks/content-retention";
+import { CONTENT_PASSES } from "@/modules/webhooks/content-retention";
 
-// Retention sweep for the high-write execution_logs table (+ terminal alert_deliveries, the turn
-// limit's delivered turns, the settled Chatwoot delivery ledger, the agents' kept full turn detail,
-// the scheduler's finished jobs, and the content of events past the period set for it). One FLOWLOG_SWEEP job per tenant, armed at boot and self-rearming every
-// 24h (a reschedule does NOT consume an attempt). Deletes run RLS-scoped to the job's tenant, one
+// The retention sweep of the tables declared as swept (src/modules/retention/tables.ts), and of the
+// content of events past the period set for it. One FLOWLOG_SWEEP job per tenant, armed at boot and
+// self-rearming every 24h (a reschedule does NOT consume an attempt). Deletes run RLS-scoped to the job's tenant, one
 // bounded batch per transaction, so each batch commits on its own and a pass that stops keeps what it
 // deleted. A pass runs for at most SWEEP_PASS_MS; a backlog it leaves is taken by the next run,
 // SWEEP_CATCHUP_MS later, until the table is back within the window.
@@ -48,9 +42,13 @@ export const SWEEP_PASS_MS = 5 * 1000;
 export const SWEEP_CATCHUP_MS = 30 * 1000;
 // A pause between batches: housekeeping, so it leaves the write bandwidth to the turns.
 const SWEEP_PAUSE_MS = 100;
-const TURN_DELIVERY_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
-// The proactive breaker's automatic limit reads the largest 24h of the last 30 days from these rows.
-const PROACTIVE_DELIVERY_RETENTION_MS = 31 * 24 * 60 * 60 * 1000;
+
+// Every pass of a sweep, by name, in the order it runs them: the tables declared as swept, then the
+// content of events past the period set for it, which is cleared and not deleted.
+const SWEEP_PASSES: ReadonlyMap<string, SweepPassOf> = new Map([
+  ...sweptTables(),
+  ...CONTENT_PASSES,
+]);
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -70,7 +68,7 @@ export interface SweepOptions {
 const batchSizes = new Map<string, number>();
 // The tables each tenant's current sweep has not finished yet, in order, so a catch-up pass takes up
 // where the last one stopped and never checks again a table the same sweep already finished.
-const tablesLeft = new Map<string, number[]>();
+const tablesLeft = new Map<string, string[]>();
 
 /** Test-only: forget the batch sizes and the tables each tenant's sweep has left. Production never calls it. */
 export function forgetSweepBatchSizesForTest(): void {
@@ -78,7 +76,7 @@ export function forgetSweepBatchSizesForTest(): void {
   tablesLeft.clear();
 }
 
-/** Test-only: the batch size a tenant's table settled on (`<tenantId>:<table index>`). */
+/** Test-only: the batch size a tenant's table settled on (`<tenantId>:<table>`). */
 export function sweepBatchSizeForTest(key: string): number | undefined {
   return batchSizes.get(key);
 }
@@ -97,20 +95,6 @@ export function nextBatchSize(
   );
 }
 
-// One batch of a table: how many rows it examined, which decides whether the table is done, and how
-// many of them it deleted. For a plain delete the two are the same number.
-type Step = (
-  db: Prisma.TransactionClient,
-  rows: number,
-) => Promise<{ examined: number; deleted: number; advance?: () => void }>;
-
-function deleteStep(batch: (rows: number) => Prisma.Sql): Step {
-  return async (db, rows) => {
-    const n = await db.$executeRaw(batch(rows));
-    return { examined: n, deleted: n };
-  };
-}
-
 interface TableSweep {
   deleted: number;
   done: boolean;
@@ -125,12 +109,9 @@ async function deleteInBatches(
   base: PrismaClient,
   ctx: TenantContext,
   key: string,
-  step: Step,
+  { step, rowsLeft }: SweepPass,
   deadline: number,
   o: Required<SweepOptions>,
-  // Asked when a batch comes back short, for a table whose outer predicate can keep a picked row: a
-  // short batch then does not prove the table is empty.
-  rowsLeft?: Prisma.Sql,
 ): Promise<TableSweep> {
   let deleted = 0;
   let timeouts = 0;
@@ -190,112 +171,32 @@ export async function sweepFlowlog(
   };
   const deadline = Date.now() + o.passMs;
   const ctx = sysCtx(tenantId);
-  const cutoff = new Date(
-    Date.now() - config.flowlog.retentionDays * 86_400_000,
-  );
   const now = new Date();
-  const expiredDone = expiredDoneJobs(now);
-  const turnCutoff = new Date(Date.now() - TURN_DELIVERY_RETENTION_MS);
-  const proactiveCutoff = new Date(
-    Date.now() - PROACTIVE_DELIVERY_RETENTION_MS,
-  );
-  const ledger = ledgerRetentionCutoffs();
-  // `id = ANY(ARRAY(...))`, never `id IN (...)`: the array is computed once, and the delete walks the
-  // primary key. Planned as a semi join, the IN form rescanned the tenant's rows once per row picked:
-  // 29 s for a batch of 100 over 700k expired rows, measured under RLS.
-  // A pass whose outer predicate can keep a row the inner select picked (a text whose expiry a
-  // concurrent write moved forward, a job re-armed) carries the read that re-asks a short batch before
-  // the table is called done, beside its own delete so the two cannot fall out of step.
-  const passes: (
-    | ((rows: number) => Prisma.Sql)
-    | { batch: (rows: number) => Prisma.Sql; rowsLeft: Prisma.Sql }
-    | { step: Step; rowsLeft?: Prisma.Sql }
-  )[] = [
-    (rows) => Prisma.sql`
-      DELETE FROM execution_logs WHERE id = ANY(ARRAY(
-        SELECT id FROM execution_logs WHERE created_at < ${cutoff} LIMIT ${rows}))`,
-    // Terminal alert deliveries (a row the worker will never touch again) past the cutoff.
-    (rows) => Prisma.sql`
-      DELETE FROM alert_deliveries WHERE id = ANY(ARRAY(
-        SELECT id FROM alert_deliveries
-         WHERE status IN ('DELIVERED', 'DEAD') AND created_at < ${cutoff} LIMIT ${rows}))`,
-    // NOTE: The turn limit counts the last hour and the proactive limit the last day, so a reply's
-    // row goes once two days have passed, whatever the log retention is. A proactive row stays a
-    // month, since the breaker's automatic limit is the largest day of the last thirty.
-    (rows) => Prisma.sql`
-      DELETE FROM agent_turn_deliveries WHERE id = ANY(ARRAY(
-        SELECT id FROM agent_turn_deliveries
-         WHERE (NOT proactive AND delivered_at < ${turnCutoff})
-            OR delivered_at < ${proactiveCutoff}
-         LIMIT ${rows}))`,
-    {
-      step: (db, rows) => ledgerRetentionStep(db, tenantId, rows, ledger),
-    },
-    // NOTE: An agent's full turn detail leaves at the expiry each row was written with (the
-    // agent's own days, never past this cutoff), not at `FLOWLOG_RETENTION_DAYS`. Pointers first,
-    // then texts: a text's expiry is the latest of its pointers', so by the time it is due no pointer
-    // to it is left. Each is a range over its own `(tenant_id, expires_at)` index, never a join, and
-    // the outer predicate is repeated so a text whose expiry a concurrent write just moved forward
-    // is re-checked under its row lock and kept.
-    (rows) => Prisma.sql`
-      DELETE FROM full_detail_refs WHERE id = ANY(ARRAY(
-        SELECT id FROM full_detail_refs WHERE expires_at < ${now} LIMIT ${rows}))
-        AND expires_at < ${now}`,
-    {
-      batch: (rows) => Prisma.sql`
-        DELETE FROM full_detail_contents WHERE id = ANY(ARRAY(
-          SELECT id FROM full_detail_contents WHERE expires_at < ${now} LIMIT ${rows}))
-          AND expires_at < ${now}`,
-      rowsLeft: Prisma.sql`SELECT EXISTS(SELECT 1 FROM full_detail_contents WHERE expires_at < ${now}) AS more`,
-    },
-    // NOTE: The scheduler's finished jobs past their kind's window (src/modules/scheduler/done-retention.ts).
-    // The outer predicate is repeated so a row re-armed between the select and the delete is
-    // re-checked under its row lock and kept: it is PENDING again, and somebody is waiting on it.
-    {
-      batch: (rows) => Prisma.sql`
-        DELETE FROM scheduler_jobs WHERE id = ANY(ARRAY(
-          SELECT id FROM scheduler_jobs WHERE ${expiredDone} LIMIT ${rows}))
-          AND ${expiredDone}`,
-      rowsLeft: Prisma.sql`SELECT EXISTS(SELECT 1 FROM scheduler_jobs WHERE ${expiredDone}) AS more`,
-    },
-    // The content of events, cleared and not deleted, for the integrations and webhook subscriptions
-    // that set a period (src/modules/webhooks/content-retention.ts).
-    (rows) => clearInboundContent(rows, now),
-    {
-      step: async (db, rows) => {
-        const n = await clearDispatchContent(db, rows, now);
-        return { examined: n, deleted: n };
-      },
-      rowsLeft: dispatchContentLeft(now),
-    },
-    {
-      batch: (rows) => clearOutboundContent(rows, now),
-      rowsLeft: outboundContentLeft(now),
-    },
-  ];
+  const logDays = config.flowlog.retentionDays;
+  const clock: SweepClock = {
+    tenantId,
+    now,
+    logDays,
+    logCutoff: new Date(now.getTime() - logDays * 86_400_000),
+  };
   // A sweep is done when each table has come back within the window once, over as many passes as it
   // takes: a pass works only the tables the sweep has left, from the one the last pass stopped on. So
   // a table that spends the budget (a backlog, or a slow check) keeps neither the tables after it from
   // being swept nor the sweep from ever finishing.
   const tenantKey = String(tenantId);
-  const left = tablesLeft.get(tenantKey) ?? [...passes.keys()];
+  const left = tablesLeft.get(tenantKey) ?? [...SWEEP_PASSES.keys()];
   let deleted = 0;
   let timeouts = 0;
   while (left.length > 0) {
-    const i = left[0] as number;
-    const pass = passes[i] as (typeof passes)[number];
+    const name = left[0] as string;
+    const pass = (SWEEP_PASSES.get(name) as SweepPassOf)(clock);
     const r = await deleteInBatches(
       base,
       ctx,
-      `${tenantId}:${i}`,
-      typeof pass === "function"
-        ? deleteStep(pass)
-        : "step" in pass
-          ? pass.step
-          : deleteStep(pass.batch),
+      `${tenantId}:${name}`,
+      pass,
       deadline,
       o,
-      typeof pass === "function" ? undefined : pass.rowsLeft,
     );
     deleted += r.deleted;
     timeouts += r.timeouts;

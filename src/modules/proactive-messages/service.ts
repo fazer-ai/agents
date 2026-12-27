@@ -384,25 +384,63 @@ async function assertActionToolsExist(
   }
 }
 
+function sent(raw: unknown): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(raw as object).filter(([, v]) => v !== undefined),
+  );
+}
+
+// The options of a patch, with what an action left out of `retry` and `onFailure` filled from the stored
+// option of the same button: a caller that does not know those fields must not turn a retry back on or
+// drop the failure team. `teams` are the indexes whose failure team came from the stored one.
+function keepFailureSettings(
+  options: NonNullable<ProactiveDefinitionPatch["options"]>,
+  stored: readonly ProactiveOption[],
+): { options: ProactiveDefinitionPatch["options"]; teams: number[] } {
+  const teams: number[] = [];
+  const kept = options.map((o) => {
+    if (o.behavior?.type !== "action") return o;
+    const was = stored.find(
+      (s) => optionKey(s.text) === optionKey(o.text),
+    )?.behavior;
+    if (was?.type !== "action") return o;
+    const onFailure = sent(o.behavior.onFailure ?? {});
+    if (!("handoffTeamId" in onFailure) && was.onFailure.handoffTeamId !== null)
+      teams.push(o.index);
+    return {
+      ...o,
+      behavior: {
+        ...o.behavior,
+        retry: { ...was.retry, ...sent(o.behavior.retry ?? {}) },
+        onFailure: { ...was.onFailure, ...onFailure },
+      },
+    };
+  });
+  return { options: kept, teams };
+}
+
 // A Chatwoot team id belongs to one account. A patch that moves the definition to an inbox of another
-// account and leaves `options` as stored would carry the old account's team ids into the new one,
-// where the same number can name another team: refused until the options say again (or drop) the
-// team, as the contact-auth hand-over refuses a team picked in another account (webhook.ts).
+// account and leaves `options`, or the failure team of one, as stored would carry the old account's team
+// ids into the new one, where the same number can name another team: refused until the options say again
+// (or drop) the team, as the contact-auth hand-over refuses a team picked in another account (webhook.ts).
 async function assertTeamsStayInAccount(
   db: ScopedDb,
   current: ProactiveDefinitionDto,
-  patch: Record<string, unknown>,
+  // The options whose failure team the patch left as stored, or null when it left them all.
+  keptTeams: readonly number[] | null,
   next: ProactiveInbox,
 ): Promise<void> {
-  if (patch.options !== undefined) return;
   // The success's team and the failure's alike.
-  const withTeam = current.options.find(
-    (o) =>
-      o.behavior.type === "action" &&
-      (o.behavior.handoffTeamId !== null ||
-        o.behavior.onFailure.handoffTeamId !== null),
-  );
-  if (!withTeam) return;
+  const index =
+    keptTeams === null
+      ? current.options.find(
+          (o) =>
+            o.behavior.type === "action" &&
+            (o.behavior.handoffTeamId !== null ||
+              o.behavior.onFailure.handoffTeamId !== null),
+        )?.index
+      : keptTeams[0];
+  if (index === undefined) return;
   const before =
     current.inboxId === null
       ? null
@@ -413,10 +451,10 @@ async function assertTeamsStayInAccount(
         });
   if (before?.chatwootInstanceId === next.chatwootInstanceId) return;
   throw new AppError(
-    `option ${withTeam.index + 1} hands over to a team of another Chatwoot account; send the options again with a team of this inbox's account, or without one`,
+    `option ${index + 1} hands over to a team of another Chatwoot account; send the options again with a team of this inbox's account, or without one`,
     400,
     "errors.proactiveOptionTeamOtherAccount",
-    { index: withTeam.index + 1 },
+    { index: index + 1 },
     "options",
   );
 }
@@ -585,18 +623,24 @@ export async function assertProactiveDefinitionUpdatable(
   next: ProactiveDefinitionInput;
 }> {
   const base = deps.base ?? basePrisma;
-  // Only the fields the patch names, and one it left out keeps the stored value.
-  const data = Object.fromEntries(
-    Object.entries(parseInput(proactiveDefinitionPatchSchema, patch)).filter(
-      ([, v]) => v !== undefined,
-    ),
-  );
+  // Refused before anything is read, so the field named is the caller's.
+  parseInput(proactiveDefinitionPatchSchema, patch);
   const current = await getProactiveDefinition(ctx, id, base);
   if (
     expectedUpdatedAt &&
     current.updatedAt.getTime() !== expectedUpdatedAt.getTime()
   )
     throw definitionChanged(expectedUpdatedAt);
+  const kept = patch.options
+    ? keepFailureSettings(patch.options, current.options)
+    : null;
+  // Only the fields the patch names, and one it left out keeps the stored value.
+  const data = sent(
+    parseInput(proactiveDefinitionPatchSchema, {
+      ...patch,
+      ...(kept ? { options: kept.options } : {}),
+    }),
+  );
   const merged = parseInput(proactiveDefinitionWriteSchema, {
     key: current.key,
     name: current.name,
@@ -627,7 +671,7 @@ export async function assertProactiveDefinitionUpdatable(
     await assertTeamsStayInAccount(
       db,
       current,
-      { ...replacedContent(data), ...data },
+      kept?.teams ?? (replacedContent(data).options ? [] : null),
       next,
     );
     return next;

@@ -59,9 +59,9 @@ export interface ProactiveActionArg {
   handoff_team_id?: number | null;
   labels?: string[];
   resolve?: boolean;
-  // Left out: on, 3 calls within 60 seconds (the definition's defaults).
+  // Left out: the stored option's on an update, else on, 3 calls within 60 seconds.
   retry?: { enabled?: boolean; attempts?: number; window_seconds?: number };
-  // Left out: no labels and no team after the last failure.
+  // Left out: the stored option's on an update, else no labels and no team after the last failure.
   on_failure?: { labels?: string[]; handoff_team_id?: number | null };
   reply_success: string;
   reply_failure: string;
@@ -100,7 +100,7 @@ function toOption(o: ProactiveOptionArg) {
       handoffTeamId: a?.handoff_team_id ?? null,
       labels: a?.labels ?? [],
       resolve: a?.resolve ?? false,
-      // NOTE: a field left out stays out, so the definition's own default applies.
+      // NOTE: a field left out stays out, so the stored value or the definition's default applies.
       ...(a?.retry
         ? {
             retry: {
@@ -119,8 +119,12 @@ function toOption(o: ProactiveOptionArg) {
       ...(a?.on_failure
         ? {
             onFailure: {
-              labels: a.on_failure.labels ?? [],
-              handoffTeamId: a.on_failure.handoff_team_id ?? null,
+              ...(a.on_failure.labels !== undefined
+                ? { labels: a.on_failure.labels }
+                : {}),
+              ...(a.on_failure.handoff_team_id !== undefined
+                ? { handoffTeamId: a.on_failure.handoff_team_id }
+                : {}),
             },
           }
         : {}),

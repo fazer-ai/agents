@@ -162,7 +162,7 @@ const actionBehavior = t.Object(
         },
         {
           description:
-            "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+            "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
         },
       ),
     ),
@@ -185,7 +185,7 @@ const actionBehavior = t.Object(
         },
         {
           description:
-            "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+            "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
         },
       ),
     ),

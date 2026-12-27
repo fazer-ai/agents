@@ -39428,7 +39428,7 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
@@ -39479,7 +39479,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -39780,7 +39780,7 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
@@ -39831,7 +39831,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -40132,7 +40132,7 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
@@ -40183,7 +40183,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -40805,7 +40805,7 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
@@ -40856,7 +40856,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -41152,7 +41152,7 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
@@ -41203,7 +41203,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -41499,7 +41499,7 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
@@ -41550,7 +41550,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {

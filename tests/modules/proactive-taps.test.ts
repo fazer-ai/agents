@@ -1068,6 +1068,58 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(conv.state.replies).toEqual([SUCCESS]);
   });
 
+  test("a takeover another process wins says so, and leaves the tap free for later", async () => {
+    const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+    const conv = fakeConversation();
+    const { deps } = cutDeps(conv);
+    const tap = tapOn(d);
+    const row = await leftRunning(d, tap.tap.messageId, {
+      claim: "dead lease",
+    });
+    let taken = 0;
+    const losesTheRace = {
+      $extends: (ext: never) => {
+        const real = appDb.$extends(ext) as unknown as typeof appDb;
+        return {
+          $transaction: (fn: (tx: unknown) => Promise<unknown>, o: object) =>
+            real.$transaction((tx) => {
+              const taps = new Proxy(tx.proactiveTap, {
+                get: (t, k) =>
+                  k === "updateMany"
+                    ? async (args: never) => {
+                        if (taken++ === 0)
+                          await suDb.proactiveTap.update({
+                            where: { id: row.id },
+                            data: { claimedAt: new Date(Date.now() - 80_000) },
+                          });
+                        return t.updateMany(args);
+                      }
+                    : Reflect.get(t, k),
+              });
+              return fn(
+                new Proxy(tx, {
+                  get: (t, k) =>
+                    k === "proactiveTap" ? taps : Reflect.get(t, k),
+                }),
+              );
+            }, o),
+        };
+      },
+    } as unknown as typeof appDb;
+    let elsewhere = 0;
+    await handleProactiveTap({
+      tenantId,
+      ...tap,
+      base: losesTheRace,
+      deps: { ...deps, onRunningElsewhere: () => (elsewhere += 1) },
+    });
+    expect(taken).toBe(1);
+    expect(elsewhere).toBe(1);
+    expect(conv.state.replies).toEqual([]);
+    await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+    expect(conv.state.replies).toEqual([FAILURE]);
+  });
+
   test("a takeover whose transaction does not commit leaves the tap to the next attempt", async () => {
     const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
     const conv = fakeConversation();

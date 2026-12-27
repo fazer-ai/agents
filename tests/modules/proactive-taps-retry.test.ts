@@ -8,6 +8,7 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import { runScopedOn } from "@/lib/tenancy";
 import {
   admitChatwootDelivery,
   resetChatwootAdmissionForTest,
@@ -31,6 +32,7 @@ import {
   type TapDeps,
 } from "@/modules/proactive-messages/tap";
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
+import { formatVaultRef, vaultEntryRevision } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { until } from "../utils/poll";
@@ -959,6 +961,176 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     expect(taps[1]?.detail).toBe("the first tap's action was still running");
   });
 
+  // What the customer tapped last is what stands. `at` is when the later taps come: in the pause after a
+  // failed call, or while a call runs.
+  test.each([
+    [
+      "Cancelar in a pause",
+      "pause",
+      ["Cancelar"],
+      transient(),
+      1,
+      ["Cancelada"],
+    ],
+    [
+      "Cancelar and Confirmar again in a pause",
+      "pause",
+      ["Cancelar", "Confirmar"],
+      transient(),
+      2,
+      ["Cancelada", SUCCESS],
+    ],
+    [
+      "Cancelar during a call that fails",
+      "call",
+      ["Cancelar"],
+      definite(),
+      1,
+      ["Cancelada"],
+    ],
+    [
+      "Cancelar during a call that works",
+      "call",
+      ["Cancelar"],
+      succeeds(),
+      1,
+      ["Cancelada", SUCCESS],
+    ],
+  ] as const)(
+    "after a tap on Confirmar, %s",
+    async (_n, at, later, first, calls, replies) => {
+      const cancel = {
+        ...actionOption({
+          reply: { success: "Cancelada", failure: "Falhou", field: null },
+        }),
+        index: 1,
+        text: "Cancelar",
+      };
+      const d = await seedDispatch({ options: [escapeOption(), cancel] });
+      const conv = fakeConversation();
+      const clock = fakeClock();
+      const answers = [first as ActionRun, succeeds()];
+      let confirmCalls = 0;
+      const tapLater = async () => {
+        for (const button of later)
+          await handleProactiveTap({
+            tenantId,
+            ...tapOn(d, button),
+            base: appDb,
+            deps: {
+              now: clock.now,
+              actions: () => conv.actions,
+              runTool: async () => succeeds(),
+            },
+          });
+      };
+      const tap = tapOn(d);
+      await handleProactiveTap({
+        tenantId,
+        ...tap,
+        base: appDb,
+        deps: {
+          now: clock.now,
+          actions: () => conv.actions,
+          runTool: async () => {
+            confirmCalls += 1;
+            if (at === "call") await tapLater();
+            return answers.shift() as ActionRun;
+          },
+          sleep: async (ms: number) => {
+            if (at === "pause") await tapLater();
+            await clock.sleep(ms);
+          },
+        },
+      });
+      expect(confirmCalls).toBe(calls);
+      expect(conv.state.replies).toEqual([...replies]);
+      expect(conv.state.labels.flat()).not.toContain("pendente");
+      expect(conv.state.handOffs).not.toContain(22);
+      const row = await suDb.proactiveTap.findFirstOrThrow({
+        where: { chatwootMessageId: tap.tap.messageId },
+      });
+      const worked = replies.length === 2;
+      expect(row.outcome).toBe(worked ? "succeeded" : "failed");
+      if (!worked)
+        expect(row.detail).toContain("the customer chose another option");
+    },
+  );
+
+  test("another option tapped before this one changes nothing", async () => {
+    const other = { ...actionOption(), index: 1, text: "Cancelar" };
+    const d = await seedDispatch({ options: [escapeOption(), other] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const answers = [succeeds(), transient(), succeeds()];
+    const tool = fakeTool(() => answers.shift() as ActionRun);
+    const deps = {
+      now: clock.now,
+      sleep: clock.sleep,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    for (const button of ["Cancelar", "Confirmar"])
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d, button),
+        base: appDb,
+        deps,
+      });
+    expect(tool.calls).toHaveLength(3);
+    expect(conv.state.replies).toEqual([SUCCESS, SUCCESS]);
+  });
+
+  test("what the customer tapped since cannot be read in a pause: no more calls, and the failure's text goes out", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const tool = fakeTool(() => transient());
+    let unreadable = 0;
+    // The database, but for the read of the last tap of a dispatch.
+    const base = {
+      $extends: (ext: never) => {
+        const real = appDb.$extends(ext) as unknown as typeof appDb;
+        return {
+          $transaction: (fn: (tx: unknown) => Promise<unknown>, o: object) =>
+            real.$transaction((tx) => {
+              const taps = new Proxy(tx.proactiveTap, {
+                get: (t, k) =>
+                  k === "findFirst"
+                    ? (args: { orderBy?: object }) => {
+                        if (!args.orderBy) return t.findFirst(args as never);
+                        unreadable += 1;
+                        throw new Error("the read failed");
+                      }
+                    : Reflect.get(t, k),
+              });
+              return fn(
+                new Proxy(tx, {
+                  get: (t, k) =>
+                    k === "proactiveTap" ? taps : Reflect.get(t, k),
+                }),
+              );
+            }, o),
+        };
+      },
+    } as unknown as typeof appDb;
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base,
+      deps: {
+        now: clock.now,
+        sleep: clock.sleep,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(unreadable).toBeGreaterThan(0);
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.labels).toEqual([["pendente"]]);
+  });
+
   test("the failure's team is not assigned while a person holds the conversation, and its labels still go on", async () => {
     const d = await seedDispatch({ options: [escapeOption()] });
     const conv = fakeConversation({ heldByPerson: true });
@@ -1175,6 +1347,95 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     expect(again.ok).toBe(false);
     expect(again.transient).toBe(false);
     expect(again.detail).toBe(TOOL_CHANGED);
+  });
+
+  test("a credential edited since the first call is not sent, and one whose own use renewed it is", async () => {
+    const entry = await suDb.vaultEntry.create({
+      data: {
+        tenantId: tid,
+        name: "agenda",
+        kind: "bearer_token",
+        secret: encryptJson("segredo-1"),
+        baseUrl: "https://8.8.8.8",
+      },
+    });
+    const authed = await suDb.toolDefinition.create({
+      data: {
+        tenantId: tid,
+        name: "confirmar_com_credencial",
+        label: "Confirmar",
+        method: "GET",
+        urlTemplate: "https://8.8.8.8/confirm",
+        allowedHosts: ["8.8.8.8"],
+        credentialRef: formatVaultRef(entry.id),
+      },
+    });
+    let calls = 0;
+    const call = (revision?: string) =>
+      runWith(
+        async () => {
+          calls++;
+          return new Response("x", { status: 503 });
+        },
+        authed.id,
+        revision,
+      );
+    const first = await call();
+    // The same value saved again, under another name.
+    await suDb.vaultEntry.update({
+      where: { id: entry.id },
+      data: { name: "agenda nova", secret: encryptJson("segredo-1") },
+    });
+    expect((await call(first.revision)).detail).not.toBe(TOOL_CHANGED);
+    expect(calls).toBe(2);
+    await suDb.vaultEntry.update({
+      where: { id: entry.id },
+      data: { secret: encryptJson("segredo-2") },
+    });
+    const again = await call(first.revision);
+    expect(again.detail).toBe(TOOL_CHANGED);
+    expect(again.transient).toBe(false);
+    expect(calls).toBe(2);
+
+    const revisionOf = async (data: Record<string, unknown>) => {
+      await suDb.vaultEntry.update({ where: { id: entry.id }, data });
+      return runScopedOn(
+        appDb,
+        { tenantId: tid, userId: null, role: "TENANT_ADMIN" },
+        (db) => vaultEntryRevision(db, formatVaultRef(entry.id)),
+      );
+    };
+    const google = (access: string, email: string) => ({
+      kind: "google_oauth",
+      secret: encryptJson({
+        clientId: "c",
+        email,
+        accessToken: access,
+        refreshToken: `r-${access}`,
+      }),
+    });
+    const consented = await revisionOf(google("a1", "ana@example.com"));
+    expect(await revisionOf(google("a2", "ana@example.com"))).toBe(consented);
+    expect(await revisionOf(google("a2", "bia@example.com"))).not.toBe(
+      consented,
+    );
+    const own = {
+      baseUrl: "https://8.8.8.8",
+      paramName: null,
+      status: "active",
+      kind: "oauth_client_credentials",
+      secret: encryptJson({ clientId: "c", clientSecret: "s" }),
+      oauth: { tokenUrl: "https://8.8.8.8/token" },
+    };
+    const minted = await revisionOf(own);
+    for (const edit of [
+      { oauth: { tokenUrl: "https://8.8.4.4/token" } },
+      { baseUrl: "https://8.8.4.4" },
+      { paramName: "X-Chave" },
+      { kind: "basic_auth" },
+      { status: "pending" },
+    ])
+      expect(await revisionOf({ ...own, ...edit })).not.toBe(minted);
   });
 
   test("Retry-After in seconds or as a date is read as the wait", async () => {

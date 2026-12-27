@@ -337,6 +337,30 @@ async function replacedTap(p: {
   return later !== null;
 }
 
+// Whether the customer's last tap on this dispatch chose another option since this one. A repeat of the
+// same button, or a return to it, leaves this choice standing. Throws when it cannot be read.
+async function choseAnother(p: {
+  tenantId: bigint;
+  dispatchId: bigint;
+  messageId: number;
+  optionText: string;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const last = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveTap.findFirst({
+      where: {
+        dispatchId: p.dispatchId,
+        chatwootMessageId: { gt: p.messageId },
+      },
+      orderBy: { chatwootMessageId: "desc" },
+      select: { optionText: true },
+    }),
+  );
+  return (
+    last !== null && optionKey(last.optionText) !== optionKey(p.optionText)
+  );
+}
+
 // Whether every message the receiver recorded after this one, up to the newest the mirror holds, was
 // a tap its fixed action took: none of them has a turn coming that would answer the conversation.
 export async function onlyActionsSince(p: {
@@ -1029,6 +1053,24 @@ async function runTap(
     optionText: option.text,
   };
   const stands = tapStands({ ...standingOf, base, standing });
+  // Whether a failure still has somebody waiting for it: once a later tap chose another option, its text,
+  // its steps and its next call would run over that choice. Kept once true.
+  let replaced = false;
+  const checkReplaced = async (): Promise<boolean> => {
+    replaced ||= await choseAnother({
+      base,
+      tenantId: p.tenantId,
+      dispatchId: dispatch.id,
+      messageId: p.tap.messageId,
+      optionText: option.text,
+    });
+    return replaced;
+  };
+  const replacedUnread = (err: unknown) =>
+    logger.warn(
+      { err, conversation: p.conversation.chatwootConversationId },
+      "proactive message: could not read whether the customer chose another option since a tap",
+    );
 
   // From the tool's end on, the same for the run made here and for one a stopped process left: the text,
   // the steps and the row. Answers whether the text went out here, or was already in the conversation.
@@ -1109,7 +1151,9 @@ async function runTap(
             .findReply(p.conversation, cut.answerSendId, tapped)
             .catch(() => null)
         : false;
+    if (!run.ok) await checkReplaced().catch(replacedUnread);
     if (before === true) fate = "landed";
+    else if (replaced) fate = "replaced";
     else {
       // Withdrawn for good only while no later tap waits for this run, asked with the row locked: that
       // tap reads this row under the same lock before it decides to wait.
@@ -1145,7 +1189,13 @@ async function runTap(
           }
         : { ...action.onFailure, resolve: false },
       p.heldByPerson === true || conv.assigneeType === "User",
-      stands,
+      run.ok
+        ? stands
+        : async () =>
+            !(await checkReplaced().catch((err) => {
+              replacedUnread(err);
+              return false;
+            })) && (await stands()),
       () =>
         answerComing({
           base,
@@ -1274,7 +1324,13 @@ async function runTap(
           },
         }
       : {}),
-    stands,
+    // Unread, the choice may be another one by now, and the call is not worth the risk.
+    stands: async () =>
+      (await stands()) &&
+      !(await checkReplaced().catch((err) => {
+        replacedUnread(err);
+        return true;
+      })),
   });
   // A turn taken for a call that was then not made.
   turn?.();
@@ -1359,12 +1415,14 @@ function withFate(
   return [detail, UNSENT[fate]].filter(Boolean).join(" | ");
 }
 
-type ReplyFate = "sent" | "failed" | "withdrawn";
+type ReplyFate = "sent" | "failed" | "withdrawn" | "replaced";
 
 const UNSENT: Record<Exclude<ReplyFate, "sent">, string> = {
   failed: "the answer text could not be sent",
   withdrawn:
     "nothing more was sent: the conversation was reset, or the agent stopped answering it",
+  replaced:
+    "nothing more was sent: the customer chose another option of the same message",
 };
 
 async function sendReply(

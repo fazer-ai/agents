@@ -10,7 +10,7 @@ import { runCodeToolTest } from "@/modules/code-tools/test-run";
 import { walkPath } from "@/modules/tool-definitions/json-path";
 import { readResponseTemplate } from "@/modules/tool-definitions/response-template";
 import { runToolTest } from "@/modules/tool-definitions/test-run";
-import { readableVaultRef } from "@/modules/vault/service";
+import { readableVaultRef, vaultEntryRevision } from "@/modules/vault/service";
 import {
   ACTION_REPLY_MAX,
   ACTION_RETRY_FIRST_PAUSE_MS,
@@ -48,12 +48,14 @@ export interface ActionRun {
   // How long the system asked to be left alone (`Retry-After`), in ms. Null or absent when it did not
   // say.
   retryAfterMs?: number | null;
-  // The tool definition's revision the run read (its `updatedAt`). A retry hands it back, and a tool
-  // changed since is not called again (`TOOL_CHANGED`).
+  // What the run read of the tool: its definition's `updatedAt` and, for an HTTP tool, a fingerprint of
+  // its credential. A retry hands it back, and a tool or a credential changed since is not called again
+  // (`TOOL_CHANGED`).
   revision?: string;
 }
 
-export const TOOL_CHANGED = "the tool changed during the retries";
+export const TOOL_CHANGED =
+  "the tool or its credential changed during the retries";
 
 export type ActionToolRunner = (p: {
   tenantId: bigint;
@@ -64,7 +66,7 @@ export type ActionToolRunner = (p: {
   data: Record<string, unknown>;
   timezone: string;
   base: PrismaClient;
-  // The revision of an earlier call of the same tap: a definition changed since is not run.
+  // The revision of an earlier call of the same tap: a tool changed since is not run.
   revision?: string;
   // Sent as `Idempotency-Key` on an HTTP tool's request, the same on every call of one tap, so the
   // business system can take the retries as one request.
@@ -214,7 +216,18 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   const toolName = tool.label || tool.name;
   const sensitive = tool.sensitive;
   if (!tool.enabled) return off(toolName, sensitive);
-  const revision = tool.updatedAt.toISOString();
+  // The canonical spelling the run's checks take, as the consult-back hands it.
+  const credentialRef =
+    tool.credentialRef === null
+      ? null
+      : (readableVaultRef(tool.credentialRef) ?? tool.credentialRef);
+  const credential =
+    credentialRef === null
+      ? null
+      : await runScopedOn(base, sysCtx(p.tenantId), (db) =>
+          vaultEntryRevision(db, credentialRef),
+        );
+  const revision = `${tool.updatedAt.toISOString()} ${credential}`;
   if (p.revision !== undefined && p.revision !== revision)
     return changed(toolName, sensitive);
   // The provider's `Retry-After`, read off the exchange as it passes. The global `fetch`, looked up
@@ -249,11 +262,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
           inputSchema: tool.inputSchema as Record<string, unknown>,
           query: tool.query as Record<string, unknown>,
           body: tool.body as Record<string, unknown>,
-          // NOTE: the canonical spelling the run's checks take, as the consult-back hands it.
-          credentialRef:
-            tool.credentialRef === null
-              ? null
-              : (readableVaultRef(tool.credentialRef) ?? tool.credentialRef),
+          credentialRef,
           expectedStatuses: tool.expectedStatuses,
           outputSchema: tool.outputSchema as Record<string, unknown>,
           maxResponseChars: tool.maxResponseChars,
@@ -397,7 +406,8 @@ export async function runActionWithRetry(p: {
   // Waits for the call's turn among every tap's (./action-limit.ts), for each call after the first. False:
   // the process began to stop meanwhile.
   turn?: () => Promise<boolean>;
-  // False once the tap was withdrawn during a pause (a `/reset`, the agent switched off): no call for it.
+  // False once the tap was withdrawn or replaced during a pause (a `/reset`, the agent switched off,
+  // another option chosen): no call for it.
   stands?: () => Promise<boolean>;
 }): Promise<{ run: ActionRun; attempts: number }> {
   let deadline = p.now().getTime() + p.retry.windowSeconds * 1000;

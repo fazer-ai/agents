@@ -351,8 +351,9 @@ describe.skipIf(!dbUp)("outbound webhook delivery ledger", () => {
       }
     });
 
-    test("a delivery that leaves the status while the page is read is not listed under it", async () => {
+    test("a delivery that leaves the status while the page is read does not shorten it", async () => {
       await clearDeliveries();
+      const oldest = await seed({ status: "DEAD" });
       const older = await seed({ status: "DEAD" });
       const leaves = await seed({ status: "DEAD" });
       // Requeued right after the read that found the ids, before the one that reads the rows.
@@ -373,14 +374,85 @@ describe.skipIf(!dbUp)("outbound webhook delivery ledger", () => {
         { status: "DEAD", limit: 1 },
         racing,
       );
-      expect(page.items).toEqual([]);
-      // An empty page that still names the next one: it starts where the ids ended.
+      expect(page.items.map((d) => d.id)).toEqual([String(older)]);
+      expect(page.nextCursor).toBe(String(older));
       const next = await listWebhookDeliveries(
         ctx(),
-        { status: "DEAD", limit: 1, cursor: BigInt(page.nextCursor as string) },
+        { status: "DEAD", limit: 1, cursor: older },
         appDb,
       );
-      expect(next.items.map((d) => d.id)).toEqual([String(older)]);
+      expect(next.items.map((d) => d.id)).toEqual([String(oldest)]);
+      expect(next.nextCursor).toBeNull();
+      // The read that makes up for the lost row starts after the ids already read: nothing repeats.
+      await suDb.outboundWebhookDelivery.update({
+        where: { id: leaves },
+        data: { status: "DEAD" },
+      });
+      const last = await listWebhookDeliveries(
+        ctx(),
+        { status: "DEAD", limit: 2 },
+        racing,
+      );
+      expect(last.items.map((d) => d.id)).toEqual([
+        String(older),
+        String(oldest),
+      ]);
+      expect(last.nextCursor).toBeNull();
+    });
+
+    // The list as it would answer if the fleet read lost its tenant filter: `ids`, in order, with the
+    // limit each read asks for.
+    const listOver = (ids: (from: number) => bigint | undefined) => {
+      let at = 0;
+      const base = appDb.$extends({
+        query: {
+          async $queryRaw({ args }) {
+            const limit = Number(args.values[args.values.length - 1]);
+            const found: { id: bigint }[] = [];
+            while (found.length < limit) {
+              const id = ids(at);
+              if (id === undefined) break;
+              found.push({ id });
+              at++;
+            }
+            return found;
+          },
+        },
+      }) as unknown as PrismaClient;
+      return listWebhookDeliveries(ctx(), { status: "DEAD", limit: 1 }, base);
+    };
+
+    test("ids of another tenant reach neither the items, the cursor nor the next page", async () => {
+      await clearDeliveries();
+      const older = await seed({ status: "DEAD" });
+      const newer = await seed({ status: "DEAD" });
+      const theirs: bigint[] = [];
+      for (let i = 0; i < 3; i++) {
+        theirs.push(
+          await seed({ tenant: otherTenantId, sub: otherSub, status: "DEAD" }),
+        );
+      }
+      const more = [...theirs, newer, ...theirs, older];
+      const first = await listOver((i) => more[i]);
+      expect(first.items.map((d) => d.id)).toEqual([String(newer)]);
+      expect(first.nextCursor).toBe(String(newer));
+      // Another tenant's rows after the last one of this tenant are not a next page.
+      const last = [older, ...theirs];
+      const end = await listOver((i) => last[i]);
+      expect(end.items.map((d) => d.id)).toEqual([String(older)]);
+      expect(end.nextCursor).toBeNull();
+    });
+
+    test("a page that never fills is an error, not the end of the list", async () => {
+      await clearDeliveries();
+      const theirs = await seed({
+        tenant: otherTenantId,
+        sub: otherSub,
+        status: "DEAD",
+      });
+      const refused = await listOver(() => theirs).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toContain("could not be filled");
     });
 
     test("a filter value the server cannot parse is refused, not dropped", async () => {

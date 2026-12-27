@@ -7,7 +7,12 @@ import {
   TenantTargetRequiredError,
 } from "@/lib/errors";
 import { assertUsableCount, badQueryParam } from "@/lib/query-param";
-import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  asSuperAdminOn,
+  runScopedOn,
+  SCOPED_TX_OPTIONS,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { emitDeliveryRequeued } from "@/modules/flowlog/webhook";
 import { pausedUntilNow, resumeSubscription } from "./pause";
@@ -234,6 +239,15 @@ export async function listWebhookDeliveries(
   };
 }
 
+// How many times a page reads on for the rows it lost between its two reads, and how many ids each of
+// those asks for at least: a page that loses a few rows is filled by its second read.
+const MAX_READS = 5;
+const REFILL_IDS = 50;
+
+// The one read that finds a tenant's rows as the fleet for that tenant's own caller (docs/tenancy.md).
+// The fleet read answers ids alone, and they are read again under the tenant policy, the status
+// included. The page, the cursor and whether there is a next one come from those rows only, so if the
+// first read ever lost its tenant it would find other tenants' ids and none of it would leave here.
 async function listDeliveriesByStatus(
   ctx: TenantContext,
   status: OutboundDeliveryStatus,
@@ -243,31 +257,60 @@ async function listDeliveriesByStatus(
 ): Promise<ListDeliveriesResult> {
   const { tenantId } = ctx;
   if (tenantId === null) throw new TenantTargetRequiredError();
-  const found = await asSuperAdminOn(base, async (db) => {
-    // With a rare `event` the planner expects one row, and sorts it out of the worker's
-    // `(status, next_attempt_at)`, which holds that status for EVERY tenant. Without a sort, the index
-    // in this order is the only plan.
-    await db.$executeRaw`SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true)`;
-    return db.$queryRaw<{ id: bigint }[]>(
-      deliveryIdsByStatusSql(tenantId, status, opts, take + 1),
-    );
-  });
-  const hasMore = found.length > take;
-  const ids = found.slice(0, take).map((r) => r.id);
-  // The rows themselves under the tenant policy, so what leaves here is fenced by the database whatever
-  // the read above found. The status is asked again: a delivery that left it in between is not listed.
-  const rows = await runScopedOn(base, ctx, (db) =>
-    db.outboundWebhookDelivery.findMany({
-      where: { id: { in: ids }, status },
-      orderBy: { id: "desc" },
-      select: SELECT,
-    }),
-  );
-  return {
-    items: rows.map(toDto),
-    // From the ids, not the rows: the page may have lost some, and the next one still starts here.
-    nextCursor: hasMore ? String(ids[ids.length - 1]) : null,
+  // One deadline for the page, however many reads it takes. The transactions follow one another, so a
+  // page never holds two connections.
+  const budget = {
+    ...SCOPED_TX_OPTIONS,
+    deadline: Date.now() + SCOPED_TX_OPTIONS.timeout,
   };
+  const rows: DeliveryRow[] = [];
+  let { cursor } = opts;
+  for (let read = 0; read < MAX_READS; read++) {
+    // One extra row tells whether a next page exists.
+    const missing = take + 1 - rows.length;
+    const limit = read === 0 ? missing : Math.max(missing, REFILL_IDS);
+    const from = { ...opts, cursor };
+    const ids = await asSuperAdminOn(
+      base,
+      async (db) => {
+        // With a rare `event` the planner expects one row, and sorts it out of the worker's
+        // `(status, next_attempt_at)`, which holds that status for EVERY tenant. Without a sort, the
+        // index in this order is the only plan.
+        await db.$executeRaw`SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true)`;
+        const found = await db.$queryRaw<{ id: bigint }[]>(
+          deliveryIdsByStatusSql(tenantId, status, from, limit),
+        );
+        return found.map((r) => r.id);
+      },
+      budget,
+    );
+    const visible = await runScopedOn(
+      base,
+      ctx,
+      (db) =>
+        db.outboundWebhookDelivery.findMany({
+          where: { id: { in: ids }, status },
+          orderBy: { id: "desc" },
+          select: SELECT,
+        }),
+      budget,
+    );
+    rows.push(...visible);
+    if (rows.length > take) {
+      const page = rows.slice(0, take);
+      return {
+        items: page.map(toDto),
+        nextCursor: String(page[page.length - 1]?.id),
+      };
+    }
+    if (ids.length < limit) return { items: rows.map(toDto), nextCursor: null };
+    cursor = ids[ids.length - 1];
+  }
+  // A short page would read as the end of the list, and saying there is more would repeat what only the
+  // fleet read knows.
+  throw new Error(
+    `a page of webhook deliveries could not be filled in ${MAX_READS} reads: the rows found kept leaving the status`,
+  );
 }
 
 export async function getWebhookDelivery(

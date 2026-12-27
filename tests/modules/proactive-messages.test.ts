@@ -3738,6 +3738,62 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(cw.state.sent).toHaveLength(1);
   });
 
+  test.each([
+    ["another event's row", {}, true],
+    [
+      "another event's row, its content cleared since",
+      { payload: {}, contentClearedAt: new Date() },
+      true,
+    ],
+    ["a row that is gone", null, true],
+    ["its own row", "own", false],
+    ["its own row, its content cleared since", "own cleared", false],
+  ] as const)(
+    "a replay of a queued event whose dispatch names %s",
+    async (what, link, sends) => {
+      cw = fakeChatwoot();
+      const id = `ev-link-${what.replace(/\W+/g, "-")}`;
+      const phone = "+5521999990041";
+      const body = event(id, { to: { phone } });
+      const first = await post(body);
+      const own = first.deliveryId as bigint;
+      if (link === "own cleared")
+        await suDb.inboundDelivery.update({
+          where: { id: own },
+          data: { payload: {}, contentClearedAt: new Date() },
+        });
+      else if (link !== "own") {
+        // What an earlier release left: an ordinary event held the key, and the dispatch was tied to it.
+        await suDb.inboundDelivery.update({
+          where: { id: own },
+          data: {
+            payload: { text: "evento comum" },
+            receivedAt: new Date(Date.now() - 3_600_000),
+            status: "PROCESSED",
+            ...(link ?? {}),
+          },
+        });
+        if (link === null)
+          await suDb.inboundDelivery.delete({ where: { id: own } });
+      }
+      // Tied at the reception already: a stop before the send must not leave the old link.
+      const received = await post(body);
+      expect((await dispatchOf(id)).inboundDeliveryId).toBe(
+        received.deliveryId as bigint,
+      );
+      const replay = await fire(body);
+      expect(replay.outcome).toBe("duplicate");
+      const row = await dispatchOf(id);
+      if (sends) {
+        expect(row.status).toBe("sent");
+        expect(cw.state.sent).toHaveLength(1);
+        expect(row.inboundDeliveryId).not.toBe(own);
+        await fire(body);
+        expect(cw.state.sent).toHaveLength(1);
+      } else expect(row.inboundDeliveryId).toBe(own);
+    },
+  );
+
   test("a channel exception's sentence stays on the dispatch, and the subscriber reads only a code", async () => {
     cw = fakeChatwoot();
     cw.state.sendFails = Object.assign(new ChatwootApiError(422, "/messages"), {

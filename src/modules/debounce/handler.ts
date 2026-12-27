@@ -292,6 +292,8 @@ interface AnswerableBurst {
   inTurn: ChatwootMessageRow[];
   // The messages the burst cap took OUT. Answered by nobody, on purpose.
   dropped: ChatwootMessageRow[];
+  // The taps left to their fixed actions: neither answered nor refused by whatever ends this burst.
+  spared: number[];
   targetWatermark: number;
   lastMessageId: number;
   text: string;
@@ -424,6 +426,7 @@ export async function selectAnswerableBurst(
       chatwootConversationId: conversationId,
     },
     page: pending,
+    seen: messages,
     initiatedBy: ctx.initiatedBy,
     base,
   });
@@ -596,6 +599,7 @@ export async function selectAnswerableBurst(
       conversationDbId: convDbId,
       // NOTE: By id, not by span: this exit has already fetched the burst, so the members are known.
       dispensed: { kind: "messages", messageIds: pending.map((m) => m.id) },
+      spared: [...taps],
       toMessageId: targetWatermark,
       base,
     });
@@ -606,6 +610,7 @@ export async function selectAnswerableBurst(
     client,
     pending,
     dropped,
+    spared: [...taps],
     targetWatermark,
     lastMessageId,
     inTurn: rendered.map((r) => r.message),
@@ -1057,6 +1062,7 @@ export async function coalesceAndRunTurn(
     pending,
     inTurn,
     dropped,
+    spared,
     targetWatermark,
     lastMessageId,
     text,
@@ -1127,6 +1133,7 @@ export async function coalesceAndRunTurn(
           chatwootConversationId: conversationId,
         },
         page: above,
+        seen: latest,
         initiatedBy: "automatic",
         base,
       });
@@ -1399,6 +1406,7 @@ export async function coalesceAndRunTurn(
             ? dropped.map((m) => m.id)
             : [...pending, ...dropped].map((m) => m.id),
       },
+      spared,
       base,
     });
     // NOTE: Retire the ledger rows of the burst's messages: a re-fetched burst can carry a message
@@ -1475,19 +1483,20 @@ async function tapsBelow(params: {
   upToMessageId: number;
   base: PrismaClient;
   makeClient?: RuntimeDeps["makeClient"];
-}): Promise<number[]> {
+}): Promise<SpanTaps> {
   const { tenantId, instanceId, base } = params;
   const conversation = {
     chatwootInstanceId: instanceId,
     chatwootConversationId: params.conversationId,
   };
-  if (!(await hasOpenDispatch({ tenantId, conversation, base }))) return [];
+  if (!(await hasOpenDispatch({ tenantId, conversation, base })))
+    return { taps: [], unread: [] };
   const rows = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.chatwootWebhookDelivery.findMany({
       where: {
         chatwootInstanceId: instanceId,
         conversationId: params.conversationId,
-        status: { in: ["PROCESSING", "DEAD"] },
+        status: { in: ["PENDING", "PROCESSING", "DEAD"] },
         inboundMessageId: {
           lte: params.upToMessageId,
           ...(params.afterMessageId !== null
@@ -1523,7 +1532,58 @@ async function tapsBelow(params: {
     initiatedBy: "automatic",
     base,
   });
-  return open.filter((id) => taps.has(id) || id < from);
+  return {
+    taps: open.filter((id) => taps.has(id)),
+    unread: open.filter((id) => !taps.has(id) && id < from),
+  };
+}
+
+// The messages of a span whose delivery is open and that the gate did not decide about: a fixed action's
+// taps, and those the walk never read back to, which may be one.
+interface SpanTaps {
+  taps: number[];
+  unread: number[];
+}
+
+// A gate exit that decides over the span and not over messages it fetched: the mark, the dispensal and
+// the ledger close the same set. A fixed action runs whoever holds the conversation and past every gate a
+// flush asks, so a tap in the span is not what the gate decided about: its delivery stays its recovery's,
+// and were that to give up, a later burst finds the tap open.
+async function closeSpanAtGate(params: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  conversationRowId: bigint;
+  // Where the span begins, exclusive: below it sits what earlier decisions already closed.
+  afterMessageId: number | null;
+  upToMessageId: number;
+  heldByAnotherBot: boolean;
+  base: PrismaClient;
+  makeClient?: RuntimeDeps["makeClient"];
+  label: string;
+}): Promise<void> {
+  const taps = await tapsBelow(params).catch((e): null => {
+    logger.warn(
+      "%s: could not read the taps below a gate exit, so its deliveries stay open (conv=%s): %s",
+      params.label,
+      String(params.conversationId),
+      err(e),
+    );
+    return null;
+  });
+  await advanceHandledWatermark({
+    tenantId: params.tenantId,
+    conversationDbId: params.conversationRowId,
+    toMessageId: params.upToMessageId,
+    dispensed: { kind: "range", afterMessageId: params.afterMessageId },
+    spared: taps?.taps,
+    base: params.base,
+  });
+  if (taps !== null)
+    await settleGateExit({
+      ...params,
+      exceptMessageIds: [...taps.taps, ...taps.unread],
+    });
 }
 
 // A gate exit consumed the burst without a turn, and the ledger has to hear it too, or a stranded
@@ -1542,11 +1602,12 @@ async function settleGateExit(params: {
   // ...or the members themselves, when the exit fetched them: a range would also settle messages the
   // selection left out (one another turn claimed and died holding), hiding a real loss.
   messageIds?: number[];
+  // The deliveries in the range this exit did not decide about (`SpanTaps`).
+  exceptMessageIds?: number[];
   // Whether the state that closed the gate is ANOTHER AgentBot, as opposed to a human, a status
   // change or a decision about the contact. The one thing about the gate this exit is scoped by.
   heldByAnotherBot: boolean;
   base: PrismaClient;
-  makeClient?: RuntimeDeps["makeClient"];
   label: string;
 }): Promise<void> {
   // NOTE: Skipped whole when another bot holds the conversation: Chatwoot fans a message to up to two
@@ -1568,9 +1629,7 @@ async function settleGateExit(params: {
         : {
             afterMessageId: params.afterMessageId,
             upToMessageId: params.upToMessageId,
-            // A fixed action runs whoever holds the conversation and past every gate this flush asks,
-            // so a tap in the range is not what the gate decided about.
-            exceptMessageIds: await tapsBelow(params),
+            exceptMessageIds: params.exceptMessageIds ?? [],
           }),
       base: params.base,
     });
@@ -2241,23 +2300,12 @@ export async function flushDebounceJob(
       handedAtGate !== "unread" &&
       handedAtGate !== "failed"
     ) {
-      await advanceHandledWatermark({
-        tenantId,
-        conversationDbId: ctx.convDbId,
-        toMessageId: last,
-        // NOTE: A range: this exit decides before any fetch, over the span ("not ours to answer
-        // now"), and `settleGateExit` below states the same two bounds to the ledger.
-        dispensed: { kind: "range", afterMessageId: gateExitFrom },
-        base,
-      });
-      await settleGateExit({
+      // NOTE: A span: this exit decides before any fetch, over everything in it.
+      await closeSpanAtGate({
         tenantId,
         instanceId,
         conversationId,
         conversationRowId: ctx.convDbId,
-        // O mesmo limite da dispensa acima, como nos outros dois exits: o ledger fecha o conjunto que
-        // a decisão consumiu, e o `heldByAnotherBot` abaixo continua decidindo o ESCOPO daquele
-        // fechamento, que é outra pergunta.
         afterMessageId: gateExitFrom,
         upToMessageId: last,
         heldByAnotherBot: ctx.heldByAnotherBot,
@@ -2592,42 +2640,44 @@ export async function flushDebounceJob(
     // NOTE: Asked again before the last write, after three network round trips: a retired burst was
     // withdrawn, not answered, so the watermark stays where it was.
     if (last !== null && (await stillWanted("settlement"))) {
-      await advanceHandledWatermark({
-        tenantId,
-        conversationDbId: ctx.convDbId,
-        toMessageId: last,
-        // NOTE: This gate exit names its members, since it already fetched the burst: the refused
-        // message can sit below the watermark with no row, beyond a range's reach.
-        dispensed: ceilingBurst
-          ? {
-              kind: "messages",
-              messageIds: [
-                ...ceilingBurst.pending,
-                ...ceilingBurst.dropped,
-              ].map((m) => m.id),
-            }
-          : { kind: "range", afterMessageId: gateExitFrom },
-        base,
-      });
-      await settleGateExit({
+      const span = {
         tenantId,
         instanceId,
         conversationId,
         conversationRowId: ctx.convDbId,
-        // NOTE: Named, by the same set as the dispensal: a range here would also settle a delivery
-        // another turn claimed and died holding, hiding a real loss.
-        messageIds: ceilingBurst
-          ? [...ceilingBurst.pending, ...ceilingBurst.dropped].map((m) => m.id)
-          : undefined,
-        afterMessageId: ctx.watermark ?? null,
         upToMessageId: last,
         // False, and for the reason the gate below gives: what closed this exit is a decision about
         // the TENANT, which holds for whichever route carried the message.
         heldByAnotherBot: false,
         base,
-        makeClient: params.deps?.makeClient,
         label: "debounce flush",
-      });
+      };
+      // This gate exit names its members where it fetched the burst, the same set in the
+      // dispensal and the ledger: the refused message can sit below the watermark with no row, beyond a
+      // range's reach, and a range would also settle a delivery another turn claimed and died holding.
+      const refused = ceilingBurst
+        ? [...ceilingBurst.pending, ...ceilingBurst.dropped].map((m) => m.id)
+        : [];
+      if (ceilingBurst && refused.length > 0) {
+        await advanceHandledWatermark({
+          tenantId,
+          conversationDbId: ctx.convDbId,
+          toMessageId: last,
+          dispensed: { kind: "messages", messageIds: refused },
+          spared: ceilingBurst.spared,
+          base,
+        });
+        await settleGateExit({
+          ...span,
+          messageIds: refused,
+          afterMessageId: ctx.watermark ?? null,
+        });
+      } else
+        await closeSpanAtGate({
+          ...span,
+          afterMessageId: gateExitFrom,
+          makeClient: params.deps?.makeClient,
+        });
     }
     retryFlushOnFailedHandOver(await handOverIfObserving(), conversationId);
     return { outcome: "done" };
@@ -2667,21 +2717,12 @@ export async function flushDebounceJob(
       retryFlushOnFailedHandOver(handed, conversationId);
       const last = readLastMessageId(job.payload);
       if (last !== null && handed !== "unread" && handed !== "failed") {
-        await advanceHandledWatermark({
-          tenantId,
-          conversationDbId: ctx.convDbId,
-          toMessageId: last,
-          // NOTE: A range, like the gate exit above: its members are not known here.
-          dispensed: { kind: "range", afterMessageId: gateExitFrom },
-          base,
-        });
-        await settleGateExit({
+        // NOTE: A span: this exit decides before any fetch, over everything in it.
+        await closeSpanAtGate({
           tenantId,
           instanceId,
           conversationId,
           conversationRowId: ctx.convDbId,
-          // NOTE: The same lower bound as the dispensal, or an open message's delivery below the
-          // mark would be reported as lost after the decision covered it.
           afterMessageId: gateExitFrom,
           upToMessageId: last,
           // False, and not read from anywhere: the gate above already proved this route owns the
@@ -2754,21 +2795,12 @@ export async function flushDebounceJob(
       retryFlushOnFailedHandOver(handed, conversationId);
       const last = readLastMessageId(job.payload);
       if (last !== null && handed !== "unread" && handed !== "failed") {
-        await advanceHandledWatermark({
-          tenantId,
-          conversationDbId: ctx.convDbId,
-          toMessageId: last,
-          // NOTE: A range, like the gate exit above: its members are not known here.
-          dispensed: { kind: "range", afterMessageId: gateExitFrom },
-          base,
-        });
-        await settleGateExit({
+        // NOTE: A span: this exit decides before any fetch, over everything in it.
+        await closeSpanAtGate({
           tenantId,
           instanceId,
           conversationId,
           conversationRowId: ctx.convDbId,
-          // NOTE: The same lower bound as the dispensal, or an open message's delivery below the
-          // mark would be reported as lost after the decision covered it.
           afterMessageId: gateExitFrom,
           upToMessageId: last,
           heldByAnotherBot: recheck.heldByAnotherBot,

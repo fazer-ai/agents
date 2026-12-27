@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import type { BaseMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph-checkpoint";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -8,6 +9,7 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import { processLeaseId } from "@/lib/process-lease";
 import {
   openForTeamDedupeKey,
   resumeDedupeKey,
@@ -197,6 +199,7 @@ function fakeConversation(live: { heldByPerson?: boolean } = {}) {
   };
   const actions: ProactiveConversationActions = {
     heldByPerson: async () => live.heldByPerson === true,
+    findReply: async () => false,
     reply: async (_c, text) => {
       state.replies.push(text);
       return { messageId: 1 };
@@ -889,6 +892,455 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     ).toBe("consumed");
     expect(tool.calls).toHaveLength(1);
     expect(conv.state.replies).toEqual([SUCCESS]);
+  });
+
+  // A run whose process is gone: the row it left, and what of it was already written.
+  type Left = {
+    claim?: "old" | "dead lease" | "live lease" | "own process" | "none";
+    delivery?: "PROCESSING" | "DEAD";
+    ran?: boolean;
+    landed?: boolean;
+  };
+  const FAILS_TOO = {
+    onFailure: { labels: ["falhou"], handoffTeamId: 9 },
+  } as Partial<ProactiveOption["behavior"]>;
+
+  async function leftRunning(
+    d: Awaited<ReturnType<typeof seedDispatch>>,
+    messageId: number,
+    left: Left,
+  ) {
+    const lease = randomUUID();
+    if (left.claim === "live lease" || left.claim === "dead lease")
+      await suDb.$executeRaw`
+        INSERT INTO process_leases (id, started_at, heartbeat_at, host, pid)
+        VALUES (${lease}::uuid, now(), now() - make_interval(secs => ${left.claim === "live lease" ? 0 : 120}), 'x', 1)`;
+    if (left.delivery)
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `cut-${process.pid}-${messageId}`,
+          event: "message_created",
+          status: left.delivery,
+          conversationId: d.convId,
+          inboundMessageId: messageId,
+          routeObserved: false,
+        },
+      });
+    const at = new Date(
+      Date.now() - (left.claim === "old" ? 31 * 60_000 : 90_000),
+    );
+    return suDb.proactiveTap.create({
+      data: {
+        tenantId,
+        dispatchId: d.dispatchId,
+        chatwootInstanceId: instanceId,
+        chatwootMessageId: messageId,
+        optionIndex: 0,
+        optionText: "Confirmar",
+        behavior: "action",
+        outcome: "running",
+        runKey: `${d.dispatchId}:Confirmar`,
+        createdAt: at,
+        ...(left.claim === "none" || left.claim === "old"
+          ? {}
+          : {
+              claimedAt: at,
+              claimedBy:
+                left.claim === "own process" ? processLeaseId() : lease,
+            }),
+        ...(left.ran === undefined
+          ? {}
+          : {
+              ranOk: left.ran,
+              toolName: "Confirmar consulta",
+              answerText: left.ran ? "Confirmada para 18/12" : FAILURE,
+              answerSendId: "proactive-tap:cut",
+            }),
+      },
+    });
+  }
+
+  const cutDeps = (
+    conv: ReturnType<typeof fakeConversation>,
+    landed = false,
+  ) => {
+    const tool = fakeTool(succeeds);
+    return {
+      tool,
+      deps: {
+        now: () => NOW,
+        actions: () => ({ ...conv.actions, findReply: async () => landed }),
+        runTool: tool.runTool,
+      },
+    };
+  };
+
+  test.each<[string, Left]>([
+    ["long ago", { claim: "old" }],
+    ["by a process whose lease lapsed", { claim: "dead lease" }],
+    ["by this process, which is no longer on it", { claim: "own process" }],
+    [
+      "by no named process, its delivery lost",
+      { claim: "none", delivery: "DEAD" },
+    ],
+  ])(
+    "a tap left running %s ends with the failure text and steps, and its tool is not called again",
+    async (_n, left) => {
+      const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+      const conv = fakeConversation();
+      const { tool, deps } = cutDeps(conv);
+      const tap = tapOn(d);
+      await leftRunning(d, tap.tap.messageId, left);
+      const again = () =>
+        handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+      // Two deliveries of it at once, and one more after.
+      expect(await Promise.all([again(), again()])).toEqual([
+        "consumed",
+        "consumed",
+      ]);
+      await again();
+      expect(tool.calls).toEqual([]);
+      expect(conv.state).toEqual({
+        replies: [FAILURE],
+        labels: [["falhou"]],
+        handOffs: [9],
+        resolved: 0,
+      });
+      const row = await suDb.proactiveTap.findFirstOrThrow({
+        where: { dispatchId: d.dispatchId },
+      });
+      expect(row.outcome).toBe("failed");
+      expect(row.replyText).toBe(FAILURE);
+      expect(row.finishedAt).not.toBeNull();
+      const records = await threadRecords(d.contactInboxId);
+      expect(records).toHaveLength(1);
+      expect(String(records[0]?.content)).toContain("Resultado: falhou");
+    },
+  );
+
+  test.each<[string, Left]>([
+    ["a process that is alive", { claim: "live lease" }],
+    [
+      "no named process, its delivery under way",
+      { claim: "none", delivery: "PROCESSING" },
+    ],
+    ["no named process, a moment ago", { claim: "none" }],
+  ])(
+    "a tap running on %s is left to it, by its redelivery and by a second tap",
+    async (_n, left) => {
+      const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+      const conv = fakeConversation();
+      const { tool, deps } = cutDeps(conv);
+      const tap = tapOn(d);
+      const row = await leftRunning(d, tap.tap.messageId, left);
+      await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+      await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+      expect(tool.calls).toEqual([]);
+      expect(conv.state.replies).toEqual([]);
+      expect(
+        (await suDb.proactiveTap.findUniqueOrThrow({ where: { id: row.id } }))
+          .outcome,
+      ).toBe("running");
+    },
+  );
+
+  test("a tap still running on this process is left to it by a second tap", async () => {
+    const d = await seedDispatch({ options: [actionOption({})] });
+    const conv = fakeConversation();
+    let calls = 0;
+    const deps: TapDeps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: async () => {
+        calls += 1;
+        await suDb.proactiveTap.updateMany({
+          where: { dispatchId: d.dispatchId },
+          data: { claimedBy: processLeaseId() },
+        });
+        await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+        return succeeds();
+      },
+    };
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(calls).toBe(1);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+  });
+
+  test("a takeover whose transaction does not commit leaves the tap to the next attempt", async () => {
+    const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+    const conv = fakeConversation();
+    const { tool, deps } = cutDeps(conv);
+    const tap = tapOn(d);
+    const row = await leftRunning(d, tap.tap.messageId, {
+      claim: "dead lease",
+    });
+    let refused = 0;
+    // The database, but the transaction that takes the tap over is lost at its end.
+    const losesTheTakeover = {
+      $extends: (ext: never) => {
+        const real = appDb.$extends(ext) as unknown as typeof appDb;
+        return {
+          $transaction: (fn: (tx: unknown) => Promise<unknown>, o: object) =>
+            real.$transaction(async (tx) => {
+              const done = await fn(tx);
+              const now = await tx.proactiveTap.findUnique({
+                where: { id: row.id },
+                select: { claimedAt: true },
+              });
+              const taken =
+                now?.claimedAt?.getTime() !== row.claimedAt?.getTime();
+              if (refused === 0 && taken) {
+                refused += 1;
+                throw new Error("the connection dropped at the commit");
+              }
+              return done;
+            }, o),
+        };
+      },
+    } as unknown as typeof appDb;
+    await expect(
+      handleProactiveTap({ tenantId, ...tap, base: losesTheTakeover, deps }),
+    ).rejects.toThrow("dropped at the commit");
+    expect(refused).toBe(1);
+    await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(tool.calls).toEqual([]);
+  });
+
+  test("a second tap on a button whose first run was cut short gets the failure text, once, and a third the same text again", async () => {
+    const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+    const conv = fakeConversation();
+    const { tool, deps } = cutDeps(conv);
+    await leftRunning(d, tapOn(d).tap.messageId, { claim: "dead lease" });
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.labels).toEqual([["falhou"]]);
+    expect(await threadRecords(d.contactInboxId)).toHaveLength(1);
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(conv.state.replies).toEqual([FAILURE, FAILURE]);
+    expect(conv.state.labels).toHaveLength(1);
+    expect(tool.calls).toEqual([]);
+    const outcomes = (
+      await suDb.proactiveTap.findMany({
+        where: { dispatchId: d.dispatchId },
+        orderBy: { id: "asc" },
+      })
+    ).map((t) => t.outcome);
+    expect(outcomes).toEqual(["failed", "repeated", "repeated"]);
+  });
+
+  test.each([
+    ["not sent yet", false, ["Confirmada para 18/12"]],
+    ["already in the conversation", true, []],
+  ] as const)(
+    "a run cut after its tool answered keeps that answer: %s",
+    async (_n, landed, replies) => {
+      const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+      const conv = fakeConversation();
+      const { tool, deps } = cutDeps(conv, landed);
+      const tap = tapOn(d);
+      await leftRunning(d, tap.tap.messageId, {
+        claim: "dead lease",
+        ran: true,
+      });
+      await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+      expect(tool.calls).toEqual([]);
+      expect(conv.state.replies).toEqual([...replies]);
+      expect(conv.state.labels).toEqual([["confirmado"]]);
+      expect(conv.state.handOffs).toEqual([4]);
+      const row = await suDb.proactiveTap.findFirstOrThrow({
+        where: { dispatchId: d.dispatchId },
+      });
+      expect(row.outcome).toBe("succeeded");
+      expect(row.replyText).toBe("Confirmada para 18/12");
+    },
+  );
+
+  test("a second tap over a cut run whose text had landed is an ordinary repeat", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const { deps } = cutDeps(conv, true);
+    await leftRunning(d, tapOn(d).tap.messageId, {
+      claim: "dead lease",
+      ran: true,
+    });
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(conv.state.replies).toEqual(["Confirmada para 18/12"]);
+  });
+
+  test("a run taken for dead sends nothing when it wakes", async () => {
+    const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+    const conv = fakeConversation();
+    const tap = tapOn(d);
+    await handleProactiveTap({
+      tenantId,
+      ...tap,
+      base: appDb,
+      deps: {
+        now: () => NOW,
+        actions: () => conv.actions,
+        runTool: async () => {
+          // Another process ends it meanwhile.
+          await suDb.proactiveTap.updateMany({
+            where: { dispatchId: d.dispatchId },
+            data: { claimedAt: new Date(), claimedBy: randomUUID() },
+          });
+          return succeeds();
+        },
+      },
+    });
+    expect(conv.state).toEqual({
+      replies: [],
+      labels: [],
+      handOffs: [],
+      resolved: 0,
+    });
+  });
+
+  test("a run cut inside the answer window still ends after it", async () => {
+    const d = await seedDispatch({
+      options: [actionOption(FAILS_TOO)],
+      answerUntil: new Date(NOW.getTime() - 1000),
+    });
+    const conv = fakeConversation();
+    const { deps } = cutDeps(conv);
+    const tap = tapOn(d);
+    await leftRunning(d, tap.tap.messageId, { claim: "dead lease" });
+    expect(
+      await handleProactiveTap({ tenantId, ...tap, base: appDb, deps }),
+    ).toBe("consumed");
+    expect(conv.state.replies).toEqual([FAILURE]);
+  });
+
+  const resetAfter = (convId: number, messageId: number) =>
+    suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: convId },
+      data: { resetAtMessageId: messageId },
+    });
+
+  test("the same button tapped on both sides of a reset, the first call still running: the customer gets one answer, and the agent's history has it", async () => {
+    const d = await seedDispatch({
+      options: [actionOption(EVERY_STEP)],
+      mode: "test",
+      testActivatedAt: new Date(),
+    });
+    try {
+      const conv = fakeConversation();
+      const first = tapOn(d);
+      tapSeq += 1;
+      const reset = first.tap.messageId + 1;
+      const second = tapOn(d);
+      let calls = 0;
+      const deps: TapDeps = {
+        now: () => NOW,
+        actions: () => conv.actions,
+        runTool: async () => {
+          calls += 1;
+          await resetAfter(d.convId, reset);
+          await handleProactiveTap({ tenantId, ...second, base: appDb, deps });
+          expect(await threadRecords(d.contactInboxId)).toHaveLength(0);
+          return succeeds();
+        },
+      };
+      await handleProactiveTap({ tenantId, ...first, base: appDb, deps });
+      expect(calls).toBe(1);
+      expect(conv.state.replies).toEqual([SUCCESS]);
+      expect(conv.state.labels).toEqual([["confirmado"]]);
+      const records = await threadRecords(d.contactInboxId);
+      expect(records).toHaveLength(1);
+      expect(String(records[0]?.content)).toContain(
+        "Resultado: concluída com sucesso",
+      );
+      // The other order: the second tap comes once the first was withdrawn.
+      const e = await seedDispatch({
+        mode: "test",
+        testActivatedAt: new Date(),
+      });
+      const late = fakeConversation();
+      const one = tapOn(e);
+      tapSeq += 1;
+      const lateDeps: TapDeps = {
+        now: () => NOW,
+        actions: () => late.actions,
+        runTool: async () => {
+          await resetAfter(e.convId, one.tap.messageId + 1);
+          return succeeds();
+        },
+      };
+      await handleProactiveTap({
+        tenantId,
+        ...one,
+        base: appDb,
+        deps: lateDeps,
+      });
+      expect(late.state.replies).toEqual([]);
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(e),
+        base: appDb,
+        deps: lateDeps,
+      });
+      expect(late.state.replies).toEqual([SUCCESS]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "production" },
+      });
+    }
+  });
+
+  test("a run cut short with a tap from after the reset waiting on it answers that tap", async () => {
+    const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+    const conv = fakeConversation();
+    const { deps } = cutDeps(conv);
+    const first = tapOn(d);
+    tapSeq += 1;
+    const row = await leftRunning(d, first.tap.messageId, {
+      claim: "live lease",
+    });
+    await resetAfter(d.convId, first.tap.messageId + 1);
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(conv.state.replies).toEqual([]);
+    await suDb.proactiveTap.update({
+      where: { id: row.id },
+      data: { claimedBy: randomUUID() },
+    });
+    await handleProactiveTap({ tenantId, ...first, base: appDb, deps });
+    expect(conv.state.replies).toEqual([FAILURE]);
+    const records = await threadRecords(d.contactInboxId);
+    expect(records).toHaveLength(1);
+  });
+
+  test("the row says whether the action closed the conversation, and not what the option is set to", async () => {
+    for (const [refuses, closed] of [
+      [false, true],
+      [true, false],
+    ] as const) {
+      const d = await seedDispatch({ options: [actionOption(EVERY_STEP)] });
+      const conv = fakeConversation();
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: () => NOW,
+          actions: () => ({
+            ...conv.actions,
+            resolve: async () => {
+              if (refuses) throw new Error("502");
+            },
+          }),
+          runTool: async () => succeeds(),
+        },
+      });
+      const row = await suDb.proactiveTap.findFirstOrThrow({
+        where: { dispatchId: d.dispatchId },
+      });
+      expect(row.outcome).toBe("succeeded");
+      expect(row.closedAt !== null).toBe(closed);
+    }
   });
 
   test("a write that fails right after the tap's row was created does not lose the tap to its redelivery", async () => {

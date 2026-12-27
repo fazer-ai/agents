@@ -395,6 +395,7 @@ export async function resumeAtOpeningHandler(
         chatwootConversationId: conversationId,
       },
       page: written,
+      seen: page,
       initiatedBy: "opening",
       base,
     });

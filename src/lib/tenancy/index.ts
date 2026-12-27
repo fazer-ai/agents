@@ -25,6 +25,7 @@ export {
   runScopedOn,
   runWithinBudgetOn,
   SCOPED_SNAPSHOT_TX_OPTIONS,
+  SCOPED_TX_OPTIONS,
 } from "./multi-tenant";
 
 import { parseDbId } from "@/lib/db-id";

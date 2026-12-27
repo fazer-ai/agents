@@ -28,9 +28,11 @@ import {
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { chatwootTapOf } from "@/modules/proactive-messages/chatwoot-channel";
 import {
+  answeredByLaterTap,
   closedByAction,
   newestAnswering,
   owesFixedAction,
+  sameButton,
 } from "@/modules/proactive-messages/tap";
 import {
   type ClaimedJob,
@@ -628,6 +630,7 @@ async function runRecovery(params: {
         conversationId,
         message:
           parseChatwootMessages(raw).find((m) => m.id === messageId) ?? null,
+        deliveryRowId: row.id,
         client,
         now: params.now,
         base,
@@ -1624,14 +1627,16 @@ function isPassed(
   );
 }
 
-// Whether the stranded message is a tap whose fixed action still has to run. A later tap on the same
-// template is the customer's last word, so the messages after this one are read for it; a full read
-// cannot say there is none.
+// Whether the stranded message is a tap whose fixed action still has to run, or whose run a process that
+// stopped left without an end. A later tap on the same template is the customer's last word, so the
+// messages after this one are read for it; a full read cannot say there is none. A later tap on the same
+// button does not end what a cut run owes: it may have been told to wait for that run.
 async function passedTapIsOwed(p: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
   message: ChatwootMessageRow | null;
+  deliveryRowId: bigint;
   client: Pick<ChatwootClient, "getMessages">;
   now: Date;
   base: PrismaClient;
@@ -1645,15 +1650,22 @@ async function passedTapIsOwed(p: {
       chatwootConversationId: p.conversationId,
     },
     tap,
+    deliveryRowId: p.deliveryRowId,
     base: p.base,
     now: p.now,
   });
-  if (!owed) return false;
+  if (owed === null) return false;
   const later = parseChatwootMessages(
     await p.client.getMessages(p.conversationId, { after: tap.messageId }),
   );
   if (later.length >= CATCH_UP_PAGE) return false;
-  return !later.some((m) => chatwootTapOf(m)?.inReplyTo === tap.inReplyTo);
+  return !later.some((m) => {
+    const other = chatwootTapOf(m);
+    return (
+      other?.inReplyTo === tap.inReplyTo &&
+      !(owed === "cut_short" && sameButton(other, tap))
+    );
+  });
 }
 
 // The raw page item for one message id. Raw on purpose: `parseChatwootMessages` returns the shape
@@ -2114,7 +2126,8 @@ const SUPERSEDED_MAX_PAGES = 10;
 // cannot say: a later turn retires only the rows it ran over, and one still PENDING then, or one a
 // person answered, stays DEAD. Two answers close it: a reply past the delivery path's own boundary
 // (Chatwoot's sender-less outgoing, an away message, an automation, a survey, answers nothing), or
-// the conversation resolved, unless a tap's action is what closed it, which answered nothing. Null on anything the read cannot settle, which leaves the line as it
+// the conversation resolved, unless a tap's action is what closed it, which answered nothing. A third
+// answers a stranded tap alone: a later tap on the same message, whose text answered the choice. Null on anything the read cannot settle, which leaves the line as it
 // was: a page about an answered customer is noise, and silence about a waiting one is the loss.
 async function supersededLive(params: {
   tenantId: bigint;
@@ -2175,9 +2188,30 @@ async function supersededLive(params: {
       );
       if (foreignReplyBoundary(page, identity) > params.messageId)
         return "answered";
-      if (rows.length < CATCH_UP_PAGE) return null;
+      if (rows.length < CATCH_UP_PAGE) break;
       cursor = rows.reduce((max, m) => Math.max(max, m.id), cursor);
     }
+    // Our bot's text to a later tap is a reply the walk above does not count.
+    const stranded = chatwootTapOf(
+      parseChatwootMessages(
+        await client.getMessages(params.conversationId, {
+          before: params.messageId + 1,
+        }),
+      ).find((m) => m.id === params.messageId) ?? null,
+    );
+    if (
+      stranded !== null &&
+      (await answeredByLaterTap({
+        tenantId: params.tenantId,
+        conversation: {
+          chatwootInstanceId: params.instanceId,
+          chatwootConversationId: params.conversationId,
+        },
+        tap: stranded,
+        base: params.base,
+      }))
+    )
+      return "answered";
     return null;
   } catch (err) {
     logger.warn(

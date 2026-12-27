@@ -205,6 +205,7 @@ function fakeConversation(live: { heldByPerson?: boolean } = {}) {
   };
   const actions: ProactiveConversationActions = {
     heldByPerson: async () => live.heldByPerson === true,
+    findReply: async () => false,
     reply: async (_c, text) => {
       state.replies.push(text);
       return { messageId: 1 };
@@ -640,13 +641,20 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       const tool = fakeTool(() => succeeds());
       const release = await takeActionCall();
       const tap = tapOn(d);
+      let asked = 0;
       const verdict = queuedTap({
         tenantId,
         ...tap,
         base: appDb,
-        deps: { now: () => NOW, actions: () => conv.actions, ...tool },
+        deps: {
+          now: () => NOW,
+          actions: () => conv.actions,
+          stopping: () => ++asked === 0,
+          ...tool,
+        },
       });
-      await Bun.sleep(20);
+      // Asked once for a free turn and once more to wait for one.
+      await until("the tap to wait for its turn", () => asked >= 2);
       await suDb.conversation.update({
         where: { id: d.conversationRowId },
         data: { resetAtMessageId: tap.tap.messageId + 1 },

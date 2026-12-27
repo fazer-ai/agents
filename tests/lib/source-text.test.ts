@@ -661,7 +661,7 @@ describe("countInSrc is the shared counter", () => {
   // clothes. Refused rather than repaired, because silently adding the flag would leave the caller
   // believing a pattern that cannot count is counting.
   test("it refuses a pattern that cannot count", async () => {
-    expect(countInSrc(/\bexport function (clipText)\b/)).rejects.toThrow(
+    await expect(countInSrc(/\bexport function (clipText)\b/)).rejects.toThrow(
       /needs a \/g pattern/,
     );
   });

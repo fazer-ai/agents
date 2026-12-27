@@ -218,11 +218,11 @@ describe.skipIf(!dbUp)("agents service", () => {
   });
 
   test("a tenant cannot read another tenant's agent", async () => {
-    expect(getAgent(ctx(tenantB), agentAId, appDb)).rejects.toThrow();
+    await expect(getAgent(ctx(tenantB), agentAId, appDb)).rejects.toThrow();
   });
 
   test("a tenant cannot update another tenant's agent", async () => {
-    expect(
+    await expect(
       updateAgent(ctx(tenantB), agentAId, { enabled: true }, appDb),
     ).rejects.toThrow();
     // And A's agent is untouched by B's attempt.
@@ -369,7 +369,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
   });
 
   test("create validates modelConfig and persists", async () => {
-    expect(
+    await expect(
       createAgent(
         ctx(tenantC),
         { name: "Bad", modelConfig: { provider: "nope" } },
@@ -453,7 +453,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
     const a = await createAgent(ctx(tenantC), { name: "ToolUser" }, appDb);
     const id = BigInt(a.id);
     // unknown native tool rejected
-    expect(
+    await expect(
       replaceAgentToolSelections(
         ctx(tenantC),
         id,
@@ -462,7 +462,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
       ),
     ).rejects.toThrow();
     // cross-tenant KB rejected
-    expect(
+    await expect(
       replaceAgentToolSelections(
         ctx(tenantC),
         id,
@@ -809,7 +809,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
   test("delete removes the agent", async () => {
     const a = await createAgent(ctx(tenantC), { name: "Doomed" }, appDb);
     await deleteAgent(ctx(tenantC), BigInt(a.id), appDb);
-    expect(getAgent(ctx(tenantC), BigInt(a.id), appDb)).rejects.toThrow();
+    await expect(getAgent(ctx(tenantC), BigInt(a.id), appDb)).rejects.toThrow();
   });
 
   test("update can (re)assign and detach businessHoursId/followUpHoursId, scoped", async () => {
@@ -848,7 +848,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
     expect(detached.followUpHoursId).toBe(String(followUpBh.id));
 
     // A cross-tenant schedule id is invisible under RLS → NotFound, never assigned.
-    expect(
+    await expect(
       updateAgent(
         ctx(tenantC),
         id,
@@ -869,7 +869,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
         allowedHosts: ["x.example.com"],
       },
     });
-    expect(
+    await expect(
       replaceAgentToolSelections(
         ctx(tenantC),
         BigInt(a.id),
@@ -969,7 +969,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
       },
     ];
     for (const settings of cases) {
-      expect(
+      await expect(
         updateAgent(ctx(tenantC), BigInt(a.id), { settings }, appDb),
       ).rejects.toBeInstanceOf(SettingsTextTooLongError);
     }
@@ -1008,7 +1008,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
     expect(bag.handoff?.instructions).toBe(legacy);
 
     // Editing that same field is a write like any other, even to a shorter value that is still over.
-    expect(
+    await expect(
       updateAgent(
         ctx(tenantC),
         BigInt(a.id),
@@ -1061,7 +1061,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
       );
     }
     // The overwrite carries no precondition, and IS validated: this bag re-introduces the long note.
-    expect(
+    await expect(
       updateAgent(
         ctx(tenantC),
         BigInt(a.id),
@@ -1094,7 +1094,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
   });
 
   test("create rejects it too, and a value exactly at the cap is accepted", async () => {
-    expect(
+    await expect(
       createAgent(
         ctx(tenantC),
         {
@@ -1134,7 +1134,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
     await updateAgent(ctx(tenantC), id, { settings: full }, appDb);
     const stored = (await suDb.agent.findUnique({ where: { id } }))?.settings;
 
-    expect(
+    await expect(
       updateAgent(
         ctx(tenantC),
         id,
@@ -1189,7 +1189,7 @@ describe.skipIf(!dbUp)("agents create/clone/delete/tool-selections", () => {
       { settings: { signature: { enabled: true, text: "Alex" } } },
       appDb,
     );
-    expect(
+    await expect(
       updateAgent(
         ctx(tenantC),
         id,

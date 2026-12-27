@@ -72,7 +72,7 @@ describe("withKeyedQueue", () => {
       throw new Error("chatwoot 500");
     });
     const behind = withKeyedQueue("boom", async () => "written");
-    expect(failing).rejects.toThrow("chatwoot 500");
+    await expect(failing).rejects.toThrow("chatwoot 500");
     expect(await behind).toBe("written");
   });
 

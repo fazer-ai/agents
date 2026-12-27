@@ -175,7 +175,7 @@ describe.skipIf(!dbUp)("assertRuntimeRoleIsNotSuperuser", () => {
   }, ROLE_CATALOG_HOOK_MS);
 
   test("throws for a superuser runtime role (RLS would be a no-op)", async () => {
-    expect(assertRuntimeRoleIsNotSuperuser(suDb)).rejects.toBeInstanceOf(
+    await expect(assertRuntimeRoleIsNotSuperuser(suDb)).rejects.toBeInstanceOf(
       SuperuserRuntimeError,
     );
   });

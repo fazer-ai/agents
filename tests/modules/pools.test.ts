@@ -114,7 +114,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
     );
     expect(td.method).toBe("GET");
     // label is required (the editor derives `name` from it, so it can never be blank)
-    expect(
+    await expect(
       createToolDefinition(
         ctx(tenant),
         {
@@ -127,7 +127,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
       ),
     ).rejects.toThrow();
     // duplicate name → conflict
-    expect(
+    await expect(
       createToolDefinition(
         ctx(tenant),
         {
@@ -168,7 +168,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
     expect(afterRename.label).toBe("Busca por pedido");
     // another tenant cannot see or fetch it
     expect(await listToolDefinitions(ctx(other), appDb)).toHaveLength(0);
-    expect(
+    await expect(
       getToolDefinition(ctx(other), BigInt(td.id), appDb),
     ).rejects.toThrow();
     await deleteToolDefinition(ctx(tenant), BigInt(td.id), appDb);
@@ -223,15 +223,15 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
     // the list never returns the secret value
     expect(JSON.stringify(names)).not.toContain("sk-secret-value");
     // invalid name rejected: empty string after trim
-    expect(
+    await expect(
       createVaultEntry(ctx(tenant), "   ", "x", null, appDb),
     ).rejects.toThrow();
     // invalid name rejected: control character
-    expect(
+    await expect(
       createVaultEntry(ctx(tenant), "bad\x01name", "x", null, appDb),
     ).rejects.toThrow();
     // an unknown secret type is rejected
-    expect(
+    await expect(
       createVaultEntry(ctx(tenant), "typed", "x", "not-a-real-kind", appDb),
     ).rejects.toThrow();
     // a tool definition that references it shows up in references
@@ -253,7 +253,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
   });
 
   test("business hours: invalid timezone rejected, valid persists + updates", async () => {
-    expect(
+    await expect(
       createBusinessHours(
         ctx(tenant),
         { name: "BH", timezone: "Mars/Phobos" },
@@ -280,7 +280,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
   });
 
   test("integrations: routeToken once, unknown catalogType rejected, CRUD", async () => {
-    expect(
+    await expect(
       createIntegrationInstance(
         ctxOf(tenant),
         { catalogType: "NOPE", name: "x" },
@@ -316,7 +316,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
 
   test("mcp connections: SSRF-blocked url + disabled stdio are rejected", async () => {
     // a private/loopback IP literal is rejected without any DNS lookup
-    expect(
+    await expect(
       createMcpConnection(
         ctx(tenant),
         {
@@ -328,7 +328,7 @@ describe.skipIf(!dbUp)("tier-1 pools CRUD", () => {
       ),
     ).rejects.toThrow();
     // stdio is gated by config.mcpStdioEnabled (off by default in tests)
-    expect(
+    await expect(
       createMcpConnection(
         ctx(tenant),
         { name: "proc", transport: "stdio", command: "node server.js" },

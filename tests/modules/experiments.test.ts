@@ -235,7 +235,7 @@ describe.skipIf(!dbUp)("experiments CRUD + results", () => {
     expect(a?.conversionRate).toBe(0.5);
 
     await deleteExperiment(ctxOf(tnt), id, appDb);
-    expect(getExperiment(ctxOf(tnt), id, appDb)).rejects.toThrow();
+    await expect(getExperiment(ctxOf(tnt), id, appDb)).rejects.toThrow();
   });
 
   test("an experiment names the agent it applies to, on the create and on the update", async () => {

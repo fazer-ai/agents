@@ -290,7 +290,7 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
   test("a job with no body throws instead of ingesting an empty message", async () => {
     const saver = new MemorySaver();
     const job = await armAndClaim(12511, 990, 830, "some words");
-    expect(
+    await expect(
       ingestHandler({ ...job, payloadSecret: null }, appDb, saver),
     ).rejects.toThrow(/no message body/);
   });

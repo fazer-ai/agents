@@ -290,6 +290,8 @@ describe.skipIf(!dbUp)("exportToolWorkflow (tenant-scoped)", () => {
   });
 
   test("a tenant cannot export another tenant's tool", async () => {
-    expect(exportToolWorkflow(ctx(tenantB), toolAId, appDb)).rejects.toThrow();
+    await expect(
+      exportToolWorkflow(ctx(tenantB), toolAId, appDb),
+    ).rejects.toThrow();
   });
 });

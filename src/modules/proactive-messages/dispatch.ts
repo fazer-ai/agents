@@ -313,20 +313,9 @@ async function queueDelivery(
   eventId: string,
   phone: string,
   data: Record<string, unknown>,
+  // The row the dispatch names now, which this one replaces. Null for a dispatch that names none.
+  linked: bigint | null = null,
 ): Promise<bigint> {
-  const carries = async (deliveryId: bigint): Promise<boolean> => {
-    const row = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
-      db.inboundDelivery.findUnique({
-        where: { id: deliveryId },
-        select: { payload: true },
-      }),
-    );
-    const payload = row?.payload as Record<string, unknown> | null | undefined;
-    return (
-      payload?.kind === PROACTIVE_MESSAGE_KIND &&
-      payload.dispatchId === String(dispatchId)
-    );
-  };
   const persist = (dedupeKey: string) =>
     p.persistDelivery({
       externalId: eventId,
@@ -339,20 +328,62 @@ async function queueDelivery(
       },
     });
   let delivery = await persist(`proactive:${eventId}`);
-  if (delivery.duplicate && !(await carries(delivery.id)))
+  if (
+    delivery.duplicate &&
+    !carriesDispatch(
+      await readInbound(base, p.tenantId, delivery.id),
+      dispatchId,
+    )
+  )
     delivery = await persist(`proactive:${eventId}#${dispatchId}`);
   await runScopedOn(base, sysCtx(p.tenantId), (db) =>
     db.proactiveDispatch.updateMany({
-      where: { id: dispatchId, inboundDeliveryId: null },
+      where: { id: dispatchId, inboundDeliveryId: linked },
       data: { inboundDeliveryId: delivery.id },
     }),
   );
   return delivery.id;
 }
 
+function readInbound(base: PrismaClient, tenantId: bigint, id: bigint) {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.inboundDelivery.findUnique({
+      where: { id },
+      select: { payload: true, receivedAt: true, contentClearedAt: true },
+    }),
+  );
+}
+
+// Whether an inbound row is the one that carries this dispatch, and not another event's.
+function carriesDispatch(
+  row: Awaited<ReturnType<typeof readInbound>>,
+  dispatchId: bigint,
+): boolean {
+  const payload = row?.payload as Record<string, unknown> | null | undefined;
+  return (
+    payload?.kind === PROACTIVE_MESSAGE_KIND &&
+    payload.dispatchId === String(dispatchId)
+  );
+}
+
+// Whether the row a dispatch names is some other event's, or gone: nothing will ever send it from there.
+// A row whose payload the retention cleared no longer says whose it was, but one received before the
+// dispatch existed cannot be its own.
+async function namesForeignDelivery(
+  base: PrismaClient,
+  tenantId: bigint,
+  dispatch: DispatchRow,
+  deliveryId: bigint,
+): Promise<boolean> {
+  const row = await readInbound(base, tenantId, deliveryId);
+  if (row === null) return true;
+  if (row.contentClearedAt !== null) return row.receivedAt < dispatch.createdAt;
+  return !carriesDispatch(row, dispatch.id);
+}
+
 // A replay of an event already recorded: the same answer, and nothing sent again. A dispatch that was
-// accepted and lost its inbound row (a crash between the two writes) gets it now, from the replay's
-// own body, which is the same event.
+// accepted and lost its inbound row (a crash between the two writes, or a link to another event's row)
+// gets it now, from the replay's own body, which is the same event.
 async function duplicateOf(
   row: DispatchRow,
   phone: string | null,
@@ -365,15 +396,22 @@ async function duplicateOf(
 ): Promise<ProactiveReceipt> {
   if (row.status === "refused")
     return { outcome: "refused", dispatch: view(row) };
+  const base = p.base ?? basePrisma;
   let deliveryId = row.inboundDeliveryId;
-  if (row.status === "queued" && deliveryId === null && phone !== null)
+  if (
+    row.status === "queued" &&
+    phone !== null &&
+    (deliveryId === null ||
+      (await namesForeignDelivery(base, p.tenantId, row, deliveryId)))
+  )
     deliveryId = await queueDelivery(
-      p.base ?? basePrisma,
+      base,
       p,
       row.id,
       row.eventId,
       phone,
       data,
+      deliveryId,
     );
   return {
     outcome: "duplicate",

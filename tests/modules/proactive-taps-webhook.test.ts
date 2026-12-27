@@ -11,6 +11,7 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import { runInDeliverySlot } from "@/modules/chatwoot/delivery-slot";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
+import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { reconcileFromChatwoot } from "@/modules/chatwoot/reconcile-sweep";
 import {
@@ -34,7 +35,10 @@ import {
   takeActionCall,
 } from "@/modules/proactive-messages/action-limit";
 import { chatwootConversationActions } from "@/modules/proactive-messages/chatwoot-channel";
-import type { TapDeps } from "@/modules/proactive-messages/tap";
+import {
+  fixedActionTaps,
+  type TapDeps,
+} from "@/modules/proactive-messages/tap";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -81,6 +85,7 @@ let seq = 0;
 // A model that remembers every prompt it was asked, and answers.
 class RecordingModel extends BaseChatModel {
   prompts: BaseMessage[][] = [];
+  says = "Certo!";
   _llmType() {
     return "fake-recording";
   }
@@ -90,7 +95,7 @@ class RecordingModel extends BaseChatModel {
   async _generate(messages: BaseMessage[]): Promise<ChatResult> {
     this.prompts.push(messages);
     return {
-      generations: [{ text: "Certo!", message: new AIMessage("Certo!") }],
+      generations: [{ text: this.says, message: new AIMessage(this.says) }],
     };
   }
 }
@@ -646,9 +651,12 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     messageId: number,
     text: string,
     outcome = "succeeded",
+    // What of it reached the customer, and when its action closed the conversation.
+    left: { replyText?: string; closedAt?: Date } = {},
   ) =>
     suDb.proactiveTap.create({
       data: {
+        ...left,
         tenantId,
         dispatchId,
         chatwootInstanceId: instanceId,
@@ -672,7 +680,17 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       onAnother?: boolean;
       // Its fixed action already ran, and how it ended.
       ran?: "succeeded" | "failed";
+      // Minutes ago that action closed the conversation.
+      closed?: number;
     }>;
+    // The process that ran the tap stopped before it ended.
+    cut?: boolean;
+    // The last flush after the recovery gave up reads the messages again.
+    flushAgain?: boolean;
+    // The first flush's model answers nothing.
+    saysNothing?: boolean;
+    // The conversation as a new one: no per-message decision was made on it yet, but a mark.
+    handled?: boolean;
     // How the conversation stands when the recovery reads it.
     status?: string;
     // Our own messages after the tap: enough of them push it off the newest page.
@@ -784,6 +802,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
         status: p.status ?? "pending",
         threadId: `${tenantId}:${instanceId}:${d.convId}`,
         lastEventAt: new Date(),
+        ...(p.handled ? { lastHandledMessageId: tapId - 1 } : {}),
         ...(p.resetAfter ? { resetAtMessageId: tapId + 1 } : {}),
       },
     });
@@ -803,7 +822,50 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       });
     for (const [i, m] of p.later.entries())
       if (m.ran)
-        await tapRan(d.dispatchId, tapId + 1 + i, m.tap as string, m.ran);
+        await tapRan(
+          d.dispatchId,
+          tapId + 1 + i,
+          m.tap as string,
+          m.ran,
+          m.closed === undefined
+            ? {}
+            : {
+                replyText: SUCCESS,
+                closedAt: new Date(Date.now() - m.closed * 60_000),
+              },
+        );
+    // What the customer wrote after a closing has its delivery on record.
+    if (p.later.some((m) => m.closed !== undefined))
+      for (const [i] of p.later.entries())
+        await suDb.chatwootWebhookDelivery.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            deliveryId: `tap-later-${process.pid}-${tapId + 1 + i}`,
+            event: "message_created",
+            status: "PROCESSED",
+            receivedAt: new Date(Date.now() - (9 - i * 4) * 60_000),
+            conversationId: d.convId,
+            inboundMessageId: tapId + 1 + i,
+            routeAgentBotId: OUR_BOT,
+            routeObserved: false,
+          },
+        });
+    if (p.cut)
+      await suDb.proactiveTap.create({
+        data: {
+          tenantId,
+          dispatchId: d.dispatchId,
+          chatwootInstanceId: instanceId,
+          chatwootMessageId: tapId,
+          optionIndex: 0,
+          optionText: "Confirmar",
+          behavior: "action",
+          outcome: "running",
+          runKey: `${d.dispatchId}:Confirmar`,
+          createdAt: new Date(Date.now() - 31 * 60_000),
+        },
+      });
     const row = await suDb.chatwootWebhookDelivery.create({
       data: {
         tenantId,
@@ -869,20 +931,23 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       urls.push(String(url));
       return Response.json({ ok: true });
     }) as unknown as typeof fetch;
-    const recover = () =>
-      recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: row.id,
-        base: appDb,
-        deps: {
-          makeClient,
-          makeModel: () => {
-            modelsAsked += 1;
-            return new RecordingModel({});
-          },
-          sleep: async () => {},
-        },
-      });
+    // With `flushAgain` the recovery never runs: it gives up between the two flushes.
+    const recover = async () =>
+      p.flushAgain
+        ? "gave up"
+        : recoverStrandedDelivery({
+            tenantId,
+            deliveryRowId: row.id,
+            base: appDb,
+            deps: {
+              makeClient,
+              makeModel: () => {
+                modelsAsked += 1;
+                return new RecordingModel({});
+              },
+              sleep: async () => {},
+            },
+          });
     try {
       if (p.heldAtFlush)
         await suDb.conversation.updateMany({
@@ -895,6 +960,8 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
             d.convId,
             all.at(-1)?.id as number,
             makeClient,
+            undefined,
+            p.saysNothing ? "" : undefined,
           )
         : null;
       unreadable = false;
@@ -910,6 +977,26 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
           where: { id: row.id },
         })
       ).status;
+      let flushedAgain: string | null = null;
+      if (p.flushAgain) {
+        await suDb.schedulerJob.updateMany({
+          where: { tenantId, dedupeKey: deliveryRecoveryDedupeKey(row.id) },
+          data: { status: "DONE" },
+        });
+        await suDb.schedulerJob.deleteMany({
+          where: { tenantId, kind: "DEBOUNCE" },
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: d.convId },
+          data: { status: "pending", assigneeType: null, assigneeId: null },
+        });
+        all.push(incoming(tapId + 500, "e aí?"));
+        flushedAgain = await flushConversation(
+          d.convId,
+          tapId + 500,
+          makeClient,
+        );
+      }
       if (outcome === "unrecoverable")
         await announceUnanswered(tenantId, row.id, appDb, { makeClient });
       const lines = await flowLogRows(suDb, {
@@ -920,6 +1007,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       return {
         said: lines.map((l) => (l.detail as { outcome?: string }).outcome),
         flushed,
+        flushedAgain,
         flushReads,
         dispensed,
         outcome,
@@ -964,6 +1052,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     lastMessageId: number,
     makeClient: never,
     onAsk?: () => void,
+    says?: string,
   ) {
     const row = await suDb.schedulerJob.create({
       data: {
@@ -982,6 +1071,7 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       select: { id: true, claimSeq: true, payload: true },
     });
     const model = new RecordingModel({});
+    if (says !== undefined) model.says = says;
     await flushDebounceJob({
       job: {
         id: row.id,
@@ -1080,36 +1170,115 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
   });
 
   test.each([
-    ["closed by its action", "resolved", true, "succeeded", ["unanswered"]],
+    ["closed by its action", "resolved", 5, "succeeded", ["unanswered"]],
     [
       "handed to a team by its action",
       "open",
-      false,
+      undefined,
       "succeeded",
       ["unanswered"],
     ],
-    ["closed by a person", "resolved", false, "succeeded", ["superseded"]],
+    // The option is set to close, and its closing did not happen: a person did it.
+    ["closed by a person", "resolved", undefined, "succeeded", ["superseded"]],
     [
       "closed by a person after it failed",
       "resolved",
-      true,
+      undefined,
       "failed",
       ["superseded"],
     ],
   ] as const)(
     "a stranded question behind a tap, the conversation %s",
-    async (_n, status, resolve, ranAs, said) => {
+    async (_n, status, closed, ranAs, said) => {
       const r = await recoverTap({
         text: "que horas abre?",
         typed: true,
-        later: [{ tap: "Confirmar", ran: ranAs }],
-        resolve,
+        later: [{ tap: "Confirmar", ran: ranAs, closed }],
+        resolve: true,
         status,
       });
       expect(r.outcome).toBe("unrecoverable");
       expect(r.status).toBe("DEAD");
       expect(r.sent).toEqual([]);
       expect(r.said).toEqual([...said]);
+    },
+  );
+
+  test("a conversation its action closed, that the customer reopened and a person closed, is not the action's closing", async () => {
+    const r = await recoverTap({
+      text: "que horas abre?",
+      typed: true,
+      // The second message arrives five minutes before the end, and the closing was before it.
+      later: [
+        { tap: "Confirmar", ran: "succeeded", closed: 8 },
+        { text: "oi?" },
+      ],
+      resolve: true,
+      status: "resolved",
+    });
+    expect(r.outcome).toBe("unrecoverable");
+    expect(r.said).toEqual(["superseded"]);
+  });
+
+  test("a lost tap replaced by one whose action closed the conversation is superseded, not unanswered", async () => {
+    const r = await recoverTap({
+      later: [{ tap: "Cancelar", ran: "succeeded", closed: 5 }],
+      resolve: true,
+      status: "resolved",
+    });
+    expect(r.outcome).toBe("unrecoverable");
+    expect(r.said).toEqual(["superseded"]);
+    expect(r.sent).toEqual([]);
+  });
+
+  test.each([
+    ["nothing after it", []],
+    ["typed text after it", [{ text: "oi?" }]],
+    [
+      "a second tap on the same button that was told to wait",
+      [{ tap: "Confirmar" }],
+    ],
+  ])(
+    "the recovery ends a tap its process left running, with %s: the failure text, and no call",
+    async (_n, later) => {
+      const r = await recoverTap({ later, cut: true });
+      expect(r.outcome).toBe("recovered");
+      expect(r.sent).toEqual([FAILURE]);
+      expect(r.urls).toEqual([]);
+      expect(r.modelsAsked).toBe(0);
+    },
+  );
+
+  test("a tap its process left running stays given up once the customer tapped another button", async () => {
+    const r = await recoverTap({
+      later: [{ tap: "Cancelar", ran: "succeeded" }],
+      cut: true,
+    });
+    expect(r.outcome).toBe("unrecoverable");
+    expect(r.sent).toEqual([]);
+  });
+
+  test.each([
+    ["ended at its gate", { heldAtFlush: true }],
+    [
+      "ended at its gate, on a conversation with only a mark",
+      { heldAtFlush: true, handled: true },
+    ],
+    ["posts nothing", { saysNothing: true, handled: true }],
+  ])(
+    "a flush that %s leaves a lost tap open: the agent reads it once its recovery gave up",
+    async (_n, p) => {
+      const r = await recoverTap({
+        later: [{ text: "obrigado" }],
+        flushFirst: true,
+        flushAgain: true,
+        ...p,
+      });
+      if (!("saysNothing" in p)) expect(r.flushed).toBe("[]");
+      expect(r.flushedAgain).toContain("Confirmar");
+      // What the gate did decide about stays decided.
+      if (!("saysNothing" in p))
+        expect(r.flushedAgain).not.toContain("obrigado");
     },
   );
 
@@ -1123,6 +1292,86 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     expect(r.outcome).toBe("recovered");
     expect(r.modelsAsked).toBe(0);
   });
+
+  // Which taps of a page no turn reads as text. The ones sent hours ago have no delivery to run them any
+  // more, and the ones sent now still do.
+  test.each([
+    ["the last tap, inside the window", ["Confirmar"], false, []],
+    [
+      "a tap replaced by one that has no row yet",
+      ["Confirmar", "Cancelar"],
+      false,
+      [0],
+    ],
+    ["the same, the window over", ["Confirmar", "Cancelar"], true, [0]],
+    [
+      "a tap replaced by one left to the agent",
+      ["Confirmar", "Remarcar"],
+      true,
+      [0],
+    ],
+    [
+      "a tap followed by typed text, the window over",
+      ["Confirmar", null],
+      true,
+      [],
+    ],
+    ["a tap sent now, inside the window", ["Confirmar"], false, [0], 0],
+    ["a tap sent now, the window over", ["Confirmar"], true, [], 0],
+  ] as [string, (string | null)[], boolean, number[], number?][])(
+    "%s",
+    async (_n, buttons, expired, left, hoursAgo = 3) => {
+      const d = await seedDispatch(
+        expired ? new Date(Date.now() - 1000) : open(),
+      );
+      const id = 520_000 + ++seq * 1000;
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: d.convId,
+          inboxId: inboxDbId,
+          contactInboxId: 46_000 + d.convId,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${d.convId}`,
+          lastEventAt: new Date(),
+        },
+      });
+      const page = parseChatwootMessages({
+        payload: buttons.map((b, i) => ({
+          id: id + i,
+          content: b ?? "oi?",
+          message_type: 0,
+          private: false,
+          created_at: Math.floor(Date.now() / 1000) - hoursAgo * 3600,
+          content_attributes: b
+            ? {
+                in_reply_to: d.templateMessageId,
+                button_reply: { type: "template_button", id: b, title: b },
+              }
+            : {},
+        })),
+      });
+      const p = {
+        tenantId,
+        conversation: {
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: d.convId,
+        },
+        initiatedBy: "automatic" as const,
+        base: appDb,
+      };
+      const ids = await fixedActionTaps({ ...p, page });
+      expect([...ids].map((x) => x - id)).toEqual([...left]);
+      // The later tap is not in the part of the page the caller asks about.
+      const part = await fixedActionTaps({
+        ...p,
+        page: page.slice(0, 1),
+        seen: page,
+      });
+      expect([...part].map((x) => x - id)).toEqual([...left]);
+    },
+  );
 
   // Each message the customer sent after the question whose turn failed: a tap its action took, or
   // one with a turn of its own coming.

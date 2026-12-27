@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
@@ -53,6 +53,13 @@ import {
   SENT_STATUSES,
 } from "./definition";
 import { renderTapRecord, type TapRecordInput } from "./record";
+import {
+  CLAIMED_TAP_SELECT,
+  holdTap,
+  newTapClaim,
+  takeOverTap,
+  tapAbandoned,
+} from "./tap-claim";
 
 // A customer's tap on an option of a proactive message (docs/proactive-messages.md), decided before
 // any model: whether the incoming message is a tap on a dispatch of ours inside its answer window, and
@@ -101,6 +108,8 @@ async function resolveTap(p: {
   tap: ProactiveTapSignal;
   base: PrismaClient;
   now: Date;
+  // The option it names, whether or not the answer window is still open (`open` says which).
+  anyTime?: boolean;
 }) {
   const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
     runScopedOn(p.base, sysCtx(p.tenantId), fn);
@@ -143,7 +152,22 @@ async function resolveTap(p: {
     return null;
   // Past the answer window the tap is an ordinary message: the record the agent reads says until when
   // a reply counts as an answer, and an action long after it would act on a stale offer.
-  if (!dispatch.answerUntil || p.now > dispatch.answerUntil) return null;
+  if (!dispatch.answerUntil) return null;
+  // Except the end of a run that began inside it and nobody finished.
+  const open = p.now <= dispatch.answerUntil;
+  const underway = () =>
+    scoped(async (db) => {
+      const own = await db.proactiveTap.findFirst({
+        where: {
+          chatwootInstanceId: p.conversation.chatwootInstanceId,
+          chatwootMessageId: p.tap.messageId,
+          outcome: "running",
+        },
+        select: { id: true },
+      });
+      return own !== null;
+    });
+  if (!open && p.anyTime !== true && !(await underway())) return null;
   const def = dispatch.definition;
   const option = optionForTap(
     readProactiveOptions(def.options),
@@ -178,8 +202,19 @@ async function resolveTap(p: {
   // The conversation is on the inbox the definition sends from.
   if (conv.inboxId !== def.inboxId) return null;
   // A tap from before a `/reset` belongs to the episode it closed: no action for it, however late its
-  // delivery is read.
-  if (resetLandedAfter(p.tap.messageId, conv.resetAtMessageId)) return null;
+  // delivery is read. Except the run a later tap on the button, made after the `/reset`, waits for.
+  if (resetLandedAfter(p.tap.messageId, conv.resetAtMessageId)) {
+    const waited =
+      (await underway()) &&
+      (await scoped((db) =>
+        tapWaiting(db, {
+          dispatchId: dispatch.id,
+          optionText: option.text,
+          afterMessageId: conv.resetAtMessageId as number,
+        }),
+      )) !== null;
+    if (!waited) return null;
+  }
   // The same gate the rest of a test agent answers by: a conversation not under test is not served.
   if (isTestSilenced(agent.mode, conv.testActivatedAt)) return null;
   return {
@@ -190,23 +225,50 @@ async function resolveTap(p: {
     },
     option,
     conv,
+    open,
   };
+}
+
+// The newest tap on the same button made after a message, which found the first one's action still
+// running and sent nothing: whoever ends that run answers it.
+async function tapWaiting(
+  db: ScopedDb,
+  p: { dispatchId: bigint; optionText: string; afterMessageId: number },
+): Promise<number | null> {
+  const later = await db.proactiveTap.findMany({
+    where: {
+      dispatchId: p.dispatchId,
+      behavior: "action",
+      runKey: null,
+      chatwootMessageId: { gt: p.afterMessageId },
+    },
+    orderBy: { chatwootMessageId: "desc" },
+    select: { chatwootMessageId: true, optionText: true },
+  });
+  const key = optionKey(p.optionText);
+  return (
+    later.find((t) => optionKey(t.optionText) === key)?.chatwootMessageId ??
+    null
+  );
 }
 
 // The messages on a page that are a fixed action's to answer: its tap has a row, or its delivery may
 // still run it. No turn reads them as text nor waits for them, and a turn's settlement leaves them
 // out, since it would close a lost delivery its recovery still has to run. A tap already handed to
 // the agent stays the agent's, whatever the option says now, and so does one no delivery will run any
-// more, unless the customer tapped the same message again since: that is their last word. An
-// operator's click answers over an action that ran.
+// more, unless the customer tapped the same message again since: that is their last word, for as long
+// as the messages are read. An operator's click answers over an action that ran.
 export async function fixedActionTaps(p: {
   tenantId: bigint;
   conversation: TapConversation;
   page: readonly ChatwootMessageRow[];
+  // Every message the caller read, when `page` is a part of them: a later tap may be outside the part.
+  seen?: readonly ChatwootMessageRow[];
   initiatedBy: ReplyInitiator;
   base: PrismaClient;
 }): Promise<Set<number>> {
   const ids = new Set<number>();
+  const seen = [...p.page, ...(p.seen ?? [])];
   const now = new Date();
   const byOperator = p.initiatedBy === "operator";
   const { chatwootInstanceId, chatwootConversationId } = p.conversation;
@@ -235,9 +297,20 @@ export async function fixedActionTaps(p: {
       if (handled.behavior === "action" && !byOperator) ids.add(row.id);
       continue;
     }
-    const target = await resolveTap({ ...p, tap, now });
+    const target = await resolveTap({ ...p, tap, now, anyTime: true });
     if (target?.option.behavior.type !== "action") continue;
-    if (mayRun || (await replacedTap({ ...p, tap, target }))) ids.add(row.id);
+    // Past the window a delivery hands the tap to the agent, so only the later tap leaves it out.
+    if (
+      (mayRun && target.open) ||
+      seen.some(
+        (m) =>
+          m.id > row.id &&
+          !m.imported &&
+          chatwootTapOf(m)?.inReplyTo === tap.inReplyTo,
+      ) ||
+      (await replacedTap({ ...p, tap, target }))
+    )
+      ids.add(row.id);
   }
   return ids;
 }
@@ -304,35 +377,61 @@ export async function onlyActionsSince(p: {
   );
 }
 
-// Whether a tap after this message ran an action set to close the conversation: the closing is then the
-// option's own step, and says nothing about what the customer wrote before it.
+// Whether the conversation, closed now, was closed by the action of a tap after this message: the
+// closing is then the option's own step, and says nothing about what the customer wrote before it. Not
+// when the customer wrote again after that closing: they reopened it, and somebody else closed it.
 export async function closedByAction(p: {
   tenantId: bigint;
   conversation: TapConversation;
   messageId: number;
   base: PrismaClient;
 }): Promise<boolean> {
-  const taps = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-    db.proactiveTap.findMany({
+  return runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+    const closing = await db.proactiveTap.findFirst({
       where: {
         chatwootMessageId: { gt: p.messageId },
-        behavior: "action",
-        outcome: "succeeded",
+        closedAt: { not: null },
         dispatch: p.conversation,
       },
-      select: {
-        optionText: true,
-        dispatch: { select: { definition: { select: { options: true } } } },
+      orderBy: { closedAt: "desc" },
+      select: { closedAt: true, chatwootMessageId: true },
+    });
+    if (!closing?.closedAt) return false;
+    const reopened = await db.chatwootWebhookDelivery.findFirst({
+      where: {
+        chatwootInstanceId: p.conversation.chatwootInstanceId,
+        conversationId: p.conversation.chatwootConversationId,
+        event: "message_created",
+        inboundMessageId: { gt: closing.chatwootMessageId },
+        receivedAt: { gt: closing.closedAt },
       },
+      select: { id: true },
+    });
+    return reopened === null;
+  });
+}
+
+// Whether the customer changed the choice this tap made: a later tap on the same message was handled,
+// so what that one got is the answer to both. The same button counts, since its text answers this one.
+export async function answeredByLaterTap(p: {
+  tenantId: bigint;
+  conversation: TapConversation;
+  tap: ProactiveTapSignal;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const later = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.proactiveTap.findFirst({
+      where: {
+        chatwootMessageId: { gt: p.tap.messageId },
+        outcome: { in: ["succeeded", "failed", "repeated"] },
+        // The text reached the customer: a tap whose answer did not answers nothing.
+        OR: [{ replyText: { not: null } }, { sensitive: true }],
+        dispatch: { ...p.conversation, chatwootMessageId: p.tap.inReplyTo },
+      },
+      select: { id: true },
     }),
   );
-  return taps.some((t) => {
-    const option = optionForTap(
-      readProactiveOptions(t.dispatch.definition?.options),
-      t.optionText,
-    );
-    return option?.behavior.type === "action" && option.behavior.resolve;
-  });
+  return later !== null;
 }
 
 // Whether a delivery of this message to the responder can still reach its tap: one on its way or
@@ -401,7 +500,7 @@ async function recoveryAhead(
 async function answerComing(p: {
   tenantId: bigint;
   conversation: TapConversation;
-  messageId: number;
+  messageIds: number[];
   base: PrismaClient;
 }): Promise<boolean> {
   const { chatwootInstanceId, chatwootConversationId } = p.conversation;
@@ -412,7 +511,7 @@ async function answerComing(p: {
           chatwootInstanceId,
           conversationId: chatwootConversationId,
           event: "message_created",
-          inboundMessageId: { not: p.messageId },
+          inboundMessageId: { notIn: p.messageIds },
           status: { in: ["PENDING", "PROCESSING", "DEAD"] },
           OR: [{ routeObserved: false }, { routeObserved: null }],
         },
@@ -463,6 +562,7 @@ export async function newestAnswering(p: {
   const taps = await fixedActionTaps({
     ...p,
     page: later,
+    seen: p.page,
     initiatedBy: "automatic",
   });
   const own = chatwootTapOf(p.page.find((m) => m.id === p.messageId) ?? null);
@@ -476,50 +576,72 @@ export async function newestAnswering(p: {
   );
 }
 
-// Whether the agent still answers this tap: false once a `/reset` closed the episode it belongs to, or
-// the agent was switched off, moved to monitoring or taken off the inbox. Asked before every write on
-// the conversation, since the tool can run for a minute. A read that fails lets the write go: the
-// customer is waiting for an answer nothing else will give.
-function tapStands(p: {
+interface Standing {
+  // The customer's message the run answers now: the tap itself or, once a `/reset` closed the episode the
+  // tap belongs to, the later tap on the same button that waits for this run. Null when it answers none.
+  answers: number | null;
+}
+
+// Whether the agent still answers this tap: not once a `/reset` closed the episode it belongs to (unless
+// the customer tapped the same button again after it), or the agent was switched off, moved to
+// monitoring or taken off the inbox.
+async function readStanding(
+  db: ScopedDb,
+  p: TapStanding,
+): Promise<Standing["answers"]> {
+  const agent = await db.agent.findUnique({
+    where: { id: p.agentId },
+    select: { enabled: true, mode: true },
+  });
+  const conv = await db.conversation.findUnique({
+    where: {
+      tenantId_chatwootInstanceId_chatwootConversationId: {
+        tenantId: p.tenantId,
+        ...p.conversation,
+      },
+    },
+    select: {
+      resetAtMessageId: true,
+      testActivatedAt: true,
+      inbox: { select: { agentId: true } },
+    },
+  });
+  if (
+    agent?.enabled !== true ||
+    isMonitoring(agent.mode) ||
+    conv === null ||
+    conv.inbox?.agentId !== p.agentId ||
+    isTestSilenced(agent.mode, conv.testActivatedAt)
+  )
+    return null;
+  if (!resetLandedAfter(p.messageId, conv.resetAtMessageId)) return p.messageId;
+  return tapWaiting(db, {
+    dispatchId: p.dispatchId,
+    optionText: p.optionText,
+    afterMessageId: conv.resetAtMessageId as number,
+  });
+}
+
+interface TapStanding {
   tenantId: bigint;
   agentId: bigint;
   conversation: TapConversation;
   messageId: number;
-  base: PrismaClient;
-}): () => Promise<boolean> {
+  dispatchId: bigint;
+  optionText: string;
+}
+
+// `readStanding` asked before every write on the conversation, since the tool can run for a minute. A
+// read that fails lets the write go: the customer is waiting for an answer nothing else will give.
+function tapStands(
+  p: TapStanding & { base: PrismaClient; standing: Standing },
+): () => Promise<boolean> {
   return async () => {
     try {
-      const { agent, conv } = await runScopedOn(
-        p.base,
-        sysCtx(p.tenantId),
-        async (db) => ({
-          agent: await db.agent.findUnique({
-            where: { id: p.agentId },
-            select: { enabled: true, mode: true },
-          }),
-          conv: await db.conversation.findUnique({
-            where: {
-              tenantId_chatwootInstanceId_chatwootConversationId: {
-                tenantId: p.tenantId,
-                ...p.conversation,
-              },
-            },
-            select: {
-              resetAtMessageId: true,
-              testActivatedAt: true,
-              inbox: { select: { agentId: true } },
-            },
-          }),
-        }),
+      p.standing.answers = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+        readStanding(db, p),
       );
-      return (
-        agent?.enabled === true &&
-        !isMonitoring(agent.mode) &&
-        conv !== null &&
-        conv.inbox?.agentId === p.agentId &&
-        !isTestSilenced(agent.mode, conv.testActivatedAt) &&
-        !resetLandedAfter(p.messageId, conv.resetAtMessageId)
-      );
+      return p.standing.answers !== null;
     } catch (err) {
       logger.warn(
         { err, conversation: p.conversation.chatwootConversationId },
@@ -550,27 +672,42 @@ export async function hasOpenDispatch(p: {
   return open !== null;
 }
 
-// Whether a tap that reached no route yet is still owed its fixed action: the recovery asks before it
-// gives up on a message the customer has written past. Not when the tap has its row.
+// Whether a tap the customer wrote past still owes its fixed action, asked by the recovery before it
+// gives up on it. `unstarted`: no route reached it. `cut_short`: its run was left by a process that is
+// gone, and what it owes is the end of that run. Null when it owes nothing, a run under way included.
 export async function owesFixedAction(p: {
   tenantId: bigint;
   conversation: TapConversation;
   tap: ProactiveTapSignal;
+  // The delivery being recovered.
+  deliveryRowId?: bigint | null;
   base: PrismaClient;
   now: Date;
-}): Promise<boolean> {
+}): Promise<"unstarted" | "cut_short" | null> {
   const target = await resolveTap(p);
-  if (target?.option.behavior.type !== "action") return false;
-  const taken = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-    db.proactiveTap.findFirst({
+  if (target?.option.behavior.type !== "action") return null;
+  return runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+    const row = await db.proactiveTap.findFirst({
       where: {
         chatwootInstanceId: p.conversation.chatwootInstanceId,
         chatwootMessageId: p.tap.messageId,
       },
-      select: { id: true },
-    }),
+      select: CLAIMED_TAP_SELECT,
+    });
+    if (row === null) return "unstarted";
+    return (await tapAbandoned(db, row, p.deliveryRowId)) ? "cut_short" : null;
+  });
+}
+
+// Whether two taps name the same button of a message.
+export function sameButton(
+  a: ProactiveTapSignal,
+  b: ProactiveTapSignal,
+): boolean {
+  return (
+    a.inReplyTo === b.inReplyTo &&
+    optionKey(a.buttonId) === optionKey(b.buttonId)
   );
-  return taken === null;
 }
 
 interface TapParams {
@@ -583,6 +720,8 @@ interface TapParams {
   // The customer wrote again after this tap: the conversation is about something else by now, and
   // the action does not close it.
   passed?: boolean;
+  // The delivery that brought it, when there is one on the ledger.
+  deliveryRowId?: bigint | null;
   base?: PrismaClient;
   deps?: TapDeps;
 }
@@ -632,11 +771,10 @@ async function answerTap(
   firstTurn: (() => void) | null,
 ): Promise<TapVerdict> {
   const base = p.base ?? basePrisma;
-  const now = p.deps?.now ?? (() => new Date());
   const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
     runScopedOn(base, sysCtx(p.tenantId), fn);
 
-  const { dispatch, option, conv } = target;
+  const { dispatch, option } = target;
   const def = dispatch.definition;
   const agent = def.agent;
   const data = dispatch.inboundDeliveryId
@@ -665,6 +803,7 @@ async function answerTap(
   const behavior = option.behavior.type;
   // The button, not its position: a template edited after the send can give the index to another one.
   const runKey = `${dispatch.id}:${optionKey(option.text)}`;
+  const claim = newTapClaim();
   const insert = async (key: string | null): Promise<bigint | null> => {
     try {
       const row = await scoped((db) =>
@@ -679,6 +818,7 @@ async function answerTap(
             behavior,
             runKey: key,
             outcome: behavior === "agent" ? "agent" : "running",
+            ...(behavior === "agent" ? {} : claim),
           },
           select: { id: true },
         }),
@@ -689,23 +829,148 @@ async function answerTap(
       return null;
     }
   };
-  // The row and the claim that lets it run in one write: apart, a stop between them leaves a row that
-  // every later delivery of this message takes as answered. Refused with the key, either the option
-  // already ran for this dispatch, and the row goes in without it, or this message has its row.
-  const claimed = behavior === "action" ? await insert(runKey) : null;
-  const owner = claimed !== null;
-  const tapId = claimed ?? (await insert(null));
-  // Another delivery of this same message (Chatwoot sends one per bot route) took it: its route
-  // answers it, and this one only stays out of the way.
-  if (tapId === null) return behavior === "agent" ? "agent" : "consumed";
+  const release =
+    behavior === "action"
+      ? holdTap({
+          chatwootInstanceId: p.conversation.chatwootInstanceId,
+          chatwootMessageId: p.tap.messageId,
+        })
+      : () => {};
+  try {
+    // The row and the claim that lets it run in one write: apart, a stop between them leaves a row that
+    // every later delivery of this message takes as answered. Refused with the key, either the option
+    // already ran for this dispatch, and the row goes in without it, or this message has its row.
+    const claimed = behavior === "action" ? await insert(runKey) : null;
+    const tapId = claimed ?? (await insert(null));
+    if (tapId !== null)
+      return await runTap(p, target, {
+        firstTurn,
+        data,
+        timezone,
+        runKey,
+        held: {
+          id: tapId,
+          claimedAt: claim.claimedAt,
+          owner: claimed !== null,
+        },
+      });
+    if (behavior === "agent") return "agent";
+  } finally {
+    release();
+  }
+  // Another delivery of this same message (Chatwoot sends one per bot route) took it: its route answers
+  // it, and this one stays out of the way. Unless the process that took it is gone, and nobody will.
+  const left = await scoped(async (db) => {
+    const row = await db.proactiveTap.findFirst({
+      where: {
+        chatwootInstanceId: p.conversation.chatwootInstanceId,
+        chatwootMessageId: p.tap.messageId,
+      },
+      select: { ...CLAIMED_TAP_SELECT, ...CUT_RUN_SELECT, runKey: true },
+    });
+    if (row === null || !(await tapAbandoned(db, row, p.deliveryRowId)))
+      return null;
+    const releaseLeft = holdTap(row);
+    const claimedAt = await takeOverTap(db, row).catch((err) => {
+      releaseLeft();
+      throw err;
+    });
+    if (claimedAt === null) {
+      releaseLeft();
+      return null;
+    }
+    return { row, claimedAt, release: releaseLeft };
+  });
+  if (left === null) return "consumed";
+  try {
+    return await runTap(p, target, {
+      firstTurn,
+      data,
+      timezone,
+      runKey,
+      held: {
+        id: left.row.id,
+        claimedAt: left.claimedAt,
+        owner: left.row.runKey !== null,
+      },
+      cut: left.row,
+    });
+  } finally {
+    left.release();
+  }
+}
+
+// What a run left behind by a process that is gone had already written.
+const CUT_RUN_SELECT = {
+  ranOk: true,
+  toolName: true,
+  sensitive: true,
+  detail: true,
+  answerText: true,
+  answerSendId: true,
+  closedAt: true,
+} as const;
+
+type CutRun = {
+  chatwootMessageId: number;
+  ranOk: boolean | null;
+  toolName: string | null;
+  sensitive: boolean;
+  detail: string | null;
+  answerText: string | null;
+  answerSendId: string | null;
+  closedAt: Date | null;
+};
+
+// A run of the option's action, as its row and what follows need it.
+interface TapRun {
+  ok: boolean;
+  toolName: string;
+  sensitive: boolean;
+  detail: string | null;
+  attempts?: number;
+  // What the customer is told, what a later tap resends, and what the row says they received.
+  replyText: string;
+  answerText: string;
+  keptText: string | null;
+}
+
+const CUT_SHORT =
+  "the process stopped before the action's answer was known; it was not run again";
+
+// Runs the tap whose row this process holds. `cut` is what a run whose process is gone left on the row:
+// that run is ended here, and its tool is not called again.
+async function runTap(
+  p: TapParams,
+  target: TapTarget,
+  t: {
+    firstTurn: (() => void) | null;
+    data: Record<string, unknown>;
+    timezone: string;
+    runKey: string;
+    held: HeldTap;
+    cut?: CutRun;
+  },
+): Promise<TapVerdict> {
+  const base = p.base ?? basePrisma;
+  const now = p.deps?.now ?? (() => new Date());
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
+    runScopedOn(base, sysCtx(p.tenantId), fn);
+  const { dispatch, option, conv } = target;
+  const def = dispatch.definition;
+  const agent = def.agent;
+  const { firstTurn, data, timezone } = t;
   // After the row, not before: a stop between the two would leave a tap no action ran closed to the
   // agent as well.
-  if (behavior === "action") await p.deps?.dispense?.();
+  if (option.behavior.type === "action") await p.deps?.dispense?.();
 
   // Whether the record carries a sensitive tool's run: set once the run says so (or, for a repeated
   // tap, once the first run's row does).
   let sensitive = false;
-  const record = (outcome: TapRecordInput["outcome"]) =>
+  const record = (
+    outcome: TapRecordInput["outcome"],
+    messageId: number = p.tap.messageId,
+  ) =>
     armTapRecord({
       base,
       tenantId: p.tenantId,
@@ -714,7 +979,7 @@ async function answerTap(
       agent,
       dispatchId: dispatch.id,
       answerUntil: dispatch.answerUntil as Date,
-      messageId: p.tap.messageId,
+      messageId,
       at: now(),
       sensitive,
       text: renderTapRecord({
@@ -739,29 +1004,199 @@ async function answerTap(
     tenantId: p.tenantId,
     agentId: agent.id,
   });
-  const stands = tapStands({
-    base,
+  const standing: Standing = { answers: p.tap.messageId };
+  const standingOf = {
     tenantId: p.tenantId,
     agentId: agent.id,
     conversation: p.conversation,
     messageId: p.tap.messageId,
-  });
-  if (!owner) {
+    dispatchId: dispatch.id,
+    optionText: option.text,
+  };
+  const stands = tapStands({ ...standingOf, base, standing });
+
+  // From the tool's end on, the same for the run made here and for one a stopped process left: the text,
+  // the steps and the row. Answers whether the text went out here, or was already in the conversation.
+  const conclude = async (
+    held: HeldTap,
+    // The tapped message of the row, which is not this one when a later tap ends an earlier one's run.
+    tapped: number,
+    run: TapRun,
+    cut: CutRun | null,
+  ): Promise<ReplyFate | "landed" | "lost"> => {
+    // Every write asks that the row is still this run's: another process may have taken it for dead.
+    const write = (
+      db: ScopedDb,
+      values: Prisma.ProactiveTapUpdateManyMutationInput,
+    ) =>
+      db.proactiveTap.updateMany({
+        where: { id: held.id, outcome: "running", claimedAt: held.claimedAt },
+        data: values,
+      });
+    const outcome = {
+      ranOk: run.ok,
+      toolName: run.toolName,
+      sensitive: run.sensitive,
+      detail: run.detail,
+      answerText: run.answerText,
+    };
+    const ended = (fate: ReplyFate | "landed", closedAt: Date | null) => ({
+      ...outcome,
+      outcome: run.ok ? "succeeded" : "failed",
+      detail: withFate(run.detail, fate),
+      replyText: fate === "sent" || fate === "landed" ? run.keptText : null,
+      closedAt,
+      finishedAt: now(),
+    });
+    const tell = (fate: ReplyFate | "landed", effects: string[]) =>
+      record(
+        {
+          kind: "action",
+          toolName: run.toolName,
+          result: run.ok ? "succeeded" : "failed",
+          ...(run.attempts === undefined ? {} : { attempts: run.attempts }),
+          detail:
+            [withFate(run.detail, fate), ...effects]
+              .filter(Boolean)
+              .join("\n") || null,
+          replyText:
+            fate === "sent" || fate === "landed" ? run.replyText : null,
+        },
+        // A record of a tap from before the `/reset` is not written into the memory it cleared, so it
+        // goes in as the later tap's, which is the one the text answers.
+        tapped === p.tap.messageId
+          ? (standing.answers ?? tapped)
+          : resetLandedAfter(tapped, conv.resetAtMessageId)
+            ? p.tap.messageId
+            : tapped,
+      );
+
+    // How the run ended, before anything of it leaves: a process that stops from here on is ended by
+    // another one with this same answer. A write the database will not take does not hold the customer's.
+    // The id a cut run wrote is kept, so whichever copy landed is found by it.
+    const sendId =
+      cut?.answerSendId ??
+      `${PROACTIVE_TAP_SEND_ID_PREFIX}${held.id}:${randomUUID()}`;
+    const kept = await twice(
+      () =>
+        scoped((db) => write(db, { ...outcome, answerSendId: sendId })).then(
+          (r) => r.count === 1,
+        ),
+      "a tap's answer could not be written before it was sent",
+      p.conversation,
+    ).catch(() => true);
+    if (!kept) return "lost";
+
+    let fate: ReplyFate | "landed";
+    const before =
+      cut?.answerSendId != null
+        ? await actions
+            .findReply(p.conversation, cut.answerSendId, tapped)
+            .catch(() => null)
+        : false;
+    if (before === true) fate = "landed";
+    else {
+      // Withdrawn for good only while no later tap waits for this run, asked with the row locked: that
+      // tap reads this row under the same lock before it decides to wait.
+      if (!(await stands())) {
+        const withdrawn = await scoped(async (db) => {
+          await lockTap(db, held.id);
+          standing.answers = await readStanding(db, standingOf);
+          if (standing.answers !== null) return false;
+          await write(db, ended("withdrawn", null));
+          return true;
+        });
+        if (withdrawn) {
+          await tell("withdrawn", []);
+          return "withdrawn";
+        }
+      }
+      fate = await sendReply(
+        actions,
+        p.conversation,
+        run.replyText,
+        sendId,
+        async () => true,
+      );
+    }
+    const effects = await afterRun(
+      actions,
+      p.conversation,
+      run.ok
+        ? {
+            ...action,
+            resolve:
+              action.resolve && p.passed !== true && cut?.closedAt == null,
+          }
+        : { ...action.onFailure, resolve: false },
+      p.heldByPerson === true || conv.assigneeType === "User",
+      stands,
+      () =>
+        answerComing({
+          base,
+          tenantId: p.tenantId,
+          conversation: p.conversation,
+          messageIds: [p.tap.messageId, tapped],
+        }),
+    );
+    // Once more on a failure: a row left `running` holds every later tap on this option to a wait.
+    await twice(
+      () =>
+        scoped((db) =>
+          write(
+            db,
+            ended(fate, effects.closed ? now() : (cut?.closedAt ?? null)),
+          ),
+        ),
+      "a tap's outcome could not be written",
+      p.conversation,
+    );
+    await tell(fate, effects.done);
+    return fate;
+  };
+  // The end of a run whose process is gone: the answer it had, or the failure's when nobody knows how the
+  // tool ended. The tool is not called again, since the business system may have done it.
+  const endCut = (held: HeldTap, cut: CutRun) => {
+    const ok = cut.ranOk === true;
+    sensitive = cut.sensitive;
+    const text =
+      cut.answerText ?? (ok ? action.reply.success : action.reply.failure);
+    return conclude(
+      held,
+      cut.chatwootMessageId,
+      {
+        ok,
+        toolName: cut.toolName ?? `${action.tool.kind}:${action.tool.id}`,
+        sensitive: cut.sensitive,
+        detail: cut.ranOk === null ? CUT_SHORT : cut.detail,
+        replyText: text,
+        answerText: text,
+        keptText: text,
+      },
+      cut,
+    );
+  };
+
+  if (!t.held.owner || t.cut) {
     firstTurn?.();
     await retakeDeliverySlot();
-    await repeatTap({
-      stands,
-      base,
-      tenantId: p.tenantId,
-      tapId,
-      runKey,
-      conversation: p.conversation,
-      actions,
-      record,
-      markSensitive: () => {
-        sensitive = true;
-      },
-    });
+    if (t.held.owner && t.cut) await endCut(t.held, t.cut);
+    else
+      await repeatTap({
+        stands,
+        base,
+        tenantId: p.tenantId,
+        tap: t.held,
+        runKey: t.runKey,
+        resetAt: conv.resetAtMessageId,
+        conversation: p.conversation,
+        actions,
+        record,
+        endCut,
+        markSensitive: () => {
+          sensitive = true;
+        },
+      });
     return "consumed";
   }
 
@@ -836,62 +1271,50 @@ async function answerTap(
   const fromSensitiveField =
     run.sensitive && run.ok && replyText !== action.reply.success;
   const answerText = fromSensitiveField ? action.reply.success : replyText;
-  const sent = await sendReply(
-    actions,
-    p.conversation,
-    replyText,
-    tapId,
-    stands,
+  await conclude(
+    t.held,
+    p.tap.messageId,
+    {
+      ok: run.ok,
+      toolName: run.toolName,
+      sensitive: run.sensitive,
+      detail: runDetail(run, attempts),
+      attempts,
+      replyText,
+      answerText,
+      keptText: fromSensitiveField ? null : replyText,
+    },
+    null,
   );
-  const effects = await afterRun(
-    actions,
-    p.conversation,
-    run.ok
-      ? { ...action, resolve: action.resolve && p.passed !== true }
-      : { ...action.onFailure, resolve: false },
-    p.heldByPerson === true || conv.assigneeType === "User",
-    stands,
-    () =>
-      answerComing({
-        base,
-        tenantId: p.tenantId,
-        conversation: p.conversation,
-        messageId: p.tap.messageId,
-      }),
-  );
-  const detail = tapDetail(run, sent, attempts);
-  const finish = () =>
-    scoped((db) =>
-      db.proactiveTap.update({
-        where: { id: tapId },
-        data: {
-          outcome: run.ok ? "succeeded" : "failed",
-          toolName: run.toolName,
-          sensitive: run.sensitive,
-          detail,
-          replyText: sent === "sent" && !fromSensitiveField ? replyText : null,
-          answerText,
-          finishedAt: now(),
-        },
-      }),
-    );
-  // Once more on a failure: a row left `running` holds every later tap on this option to a wait.
-  await finish().catch(async (err) => {
-    logger.warn(
-      { err, conversation: p.conversation.chatwootConversationId },
-      "proactive message: a tap's outcome could not be written, trying once more",
-    );
-    await finish();
-  });
-  await record({
-    kind: "action",
-    toolName: run.toolName,
-    result: run.ok ? "succeeded" : "failed",
-    attempts,
-    detail: [detail, ...effects].filter(Boolean).join("\n") || null,
-    replyText: sent === "sent" ? replyText : null,
-  });
   return "consumed";
+}
+
+// The row a process holds, and the token of its hold.
+interface HeldTap {
+  id: bigint;
+  claimedAt: Date;
+  // The row carries the option's run key, so the run is its own.
+  owner: boolean;
+}
+
+async function lockTap(db: ScopedDb, id: bigint): Promise<void> {
+  await db.$queryRaw`SELECT 1 FROM "proactive_taps" WHERE "id" = ${id} FOR UPDATE`;
+}
+
+async function twice<T>(
+  write: () => Promise<T>,
+  what: string,
+  conversation: TapConversation,
+): Promise<T> {
+  try {
+    return await write();
+  } catch (err) {
+    logger.warn(
+      { err, conversation: conversation.chatwootConversationId },
+      `proactive message: ${what}, trying once more`,
+    );
+    return write();
+  }
 }
 
 function defaultActions(base: PrismaClient) {
@@ -900,21 +1323,25 @@ function defaultActions(base: PrismaClient) {
 }
 
 // The line the dispatch list and the record keep about a run: what failed, or the answer of a success as
-// the agent may read it (`ActionRun.view`), and a reply the channel did not take.
-function tapDetail(
-  run: ActionRun,
-  sent: ReplyFate,
-  attempts: number,
-): string | null {
+// the agent may read it (`ActionRun.view`).
+function runDetail(run: ActionRun, attempts: number): string | null {
   const parts: string[] = [];
   if (attempts > 1) parts.push(`${attempts} attempts`);
   if (run.detail) parts.push(run.detail);
   // A sensitive tool's answer is never kept: it can hold the customer's own data.
   else if (run.ok && !run.sensitive && run.view)
     parts.push(clipText(run.view, 500));
-  if (sent !== "sent") parts.push(UNSENT[sent]);
   // A NUL in the provider's text is refused by Postgres, and the row would stay `running`.
   return parts.length > 0 ? makeStorable(parts.join(" | ")) : null;
+}
+
+// The same line once the reply's fate is known: a text the channel did not take is said in it.
+function withFate(
+  detail: string | null,
+  fate: ReplyFate | "landed",
+): string | null {
+  if (fate === "sent" || fate === "landed") return detail;
+  return [detail, UNSENT[fate]].filter(Boolean).join(" | ");
 }
 
 type ReplyFate = "sent" | "failed" | "withdrawn";
@@ -929,16 +1356,12 @@ async function sendReply(
   actions: ProactiveConversationActions,
   conversation: TapConversation,
   text: string,
-  tapId: bigint,
+  sendId: string,
   stands: () => Promise<boolean>,
 ): Promise<ReplyFate> {
   if (!(await stands())) return "withdrawn";
   try {
-    await actions.reply(
-      conversation,
-      text,
-      `${PROACTIVE_TAP_SEND_ID_PREFIX}${tapId}:${randomUUID()}`,
-    );
+    await actions.reply(conversation, text, sendId);
     return "sent";
   } catch (err) {
     logger.warn(
@@ -955,7 +1378,7 @@ async function sendReply(
 // assigning a team would take it from them. `heldByPerson` is what the delivery and the mirror said,
 // and the conversation is asked again right before the assignment, since a person may have taken it
 // while the tool ran. A read that fails counts as held. A step whose tap no longer stands is not taken.
-// Answers what happened, in the words of the record.
+// Answers what happened, in the words of the record, and whether the closing step closed it.
 async function afterRun(
   actions: ProactiveConversationActions,
   conversation: TapConversation,
@@ -963,8 +1386,9 @@ async function afterRun(
   heldByPerson: boolean,
   stands: () => Promise<boolean>,
   answerPending: () => Promise<boolean>,
-): Promise<string[]> {
+): Promise<{ done: string[]; closed: boolean }> {
   const done: string[] = [];
+  let closed = false;
   const attempt = async (what: string, fn: () => Promise<void>) => {
     if (!(await stands())) return;
     try {
@@ -1007,67 +1431,152 @@ async function afterRun(
       "Encerramento não feito: outra mensagem do cliente ainda espera resposta",
     );
   else if (action.resolve)
-    await attempt("Conversa encerrada", () => actions.resolve(conversation));
-  return done;
+    await attempt("Conversa encerrada", async () => {
+      await actions.resolve(conversation);
+      closed = true;
+    });
+  return { done, closed };
 }
 
 // A second tap on an option this dispatch already ran: no run, the text the first one sent sent
 // again. While the first is still running (its tool, or the pauses of its retry) it stands down with
-// no text: the first answers the customer when it ends, and answering here too would send it twice.
+// no text: the first answers the customer when it ends, and answering here too would send it twice. A
+// first run whose process is gone is ended here, and its text, sent once, answers both taps.
 async function repeatTap(p: {
   stands: () => Promise<boolean>;
   base: PrismaClient;
   tenantId: bigint;
-  tapId: bigint;
+  tap: HeldTap;
   runKey: string;
+  resetAt: number | null;
   conversation: TapConversation;
   actions: ProactiveConversationActions;
   record: (outcome: TapRecordInput["outcome"]) => Promise<void>;
+  endCut: (
+    held: HeldTap,
+    cut: CutRun,
+  ) => Promise<ReplyFate | "landed" | "lost">;
   markSensitive: () => void;
 }): Promise<void> {
-  const first = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
+    runScopedOn(p.base, sysCtx(p.tenantId), fn);
+  const finish = (
+    db: ScopedDb,
+    values: Prisma.ProactiveTapUpdateManyMutationInput,
+  ) =>
+    db.proactiveTap.updateMany({
+      where: { id: p.tap.id, outcome: "running", claimedAt: p.tap.claimedAt },
+      data: { ...values, finishedAt: new Date() },
+    });
+  const read = (db: ScopedDb) =>
     db.proactiveTap.findUnique({
       where: { runKey: p.runKey },
-      select: {
-        outcome: true,
-        toolName: true,
-        answerText: true,
-        sensitive: true,
-      },
-    }),
-  );
-  const done = first !== null && first.outcome !== "running";
+      select: { ...CLAIMED_TAP_SELECT, ...CUT_RUN_SELECT, replyText: true },
+    });
+  // The first row is locked while this one decides to wait for it: a run withdrawn by a `/reset` looks for
+  // a waiting tap under the same lock, so one of the two always answers.
+  const look = async () => {
+    let release: (() => void) | undefined;
+    try {
+      return await scoped(async (db) => {
+        const found = await read(db);
+        if (found) await lockTap(db, found.id);
+        const first = found ? await read(db) : null;
+        if (first?.outcome !== "running") return { first, held: null };
+        if (await tapAbandoned(db, first)) {
+          release = holdTap(first);
+          const claimedAt = await takeOverTap(db, first);
+          if (claimedAt !== null)
+            return {
+              first,
+              held: { id: first.id, claimedAt, owner: true },
+              release,
+            };
+          release();
+        }
+        await finish(db, {
+          outcome: "repeat_unsent",
+          toolName: first.toolName,
+          sensitive: first.sensitive,
+          detail: "the first tap's action was still running",
+        });
+        return { first, held: null };
+      });
+    } catch (err) {
+      release?.();
+      throw err;
+    }
+  };
+  const seen = await look();
+  let first = seen.first;
   if (first?.sensitive) p.markSensitive();
+  if (seen.held !== null && first !== null) {
+    let fate: ReplyFate | "landed" | "lost";
+    try {
+      fate = await p.endCut(seen.held, first);
+    } finally {
+      seen.release?.();
+    }
+    first = await scoped(read);
+    // Sent before the process stopped: the customer read it for the first tap, and this one is an
+    // ordinary repeat. Otherwise the text just sent answers both, and the first tap's record tells it.
+    if (fate !== "landed") {
+      const sent = fate === "sent";
+      await scoped((db) =>
+        finish(db, {
+          outcome: sent ? "repeated" : "repeat_unsent",
+          toolName: first?.toolName ?? null,
+          sensitive: first?.sensitive ?? false,
+          replyText: sent ? (first?.replyText ?? null) : null,
+          answerText: first?.answerText ?? null,
+          detail:
+            "ended the first tap's run, which a process that stopped had left",
+        }),
+      );
+      return;
+    }
+  } else if (first?.outcome === "running") {
+    // A first tap from before a `/reset` tells its end as this tap's own record, once it is known.
+    if (resetLandedAfter(first.chatwootMessageId, p.resetAt)) return;
+    await p.record({
+      kind: "action",
+      toolName: first.toolName ?? "?",
+      result: "running",
+      detail: null,
+      replyText: null,
+    });
+    return;
+  }
   // The answer the first run computed, sent again whether or not the first send got through.
-  const text = done ? (first?.answerText ?? null) : null;
+  const text = first?.answerText ?? null;
   const fate = text
-    ? await sendReply(p.actions, p.conversation, text, p.tapId, p.stands)
+    ? await sendReply(
+        p.actions,
+        p.conversation,
+        text,
+        `${PROACTIVE_TAP_SEND_ID_PREFIX}${p.tap.id}:${randomUUID()}`,
+        p.stands,
+      )
     : null;
   const sent = fate === "sent";
-  await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-    db.proactiveTap.update({
-      where: { id: p.tapId },
-      data: {
-        outcome: sent ? "repeated" : "repeat_unsent",
-        toolName: first?.toolName ?? null,
-        sensitive: first?.sensitive ?? false,
-        replyText: sent ? text : null,
-        answerText: text,
-        detail: !done
-          ? "the first tap's action was still running"
-          : sent
-            ? null
-            : fate
-              ? UNSENT[fate]
-              : "the first tap kept no answer to send",
-        finishedAt: new Date(),
-      },
+  await scoped((db) =>
+    finish(db, {
+      outcome: sent ? "repeated" : "repeat_unsent",
+      toolName: first?.toolName ?? null,
+      sensitive: first?.sensitive ?? false,
+      replyText: sent ? text : null,
+      answerText: text,
+      detail: sent
+        ? null
+        : fate
+          ? UNSENT[fate]
+          : "the first tap kept no answer to send",
     }),
   );
   await p.record({
     kind: "action",
     toolName: first?.toolName ?? "?",
-    result: !done ? "running" : sent ? "repeated" : "repeat_unsent",
+    result: sent ? "repeated" : "repeat_unsent",
     detail: null,
     replyText: sent ? text : null,
   });

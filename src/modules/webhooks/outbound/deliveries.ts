@@ -1,8 +1,18 @@
-import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
-import { AppError, NotFoundError } from "@/lib/errors";
+import { MAX_DB_ID } from "@/lib/db-id";
+import {
+  AppError,
+  NotFoundError,
+  TenantTargetRequiredError,
+} from "@/lib/errors";
 import { assertUsableCount, badQueryParam } from "@/lib/query-param";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  asSuperAdminOn,
+  runScopedOn,
+  SCOPED_TX_OPTIONS,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { emitDeliveryRequeued } from "@/modules/flowlog/webhook";
 import { pausedUntilNow, resumeSubscription } from "./pause";
@@ -134,9 +144,8 @@ function assertUsableFilters(opts: ListDeliveriesOpts): void {
 
 // An event name is free text (the closed set lives in OUTBOUND_EVENTS, and a delivery can outlive
 // an event being retired), so the only thing to refuse here is the empty one.
-function assertUsableEvent(e: string): string {
+function assertUsableEvent(e: string): void {
   if (e === "") badQueryParam("event");
-  return e;
 }
 
 function assertKnownStatus(s: string): OutboundDeliveryStatus {
@@ -152,6 +161,41 @@ function assertKnownStatus(s: string): OutboundDeliveryStatus {
   return s;
 }
 
+// The ids of one page of a tenant's deliveries in one status, newest first, read as the fleet: under the
+// tenant policy a status never reaches an index (docs/tenancy.md), and a page of a rare one walks the
+// tenant's whole history before it gives up. The tenant is named here because no policy adds it.
+// The status is a RANGE on (status, id), never an equality: with `status = X` the order is `id` alone,
+// an index without the status serves it too, and the planner, blind to how rare a status is, picks that one.
+function deliveryIdsByStatusSql(
+  tenantId: bigint,
+  status: OutboundDeliveryStatus,
+  opts: Omit<ListDeliveriesOpts, "status" | "limit">,
+  rows: number,
+): Prisma.Sql {
+  const value = Prisma.sql`${status}::"WebhookDeliveryStatus"`;
+  const filters = [
+    ...(opts.since ? [Prisma.sql`created_at >= ${opts.since}::timestamp`] : []),
+    ...(opts.until ? [Prisma.sql`created_at <= ${opts.until}::timestamp`] : []),
+    ...(opts.subscriptionId !== undefined
+      ? [Prisma.sql`subscription_id = ${opts.subscriptionId}`]
+      : []),
+    ...(opts.event !== undefined ? [Prisma.sql`event = ${opts.event}`] : []),
+  ];
+  return Prisma.sql`
+    SELECT id FROM outbound_webhook_deliveries
+     WHERE ${Prisma.join(
+       [
+         Prisma.sql`tenant_id = ${tenantId}`,
+         Prisma.sql`status >= ${value}`,
+         Prisma.sql`(status, id) < (${value}, ${opts.cursor ?? MAX_DB_ID})`,
+         ...filters,
+       ],
+       " AND ",
+     )}
+     ORDER BY status DESC, id DESC
+     LIMIT ${rows}`;
+}
+
 export async function listWebhookDeliveries(
   ctx: TenantContext,
   opts: ListDeliveriesOpts = {},
@@ -159,24 +203,24 @@ export async function listWebhookDeliveries(
 ): Promise<ListDeliveriesResult> {
   assertUsableFilters(opts);
   const take = Math.min(opts.limit ?? 50, 200);
+  // `!== undefined`, never truthiness: a filter the caller SENT is a filter, and an empty one is
+  // unusable rather than absent. `status: ""` under a truthiness check answers a request for one
+  // status with every status, which is the same widening the id parsers refuse one layer up, and
+  // this is the layer MCP arrives at, so the rule has to live here to hold for both.
+  const status =
+    opts.status !== undefined ? assertKnownStatus(opts.status) : undefined;
+  if (opts.event !== undefined) assertUsableEvent(opts.event);
+  if (status !== undefined)
+    return listDeliveriesByStatus(ctx, status, opts, take, base);
   const createdAt: Prisma.DateTimeFilter = {};
   if (opts.since) createdAt.gte = opts.since;
   if (opts.until) createdAt.lte = opts.until;
   const where: Prisma.OutboundWebhookDeliveryWhereInput = {
     ...(opts.since || opts.until ? { createdAt } : {}),
-    // `!== undefined`, never truthiness: a filter the caller SENT is a filter, and an empty one is
-    // unusable rather than absent. `status: ""` under a truthiness check answers a request for one
-    // status with every status, which is the same widening the id parsers refuse one layer up —
-    // and this is the layer MCP arrives at, so the rule has to live here to hold for both.
-    ...(opts.status !== undefined
-      ? { status: assertKnownStatus(opts.status) }
-      : {}),
     ...(opts.subscriptionId !== undefined
       ? { subscriptionId: opts.subscriptionId }
       : {}),
-    ...(opts.event !== undefined
-      ? { event: assertUsableEvent(opts.event) }
-      : {}),
+    ...(opts.event !== undefined ? { event: opts.event } : {}),
     ...(opts.cursor !== undefined ? { id: { lt: opts.cursor } } : {}),
   };
   const rows = await runScopedOn(base, ctx, (db) =>
@@ -193,6 +237,80 @@ export async function listWebhookDeliveries(
     items: page.map(toDto),
     nextCursor: hasMore ? String(page[page.length - 1]?.id) : null,
   };
+}
+
+// How many times a page reads on for the rows it lost between its two reads, and how many ids each of
+// those asks for at least: a page that loses a few rows is filled by its second read.
+const MAX_READS = 5;
+const REFILL_IDS = 50;
+
+// The one read that finds a tenant's rows as the fleet for that tenant's own caller (docs/tenancy.md).
+// The fleet read answers ids alone, and they are read again under the tenant policy, the status
+// included. The page, the cursor and whether there is a next one come from those rows only, so if the
+// first read ever lost its tenant it would find other tenants' ids and none of it would leave here.
+async function listDeliveriesByStatus(
+  ctx: TenantContext,
+  status: OutboundDeliveryStatus,
+  opts: ListDeliveriesOpts,
+  take: number,
+  base: PrismaClient,
+): Promise<ListDeliveriesResult> {
+  const { tenantId } = ctx;
+  if (tenantId === null) throw new TenantTargetRequiredError();
+  // One deadline for the page, however many reads it takes. The transactions follow one another, so a
+  // page never holds two connections.
+  const budget = {
+    ...SCOPED_TX_OPTIONS,
+    deadline: Date.now() + SCOPED_TX_OPTIONS.timeout,
+  };
+  const rows: DeliveryRow[] = [];
+  let { cursor } = opts;
+  for (let read = 0; read < MAX_READS; read++) {
+    // One extra row tells whether a next page exists.
+    const missing = take + 1 - rows.length;
+    const limit = read === 0 ? missing : Math.max(missing, REFILL_IDS);
+    const from = { ...opts, cursor };
+    const ids = await asSuperAdminOn(
+      base,
+      async (db) => {
+        // With a rare `event` the planner expects one row, and sorts it out of the worker's
+        // `(status, next_attempt_at)`, which holds that status for EVERY tenant. Without a sort, the
+        // index in this order is the only plan.
+        await db.$executeRaw`SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true)`;
+        const found = await db.$queryRaw<{ id: bigint }[]>(
+          deliveryIdsByStatusSql(tenantId, status, from, limit),
+        );
+        return found.map((r) => r.id);
+      },
+      budget,
+    );
+    const visible = await runScopedOn(
+      base,
+      ctx,
+      (db) =>
+        db.outboundWebhookDelivery.findMany({
+          where: { id: { in: ids }, status },
+          orderBy: { id: "desc" },
+          select: SELECT,
+        }),
+      budget,
+    );
+    rows.push(...visible);
+    if (rows.length > take) {
+      const page = rows.slice(0, take);
+      return {
+        items: page.map(toDto),
+        nextCursor: String(page[page.length - 1]?.id),
+      };
+    }
+    if (ids.length < limit) return { items: rows.map(toDto), nextCursor: null };
+    cursor = ids[ids.length - 1];
+  }
+  // A short page would read as the end of the list, and saying there is more would repeat what only the
+  // fleet read knows.
+  throw new Error(
+    `a page of webhook deliveries could not be filled in ${MAX_READS} reads: the rows found kept leaving the status`,
+  );
 }
 
 export async function getWebhookDelivery(

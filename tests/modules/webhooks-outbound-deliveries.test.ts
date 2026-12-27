@@ -224,6 +224,237 @@ describe.skipIf(!dbUp)("outbound webhook delivery ledger", () => {
       ).toEqual([String(onDisabled)]);
     });
 
+    // A page filtered by status is found by its own statement, so every other filter is written twice.
+    // The reference is the same page without the status, sifted here.
+    test("status with every other filter answers the unfiltered list, sifted", async () => {
+      await clearDeliveries();
+      const statuses = ["PENDING", "SENDING", "DELIVERED", "DEAD"] as const;
+      const start = Date.UTC(2026, 0, 1);
+      for (let i = 0; i < 32; i++) {
+        const id = await seed({
+          status: statuses[i % 4],
+          sub: i % 3 === 0 ? disabledSub : liveSub,
+          event: i % 5 === 0 ? "heartbeat" : "conversion",
+        });
+        await suDb.outboundWebhookDelivery.update({
+          where: { id },
+          data: { createdAt: new Date(start + i * 3_600_000) },
+        });
+      }
+      await seed({ tenant: otherTenantId, sub: otherSub, status: "DEAD" });
+      const all = (await listWebhookDeliveries(ctx(), { limit: 200 }, appDb))
+        .items;
+      expect(all).toHaveLength(32);
+      const mid = BigInt(all[15]?.id as string);
+      // Bounds that fall on a row: both ends are included.
+      const since = new Date(start + 6 * 3_600_000);
+      const until = new Date(start + 27 * 3_600_000);
+      const cases: ListDeliveriesOpts[] = [
+        {},
+        { subscriptionId: disabledSub },
+        { event: "heartbeat" },
+        { since },
+        { until },
+        { cursor: mid },
+        { since, until, subscriptionId: liveSub, event: "conversion" },
+        { since, cursor: mid, subscriptionId: disabledSub },
+      ];
+      // A session off UTC, where a bound read in the session's zone would move by three hours.
+      const local = new PrismaClient({
+        adapter: new PrismaPg({
+          connectionString: appUrl,
+          options: "-c timezone=America/Sao_Paulo",
+        }),
+      });
+      try {
+        for (const status of statuses) {
+          for (const opts of cases) {
+            const kept = all.filter(
+              (d) =>
+                d.status === status &&
+                (opts.subscriptionId === undefined ||
+                  d.subscriptionId === String(opts.subscriptionId)) &&
+                (opts.event === undefined || d.event === opts.event) &&
+                (!opts.since || new Date(d.createdAt) >= opts.since) &&
+                (!opts.until || new Date(d.createdAt) <= opts.until) &&
+                (opts.cursor === undefined || BigInt(d.id) < opts.cursor),
+            );
+            for (const db of [appDb, local]) {
+              const page = await listWebhookDeliveries(
+                ctx(),
+                { ...opts, status },
+                db,
+              );
+              expect(page.items).toEqual(kept);
+              expect(page.nextCursor).toBeNull();
+            }
+          }
+        }
+      } finally {
+        await local.$disconnect();
+      }
+    });
+
+    test("pages of one status walk it whole, and an exact page has no next", async () => {
+      await clearDeliveries();
+      const dead: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        dead.push(String(await seed({ status: "DEAD" })));
+        await seed({ status: "DELIVERED" });
+      }
+      const walked: string[] = [];
+      let cursor: bigint | undefined;
+      let pages = 0;
+      do {
+        const page = await listWebhookDeliveries(
+          ctx(),
+          { status: "DEAD", limit: 2, cursor },
+          appDb,
+        );
+        walked.push(...page.items.map((d) => d.id));
+        cursor = page.nextCursor === null ? undefined : BigInt(page.nextCursor);
+        pages++;
+      } while (cursor !== undefined && pages < 10);
+      expect(walked).toEqual([...dead].reverse());
+      expect(pages).toBe(2);
+    });
+
+    test("a status filter stays inside the tenant, and still needs one", async () => {
+      await clearDeliveries();
+      const mine = await seed({ status: "DEAD" });
+      const theirs = await seed({
+        tenant: otherTenantId,
+        sub: otherSub,
+        status: "DEAD",
+      });
+      const listed = async (c: TenantContext) =>
+        (await listWebhookDeliveries(c, { status: "DEAD" }, appDb)).items.map(
+          (d) => d.id,
+        );
+      expect(await listed(ctx())).toEqual([String(mine)]);
+      expect(await listed(ctxOf(otherTenantId))).toEqual([String(theirs)]);
+      const fleet = { userId: null, role: "SUPER_ADMIN" } as const;
+      expect(await listed({ ...fleet, tenantId })).toEqual([String(mine)]);
+      // As the list without a status answers them: no tenant named, and one that does not exist.
+      for (const [target, code] of [
+        [null, 400],
+        [999_999_999n, 404],
+      ] as const) {
+        const answers = await Promise.all(
+          [{}, { status: "DEAD" }].map((opts) =>
+            listWebhookDeliveries({ ...fleet, tenantId: target }, opts, appDb)
+              .then(() => 200)
+              .catch((e: AppError) => e.statusCode),
+          ),
+        );
+        expect(answers).toEqual([code, code]);
+      }
+    });
+
+    test("a delivery that leaves the status while the page is read does not shorten it", async () => {
+      await clearDeliveries();
+      const oldest = await seed({ status: "DEAD" });
+      const older = await seed({ status: "DEAD" });
+      const leaves = await seed({ status: "DEAD" });
+      // Requeued right after the read that found the ids, before the one that reads the rows.
+      const racing = appDb.$extends({
+        query: {
+          async $queryRaw({ args, query }) {
+            const found = await query(args);
+            await suDb.outboundWebhookDelivery.update({
+              where: { id: leaves },
+              data: { status: "PENDING" },
+            });
+            return found;
+          },
+        },
+      }) as unknown as PrismaClient;
+      const page = await listWebhookDeliveries(
+        ctx(),
+        { status: "DEAD", limit: 1 },
+        racing,
+      );
+      expect(page.items.map((d) => d.id)).toEqual([String(older)]);
+      expect(page.nextCursor).toBe(String(older));
+      const next = await listWebhookDeliveries(
+        ctx(),
+        { status: "DEAD", limit: 1, cursor: older },
+        appDb,
+      );
+      expect(next.items.map((d) => d.id)).toEqual([String(oldest)]);
+      expect(next.nextCursor).toBeNull();
+      // The read that makes up for the lost row starts after the ids already read: nothing repeats.
+      await suDb.outboundWebhookDelivery.update({
+        where: { id: leaves },
+        data: { status: "DEAD" },
+      });
+      const last = await listWebhookDeliveries(
+        ctx(),
+        { status: "DEAD", limit: 2 },
+        racing,
+      );
+      expect(last.items.map((d) => d.id)).toEqual([
+        String(older),
+        String(oldest),
+      ]);
+      expect(last.nextCursor).toBeNull();
+    });
+
+    // The list as it would answer if the fleet read lost its tenant filter: `ids`, in order, with the
+    // limit each read asks for.
+    const listOver = (ids: (from: number) => bigint | undefined) => {
+      let at = 0;
+      const base = appDb.$extends({
+        query: {
+          async $queryRaw({ args }) {
+            const limit = Number(args.values[args.values.length - 1]);
+            const found: { id: bigint }[] = [];
+            while (found.length < limit) {
+              const id = ids(at);
+              if (id === undefined) break;
+              found.push({ id });
+              at++;
+            }
+            return found;
+          },
+        },
+      }) as unknown as PrismaClient;
+      return listWebhookDeliveries(ctx(), { status: "DEAD", limit: 1 }, base);
+    };
+
+    test("ids of another tenant reach neither the items, the cursor nor the next page", async () => {
+      await clearDeliveries();
+      const older = await seed({ status: "DEAD" });
+      const newer = await seed({ status: "DEAD" });
+      const theirs: bigint[] = [];
+      for (let i = 0; i < 3; i++) {
+        theirs.push(
+          await seed({ tenant: otherTenantId, sub: otherSub, status: "DEAD" }),
+        );
+      }
+      const more = [...theirs, newer, ...theirs, older];
+      const first = await listOver((i) => more[i]);
+      expect(first.items.map((d) => d.id)).toEqual([String(newer)]);
+      expect(first.nextCursor).toBe(String(newer));
+      // Another tenant's rows after the last one of this tenant are not a next page.
+      const last = [older, ...theirs];
+      const end = await listOver((i) => last[i]);
+      expect(end.items.map((d) => d.id)).toEqual([String(older)]);
+      expect(end.nextCursor).toBeNull();
+    });
+
+    test("a page that never fills is an error, not the end of the list", async () => {
+      await clearDeliveries();
+      const theirs = await seed({
+        tenant: otherTenantId,
+        sub: otherSub,
+        status: "DEAD",
+      });
+      const refused = await listOver(() => theirs).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toContain("could not be filled");
+    });
+
     test("a filter value the server cannot parse is refused, not dropped", async () => {
       // Dropping it is the wrong answer twice: a bad `subscriptionId` would widen the page to the
       // whole tenant, and a bad `limit` reaches Prisma, where NaN throws and 3.5 quietly returns

@@ -163,7 +163,7 @@ The value appears in no read, MCP preview or diff, audit row, delivery record or
 
 TENANT_ADMIN, RLS-scoped, keyset paginated by id desc (same shape as `/v1/logs`). Added by issue #305: before it there was no delivery-facing route at all, so watching for events that never arrived meant reading `outbound_webhook_deliveries` in Postgres — a table whose columns the worker owns and changes without a deprecation window.
 
-- `GET /webhooks/deliveries` — filters `status` (`PENDING|SENDING|DELIVERED|DEAD`, unknown → 400), `subscriptionId`, `event`, `since`/`until`, `limit` (default 50, max 200), `cursor`. `status=DEAD` is the dead-letter view.
+- `GET /webhooks/deliveries` — filters `status` (`PENDING|SENDING|DELIVERED|DEAD`, unknown → 400), `subscriptionId`, `event`, `since`/`until`, `limit` (default 50, max 200), `cursor`. `status=DEAD` is the dead-letter view. A page filtered by `status` alone costs a page whatever the size of the ledger (tenancy.md, "A scoped read cannot index an enum column"). `event`, `subscriptionId`, `since` and `until` have no index in that order: when few rows pass them, the read walks the tenant's rows, those of the status when one is given.
 - `GET /webhooks/deliveries/:id` — one delivery.
 - `POST /webhooks/deliveries/:id/requeue` — put a **DEAD** delivery back in the worker's queue.
 

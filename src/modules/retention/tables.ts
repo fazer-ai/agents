@@ -22,7 +22,7 @@ export type TableRetention =
   | { cleanedBy: { file: string } | { job: SchedulerJobKind } }
   // It grows and nothing deletes by age: what the rows are for, or that no period was decided.
   | { kept: string }
-  // It does not grow with traffic: what a row stands for.
+  // It does not grow with contacts or conversations: what a row stands for.
   | { bounded: string };
 
 const DAY_MS = 86_400_000;
@@ -152,6 +152,9 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   client_allowance_usage: {
     kept: "how much each customer of an embedding app used, by month",
   },
+  contact_auth_grants: {
+    kept: "one per agent and contact, ignored once it expired; no period was decided",
+  },
   contacts: { kept: "the mirror of Chatwoot's contacts" },
   conversation_agent_runs: {
     kept: "the dashboards' sums, which outlive the lines they came from",
@@ -183,6 +186,9 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
     kept: "nothing deletes from it yet, and nothing reads a session once it is over",
   },
   data_table_rows: { kept: "the operator's own data" },
+  decision_rule_claims: {
+    kept: "one per agent and conversation, deleted with either; no period was decided",
+  },
   document_approval_requests: {
     kept: "the record of each decision, and what keeps one from being applied twice",
   },
@@ -237,6 +243,9 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
     kept: "part of what a monitor found, deleted with it",
   },
   occurrence_themes: { kept: "part of what a monitor found, deleted with it" },
+  other_inbox_summaries: {
+    kept: "one per conversation, what the agent of another inbox reads of it; no period was decided",
+  },
   playground_sessions: {
     kept: "the operator's tests, which the operator deletes",
   },
@@ -273,7 +282,6 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   client_app_secrets: { bounded: "an operator creates or rotates each" },
   client_apps: { bounded: "an operator creates each" },
   code_tool_definitions: { bounded: "an operator creates each" },
-  contact_auth_grants: { bounded: "one per agent and contact" },
   dashboard_data_sources: { bounded: "an operator creates each" },
   dashboard_embed_links: { bounded: "an operator creates each" },
   dashboard_log_facts_state: { bounded: "one per workspace" },
@@ -282,7 +290,6 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   dashboard_viewers: { bounded: "one per workspace and e-mail" },
   dashboards: { bounded: "an operator creates each" },
   data_tables: { bounded: "an operator creates each" },
-  decision_rule_claims: { bounded: "one per agent and conversation" },
   decision_rule_states: {
     bounded: "one per rule and conversation, deleted when the rule lets go",
   },
@@ -306,7 +313,6 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   mcp_server_connections: { bounded: "an operator creates each" },
   occurrence_monitors: { bounded: "an operator creates each" },
   occurrence_sweep_cursors: { bounded: "one per monitor and inbox" },
-  other_inbox_summaries: { bounded: "one per conversation" },
   passkeys: { bounded: "a person registers each" },
   proactive_breakers: { bounded: "one per workspace" },
   proactive_message_definitions: { bounded: "an operator creates each" },

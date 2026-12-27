@@ -454,7 +454,7 @@ export function WebhookSubscriptionModal({
             )}
             help={t(
               "contentRetention.webhookHelp",
-              "A delivery still waiting to go out is never cleared, and what your endpoint received is not affected.",
+              "A delivery still waiting to go out is never cleared, and what your endpoint received is not affected. Finished deliveries leave the list on their own after a while, and a longer period here keeps them that long.",
             )}
             error={refusal.at("contentRetentionDays", retentionDays)}
             disabled={loading}

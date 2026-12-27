@@ -58,6 +58,18 @@ import {
   secretTypeHasOperatorFields,
 } from "@/modules/vault/secret-types";
 import type { NoEffectReporter } from "./effect-free";
+import {
+  formValue,
+  isFormContentType,
+  isJsonContentType,
+  jsonStringText,
+  RAW_BODY_DEPTH,
+  type RawBodyPart,
+  type RawBodySlot,
+  renderFormBody,
+  renderKeyValue,
+  renderRawBody,
+} from "./raw-body";
 import { normalizeToolName } from "./toolName";
 
 // Custom HTTP tools (from ToolDefinition rows): a thin, SECURITY-bounded HTTP client per tool.
@@ -471,7 +483,15 @@ function credentialSpellings(values: readonly string[]): string[] {
   for (const v of values) {
     if (!v) continue;
     spellings.add(v);
-    spellings.add(JSON.stringify(v).slice(1, -1));
+    // As text of a JSON string, and of a string inside it, as a raw body writes it, and that text
+    // encoded, as a query parameter carries it.
+    let text = v;
+    for (let depth = 0; depth < RAW_BODY_DEPTH; depth++) {
+      text = jsonStringText(text);
+      spellings.add(text);
+      spellings.add(new URLSearchParams({ v: text }).toString().substring(2));
+    }
+    spellings.add(formValue(v));
     let encoded: string | null = null;
     try {
       encoded = encodeURIComponent(v);
@@ -739,6 +759,21 @@ function interpolate(
   lookup: (name: string) => string | undefined,
 ): string {
   return template.replace(PLACEHOLDER, (_, name: string) => lookup(name) ?? "");
+}
+
+// The same template as `interpolate` reads, cut at its placeholders. Each one is an object of its own.
+function rawBodyParts(
+  template: string,
+  slot: (name: string) => RawBodySlot,
+): RawBodyPart[] {
+  const parts: RawBodyPart[] = [];
+  let at = 0;
+  for (const m of template.matchAll(PLACEHOLDER)) {
+    parts.push(template.slice(at, m.index), slot(m[1] as string));
+    at = m.index + m[0].length;
+  }
+  parts.push(template.slice(at));
+  return parts;
 }
 
 function placeholderNames(template: string): Set<string> {
@@ -1330,24 +1365,48 @@ export function buildHttpTool(
     const lookupWithSecret = (n: string): string | undefined =>
       isSecretName(n) ? (secretValue(n) ?? "") : valueLookup(n);
 
+    // A placeholder of a query value or of the body. A fixed field takes its own template along.
+    const plain = (n: string): RawBodySlot => ({
+      value: lookupWithSecret(n) ?? "",
+    });
+    const fixedParts = (f: ParsedField): RawBodyPart[] =>
+      rawBodyParts(f.value, (d) =>
+        isSecretName(d) ? plain(d) : { value: ctxLookup(d) ?? "" },
+      );
+    // A fixed field sent as a key or a parameter of its own.
+    const fixedText = (f: ParsedField): string | undefined =>
+      f.name in fixedValues ? renderKeyValue(fixedParts(f)) : undefined;
+    const slot = (n: string): RawBodySlot => {
+      const fixed =
+        n in fixedValues && input[n] == null && !isSecretName(n)
+          ? fields.find((f) => f.name === n && f.source === "fixed")
+          : undefined;
+      return fixed ? { ...plain(n), parts: fixedParts(fixed) } : plain(n);
+    };
+
     // Query: explicit Record<string,string> templates, applied for ANY method. Interpolated but NOT
     // pre-encoded (searchParams.set encodes once — pre-encoding would double-encode). A param already
     // on the URL (hand-written) wins; an empty resolution is skipped.
     const queryMap = parseQuery(shapes.query);
     const hasExplicitQuery = Object.keys(queryMap).length > 0;
     for (const [k, tpl] of Object.entries(queryMap)) {
-      const v = interpolate(tpl, lookupWithSecret);
+      const v = renderKeyValue(rawBodyParts(tpl, slot));
       if (v !== "" && !url.searchParams.has(k)) url.searchParams.set(k, v);
     }
 
     let body: string | undefined;
     if (isBodyMethod) {
-      const hasContentType = Object.keys(headers).some(
-        (h) => h.toLowerCase() === "content-type",
-      );
-      if (!hasContentType) headers["Content-Type"] = "application/json";
+      const contentTypes = Object.entries(headers)
+        .filter(([h]) => h.toLowerCase() === "content-type")
+        .map(([, v]) => v);
+      if (contentTypes.length === 0)
+        headers["Content-Type"] = "application/json";
       if (bodyCfg.mode === "raw") {
-        body = interpolate(bodyCfg.raw, lookupWithSecret);
+        const parts = rawBodyParts(bodyCfg.raw, slot);
+        body =
+          contentTypes.length > 0 && contentTypes.every(isFormContentType)
+            ? renderFormBody(parts)
+            : renderRawBody(parts, contentTypes.every(isJsonContentType));
       } else if (bodyCfg.mode === "kv") {
         // Explicit key/value rows. A LONE {{aiField}} the model supplied keeps its original
         // type; a known aiField the model OMITTED is skipped (never emit ""); anything else
@@ -1373,7 +1432,7 @@ export function buildHttpTool(
           ) {
             // known aiField the model omitted → omit the key
           } else {
-            payload[k] = interpolate(value, lookupWithSecret);
+            payload[k] = renderKeyValue(rawBodyParts(value, slot));
           }
         }
         body = JSON.stringify(payload);
@@ -1383,7 +1442,7 @@ export function buildHttpTool(
         const payload: Record<string, unknown> = Object.create(null);
         for (const f of fields) {
           if (pathFields.has(f.name)) continue;
-          if (f.source === "fixed") payload[f.name] = fixedValues[f.name];
+          if (f.source === "fixed") payload[f.name] = fixedText(f);
           else if (input[f.name] != null) payload[f.name] = input[f.name];
         }
         body = JSON.stringify(payload);
@@ -1393,7 +1452,7 @@ export function buildHttpTool(
       // query (a new tool sets kv/raw + explicit query, so it never double-adds its params here).
       for (const f of fields) {
         if (pathFields.has(f.name)) continue;
-        const v = f.source === "fixed" ? fixedValues[f.name] : input[f.name];
+        const v = f.source === "fixed" ? fixedText(f) : input[f.name];
         if (v != null && !url.searchParams.has(f.name)) {
           url.searchParams.set(f.name, String(v));
         }

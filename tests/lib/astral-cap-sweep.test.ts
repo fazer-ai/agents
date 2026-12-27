@@ -470,6 +470,8 @@ const BARE_SLICES: Record<
   "src/graph/tools/native.ts": [10, "array"],
   // The same ceiling at its source, over the same array of titles (graph/tools/label-view.ts).
   "src/graph/tools/label-view.ts": [1, "array"],
+  // The template's list of characters and placeholders, with a fixed field put in its place.
+  "src/graph/tools/raw-body.ts": [1, "array"],
   "src/graph/tools/toolName.ts": [1, "ascii"],
   "src/graph/trace.ts": [4, "array + index"],
   // The last four of a phone number, on a string already reduced to its digits.

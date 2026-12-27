@@ -4,6 +4,7 @@ import { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { pendingFallbacksSql, waitingFallbacksSql } from "@/graph/ingest-job";
 import { asSuperAdminOn, runScopedOn } from "@/lib/tenancy";
 import { threadRemindersSql } from "@/modules/appointments/reminder-keys";
+import { laddersOfConversationSql } from "@/modules/channel-redirect/followup";
 import {
   ledgerRetentionCutoffs,
   ledgerRetentionPage,
@@ -199,6 +200,7 @@ describe.skipIf(!dbUp)(
         pendingFallbacksSql(tenantId, "t"),
         waitingFallbacksSql(tenantId, "t", new Date()),
         threadRemindersSql(tenantId, "t"),
+        laddersOfConversationSql(tenantId, 1n, 5),
       ]) {
         const reads = await asTenant(sql);
         expect(reads.length).toBeGreaterThan(0);

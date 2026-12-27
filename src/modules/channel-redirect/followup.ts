@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { chatwootThreadId } from "@/graph/checkpointer";
@@ -23,6 +23,7 @@ import {
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import {
   type ClaimedJob,
+  dedupeKeyStartsWith,
   enqueueJob,
   jobRetired,
   jobRetiredStrict,
@@ -43,7 +44,7 @@ import {
   type TemplateDefinition,
   type TemplateOccasion,
 } from "@/modules/service-window/service";
-import { isAttended, readAttended } from "./attended";
+import { type Holder, isAttended, readHolder } from "./attended";
 import { episodeOriginQuery, episodeTestActivatedAt } from "./episode";
 import { interpolateLink, resolveRedirectLink } from "./gate";
 import {
@@ -96,6 +97,25 @@ export async function retireRedirectFollowUp(
   );
 }
 
+// The live ladders a conversation belongs to, as either half. Runs for every webhook of an attended
+// conversation, so it is narrowed by the instance's ladder keys, which reach an index under the tenant
+// policy (`dedupeKeyStartsWith`): a tenant that uses no redirect reads no row.
+export function laddersOfConversationSql(
+  tenantId: bigint,
+  instanceId: bigint,
+  conversationId: number,
+): Prisma.Sql {
+  const threadId = chatwootThreadId(tenantId, instanceId, conversationId);
+  return Prisma.sql`
+    SELECT dedupe_key AS "dedupeKey"
+      FROM scheduler_jobs
+     WHERE ${dedupeKeyStartsWith(followUpDedupeKey(`${tenantId}:${instanceId}:`))}
+       AND kind = 'REDIRECT_FOLLOWUP'::"SchedulerJobKind"
+       AND status IN ('PENDING', 'CLAIMED')
+       AND (dedupe_key = ${followUpDedupeKey(threadId)}
+            OR payload->>'originDisplayId' = ${String(conversationId)})`;
+}
+
 // Retire the ladder of an episode either of whose halves a person holds, off the webhook that shows it.
 // The stages ask the same question, but only when they run, so a person who came and went between two
 // of them would leave the ladder going. Decided on the row re-read under the conversation's lock, never
@@ -113,23 +133,9 @@ export async function retireAttendedRedirectFollowUp(p: {
     // The conversation is the widget half of its own ladder, or the WhatsApp half the ladder names. The
     // pairing is the one stated when it was armed; a ladder that carries none is left to its stages.
     const liveLadders = () =>
-      db.schedulerJob.findMany({
-        where: {
-          tenantId,
-          kind: "REDIRECT_FOLLOWUP",
-          status: { in: ["PENDING", "CLAIMED"] },
-          OR: [
-            { dedupeKey: followUpDedupeKey(threadId) },
-            {
-              dedupeKey: {
-                startsWith: followUpDedupeKey(`${tenantId}:${instanceId}:`),
-              },
-              payload: { path: ["originDisplayId"], equals: conversationId },
-            },
-          ],
-        },
-        select: { dedupeKey: true },
-      });
+      db.$queryRaw<{ dedupeKey: string }[]>(
+        laddersOfConversationSql(tenantId, instanceId, conversationId),
+      );
     // Asked without the lock first: nearly every attended conversation has no ladder.
     if ((await liveLadders()).length === 0) return 0;
     return withEntityLock(db, threadId, async () => {
@@ -146,7 +152,6 @@ export async function retireAttendedRedirectFollowUp(p: {
       if (!row || !isAttended(row)) return 0;
       let retired = 0;
       for (const { dedupeKey } of await liveLadders()) {
-        if (dedupeKey === null) continue;
         retired += await retireJobsByDedupeKeyOn(
           db,
           tenantId,
@@ -269,8 +274,8 @@ export interface ArmRedirectChatFollowUpParams {
   // The episode this message belongs to, taken from the EVENT. Omitted when the payload said
   // nothing about a pairing, which is every Chatwoot whose fork does not send the origin.
   originDisplayId?: number | null;
-  // Whether a person is attending either conversation now (`redirectAttended`).
-  attended: () => Promise<boolean>;
+  // What ends the sequence now, if anything (`redirectSequenceOver`).
+  over: () => Promise<SequenceOver | null>;
   cfg: {
     chatFollowupEnabled: boolean;
     chatFollowupDelayValue: number;
@@ -310,8 +315,9 @@ export async function armRedirectChatFollowUp(
     return false;
   }
   // A message sent while a person attends is theirs to answer: arming here would bring the sequence
-  // back once they leave. What was armed before them is retired with it.
-  if (await p.attended()) {
+  // back once they leave. A chat the turn itself resolved has nobody to chase either. What was armed
+  // before is retired with it.
+  if (await overOrGoOn(p.over, p.widgetThreadId)) {
     await retireRedirectFollowUp(p.tenantId, p.widgetThreadId, p.base);
     return false;
   }
@@ -452,7 +458,7 @@ export type WhatsAppFollowUpOutcome =
   // The sibling already received the agent's proactive limit for the day: the link is not sent.
   | "over-limit"
   // A person is attending one of the two conversations: the sequence ends.
-  | "attended";
+  | "over";
 
 // Whether a stage that is about to say something to the customer may still say it. ONE ask covering
 // BOTH reasons it may not — the ladder was retired (/reset, a new inbound), or the agent stopped
@@ -466,8 +472,8 @@ export interface SendWhatsAppFollowUpParams {
   // Asked immediately before the send, after the sibling lookup and the token mint — both of which
   // are round trips a /reset or an operator's switch can land inside. Absent, the answer is "go".
   fence?: () => Promise<LadderVerdict>;
-  // Whether a person is attending either conversation. Asked before the fence, which keeps the last word.
-  attended: () => Promise<boolean>;
+  // What ends the sequence now, if anything. Asked before the fence, which keeps the last word.
+  over: () => Promise<SequenceOver | null>;
   tenantId: bigint;
   instanceId: bigint;
   agentId: bigint;
@@ -538,7 +544,7 @@ export async function sendWhatsAppFollowUp(
       definitions = [];
     }
   }
-  if (await p.attended()) return "attended";
+  if (await p.over()) return "over";
   // The reads above are HTTP round trips to Chatwoot, so the answer the caller had is older than
   // this line. Nothing has left yet, which makes this the last free place to stop.
   const verdict = p.fence ? await p.fence() : "go";
@@ -828,10 +834,11 @@ export async function redirectFollowUpHandler(
   };
   const entryInboxId = cfg.entryInboxId ?? payload.entryInboxId;
 
-  // A person attending EITHER conversation ends the sequence for good: nothing is sent, neither is
-  // resolved, and the row is left done, so only a new message from the customer arms it again.
-  const attended = async (): Promise<boolean> => {
-    const held = await redirectAttended({
+  // A person attending EITHER conversation, or a chat already resolved, ends the sequence for good:
+  // nothing is sent, neither is resolved, and the row is left done, so only a new message from the
+  // customer arms it again.
+  const over = async (): Promise<SequenceOver | null> => {
+    const why = await redirectSequenceOver({
       tenantId,
       instanceId: parsed.instanceId,
       widgetConversationId: parsed.conversationId,
@@ -839,14 +846,15 @@ export async function redirectFollowUpHandler(
       base,
       deps,
     });
-    if (held) {
+    if (why) {
       logger.info(
-        "channel-redirect: a person is attending, sequence ended (widget thread=%s stage=%s)",
+        "channel-redirect: sequence ended, %s (widget thread=%s stage=%s)",
+        why,
         payload.widgetThreadId,
         payload.stage,
       );
     }
-    return held;
+    return why;
   };
 
   // Reschedule this same job to the next stage after its configured delay. The payload is authoritative
@@ -854,13 +862,14 @@ export async function redirectFollowUpHandler(
   // Advancing the ladder REPLACES the row's payload (enqueueJob's upsert is authoritative), which
   // would wipe the very stamp that retires it — a /reset landing mid-stage would be undone by the
   // stage it interrupted, and the ladder would go on to its closing. So the question is asked once
-  // more here: a retired ladder ends, it does not advance.
+  // more here: a retired ladder ends, it does not advance. This stage's message is already out by now, so
+  // neither question may fail the job, whose retry would send it again.
   const rescheduleTo = async (
     stage: RedirectFollowUpStage,
     value: number,
     unit: RedirectDelayUnit,
   ): Promise<JobResult> =>
-    (await attended()) || (await fence()) !== "go"
+    (await overOrGoOn(over, payload.widgetThreadId)) || (await fence()) !== "go"
       ? { outcome: "done" }
       : {
           outcome: "reschedule",
@@ -878,7 +887,7 @@ export async function redirectFollowUpHandler(
 
   if (payload.stage === "chat") {
     if (cfg.chatFollowupEnabled) {
-      if (await attended()) return { outcome: "done" };
+      if (await over()) return { outcome: "done" };
       const outcome = await runAgentNudge({
         signal: ctx?.signal,
         runKey: `job:${job.id}`,
@@ -960,7 +969,7 @@ export async function redirectFollowUpHandler(
     if (cfg.waFollowupEnabled && entryInboxId !== null) {
       const outcome = await sendWhatsAppFollowUp({
         fence,
-        attended,
+        over,
         tenantId,
         instanceId: parsed.instanceId,
         agentId,
@@ -984,7 +993,7 @@ export async function redirectFollowUpHandler(
       // pointed at an episode nobody is chasing any more: re-enable the agent before that delay
       // expires and the closing messages and resolves BOTH conversations, with no fresh inbound
       // behind it. A customer message re-arms the ladder from stage "chat" the normal way.
-      if (outcome === "stood-down" || outcome === "attended")
+      if (outcome === "stood-down" || outcome === "over")
         return { outcome: "done" };
     }
     if (cfg.closingEnabled) {
@@ -1019,15 +1028,19 @@ export async function redirectFollowUpHandler(
   return { outcome: "done" };
 }
 
-// Whether a person is attending the widget conversation or its WhatsApp half.
-export async function redirectAttended(p: {
+export type SequenceOver = "attended" | "chat-resolved";
+
+// What ends the sequence, if anything: a person attending the widget conversation or its WhatsApp half,
+// or a chat already resolved. The live read mirrors that resolution and runs its hooks, so the webhook
+// that would have stood the ladder down finds nothing left to do, and it is on the reader to stop.
+export async function redirectSequenceOver(p: {
   tenantId: bigint;
   instanceId: bigint;
   widgetConversationId: number;
   entryInboxId: number | null;
   base?: PrismaClient;
   deps?: Pick<RuntimeDeps, "makeClient">;
-}): Promise<boolean> {
+}): Promise<SequenceOver | null> {
   const { tenantId, instanceId, widgetConversationId, entryInboxId } = p;
   const base = p.base ?? basePrisma;
   const sibling =
@@ -1040,7 +1053,7 @@ export async function redirectAttended(p: {
           entryInboxId,
           base,
         );
-  return eitherAttended({
+  const [chat, ...others] = await readHolders({
     tenantId,
     instanceId,
     conversationIds: [
@@ -1053,20 +1066,40 @@ export async function redirectAttended(p: {
     }),
     base,
   });
+  if ([chat, ...others].some(heldByPerson)) return "attended";
+  return chat?.status === "resolved" ? "chat-resolved" : null;
 }
 
-async function eitherAttended(
-  p: Omit<Parameters<typeof readAttended>[0], "conversationId"> & {
+const heldByPerson = (c: Holder | null | undefined): boolean =>
+  c != null && isAttended(c);
+
+function readHolders(
+  p: Omit<Parameters<typeof readHolder>[0], "conversationId"> & {
     conversationIds: number[];
   },
-): Promise<boolean> {
+): Promise<(Holder | null)[]> {
   const { conversationIds, ...rest } = p;
-  const held = await Promise.all(
+  return Promise.all(
     conversationIds.map((conversationId) =>
-      readAttended({ ...rest, conversationId }),
+      readHolder({ ...rest, conversationId }),
     ),
   );
-  return held.includes(true);
+}
+
+// The question where an answer that cannot be read must not cost the work around it: the next stage
+// asks again before it sends anything.
+async function overOrGoOn(
+  over: () => Promise<SequenceOver | null>,
+  widgetThreadId: string,
+): Promise<SequenceOver | null> {
+  return over().catch((err: unknown) => {
+    logger.warn(
+      { err },
+      "channel-redirect: could not ask who holds the conversations, going on (widget thread=%s)",
+      widgetThreadId,
+    );
+    return null;
+  });
 }
 
 let registered = false;
@@ -1255,13 +1288,15 @@ export async function deliverRedirectClosing(
     ...(entry ? [entry.chatwootConversationId] : []),
   ];
   if (
-    await eitherAttended({
-      tenantId: p.tenantId,
-      instanceId: p.instanceId,
-      conversationIds: closes,
-      client,
-      base,
-    })
+    (
+      await readHolders({
+        tenantId: p.tenantId,
+        instanceId: p.instanceId,
+        conversationIds: closes,
+        client,
+        base,
+      })
+    ).some(heldByPerson)
   ) {
     logger.info(
       "channel-redirect: a person is attending, nothing closed (widget conv=%d)",

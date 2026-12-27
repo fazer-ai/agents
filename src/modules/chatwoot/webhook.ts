@@ -93,7 +93,7 @@ import {
   deliverRedirectClosing,
   followUpDedupeKey,
   isRedirectFollowUpLive,
-  redirectAttended,
+  redirectSequenceOver,
   retireAttendedRedirectFollowUp,
   retireRedirectFollowUp,
 } from "@/modules/channel-redirect/followup";
@@ -7377,8 +7377,8 @@ async function processDelivery(
               // NOTE: From the EVENT, not the mirrored row: a mirror write whose ladder retirement was rejected
               // holds the pairing back, and reading the row would stamp the episode being left behind.
               originDisplayId: n.redirectOriginDisplayId,
-              attended: () =>
-                redirectAttended({
+              over: () =>
+                redirectSequenceOver({
                   tenantId: params.tenantId,
                   instanceId: params.instanceId,
                   widgetConversationId,

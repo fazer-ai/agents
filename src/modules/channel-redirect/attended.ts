@@ -10,25 +10,27 @@ import {
 
 type Client = Awaited<ReturnType<typeof loadChatwootClient>>;
 
-// `open` is the team's queue whoever it is assigned to, since the agent's own conversations are
-// `pending`. A resolved one is nobody's, though it keeps the assignee of whoever closed it.
-export function isAttended(c: {
+export interface Holder {
   status: string | null;
   assigneeType: string | null;
-}): boolean {
+}
+
+// `open` is the team's queue whoever it is assigned to, since the agent's own conversations are
+// `pending`. A resolved one is nobody's, though it keeps the assignee of whoever closed it.
+export function isAttended(c: Holder): boolean {
   if (c.status === "resolved") return false;
   return c.status === "open" || c.assigneeType === "User";
 }
 
-// Whether a person is attending the conversation, asked of Chatwoot, since a late webhook leaves the
-// mirror on the agent. The mirror answers when Chatwoot does not.
-export async function readAttended(p: {
+// Who holds the conversation, asked of Chatwoot, since a late webhook leaves the mirror on the agent.
+// The mirror answers when Chatwoot does not. Null when neither knows the conversation.
+export async function readHolder(p: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
   client: Client;
   base: PrismaClient;
-}): Promise<boolean> {
+}): Promise<Holder | null> {
   const { tenantId, instanceId, conversationId, base } = p;
   const at = { tenantId, instanceId, conversationId };
   const live = await p.client
@@ -54,9 +56,9 @@ export async function readAttended(p: {
         return rowOverLive({ ...at, live, base });
       },
     );
-    return isAttended(row ?? live);
+    return row ?? live;
   }
-  const row = await runScopedOn(
+  return runScopedOn(
     base,
     { tenantId, userId: null, role: "TENANT_ADMIN" },
     (db) =>
@@ -71,5 +73,4 @@ export async function readAttended(p: {
         select: { status: true, assigneeType: true },
       }),
   );
-  return row !== null && isAttended(row);
 }

@@ -3,10 +3,12 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { z } from "zod";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { markRead } from "@/graph/tools/reads";
-import { withDeadline } from "@/lib/outbound";
+import { RequestNotSentError, withDeadline } from "@/lib/outbound";
 import type { SafeUrlOptions } from "@/lib/ssrf";
 import type { Schedule } from "@/modules/business-hours/hours";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import type { GoogleCalendarPath } from "@/modules/integrations/google-calendar-paths";
+import type { GoogleMcpUsageEvent } from "@/modules/integrations/google-mcp/usage";
 
 // Outbound toolpacks: the per-agent activation of a catalog integration's OUTBOUND tools (the
 // inbound side is the pure mapper). A toolpack is curated code (not a free-form ToolDefinition)
@@ -36,6 +38,20 @@ export interface ToolpackCtx {
   contactDbId?: bigint | null;
   // Resolves a vault secret by reference (short scoped DB read; no network).
   resolveCredential: (ref: string) => Promise<string | null>;
+  // A google_oauth credential's fresh token AND the Google account it is connected to (its verified
+  // email, lowercased, or null), from one read of the entry, so the account recorded for a call is
+  // the one the token belongs to. Null when the entry is not a google_oauth one. Absent: the
+  // Calendar pack falls back to `resolveCredential` and an unknown account, and its records are then
+  // matched by credential alone.
+  // `subject` is the account's stable Google id (the id_token's `sub`), null on a credential
+  // connected before it was kept.
+  resolveGoogleAccess?: (ref: string) => Promise<{
+    token: string;
+    account: string | null;
+    subject?: string | null;
+    // The OAuth client the token was issued to, which Google's saved approvals belong to.
+    clientId?: string;
+  } | null>;
   // The contact's own address, for the one pack that writes to an address instead of into the
   // conversation. A column rather than one of the attribute bags, so `contactDbId` cannot answer
   // it. Absent or null ⇒ the pack fails closed, like the Calendar stamp.
@@ -101,6 +117,10 @@ export interface ToolpackCtx {
     calendarId?: string | null;
     startISO: string;
     credentialRef: string | null;
+    googleAccount?: string | null;
+    googleSubject?: string | null;
+    // Which of the two Google Calendar integrations made the booking (google-calendar-paths.ts).
+    googlePath?: GoogleCalendarPath;
     reminders: {
       offsetsHours: number[];
       askConfirmationOnLast: boolean;
@@ -109,7 +129,9 @@ export interface ToolpackCtx {
     // appointment context describe the event without a Google call.
     summary: string | null;
     calendarLabel: string | null;
-  }) => Promise<void>;
+    // Resolves to false when the record could not be written: the booking exists, and this customer cannot
+    // manage it through the Calendar tools.
+  }) => Promise<unknown>;
   // The appointment stopped standing: retire the record and its pending reminders (Calendar cancel;
   // the toolpack re-arms on reschedule by calling appointmentBooked again). Same gating as
   // appointmentBooked.
@@ -122,6 +144,13 @@ export interface ToolpackCtx {
   // flowlog `tool`-stage warn so the failure reaches the Logs page and alert channels; absent
   // (playground/tests) ⇒ the failure stays log-only. NEVER changes the tool's return value.
   onSideEffectError?: SideEffectErrorReporter;
+  // Every call a pack made to one of Google's MCP servers, with the credential it used, for the
+  // per-credential count (google-mcp/usage.ts). Bound in prepare.ts; absent on tests, where nothing
+  // is counted.
+  onGoogleMcpUsage?: (
+    credentialRef: string | null,
+    event: GoogleMcpUsageEvent,
+  ) => void;
 }
 
 // The single declaration of the side-effect reporter contract — shared by ToolpackCtx (here),
@@ -214,7 +243,7 @@ export function deadlineFetch(
     // rather than sending. Thrown rather than returned: a toolpack's helper reads a Response, and
     // handing it a synthetic one would be a failure the pack reports as the provider's.
     if (expiresOn.aborted) {
-      throw new Error(
+      throw new RequestNotSentError(
         "the run's time budget ran out before the request was sent",
       );
     }
@@ -230,7 +259,7 @@ export function deadlineFetch(
 // than returning a shape: a pack's request helper reads a Response, and a synthetic one would have
 // to lie about a status. The packs already answer a thrown transport error as a tool failure, which
 // is the honest reading — the call did not happen.
-export class ToolpackCalledOffError extends Error {
+export class ToolpackCalledOffError extends RequestNotSentError {
   constructor() {
     super("the run was called off before the request was sent");
     this.name = "ToolpackCalledOffError";
@@ -263,6 +292,13 @@ export function fencedFetch(
         onNoEffect?.(frame.tool);
       }
       throw new ToolpackCalledOffError();
+    }
+    // The fence took its time: a deadline that ran out meanwhile has already aborted the signal, and
+    // the fetch below would reject without sending. Said here, before the dispatch counts as spent.
+    if (init?.signal?.aborted) {
+      throw new RequestNotSentError(
+        "the run's time budget ran out before the request was sent",
+      );
     }
     // A request that LEFT, whatever it was. No pack tells this wrapper which of its calls writes,
     // and the two errors are not symmetric: treating a read as an effect costs one observation,

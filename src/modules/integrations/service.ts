@@ -40,6 +40,7 @@ import { calendarConfigRangeProblem } from "./calendar-config-ranges";
 import { CATALOG, getCatalogEntry } from "./catalog";
 import { isFetchBackProblem, parseFetchBackConfig } from "./fetch-back";
 import { fetchBackToolProblem } from "./fetch-back-run";
+import { isGoogleCalendar } from "./google-calendar-paths";
 import { SPREADSHEET_ID_PATTERN } from "./toolpacks/google-sheets";
 import type { CatalogEntry } from "./types";
 
@@ -240,7 +241,7 @@ function assertConfigRanges(
   config: Record<string, unknown>,
   stored?: Record<string, unknown>,
 ): void {
-  if (catalogType !== "GOOGLE_CALENDAR") return;
+  if (!isGoogleCalendar(catalogType)) return;
   const problem = calendarConfigRangeProblem(config, stored);
   if (!problem) return;
   const { path, range, got } = problem;

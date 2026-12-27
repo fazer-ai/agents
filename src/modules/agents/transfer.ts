@@ -95,6 +95,7 @@ import {
   getCatalogEntry,
   isKnownCatalogType,
 } from "@/modules/integrations/catalog";
+import { assertOneCalendarPath } from "@/modules/integrations/one-calendar-path";
 import {
   credentialHeaderName,
   mcpHeadersProblem,
@@ -2015,6 +2016,14 @@ export async function importAgent(
       // Asked of the settings as the bundle carried them: `stripRetiredLabelKeys` above has already
       // deleted the key from what was stored.
       carriesRetiredTaxonomy(settings),
+    );
+    await assertOneCalendarPath(
+      db,
+      grantRows.flatMap((g) =>
+        typeof g.integrationInstanceId === "bigint"
+          ? [g.integrationInstanceId]
+          : [],
+      ),
     );
     if (grantRows.length > 0) {
       await db.agentToolSelection.createMany({ data: grantRows });

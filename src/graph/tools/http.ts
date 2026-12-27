@@ -220,7 +220,7 @@ export interface HttpToolDeps {
     } | null;
     summary: string | null;
     calendarLabel: string | null;
-  }) => Promise<void>;
+  }) => Promise<unknown>;
   cancelAppointment?: (
     eventId: string,
     opts?: { provider?: string; tool?: string; sensitive?: boolean },

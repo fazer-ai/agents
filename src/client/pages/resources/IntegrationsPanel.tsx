@@ -38,6 +38,11 @@ export function IntegrationsPanel() {
       case "GOOGLE_CALENDAR":
         return t(
           "integrations.catalog.GOOGLE_CALENDAR.label",
+          "Google Calendar (legacy)",
+        );
+      case "GOOGLE_CALENDAR_MCP":
+        return t(
+          "integrations.catalog.GOOGLE_CALENDAR_MCP.label",
           "Google Calendar",
         );
       case "GOOGLE_SHEETS":

@@ -3,8 +3,9 @@ import type { UserRole } from "@/../generated/prisma/client";
 import { authPlugin } from "@/api/lib/auth";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
-import { doc, errors, htmlResponse } from "@/api/lib/openapi";
+import { doc, errors, htmlResponse, SESSION_ONLY } from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
+import { requireSession } from "@/api/lib/step-up";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { parseDbId, requireDbId } from "@/lib/db-id";
@@ -17,6 +18,16 @@ import {
   type TenantContext,
 } from "@/lib/tenancy";
 import { roleInTenant } from "@/lib/tenancy/membership";
+import { MCP_CALENDAR_TYPE } from "@/modules/integrations/google-calendar-paths";
+import {
+  answerGoogleApproval,
+  readGoogleApprovalStatus,
+  requestGoogleApproval,
+  requestGoogleChangeApproval,
+} from "@/modules/integrations/google-mcp/approval";
+import { testGoogleConnection } from "@/modules/integrations/google-mcp/connection-test";
+import { oncePerClick } from "@/modules/integrations/google-mcp/one-click";
+import { readGoogleMcpUsage } from "@/modules/integrations/google-mcp/usage";
 import {
   buildAuthorizeUrl,
   buildCallbackHtml,
@@ -49,13 +60,28 @@ import { replaceVaultSecret, vaultRefWhere } from "@/modules/vault/service";
 // translate('errors.googleOAuthNotConnected', 'This Google credential is not connected')
 // translate('errors.googleOAuthCredentialNotFound', 'This Google credential no longer exists')
 // translate('errors.googleOAuthTokenEndpointError', 'Google refused the token request: {{reason}}')
+// translate('errors.googleOAuthReconnect', "Google no longer accepts this credential's access: it was revoked or it expired. Reconnect the Google account.")
 // translate('errors.googleOAuthRefreshFailed', 'Could not refresh the Google credential: the answer carried no access token. Reconnect it.')
 // translate('errors.googleOAuthWrongKind', 'This credential is not a Google OAuth credential')
+// translate('errors.googleApprovalInvalid', 'This approval request is not valid. Open a new one.')
+// translate('errors.googleApprovalTooSlow', 'Google took too long to answer. Nothing was sent. Try again in a moment.')
+// translate('errors.googleApprovalAccountChanged', 'The connected Google account changed. Open a new request.')
+
+const USAGE_DAYS = 7;
 
 const idParams = t.Object({
   id: t.String({
     description: "Vault entry id (BigInt serialized as a decimal string).",
   }),
+});
+
+const envelopeField = t.String({
+  description: "The question's envelope, exactly as it was returned.",
+});
+
+const consoleLanguage = t.Union([t.Literal("pt-BR"), t.Literal("en")], {
+  description:
+    "Language of the console, for Google's question and the test event's title.",
 });
 
 function ctxOrThrow(ctx: TenantContext | null): TenantContext {
@@ -147,8 +173,23 @@ export const oauthGoogleVaultController = new Elysia({
     "/:id/oauth/google/status",
     async ({ tenantContext, params }) => {
       const ctx = ctxOrThrow(tenantContext);
-      const cred = await loadGoogleCredential(ctx, requireDbId(params.id));
-      return { instance: instanceIdentity, ...projectStatus(cred) };
+      const id = requireDbId(params.id);
+      const cred = await loadGoogleCredential(ctx, id);
+      const usedByCalendarMcp = await runScopedOn(basePrisma, ctx, (db) =>
+        db.integrationInstance.count({
+          where: {
+            catalogType: MCP_CALENDAR_TYPE,
+            credentialRef: `vault:${id}`,
+          },
+        }),
+      );
+      return {
+        instance: instanceIdentity,
+        ...projectStatus(cred),
+        // Whether an integration over Google's Calendar MCP server uses it: that one asks for steps
+        // in Google Cloud the others do not.
+        usedByCalendarMcp: usedByCalendarMcp > 0,
+      };
     },
     {
       requireRole: "TENANT_ADMIN",
@@ -158,6 +199,208 @@ export const oauthGoogleVaultController = new Elysia({
       ),
       params: idParams,
       response: errors(400, 401, 403, 404),
+    },
+  )
+  // The connection test: asks Google for each thing it can refuse and names the step that fixes it.
+  // With a calendar, it also tries a write and an invite there, each cancelled right after.
+  .post(
+    "/:id/oauth/google/test",
+    async ({ tenantContext, params, body }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        ...(await testGoogleConnection(ctx, id, {
+          ...(body.calendarId ? { calendarId: body.calendarId } : {}),
+        })),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Test a Google connection",
+        "Checks a google_oauth credential against Google's Calendar MCP server: the token, the calendar read and, when calendarId is given, a write and a guest invite on that calendar, each one cancelled right after. Every failed check names the step that fixes it.",
+      ),
+      params: idParams,
+      body: t.Object({
+        calendarId: t.Optional(
+          t.String({
+            description:
+              "Calendar to try a write and an invite on. Without it only the token and the read are checked.",
+          }),
+        ),
+      }),
+      response: errors(400, 401, 403, 404, 422),
+    },
+  )
+  // What this deployment asked of Google's MCP servers with this credential, per UTC day.
+  .get(
+    "/:id/oauth/google/usage",
+    async ({ tenantContext, params }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        days: await readGoogleMcpUsage(ctx, id, USAGE_DAYS),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Google MCP call count",
+        "Counts the calls made to Google's MCP servers with a google_oauth credential over the last seven UTC days, failures included, since Google's daily quota counts them too.",
+      ),
+      params: idParams,
+      response: errors(400, 401, 403, 404),
+    },
+  )
+  // Google's own questions to a person (google-mcp/approval.ts). Each POST needs a signed-in session:
+  // it proves a session, not a click, which is as far as a server can tell.
+  .get(
+    "/:id/oauth/google/approval",
+    async ({ tenantContext, params, query }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      const id = requireDbId(params.id);
+      return {
+        instance: instanceIdentity,
+        ...(await readGoogleApprovalStatus(
+          ctx,
+          id,
+          await loadGoogleCredential(ctx, id),
+          query.language ?? "en",
+        )),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: doc(
+        "Google approval status",
+        "Whether a person approved Google's tools for booking and for changing events for good, for the connected account, with the estimated expiry of each, and the title the next request gives its test event.",
+      ),
+      params: idParams,
+      query: t.Object({ language: t.Optional(consoleLanguage) }),
+      response: errors(400, 401, 403, 404, 422),
+    },
+  )
+  .post(
+    "/:id/oauth/google/approval/request",
+    async ({ tenantContext, params, body }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      requireSession(ctx);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        result: await oncePerClick(
+          [
+            "request",
+            ctx.tenantId,
+            ctx.userId,
+            id,
+            body.connection,
+            body.calendarId,
+          ],
+          () => requestGoogleApproval(ctx, id, body),
+        ),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: {
+        ...doc(
+          "Open Google's approval question",
+          "Asks Google for its approval question for booking on a calendar and returns it for a person to answer. Signed-in session only. When Google has nothing to ask, the test event it booked is returned instead.",
+        ),
+        ...SESSION_ONLY,
+      },
+      params: idParams,
+      body: t.Object({
+        connection: t.String({
+          minLength: 1,
+          maxLength: 8192,
+          description:
+            "`connection` of the approval status the person was shown. Refused when another account or OAuth client is connected by now.",
+        }),
+        calendarId: t.String({
+          minLength: 1,
+          description: "Calendar to ask about.",
+        }),
+        language: consoleLanguage,
+      }),
+      response: errors(400, 401, 403, 404, 409, 422, 502, 504),
+    },
+  )
+  .post(
+    "/:id/oauth/google/approval/answer",
+    async ({ tenantContext, params, body }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      requireSession(ctx);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        result: await oncePerClick(
+          ["answer", ctx.tenantId, ctx.userId, id, body.envelope, body.choice],
+          () => answerGoogleApproval(ctx, id, body),
+        ),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: {
+        ...doc(
+          "Answer Google's approval question",
+          "Sends Google the permission a person gave on its question, or records that they refused it. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
+      params: idParams,
+      body: t.Object({
+        envelope: envelopeField,
+        choice: t.Union([t.Literal("always"), t.Literal("deny")], {
+          description:
+            'What the person clicked: "always" lets the agent use the tool that was asked about from now on, "deny" does not.',
+        }),
+      }),
+      response: errors(400, 401, 403, 404, 409, 422, 502, 504),
+    },
+  )
+  .post(
+    "/:id/oauth/google/approval/changes",
+    async ({ tenantContext, params, body }) => {
+      const ctx = ctxOrThrow(tenantContext);
+      requireSession(ctx);
+      const id = requireDbId(params.id);
+      await loadGoogleCredential(ctx, id);
+      return {
+        instance: instanceIdentity,
+        result: await oncePerClick(
+          ["changes", ctx.tenantId, ctx.userId, id, body.event],
+          () => requestGoogleChangeApproval(ctx, id, body),
+        ),
+      };
+    },
+    {
+      requireRole: "TENANT_ADMIN",
+      detail: {
+        ...doc(
+          "Open Google's question for changes",
+          "Moves the test event a booking approval left, so that Google asks a person about moving and cancelling, and returns that question. The answer goes through the approval answer route. Signed-in session only.",
+        ),
+        ...SESSION_ONLY,
+      },
+      params: idParams,
+      body: t.Object({
+        event: t.String({
+          minLength: 1,
+          maxLength: 8192,
+          description: "`handle` of the test event the booking request left.",
+        }),
+        language: consoleLanguage,
+      }),
+      response: errors(400, 401, 403, 404, 409, 422, 502, 504),
     },
   )
   // Disconnect: best-effort revoke the refresh token, then drop the tokens (keep clientId/secret).
@@ -292,6 +535,7 @@ export const oauthGoogleCallbackController = new Elysia({
           expiresAt: Date.now() + tokens.expiresIn * 1000,
           scopes: tokens.scopes.length > 0 ? tokens.scopes : state.scopes,
           email: tokens.email || undefined,
+          sub: tokens.sub || undefined,
         };
         // NOTE: The consent came back to the operator who started it (`state.userId` is checked
         // above), so the write is theirs and the row names them. Through the vault's own seam, or

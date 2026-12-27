@@ -522,6 +522,9 @@ describe("every ref column the models declare has a redaction test", () => {
     }
     expect(found.sort()).toEqual([
       "AlertChannel.secretRef",
+      // Never handed to a reader: its one writer copies the integration's own validated ref, and
+      // the one reader of the table (the appointment context in the prompt) selects other columns.
+      "Appointment.credentialRef",
       // The Free edition keeps the table and has no reader of it, so no test of its own there.
       "DashboardDataSource.credentialRef",
       "IntegrationInstance.credentialRef",

@@ -1,0 +1,33 @@
+{
+  "recordedAt": "2026-12-20",
+  "httpStatus": 200,
+  "contentType": "application/json",
+  "body": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "_meta": {
+        "io.modelcontextprotocol/serverInfo": {
+          "name": "calendarmcp",
+          "version": "ESF"
+        }
+      },
+      "cacheScope": "public",
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "This is an MCP server provided by Google Calendar API. The server provides tools for developers to build LLM applications on top of Calendar.",
+      "resultType": "complete",
+      "supportedVersions": [
+        "2025-11-25",
+        "2024-11-05",
+        "2025-03-26",
+        "2026-07-28",
+        "2025-06-18"
+      ],
+      "ttlMs": 0
+    }
+  }
+}

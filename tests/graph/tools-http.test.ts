@@ -9,6 +9,7 @@ import {
   sanitizeToolName,
 } from "@/graph/tools/http";
 import { isReadOnlyTool, isReadTool } from "@/graph/tools/reads";
+import { RequestNotSentError } from "@/lib/outbound";
 import {
   buildToolpackTools,
   deadlineFetch,
@@ -1730,6 +1731,34 @@ describe("the turn's deadline reaches a toolpack", () => {
       "time budget",
     );
     expect(called).toBe(false);
+  });
+
+  // The fence answers late, after the deadline ran out: nothing was sent, and it says so as a request
+  // not sent (which a provider's usage counter skips), not as a failed fetch.
+  test("a deadline that runs out while the fence decides stops the request as not sent", async () => {
+    const ctrl = new AbortController();
+    let called = false;
+    const wrapped = deadlineFetch(
+      fencedFetch(
+        (async () => {
+          called = true;
+          return new Response("{}");
+        }) as unknown as typeof fetch,
+        async () => {
+          ctrl.abort();
+          return true;
+        },
+      ),
+      ctrl.signal,
+    );
+    const err = await wrapped("https://example.com/x").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect({
+      notSent: err instanceof RequestNotSentError,
+      called,
+    }).toEqual({ notSent: true, called: false });
   });
 
   test("a live budget passes through and rides along as the request's signal", async () => {

@@ -16,6 +16,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
   type ConfigIssue,
   computeConfigIssues,
+  type GoogleCredentialProblemKey,
   VOICE_AGENT_ISSUES,
 } from "@/modules/agents/config-health";
 import { configIssueTranslator } from "@/modules/agents/config-health-copy";
@@ -43,6 +44,7 @@ import {
   guardrailsHealthInput,
   readGuardrailsConfig,
 } from "@/modules/guardrails/settings";
+import { readAgentGoogleIssuesOn } from "@/modules/integrations/google-mcp/agent-health";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { decidesByRules } from "@/modules/observe/settings";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
@@ -86,6 +88,11 @@ export interface AgentConfigHealthIssue {
   field?: string;
   length?: number;
   max?: number;
+  // For a `googleCredential` issue: what Google refuses, and the integration it refuses.
+  googleProblem?: GoogleCredentialProblemKey;
+  // For a `googleApproval` issue: the estimated date the permission saved in Google lapses.
+  approvalExpiresAt?: string;
+  integrationName?: string;
 }
 
 // A check this answer does NOT account for, either because the reading failed or because the caller
@@ -218,6 +225,7 @@ export async function readAgentConfigHealth(
     schedule,
     granted,
     mcpConnections,
+    googleCredentialIssues,
   ] = await Promise.all([
     getTenantSettings(ctx, base),
     // Not `getAgentToolSelections`: that view is the editor's, and it loads the tenant's entire
@@ -241,6 +249,12 @@ export async function readAgentConfigHealth(
     runScopedOn(base ?? basePrisma, ctx, (db) =>
       grantedMcpCredentials(db, agentId),
     ),
+    // Local rows only (the calls Google already answered), so it is read on the write path too.
+    ctx.tenantId == null
+      ? Promise.resolve([])
+      : runScopedOn(base ?? basePrisma, ctx, (db) =>
+          readAgentGoogleIssuesOn(db, ctx.tenantId as bigint, agentId),
+        ),
   ]);
 
   // The two readings that leave this process. Settled rather than awaited together so one failure
@@ -352,6 +366,7 @@ export async function readAgentConfigHealth(
       ? (tenantSettings.langfuse.credentialRef ?? "")
       : "",
     mcpConnections,
+    googleCredentialIssues,
     redirectEnabled: redirect.enabled,
     redirectEntryInboxId:
       redirect.entryInboxId === null ? "" : String(redirect.entryInboxId),
@@ -405,6 +420,13 @@ export async function readAgentConfigHealth(
       ...(issue.field ? { field: issue.field } : {}),
       ...(issue.length !== undefined ? { length: issue.length } : {}),
       ...(issue.max !== undefined ? { max: issue.max } : {}),
+      ...(issue.googleProblem ? { googleProblem: issue.googleProblem } : {}),
+      ...(issue.approvalExpiresAt
+        ? { approvalExpiresAt: issue.approvalExpiresAt }
+        : {}),
+      ...(issue.integrationName
+        ? { integrationName: issue.integrationName }
+        : {}),
     };
   });
 

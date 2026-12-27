@@ -368,6 +368,30 @@ describe("the Tools save checks before it writes anything", () => {
     expect(stub.writes.map((w) => w.method)).toEqual(["PATCH"]);
   });
 
+  // The server refuses two Google Calendar integrations on one agent with the same status as a stale
+  // copy. Read as one, it offered "Save anyway", which the server refuses again every time.
+  test("a refusal that names what it is about is told, not taken for a change made elsewhere", async () => {
+    const refused = 'This agent already uses "Agenda" (legacy).';
+    const stub = stubEditorApi(
+      { settings: {} },
+      { catalog: LABELS, grants: GRANTED },
+    );
+    await renderEditor(stub, "tools");
+    stub.override = (method, path) =>
+      method === "PATCH" && isAgent(stub, path)
+        ? json({ error: refused, field: "grants" }, 409)
+        : undefined;
+    editTab("tools");
+    save("Save");
+    expect((await screen.findAllByText(refused)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Save anyway" })).toBeNull();
+    expect(
+      screen.queryByText(
+        "This agent was changed elsewhere. Reload, or save again to overwrite.",
+      ),
+    ).toBeNull();
+  });
+
   test("an over-ceiling list of protected labels is refused before the write, a stored one is not", async () => {
     const stored = labels(PROTECTED_LABELS_MAX + 2);
     const stub = stubEditorApi(

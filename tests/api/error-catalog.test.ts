@@ -93,7 +93,7 @@ const CLIENT_IDENTICAL_BY_DESIGN: readonly string[] = [
   "documents.company.logo",
   "edition.pro",
   "integrations.catalog.ASAAS.label",
-  "integrations.catalog.GOOGLE_CALENDAR.label",
+  "integrations.catalog.GOOGLE_CALENDAR_MCP.label",
   "integrations.catalog.GOOGLE_DRIVE.label",
   "integrations.catalog.GOOGLE_SHEETS.label",
   "integrations.catalog.RESEND.label",

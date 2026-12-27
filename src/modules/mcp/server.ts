@@ -45,6 +45,11 @@ import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
 import { FLOW_LEVELS, SELECTABLE_STAGES } from "@/modules/flowlog/stages";
 import { ALERT_CATEGORIES } from "@/modules/instance-health/categories";
+import {
+  type CalendarType,
+  LEGACY_CALENDAR_TYPE,
+  MCP_CALENDAR_TYPE,
+} from "@/modules/integrations/google-calendar-paths";
 import { mcpHeadersArg } from "@/modules/mcp-connections/headers";
 import {
   runPlaygroundAudioTurn,
@@ -367,6 +372,7 @@ import {
   alertChannelUpdate,
   integrationCreate,
   integrationDelete,
+  integrationSwitch,
   integrationUpdate,
   type WebhookHeaderArg,
   webhookCreate,
@@ -3396,7 +3402,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "integration_update",
       {
         description:
-          'Update an integration instance (name, enabled, config, credentials, inbound auth). credential_ref/inbound_secret_ref are vault entry NAMES (null clears). content_retention_days clears received content that old, for good. Previews a diff and applies NOTHING unless dry_run is false. The `config` shape depends on catalogType. GOOGLE_CALENDAR: {calendarIds(allowlist of calendar ids the agent may operate on; empty ⇒ the tools refuse until one is picked), blockingCalendarIds(calendars only RESPECTED by availability, never operated on, e.g. holidays/closures; EVERY event on them blocks slots; max 10, availability refuses beyond that), calendarLabels(id→name), timeZone(IANA), businessHoursId(the BusinessHours profile bounding bookable slots; empty ⇒ no time-of-day limit), slotDurationMinutes, slotGranularityMinutes, createMeetLink(default true: calendar_create_event asks Google for a Meet room and returns its meetLink; set false when the calendar is a pure busy-block), inviteCustomer("contact"|"agent"; absent ⇒ off), appointmentReminders:{enabled,offsetsHours(array of hours-before-start, e.g. [24,1]),askConfirmationOnLast}}. GOOGLE_DRIVE: {folderId, folderName}. GOOGLE_SHEETS: {spreadsheetId, sheetId(numeric tab gid)}.',
+          'Update an integration instance (name, enabled, config, credentials, inbound auth). credential_ref/inbound_secret_ref are vault entry NAMES (null clears). content_retention_days clears received content that old, for good. Previews a diff and applies NOTHING unless dry_run is false. The `config` shape depends on catalogType. GOOGLE_CALENDAR_MCP and GOOGLE_CALENDAR (legacy): {calendarIds(allowlist of calendar ids the agent may operate on; empty ⇒ the tools refuse until one is picked), blockingCalendarIds(calendars only RESPECTED by availability, never operated on, e.g. holidays/closures; EVERY event on them blocks slots; max 10, availability refuses beyond that), calendarLabels(id→name), timeZone(IANA), businessHoursId(the BusinessHours profile bounding bookable slots; empty ⇒ no time-of-day limit), slotDurationMinutes, slotGranularityMinutes, createMeetLink(default true: calendar_create_event asks Google for a Meet room and returns its meetLink; set false when the calendar is a pure busy-block), inviteCustomer("contact"|"agent"; absent ⇒ off), appointmentReminders:{enabled,offsetsHours(array of hours-before-start, e.g. [24,1]),askConfirmationOnLast}}. GOOGLE_DRIVE: {folderId, folderName}. GOOGLE_SHEETS: {spreadsheetId, sheetId(numeric tab gid)}.',
         inputSchema: {
           integration_id: z.string(),
           name: z.string().optional(),
@@ -3425,6 +3431,31 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         },
         eff,
       ) => writeContent(await integrationUpdate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "integration_switch",
+      {
+        description:
+          "Switch a Google Calendar integration to the other type, `to`, with every one of its type that shares an agent. Towards GOOGLE_CALENDAR_MCP the connection test has to pass. When missingApproval is not empty, applying needs confirm_missing_permission. Towards GOOGLE_CALENDAR, MCP bookings moved go to the team. Previews and applies NOTHING unless dry_run is false.",
+        inputSchema: {
+          integration_id: z.string(),
+          to: z.enum([LEGACY_CALENDAR_TYPE, MCP_CALENDAR_TYPE]),
+          confirm_missing_permission: z.boolean().optional(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          integration_id: string;
+          to: CalendarType;
+          confirm_missing_permission?: boolean;
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await integrationSwitch(eff, args)),
     );
 
     registerTenantTool(

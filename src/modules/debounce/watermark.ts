@@ -50,6 +50,9 @@ export interface AdvanceHandledWatermarkParams {
   // Chatwoot id of the newest message now considered handled.
   toMessageId: number;
   dispensed: WatermarkDispensal;
+  // Messages at or below the mark this decision left alone: they stay open to a later burst. The mark
+  // alone would close them, and so would a range that spans them.
+  spared?: readonly number[];
   base?: PrismaClient;
 }
 
@@ -123,12 +126,16 @@ export async function advanceHandledWatermark(
 ): Promise<boolean> {
   const base = params.base ?? basePrisma;
   return runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    // NOTE: lock the parent row first whenever a child row will be written. Both child tables carry
+    // Lock the parent row first whenever a child row will be written. Both child tables carry
     // an FK to `conversations`, so the insert takes `KEY SHARE` on it while `claimReplyBurst` holds
     // `FOR UPDATE`. The CAS usually takes the lock on the way past, but not when the mark already
     // covers `toMessageId` (it matches nothing), and the reversed lock order then deadlocks and
     // Postgres aborts one of the two turns. `kind: "claimed"` writes no child and needs no lock.
+    const spared = [...new Set(params.spared ?? [])]
+      .filter((m) => m <= params.toMessageId)
+      .sort((a, b) => a - b);
     if (
+      spared.length > 0 ||
       (params.dispensed.kind === "messages" &&
         params.dispensed.messageIds.length > 0) ||
       params.dispensed.kind === "range"
@@ -137,6 +144,16 @@ export async function advanceHandledWatermark(
                           WHERE "id" = ${params.conversationDbId}
                             FOR UPDATE`;
     }
+    // The per-message era begins with the first message left open below the mark, at the floor the scalars
+    // hold before it moves: under it a row says nothing, and the mark would close what this spares.
+    if (spared.length > 0)
+      await db.$executeRaw`
+        UPDATE "conversations"
+           SET "reply_claim_floor_message_id" =
+               GREATEST(COALESCE("last_handled_message_id", 0),
+                        COALESCE("last_replied_message_id", 0))
+         WHERE "id" = ${params.conversationDbId}
+           AND "reply_claim_floor_message_id" IS NULL`;
     const cas = await db.conversation.updateMany({
       where: {
         id: params.conversationDbId,
@@ -163,14 +180,25 @@ export async function advanceHandledWatermark(
          ORDER BY m
             ON CONFLICT ("conversation_id", "message_id") DO NOTHING`;
     } else if (d.kind === "range") {
-      await db.replyDispensal.create({
-        data: {
-          tenantId: params.tenantId,
-          conversationId: params.conversationDbId,
-          fromMessageId: d.afterMessageId,
-          toMessageId: params.toMessageId,
-        },
-      });
+      // One range per stretch between two spared messages.
+      const ranges: Array<{ from: number | null; to: number }> = [];
+      let from = d.afterMessageId;
+      for (const m of [
+        ...spared.filter((x) => from === null || x > from),
+        params.toMessageId + 1,
+      ]) {
+        if (from === null || m - 1 > from) ranges.push({ from, to: m - 1 });
+        from = m;
+      }
+      if (ranges.length > 0)
+        await db.replyDispensal.createMany({
+          data: ranges.map((r) => ({
+            tenantId: params.tenantId,
+            conversationId: params.conversationDbId,
+            fromMessageId: r.from,
+            toMessageId: r.to,
+          })),
+        });
     }
     return cas.count > 0;
   });

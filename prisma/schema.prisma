@@ -2624,7 +2624,7 @@ model ProactiveDispatch {
 // this row and does nothing. `runKey` (`<dispatch id>:<option index>`) is set only on the tap that runs
 // a fixed action, and its uniqueness is what lets each option of a dispatch run at most once: a second
 // tap on the same option cannot take the key and repeats the text the first one sent. `outcome` is
-// `running`, `succeeded`, `failed`, `repeated` or `agent`; `detail` says what the tool answered or why
+// `running`, `succeeded`, `failed`, `repeated`, `repeat_unsent` or `agent`; `detail` says what the tool answered or why
 // it failed, and `replyText` is the text the customer received.
 model ProactiveTap {
   id                 BigInt    @id @default(autoincrement())
@@ -2648,6 +2648,17 @@ model ProactiveTap {
   // The tool's `sensitive` switch at the run: the console and the API leave out `detail` and
   // `replyText` of such a tap, and a later tap's record carries the sensitive mark.
   sensitive          Boolean   @default(false)
+  // The process running it (`process_leases.id`, null when its lease was not fresh) and since when. The
+  // instant is also the run's token: every write of the run asks for it, and a process that takes over a
+  // row left `running` replaces it.
+  claimedBy          String?   @map("claimed_by") @db.Uuid
+  claimedAt          DateTime? @map("claimed_at")
+  // How the tool ended, written with the answer before the text goes out: null while nobody knows.
+  ranOk              Boolean?  @map("ran_ok")
+  // The name of the text this tap sends, so a later process can tell whether it reached the conversation.
+  answerSendId       String?   @map("answer_send_id")
+  // When the action's closing step closed the conversation, null when it did not.
+  closedAt           DateTime? @map("closed_at")
   createdAt          DateTime  @default(now()) @map("created_at")
   finishedAt         DateTime? @map("finished_at")
 

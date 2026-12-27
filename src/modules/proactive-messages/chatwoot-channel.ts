@@ -644,6 +644,16 @@ export function chatwootConversationActions(p: {
       const id = Number((res as { id?: unknown } | null)?.id);
       return { messageId: Number.isInteger(id) && id > 0 ? id : null };
     },
+    async findReply(conversation, sendId, afterMessageId) {
+      const c = await client(conversation.chatwootInstanceId);
+      const found = await findLandedMessage(
+        c,
+        conversation.chatwootConversationId,
+        sendId,
+        afterMessageId,
+      );
+      return found.known ? found.id !== null : null;
+    },
     async handOff(conversation, teamId) {
       const c = await client(conversation.chatwootInstanceId);
       await c.assignTeam(conversation.chatwootConversationId, teamId);

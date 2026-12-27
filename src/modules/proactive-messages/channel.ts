@@ -116,6 +116,13 @@ export interface ProactiveConversationActions {
     text: string,
     sendId: string,
   ): Promise<{ messageId: number | null }>;
+  // Whether a text sent under this id is in the conversation, looking no further back than the message
+  // it answers. Null when the conversation could not be read.
+  findReply(
+    conversation: TapConversation,
+    sendId: string,
+    afterMessageId: number,
+  ): Promise<boolean | null>;
   // Hands the conversation to a team of people: the bot stops answering it.
   handOff(conversation: TapConversation, teamId: number): Promise<void>;
   // Adds labels, keeping the ones the conversation has.

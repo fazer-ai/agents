@@ -4119,6 +4119,7 @@ export async function runAgentTurn(
                 chatwootConversationId: conversationId,
               },
               page: above,
+              seen: latest,
               initiatedBy: "automatic",
               base,
             });

@@ -457,6 +457,7 @@ async function answerTail(
   // person may have the agent answer over it. An imported row is old history, not a request.
   const leftToAutomatic = async (
     tail: ChatwootMessageRow[],
+    seen: ChatwootMessageRow[],
   ): Promise<ChatwootMessageRow[]> => {
     const taps = await fixedActionTaps({
       tenantId,
@@ -465,6 +466,7 @@ async function answerTail(
         chatwootConversationId: resolved.conversationId,
       },
       page: tail,
+      seen,
       initiatedBy: "automatic",
       base,
     });
@@ -472,7 +474,9 @@ async function answerTail(
   };
   const selectPending = async (messages: ChatwootMessageRow[]) => {
     const tail = await selectTail(messages);
-    return dropAlreadyClaimed(endsTail ? await leftToAutomatic(tail) : tail);
+    return dropAlreadyClaimed(
+      endsTail ? await leftToAutomatic(tail, messages) : tail,
+    );
   };
 
   // NOTHING TO ANSWER ⇒ NOTHING TO REFUSE, and the gates below are all about a TURN. A conversation

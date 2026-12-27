@@ -1068,6 +1068,47 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     expect(conv.state.replies).toEqual([SUCCESS]);
   });
 
+  test("a takeover whose transaction does not commit leaves the tap to the next attempt", async () => {
+    const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
+    const conv = fakeConversation();
+    const { tool, deps } = cutDeps(conv);
+    const tap = tapOn(d);
+    const row = await leftRunning(d, tap.tap.messageId, {
+      claim: "dead lease",
+    });
+    let refused = 0;
+    // The database, but the transaction that takes the tap over is lost at its end.
+    const losesTheTakeover = {
+      $extends: (ext: never) => {
+        const real = appDb.$extends(ext) as unknown as typeof appDb;
+        return {
+          $transaction: (fn: (tx: unknown) => Promise<unknown>, o: object) =>
+            real.$transaction(async (tx) => {
+              const done = await fn(tx);
+              const now = await tx.proactiveTap.findUnique({
+                where: { id: row.id },
+                select: { claimedAt: true },
+              });
+              const taken =
+                now?.claimedAt?.getTime() !== row.claimedAt?.getTime();
+              if (refused === 0 && taken) {
+                refused += 1;
+                throw new Error("the connection dropped at the commit");
+              }
+              return done;
+            }, o),
+        };
+      },
+    } as unknown as typeof appDb;
+    await expect(
+      handleProactiveTap({ tenantId, ...tap, base: losesTheTakeover, deps }),
+    ).rejects.toThrow("dropped at the commit");
+    expect(refused).toBe(1);
+    await handleProactiveTap({ tenantId, ...tap, base: appDb, deps });
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(tool.calls).toEqual([]);
+  });
+
   test("a second tap on a button whose first run was cut short gets the failure text, once, and a third the same text again", async () => {
     const d = await seedDispatch({ options: [actionOption(FAILS_TOO)] });
     const conv = fakeConversation();

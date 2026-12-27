@@ -867,6 +867,7 @@ async function answerTap(
   }
   // Another delivery of this same message (Chatwoot sends one per bot route) took it: its route answers
   // it, and this one stays out of the way. Unless the process that took it is gone, and nobody will.
+  let releaseLeft: (() => void) | undefined;
   const left = await scoped(async (db) => {
     const row = await db.proactiveTap.findFirst({
       where: {
@@ -879,19 +880,23 @@ async function answerTap(
       if (row?.outcome === "running") p.deps?.onRunningElsewhere?.();
       return null;
     }
-    const releaseLeft = holdTap(row);
-    const claimedAt = await takeOverTap(db, row).catch((err) => {
-      releaseLeft();
-      throw err;
-    });
+    releaseLeft = holdTap(row);
+    const claimedAt = await takeOverTap(db, row);
     if (claimedAt === null) {
-      releaseLeft();
       p.deps?.onRunningElsewhere?.();
       return null;
     }
-    return { row, claimedAt, release: releaseLeft };
+    return { row, claimedAt };
+  }).catch((err) => {
+    // The commit itself may fail, after everything above went well: held on, the row would look like a run
+    // of this process to every later attempt.
+    releaseLeft?.();
+    throw err;
   });
-  if (left === null) return "consumed";
+  if (left === null) {
+    releaseLeft?.();
+    return "consumed";
+  }
   try {
     return await runTap(p, target, {
       firstTurn,
@@ -906,7 +911,7 @@ async function answerTap(
       cut: left.row,
     });
   } finally {
-    left.release();
+    releaseLeft?.();
   }
 }
 

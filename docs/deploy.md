@@ -207,7 +207,11 @@ The compose runs bootstrap → migrate → serve in the app `command`. Keep a si
 
 The onboarding's Tier B adapter drives Portainer over its API and bundles **Caddy** for automatic TLS. Use [`docker-compose.portainer.yml`](../docker-compose.portainer.yml) (self-contained app + Postgres + Caddy; `gen-onboarding-env.ts` fills the `.env`). The full headless flow (install → admin/setup-token → API key → registry creds → `POST /stacks/create/standalone/string` → verify), the brownfield discovery, and the Chatwoot Pro/OSS + Langfuse companions live in the `agents-onboarding` skill (`references/deploy-b-portainer.md`).
 
-### EasyPanel / plain compose
+### Plain compose, no panel (what `agents-onboarding` installs by default)
+
+`.claude/skills/agents-onboarding/scripts/stack.py` deploys agents, Chatwoot and Langfuse as Compose projects under `/opt/fazer-ai`, from the same `docker-compose.prod.yml`, behind one Caddy that is the only container reachable from outside. Three modes, picked by its read-only `probe`: `own` (Caddy publishes 80/443), `coolify` (Coolify's Traefik reaches it by labels, nothing is written in Coolify) and `host` (a loopback port for the proxy already there). In the last two there are two proxies in front of the app, so it sets `TRUSTED_PROXY_HOPS=2` and Caddy trusts the chain it receives from private peers only.
+
+### EasyPanel / your own proxy
 
 Same model, bring-your-own-proxy. Use [`docker-compose.prod.yml`](../docker-compose.prod.yml) (publishes the app's HTTP port; terminate TLS in front), provide a `pgvector/pgvector:pg17` Postgres, set the two URL pairs (superuser vs app role), and keep the image's bootstrap→migrate→serve command. On EasyPanel set the env vars in the service UI; for a plain VM, `gen-onboarding-env.ts` writes the `.env` and `docker compose -f docker-compose.prod.yml up -d` brings up the stack.
 

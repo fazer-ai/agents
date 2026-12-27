@@ -1,0 +1,29 @@
+# The HTTPS entry point of an install without a panel: one Caddy in front of agents, Chatwoot and
+# Langfuse. scripts/stack.py writes the Caddyfile and the override that says how this container is
+# reached, one of:
+#   own      it publishes 80/443 and obtains the certificates;
+#   coolify  it publishes nothing: Coolify's Traefik reaches it by labels and keeps the certificates;
+#   host     it publishes a loopback port for the proxy already on the machine.
+# Only this container ever joins another network. The app containers stay on `fazer-ai`, because the
+# `coolify` network answers `redis` and `postgres` with Coolify's own.
+services:
+  edge:
+    image: 'caddy:2'
+    restart: always
+    volumes:
+      - './Caddyfile:/etc/caddy/Caddyfile:ro'
+      - 'caddy_data:/data'
+      - 'caddy_config:/config'
+    networks:
+      - fazer-ai
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:2019/config/']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+networks:
+  fazer-ai:
+    external: true
+volumes:
+  caddy_data:
+  caddy_config:

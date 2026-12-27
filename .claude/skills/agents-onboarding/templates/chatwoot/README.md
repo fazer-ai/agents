@@ -24,7 +24,7 @@ intent the hub can't express: an operator may own a license yet still pick OSS f
 
 | File | Use |
 | --- | --- |
-| `docker-compose.yml` | **Generic**: Portainer / EasyPanel / Dokploy / plain Docker. ONE file, both editions via env. |
+| `docker-compose.yml` | **Generic**: Portainer / EasyPanel / Dokploy / plain Docker. ONE file, both editions via env. `scripts/stack.py` deploys it on a VPS without a panel. |
 | `docker-compose.coolify.yml` | **Coolify** (magic vars; secrets auto-generated). Pro image by default. |
 | `.env.example` | Template for the generic flavor. `cp .env.example .env`, fill every `CHANGE_ME`. |
 

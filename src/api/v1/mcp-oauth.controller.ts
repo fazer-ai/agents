@@ -20,15 +20,14 @@ import { auditMutationOn } from "@/modules/audit/service";
 import {
   consumePendingAuthorization,
   createPendingAuthorization,
-  findApproval,
   getPendingAuthorization,
-  isApprovalSufficient,
   issueConsentCsrf,
   upsertApproval,
 } from "@/modules/mcp/oauth/consent";
 import { validateRedirectUris } from "@/modules/mcp/oauth/dcr";
 import {
   createAuthorizationCode,
+  createCodeWithoutConsent,
   exchangeAuthorizationCode,
   refreshAccessToken,
   type TokenResponse,
@@ -225,27 +224,21 @@ export const mcpOAuthController = new Elysia({
 
       // Decide whether the consent screen can be skipped: a first-party (trusted) client, or a
       // remembered approval that already covers every scope we would grant (escalation re-prompts).
-      let skipConsent = client.firstParty;
-      if (!skipConsent) {
-        const approval = await findApproval(ctx.userId, query.client_id);
-        skipConsent =
-          !!approval && isApprovalSufficient(approval.scopes, granted);
-      }
-
-      if (skipConsent) {
-        const code = await createAuthorizationCode({
-          clientId: query.client_id,
-          userId: ctx.userId,
-          // A SUPER_ADMIN token is fleet-level (tenant-agnostic): it picks the target tenant per MCP
-          // call, so it is minted tenant-LESS regardless of which tenant the browser session was on
-          // (the /authorize nav carries no x-tenant-id anyway). Tenant users stay bound to their tenant.
-          tenantId: ctx.role === "SUPER_ADMIN" ? null : ctx.tenantId,
-          redirectUri: query.redirect_uri,
-          scopes: granted,
-          codeChallenge: query.code_challenge,
-          codeChallengeMethod: "S256",
-          resource: query.resource ?? null,
-        });
+      const code = await createCodeWithoutConsent({
+        firstParty: client.firstParty,
+        clientId: query.client_id,
+        userId: ctx.userId,
+        // A SUPER_ADMIN token is fleet-level (tenant-agnostic): it picks the target tenant per MCP
+        // call, so it is minted tenant-LESS regardless of which tenant the browser session was on
+        // (the /authorize nav carries no x-tenant-id anyway). Tenant users stay bound to their tenant.
+        tenantId: ctx.role === "SUPER_ADMIN" ? null : ctx.tenantId,
+        redirectUri: query.redirect_uri,
+        scopes: granted,
+        codeChallenge: query.code_challenge,
+        codeChallengeMethod: "S256",
+        resource: query.resource ?? null,
+      });
+      if (code !== null) {
         return new Response(null, {
           status: 302,
           headers: {

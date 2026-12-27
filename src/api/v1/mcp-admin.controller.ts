@@ -158,7 +158,7 @@ export const mcpAdminController = new Elysia({
       requireRole: "SUPER_ADMIN",
       detail: doc(
         "Delete MCP OAuth client",
-        "Deletes a client and revokes all of its access and refresh tokens in one transaction.",
+        "Deletes a client, revokes all of its access and refresh tokens and ends its authorization codes not exchanged yet, in one transaction.",
       ),
       params: t.Object({
         clientId: t.String({ description: "The OAuth client_id." }),
@@ -201,7 +201,7 @@ export const mcpAdminController = new Elysia({
       requireRole: "SUPER_ADMIN",
       detail: doc(
         "Revoke MCP token",
-        "Revokes an access token by jti (immediate denylist) and every non-revoked refresh token for the same client+user.",
+        "Ends the connection an access token belongs to: revokes every live access and refresh token of the same client+user, and every authorization code not exchanged yet. An app still approved can connect again.",
       ),
       params: t.Object({
         jti: t.String({ description: "The access token jti." }),

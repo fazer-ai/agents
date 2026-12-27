@@ -68277,7 +68277,7 @@
           "MCP"
         ],
         "summary": "Disconnect an MCP app",
-        "description": "Disconnects an app for the logged-in user: forgets the remembered approval and revokes the user's live access + refresh tokens for that client (existing sessions die immediately). Idempotent and scoped to the caller; another user's connection is unaffected.",
+        "description": "Disconnects an app for the logged-in user: forgets the remembered approval and revokes the user's live access + refresh tokens and unexchanged authorization codes for that client (existing sessions die immediately). Idempotent and scoped to the caller; another user's connection is unaffected.",
         "parameters": [
           {
             "name": "clientId",
@@ -68875,7 +68875,7 @@
           "MCP"
         ],
         "summary": "Delete MCP OAuth client",
-        "description": "Deletes a client and revokes all of its access and refresh tokens in one transaction.",
+        "description": "Deletes a client, revokes all of its access and refresh tokens and ends its authorization codes not exchanged yet, in one transaction.",
         "parameters": [
           {
             "name": "clientId",
@@ -69018,7 +69018,7 @@
           "MCP"
         ],
         "summary": "Revoke MCP token",
-        "description": "Revokes an access token by jti (immediate denylist) and every non-revoked refresh token for the same client+user.",
+        "description": "Ends the connection an access token belongs to: revokes every live access and refresh token of the same client+user, and every authorization code not exchanged yet. An app still approved can connect again.",
         "parameters": [
           {
             "name": "jti",

@@ -519,6 +519,34 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
     expect(selected.filter((r) => r.actorId === user.id)).toEqual([]);
   });
 
+  // Bug it catches: a connection approved and not yet used filed only in the actor's trail, so the
+  // tenant it was approved in sees the consent and never its end.
+  test("a code not exchanged yet reaches the tenant it was approved in", async () => {
+    const client = await newClient("CodeOnly");
+    const user = await newUser(tenantId);
+    await suDb.tenantUser.create({
+      data: { tenantId: otherTenantId, userId: user.id, role: "AGENT" },
+    });
+    await suDb.mcpOAuthAuthorizationCode.create({
+      data: {
+        codeHash: `c${uniq()}`,
+        clientId: client.clientId,
+        userId: user.id,
+        tenantId: otherTenantId,
+        redirectUri: "https://app.example.com/cb",
+        scopes: ["mcp:read"],
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
+    await disconnectClient(ctx, client.clientId, appDb);
+    const other = await tenantRows(otherTenantId, "mcp_client.disconnect");
+    const mine = other.filter((r) => r.actorId === user.id);
+    expect(mine.map((r) => r.after)).toMatchObject([{ endedCodes: 1 }]);
+    const selected = await tenantRows(tenantId, "mcp_client.disconnect");
+    expect(selected.filter((r) => r.actorId === user.id)).toEqual([]);
+  });
+
   // Bug it catches: an expired grant read as reach, filing the disconnect under a tenant whose
   // access had already ended and leaving the actor's trail without the approval that went.
   test("an expired grant does not reach its tenant, the actor's trail records the disconnect", async () => {

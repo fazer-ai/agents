@@ -6788,6 +6788,8 @@ async function processDelivery(
   // Hoisted so the ingestion pass can tell a gate-silenced incoming (consumed) from an answered
   // one; false on every path that never runs the gate.
   let consumed = false;
+  // Another delivery of this message is still running the tap it carries (`TapDeps.onRunningElsewhere`).
+  let tapRunsElsewhere = false;
   // What the contact-authorization gate below learned about this contact, for the direct turn's
   // prompt. Null when the gate is off, or when the delivery never reaches a turn.
   const gate: {
@@ -6817,6 +6819,9 @@ async function processDelivery(
       deps: {
         ...params.tapDeps,
         dispense: dispenseConsumed,
+        onRunningElsewhere: () => {
+          tapRunsElsewhere = true;
+        },
         actions: (a) =>
           chatwootConversationActions({
             ...a,
@@ -7632,7 +7637,7 @@ async function processDelivery(
       false,
       // NOTE: From the row when it says so: on a replay, the stand-down may have happened beside another
       // AgentBot, and the wider scope now would retire that bot's own row with nobody having answered.
-      settleScopedHere ? "this-delivery" : "conversation",
+      settleScopedHere || tapRunsElsewhere ? "this-delivery" : "conversation",
     );
   };
   // Waits in both halves, and for the recorded duty too (`owesMemoryOnly`, replay only), not just

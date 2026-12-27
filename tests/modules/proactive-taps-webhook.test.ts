@@ -230,6 +230,10 @@ async function customerSends(p: {
   runTool?: TapDeps["runTool"];
   // Through the admission queue's own entry, which hands an owed delivery to its recovery.
   recorded?: boolean;
+  // Another delivery of a message already sent, as Chatwoot makes one per bot route.
+  again?: boolean;
+  // The row as the receiver leaves it, naming its message.
+  received?: boolean;
 }) {
   const id = p.id ?? 450_000 + ++seq;
   const n = normalizeChatwootEvent({
@@ -276,9 +280,17 @@ async function customerSends(p: {
     data: {
       tenantId,
       chatwootInstanceId: instanceId,
-      deliveryId: `tap-wh-${process.pid}-${id}`,
+      deliveryId: `tap-wh-${process.pid}-${id}${p.again ? "-again" : ""}`,
       event: "message_created",
       status: "PENDING",
+      ...(p.received
+        ? {
+            conversationId: p.convId,
+            inboundMessageId: id,
+            routeAgentBotId: OUR_BOT,
+            routeObserved: false,
+          }
+        : {}),
     },
     select: { id: true },
   });
@@ -445,6 +457,45 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     expect(r.toolCalls).toEqual([{ id: 77 }]);
     expect(r.chatwoot.sent).toEqual([SUCCESS]);
     expect(r.chatwoot.teams).toEqual([3]);
+  });
+
+  // Closed by the second one, the delivery that runs the tap would leave no recovery if its process died.
+  test("a second delivery of a tap whose action still runs closes only itself", async () => {
+    const d = await seedDispatch(open());
+    const id = 450_000 + ++seq;
+    const tap = {
+      convId: d.convId,
+      text: "Confirmar",
+      tapOn: d.templateMessageId,
+      id,
+      received: true,
+    };
+    const statuses = async () =>
+      (
+        await suDb.chatwootWebhookDelivery.findMany({
+          where: { tenantId, inboundMessageId: id },
+          orderBy: { id: "asc" },
+          select: { status: true },
+        })
+      ).map((x) => x.status);
+    let during: string[] = [];
+    const r = await customerSends({
+      ...tap,
+      runTool: async () => {
+        await customerSends({ ...tap, again: true });
+        during = await statuses();
+        return {
+          ok: true,
+          toolName: "Confirmar",
+          response: {},
+          detail: null,
+          sensitive: false,
+        };
+      },
+    });
+    expect(during).toEqual(["PROCESSING", "PROCESSED"]);
+    expect(r.chatwoot.sent).toEqual([SUCCESS]);
+    expect(await statuses()).toEqual(["PROCESSED", "PROCESSED"]);
   });
 
   test("with a person holding the conversation: the same action and text, and no hand-over", async () => {
@@ -1248,6 +1299,18 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
       expect(r.modelsAsked).toBe(0);
     },
   );
+
+  test("a flush that ended at its gate after the answer window leaves the tap its process left running to the recovery", async () => {
+    const r = await recoverTap({
+      later: [{ text: "oi?" }],
+      cut: true,
+      expired: true,
+      heldAtFlush: true,
+      flushFirst: true,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sent).toEqual([FAILURE]);
+  });
 
   test("a tap its process left running stays given up once the customer tapped another button", async () => {
     const r = await recoverTap({

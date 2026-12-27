@@ -88,6 +88,9 @@ export interface TapDeps {
   // known to be a fixed action and before anything external runs: a flush that re-reads the open
   // messages meanwhile must not hand it to a model turn.
   dispense?: () => Promise<void>;
+  // Another delivery of this message is running the tap's action right now: that one settles the message,
+  // and closing its delivery from here would leave no recovery if its process died.
+  onRunningElsewhere?: () => void;
 }
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -652,8 +655,9 @@ function tapStands(
   };
 }
 
-// Whether a proactive message of ours on this conversation can still be tapped: the cheap question a
-// caller with no page asks before it reads one.
+// Whether a proactive message of ours on this conversation can still be tapped, or has a tap whose run was
+// not ended, which its recovery ends after the window too: the cheap question a caller with no page asks
+// before it reads one.
 export async function hasOpenDispatch(p: {
   tenantId: bigint;
   conversation: TapConversation;
@@ -664,7 +668,10 @@ export async function hasOpenDispatch(p: {
       where: {
         ...p.conversation,
         status: { in: SENT_STATUSES },
-        answerUntil: { gt: new Date() },
+        OR: [
+          { answerUntil: { gt: new Date() } },
+          { taps: { some: { outcome: "running" } } },
+        ],
       },
       select: { id: true },
     }),
@@ -868,8 +875,10 @@ async function answerTap(
       },
       select: { ...CLAIMED_TAP_SELECT, ...CUT_RUN_SELECT, runKey: true },
     });
-    if (row === null || !(await tapAbandoned(db, row, p.deliveryRowId)))
+    if (row === null || !(await tapAbandoned(db, row, p.deliveryRowId))) {
+      if (row?.outcome === "running") p.deps?.onRunningElsewhere?.();
       return null;
+    }
     const releaseLeft = holdTap(row);
     const claimedAt = await takeOverTap(db, row).catch((err) => {
       releaseLeft();
@@ -877,6 +886,7 @@ async function answerTap(
     });
     if (claimedAt === null) {
       releaseLeft();
+      p.deps?.onRunningElsewhere?.();
       return null;
     }
     return { row, claimedAt, release: releaseLeft };

@@ -8,6 +8,10 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import {
+  openForTeamDedupeKey,
+  resumeDedupeKey,
+} from "@/modules/availability/resume";
 import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/constants";
 import {
   type ActionRun,
@@ -595,6 +599,8 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     observed?: boolean;
     recovery?: "PENDING" | "DONE";
     flush?: "PENDING" | "CLAIMED" | "DONE";
+    opening?: "PENDING" | "CLAIMED" | "DONE";
+    forTeam?: true;
     itself?: boolean;
     unreadable?: boolean;
     // The option closes nothing.
@@ -605,6 +611,14 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     ["a flush armed by an earlier message", { flush: "PENDING" }, false],
     ["a flush answering it now", { flush: "CLAIMED" }, false],
     ["a flush that ended", { flush: "DONE" }, true],
+    ["the answer at the opening armed", { opening: "PENDING" }, false],
+    ["the opening answering it now", { opening: "CLAIMED" }, false],
+    ["the opening already answered", { opening: "DONE" }, true],
+    [
+      "a refused opening for the team still being retried",
+      { opening: "PENDING", forTeam: true },
+      false,
+    ],
     ["a message still in the queue", { delivery: "PENDING" }, false],
     ["a turn running for a message", { delivery: "PROCESSING" }, false],
     ["a message already settled", { delivery: "PROCESSED" }, true],
@@ -669,6 +683,18 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
             kind: "DEBOUNCE",
             dedupeKey: `debounce:${tenantId}:${instanceId}:${d.convId}`,
             status: w.flush,
+            runAt: new Date(Date.now() + 3_600_000),
+          },
+        });
+      if (w.opening)
+        await suDb.schedulerJob.create({
+          data: {
+            tenantId,
+            kind: "RESUME_AT_OPENING",
+            dedupeKey: (w.forTeam ? openForTeamDedupeKey : resumeDedupeKey)(
+              `${tenantId}:${instanceId}:${d.convId}`,
+            ),
+            status: w.opening,
             runAt: new Date(Date.now() + 3_600_000),
           },
         });

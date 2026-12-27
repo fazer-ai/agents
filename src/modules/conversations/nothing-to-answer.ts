@@ -16,6 +16,7 @@ import {
   type ChatwootMessageRow,
   chatwootMessageListLength,
   hasAnswerableContent,
+  outboundAuthor,
   parseChatwootMessages,
 } from "@/modules/chatwoot/messages";
 import {
@@ -41,11 +42,10 @@ function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }
 
-// A customer-facing message from our side: a reply, a nudge or a template. A private note is not.
-function weSpoke(m: { messageType: string; private: boolean }): boolean {
-  return (
-    (m.messageType === "outgoing" || m.messageType === "template") && !m.private
-  );
+// A customer-facing message from our side: a reply, a nudge, a template, a notice the platform sent. A
+// private note is not.
+function weSpoke(m: ChatwootMessageRow): boolean {
+  return outboundAuthor(m, null) !== null;
 }
 
 // A read this helper may judge by: a list, every row of it readable. A body that is not a list, or a

@@ -393,7 +393,7 @@ export async function runApprovalOutcome(
   const issuedId = request.issuedDocumentId;
   // Asked live before the turn: the mirror can lag a person who just took, closed or handed back the
   // conversation, and the PDF must not go out over a person. The turn rechecks live too
-  // (requireLiveBotOwnership), so a takeover while the agent writes ends in a note as well.
+  // (`ifNotOurs: "stop"`), so a takeover while the agent writes ends in a note as well.
   const liveClient = await clientFor(tenantId, target, base, deps);
   const liveState = await botOwnsLive(liveClient, target);
   if (liveState === null) return "retry";
@@ -475,7 +475,7 @@ export async function runApprovalOutcome(
         return row?.revoked === false;
       },
     },
-    requireLiveBotOwnership: true,
+    ifNotOurs: "stop",
     base,
     deps: { ...deps.nudgeDeps, makeClient: deps.makeClient },
   });

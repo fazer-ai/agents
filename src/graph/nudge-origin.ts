@@ -13,6 +13,8 @@ export const NUDGE_ORIGINS = [
   "redirect",
   "event",
   "approval",
+  // The answer to a message received while the schedule was closed, sent past WhatsApp's 24h window.
+  "opening",
 ] as const;
 export type NudgeOrigin = (typeof NUDGE_ORIGINS)[number];
 
@@ -27,6 +29,8 @@ export function nudgeOrigin(nudge: {
   }
   // The turn that sends a document a person approved: the team spoke, not an external system.
   if (nudge.source === "document_approval") return "approval";
+  // The agent's own schedule opened (../modules/availability/resume-job.ts).
+  if (nudge.source === "availability") return "opening";
   // NOTE: every other source is an inbound integration's catalog type (ASAAS, GENERIC, …): an
   // external system spoke, whatever its framing.
   return "event";

@@ -260,6 +260,7 @@ describe.skipIf(!dbUp)("runAgentNudge: the follow-up turns' own model", () => {
       rows,
       run: () =>
         runAgentNudge({
+          ifNotOurs: "note",
           tenantId,
           threadId: `${tenantId}:${instanceId}:${convId}`,
           nudge: { source: "followup", kind: "inactivity", step: 1 },

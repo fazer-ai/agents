@@ -82,6 +82,7 @@ enum SchedulerJobKind {
   DOCUMENT_APPROVAL_EXPIRY
   DOCUMENT_APPROVAL_OUTCOME
   SNOOZED_FOLLOWUP
+  RESUME_AT_OPENING
   RECONCILE_SWEEP
   INGEST_FALLBACK
   OTHER_INBOX_SUMMARY
@@ -592,7 +593,7 @@ model ChatwootWebhookDelivery {
   // column above, and nothing here can hold what the customer wrote.
   inboundMessageId           Int?                  @map("inbound_message_id")
   // WHAT THIS DELIVERY OWED, when what it owed was a human-reply takeover (issue #439). `composer`
-  // or `device`, from `humanReplyShape` — the half of the route the PAYLOAD answers, written at
+  // or `device` (or `platform`, which owes only its memory), from `humanReplyShape` — the half of the route the PAYLOAD answers, written at
   // INSERT so a process that dies before the takeover still leaves the fact behind. Null on every
   // other delivery, and on every row written before this column existed.
   //
@@ -1373,10 +1374,17 @@ model Conversation {
   // took it. Cleared by /teste.
   testParkedOpenAt                DateTime? @map("test_parked_open_at")
   testParkedAssigneeId            Int?      @map("test_parked_assignee_id")
-  // When the one-shot "message received outside business hours" private note was posted. Same anti-spam
-  // one-shot as testNoticeSentAt: the agent stays silent outside its configured business hours and the
-  // operator is notified once per conversation (NULL = not yet). /reset clears it.
+  // When the "message received outside business hours" private note was last posted, and what it said
+  // would happen to the message (`OutOfHoursFate`). The operator is told once per closed period (NULL =
+  // not yet), and again inside it only when the answer changed. /reset clears both.
   outOfHoursNoticeSentAt          DateTime? @map("out_of_hours_notice_sent_at")
+  outOfHoursNoticeFate            String?   @map("out_of_hours_notice_fate")
+  // The last customer message whose fate that agent's closed schedule settled (`FATE_SETTLES_MESSAGE`):
+  // it is answered at the opening, or left as it is by choice. The pass over a held conversation leaves
+  // it alone while the inbox is still that agent's. No foreign key: the id of a deleted agent matches
+  // no inbox.
+  outOfHoursMessageId             Int?      @map("out_of_hours_message_id")
+  outOfHoursAgentId               BigInt?   @map("out_of_hours_agent_id")
   // When the customer-facing out-of-hours message was last SENT (issue #153). Separate from the note
   // above because the two answer different questions on different clocks: the note tells the operator
   // why the bot is quiet, once per conversation; the message tells the CUSTOMER, once per local day,
@@ -2546,6 +2554,7 @@ model ProactiveMessageDefinition {
   inboxId           BigInt?  @map("inbox_id")
   description       String   @default("")
   template          Json?
+  text              String?
   options           Json     @default("[]")
   answerWindowHours Int      @default(168) @map("answer_window_hours")
   createdAt         DateTime @default(now()) @map("created_at")

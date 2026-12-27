@@ -50,6 +50,8 @@ export function behaviorTabProps(
     awayEnabled: false,
     setAwayEnabled: noop,
     awayMessage: "",
+    outOfHours: { action: "answer_at_opening", unconfirmed: false },
+    setOutOfHours: noop,
     setAwayMessage: noop,
     followUpHoursId: "",
     setFollowUpHoursId: noop,

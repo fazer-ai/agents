@@ -261,6 +261,7 @@ describe.skipIf(!dbUp)(
         s,
         run: () =>
           runAgentNudge({
+            ifNotOurs: "note",
             signal,
             tenantId,
             threadId: `${tenantId}:${instanceId}:${convId}`,

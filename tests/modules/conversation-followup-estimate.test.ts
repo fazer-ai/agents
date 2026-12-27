@@ -1639,7 +1639,7 @@ describe.skipIf(!dbUp)("getConversationDetail — follow-up estimate", () => {
   });
 
   // NOTE: With a second Agent Bot on the same Chatwoot account holding the conversation, the
-  // handler reaches its live probe (`requireLiveBotOwnership`) and refuses to send there. Nothing
+  // handler reaches its live probe (`ifNotOurs: "stop"`) and refuses to send there. Nothing
   // after the indicator corrects it, so a countdown here promises a re-engagement that is refused.
   test("another persona's bot holds it, job armed → no countdown", async () => {
     const d = await getConversationDetail(

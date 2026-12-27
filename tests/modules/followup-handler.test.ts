@@ -12,6 +12,7 @@ import {
   cancelAppointment,
   hasLiveAppointment,
 } from "@/modules/appointments/reminders";
+import { resumeDedupeKey } from "@/modules/availability/resume";
 import { mediaFallbackDedupeKey } from "@/modules/chatwoot/channel-failure";
 import {
   ChatwootApiError,
@@ -109,7 +110,7 @@ function stubClient(
   const resolved: number[] = [];
   let currentLabels: string[] = [];
   const client = {
-    // NOTE: `liveMeta` lets a test make the LIVE state (the requireLiveBotOwnership probe) agree
+    // NOTE: `liveMeta` lets a test make the LIVE state (the nudge's probe) agree
     // with the mirrored assignee it seeded — the default `{}` reads as unassigned.
     getConversation: async (c: number) => {
       if (over.liveFails?.on) throw new Error("Chatwoot unreachable");
@@ -417,6 +418,52 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
     }
     await suDb.$disconnect();
     await appDb.$disconnect();
+  });
+
+  test("a conversation still owed its answer at the opening gets no nudge, and its last step does not close it", async () => {
+    const CONV = 4290;
+    await setAgentSteps([
+      { ...(TWO_STEPS[1] as StepFixture), delayValue: 1, delayUnit: "minutes" },
+    ]);
+    await seedConversation(CONV);
+    const answerAt = new Date(Date.now() + 90_000);
+    const owed = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "RESUME_AT_OPENING",
+        dedupeKey: resumeDedupeKey(threadOf(CONV)),
+        runAt: answerAt,
+        payload: {},
+      },
+    });
+    const stub = stubClient();
+    const run = () =>
+      followUpHandler(jobFor(CONV), appDb, {
+        makeModel: fakeModel,
+        makeClient: stub.makeClient,
+        checkpointer: new MemorySaver(),
+      });
+    for (const status of ["PENDING", "CLAIMED"] as const) {
+      await suDb.schedulerJob.update({
+        where: { id: owed.id },
+        data: { status },
+      });
+      const held = await run();
+      if (held.outcome !== "reschedule") throw new Error("expected a hold");
+      expect(held.runAt.getTime()).toBeGreaterThan(answerAt.getTime());
+    }
+    expect(stub.sent).toEqual([]);
+    expect(stub.resolved).toEqual([]);
+    // Answered, or given up on: the ladder goes on.
+    await suDb.schedulerJob.update({
+      where: { id: owed.id },
+      data: { status: "DONE" },
+    });
+    await run();
+    expect(stub.sent).toHaveLength(1);
+    await setAgentSteps([
+      { delayValue: 1, delayUnit: "minutes", instructions: "" },
+    ]);
   });
 
   // A provider out of credit refuses every retry until the account is fixed: the follow-up's failure

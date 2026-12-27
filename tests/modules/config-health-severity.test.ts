@@ -52,6 +52,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   outOfHoursBoth: "advisory",
   googleApproval: "advisory",
   outOfHoursChatwoot: "advisory",
+  outOfHoursUnconfirmed: "advisory",
   textCap: "advisory",
 };
 

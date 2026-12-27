@@ -72,6 +72,7 @@ const past = () => new Date(Date.now() - 60_000);
 const EXPECTED_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   FOLLOWUP: "shared",
   SNOOZED_FOLLOWUP: "shared",
+  RESUME_AT_OPENING: "shared",
   FOLLOWUP_SWEEP: "shared",
   WEBHOOK_RETRY: "shared",
   RAG_INGEST: "shared",
@@ -126,6 +127,7 @@ const EXPECTED_LANE: Record<SchedulerJobKind, SchedulerLane> = {
 const EXPECTED_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   FOLLOWUP: true,
   SNOOZED_FOLLOWUP: true,
+  RESUME_AT_OPENING: true,
   APPOINTMENT_REMINDER: true,
   REDIRECT_FOLLOWUP: true,
   RAG_INGEST: true,
@@ -182,6 +184,8 @@ const EXPECTED_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   INGEST_FALLBACK: true,
   FOLLOWUP: false,
   SNOOZED_FOLLOWUP: false,
+  // A whole night becomes due within minutes of one opening.
+  RESUME_AT_OPENING: true,
   FOLLOWUP_SWEEP: false,
   WEBHOOK_RETRY: false,
   DEBOUNCE: false,
@@ -232,6 +236,7 @@ const EXPECTED_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   INGEST_FALLBACK: true,
   FOLLOWUP: false,
   SNOOZED_FOLLOWUP: false,
+  RESUME_AT_OPENING: false,
   FOLLOWUP_SWEEP: false,
   WEBHOOK_RETRY: false,
   DEBOUNCE: false,
@@ -280,6 +285,7 @@ const EXPECTED_DEATH_LEVEL: Record<
 > = {
   FOLLOWUP: "error",
   SNOOZED_FOLLOWUP: "error",
+  RESUME_AT_OPENING: "error",
   FOLLOWUP_SWEEP: "error",
   WEBHOOK_RETRY: "error",
   DEBOUNCE: "error",

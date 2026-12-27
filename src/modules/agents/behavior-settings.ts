@@ -396,6 +396,14 @@ export function mergeBehaviorSettings(
         if (!Object.hasOwn(sub, field)) block[field] = null;
       }
     }
+    // NOTE: naming the action confirms it (../availability/choice.ts), so the stored mark does not
+    // follow it into the write unless the patch sends it.
+    if (
+      key === "availability" &&
+      Object.hasOwn(sub, "outOfHoursAction") &&
+      !Object.hasOwn(sub, "outOfHoursUnconfirmed")
+    )
+      delete (next[key] as Record<string, unknown>).outOfHoursUnconfirmed;
     // A value that is ONE decision (the contact gate's `kind`-tagged rule) is replaced, never
     // merged into, or the stored rule would keep fields of the old one.
     const atomic = ATOMIC_FIELDS[key];

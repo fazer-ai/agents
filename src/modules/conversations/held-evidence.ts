@@ -6,11 +6,13 @@ import {
 } from "@/modules/chatwoot/instance";
 import {
   type ChatwootMessageRow,
+  outboundAuthor,
   parseChatwootMessages,
 } from "@/modules/chatwoot/messages";
 import {
+  type MessageAuthor,
+  messageAuthor,
   parseLiveConversation,
-  phoneReplyMarked,
 } from "@/modules/chatwoot/normalize";
 import { ourBotIds } from "./held";
 
@@ -23,24 +25,24 @@ import { ourBotIds } from "./held";
 const fromCustomer = (m: ChatwootMessageRow): boolean =>
   m.messageType === "incoming" && !m.private && !m.isReaction && !m.imported;
 
+const signs = (by: MessageAuthor | null): boolean =>
+  by !== null && by !== "platform" && by !== "unsigned";
+
 // A message nobody signed is Chatwoot's own (a greeting, an automation, a survey), unless it came from
 // the phone paired to the number. Nor did anybody sign one a system posted on its own with a person's
 // token, which says so (`platformSent`).
 export const isSigned = (
   m: ChatwootMessageRow,
   provider: string | null,
-): boolean =>
-  !m.platformSent && (m.senderType !== null || phoneReplyMarked(m, provider));
+): boolean => signs(messageAuthor(m, provider));
 
 // Somebody's reply, a bot's or a person's.
 const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>
-  (m.messageType === "outgoing" || m.messageType === "template") &&
-  !m.private &&
   !m.isReaction &&
   !m.imported &&
   !m.failed &&
   !m.externalError &&
-  isSigned(m, provider);
+  signs(outboundAuthor(m, provider));
 
 // The id of the message the customer waits on, or null. Throws when Chatwoot cannot be asked.
 export async function customerWaitingOn(p: {
@@ -93,4 +95,26 @@ export async function customerWaitingOn(p: {
   if (last === null || last === conv.settledMessageId) return null;
   const provider = conv.inbox?.provider ?? null;
   return page.some((m) => m.id > last && isReply(m, provider)) ? null : last;
+}
+
+// Whether the closed schedule of this agent already settled that message: it is answered at the opening,
+// or the operator chose that nobody is called. Another agent's word on it binds nobody.
+export async function settledByHoursOf(
+  p: { tenantId: bigint; conversationDbId: bigint; base: PrismaClient },
+  messageId: number,
+  agentId: bigint,
+): Promise<boolean> {
+  const count = await runScopedOn(
+    p.base,
+    { tenantId: p.tenantId, userId: null, role: "TENANT_ADMIN" },
+    (db) =>
+      db.conversation.count({
+        where: {
+          id: p.conversationDbId,
+          outOfHoursMessageId: messageId,
+          outOfHoursAgentId: agentId,
+        },
+      }),
+  );
+  return count > 0;
 }

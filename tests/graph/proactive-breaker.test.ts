@@ -176,7 +176,7 @@ function nudge(
     postActions?: { assignLabels?: string[]; resolve?: boolean };
     base?: PrismaClient;
     stillWanted?: () => Promise<boolean>;
-    requireLiveBotOwnership?: boolean;
+    ifNotOurs?: "note" | "stop";
     getConversation?: (c: number) => Promise<unknown>;
   } = {},
 ) {
@@ -192,7 +192,7 @@ function nudge(
       nudge: opts.nudge ?? event(),
       postActions: opts.postActions,
       stillWanted: opts.stillWanted,
-      requireLiveBotOwnership: opts.requireLiveBotOwnership,
+      ifNotOurs: opts.ifNotOurs ?? "note",
       base: opts.base ?? appDb,
       deps: {
         makeModel: () =>

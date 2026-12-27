@@ -80,6 +80,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // The permission lapses by an estimate, and the agent keeps calling Google meanwhile.
   googleApproval: "advisory",
   outOfHoursChatwoot: "advisory",
+  // The agent works; the operator has not said yet whether this is what they want.
+  outOfHoursUnconfirmed: "advisory",
   // Text already in the row, past what its reader keeps.
   textCap: "advisory",
 };

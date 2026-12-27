@@ -332,6 +332,7 @@ describe.skipIf(!dbUp)("the tools-used note", () => {
   test("a proactive turn posts its note too", async () => {
     const cw = chatwoot();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:${CONV_NUDGE}`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -374,6 +375,7 @@ describe.skipIf(!dbUp)("the tools-used note", () => {
   test("a proactive turn takes the agent's format too", async () => {
     const cw = chatwoot();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:${CONV_NUDGE_ACTIVITY}`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },
@@ -396,6 +398,7 @@ describe.skipIf(!dbUp)("the tools-used note", () => {
   test("a proactive turn of an agent that keeps full detail keeps its audited prompt", async () => {
     const cw = chatwoot();
     await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:${CONV_NUDGE_KEEP}`,
       nudge: { source: "followup", kind: "inactivity", step: 1 },

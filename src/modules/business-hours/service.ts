@@ -6,6 +6,7 @@ import { AppError, NotFoundError } from "@/lib/errors";
 import { parseInput } from "@/lib/parse-input";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
+import { retimeResumesOfAgents } from "@/modules/availability/resume";
 import {
   isRangeOrdered,
   isRealDate,
@@ -267,7 +268,7 @@ export async function updateBusinessHours(
   base: PrismaClient = basePrisma,
 ): Promise<BusinessHoursDto> {
   const data = assertBusinessHoursUpdatable(patch);
-  return runScopedOn(base, ctx, async (db) => {
+  const updated = await runScopedOn(base, ctx, async (db) => {
     const current = await db.businessHours.findUnique({
       where: { id },
       select: SELECT,
@@ -303,8 +304,15 @@ export async function updateBusinessHours(
       before: auditProjection(before),
       after: auditProjection(dto),
     });
-    return dto;
+    const agents = await db.agent.findMany({
+      where: { businessHoursId: id },
+      select: { id: true },
+    });
+    return { dto, agents: agents.map((a) => a.id) };
   });
+  if (ctx.tenantId !== null)
+    await retimeResumesOfAgents(ctx.tenantId, updated.agents, base);
+  return updated.dto;
 }
 
 export async function deleteBusinessHours(
@@ -312,7 +320,11 @@ export async function deleteBusinessHours(
   id: bigint,
   base: PrismaClient = basePrisma,
 ): Promise<void> {
-  await runScopedOn(base, ctx, async (db) => {
+  const detached = await runScopedOn(base, ctx, async (db) => {
+    const agents = await db.agent.findMany({
+      where: { businessHoursId: id },
+      select: { id: true },
+    });
     // Detach any agent pointing here (plain reference, no FK cascade) before removing.
     await db.agent.updateMany({
       where: { businessHoursId: id },
@@ -336,5 +348,9 @@ export async function deleteBusinessHours(
       target: `business_hours:${id}`,
       before: auditProjection(toDto(current)),
     });
+    return agents.map((a) => a.id);
   });
+  // An agent with no schedule is always on, so what it still owed from the closed hours is due.
+  if (ctx.tenantId !== null)
+    await retimeResumesOfAgents(ctx.tenantId, detached, base);
 }

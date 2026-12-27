@@ -49,6 +49,7 @@ const RULES = {
   playground: "The playground takes",
   schedulerRow: "Create a scheduler job row",
   drain: "A scheduler drain without",
+  docValues: "Pass the template as the operator wrote it",
   bareTenant: "not its bare id",
   vault: "Write vault entries through",
   toolRename: "Rename a custom tool through renameCustomTool",
@@ -60,6 +61,8 @@ const RULES = {
   viewerCookie: "Only the dashboard viewer's controller and module read",
   chatwootTargets:
     "Read the Chatwoot agents and teams through useChatwootTargets",
+  author: "Ask `messageAuthor` who wrote",
+  outbound: "Read what we sent through `outboundAuthor`",
   unusedWaiver: "Suppression comment has no effect",
 } as const;
 type Rule = keyof typeof RULES;
@@ -235,6 +238,18 @@ const PROBES: Record<string, string> = {
   [P("gate-outcome-other.ts")]:
     'export const a = { detail: { outcome: "resolved" } };\n',
 
+  // one-message-author-reader
+  [P("author-user.ts")]:
+    `${ANY}export const a = x.senderType === "user";\nexport const b = x.message.sender?.type !== "user";\nexport const c = "user" === x.sender.type;\n`,
+  [P("author-other.ts")]:
+    `${ANY}export const a = x.senderType === "agent_bot";\nexport const b = x.role === "user";\nexport const c = x.senderType === null;\n`,
+
+  // one-outbound-reader
+  [P("outbound-pair.ts")]:
+    `${ANY}export const a =\n  (x.messageType === "outgoing" ||\n    x.messageType === "template") && !x.private;\nexport const b = x.messageType !== "template" && x.messageType !== "outgoing";\n`,
+  [P("outbound-other.ts")]:
+    `${ANY}export const a = x.messageType === "outgoing" && !x.private;\nexport const b =\n  x.messageType === "incoming" ||\n  x.messageType === "outgoing" ||\n  x.messageType === "template";\n`,
+
   // no-ingest-population-assertion
   [P("ingest-population.ts")]:
     `${ANY}expect((await rows(x, "INGEST_MESSAGE")).length).toBe(1);\nexpect((await rows(x, "INGEST_MESSAGE")).length).toBeGreaterThan(0);\n`,
@@ -259,6 +274,18 @@ const PROBES: Record<string, string> = {
   [P("scheduler-innocent.ts")]:
     `${ANY}await db.schedulerJob.updateMany({ where: {}, data: {} });\nawait db.schedulerJob.findFirst({ where: {} });\nawait db.schedulerJob.deleteMany({ where: {} });\nawait db.$executeRaw\`UPDATE scheduler_jobs SET status = 'DONE'\`;\n`,
 
+  // document-values-after-markdown
+  [P("doc-values.tsx")]:
+    `declare function parseTemplateMarkdown(t: string, v: object): string[];
+declare function resolveTokens(t: string, v: object): string;
+declare const text: (t: string) => string;
+declare const block: { text: string };
+export const direct = parseTemplateMarkdown(resolveTokens(block.text, {}), {});
+export const wrapped = parseTemplateMarkdown(text(block.text), {});
+export const apart = parseTemplateMarkdown(block.text, {});
+declare function buildVars(): object;
+export const built = parseTemplateMarkdown(block.text, buildVars());
+`,
   // require-tenant-on-scheduler-drain
   [P("drain.ts")]:
     `${ANY}await runSchedulerTick(db, { staleMs: 5, batchSize: 20 });\nawait runSchedulerTick(db, { batchSize: f(g(1)), tenantId: x });\nawait claimDueJobs(50, db, new Date(), x.tenantId);\n`,
@@ -529,6 +556,10 @@ describe("each fence refuses its shape and nothing else", () => {
     ["gate-outcome-tight.ts", { gate: 1 }],
     ["gate-outcome-spaced.ts", { gate: 1 }],
     ["gate-outcome-other.ts", {}],
+    ["author-user.ts", { author: 3 }],
+    ["author-other.ts", {}],
+    ["outbound-pair.ts", { outbound: 2 }],
+    ["outbound-other.ts", {}],
     ["ingest-population.ts", { ingest: 2 }],
     ["ingest-own-row.ts", {}],
     ["playground-context.ts", { playground: 1 }],
@@ -538,6 +569,7 @@ describe("each fence refuses its shape and nothing else", () => {
     ["scheduler-create-many.ts", { schedulerRow: 1 }],
     ["scheduler-insert-sql.ts", { schedulerRow: 1 }],
     ["scheduler-innocent.ts", {}],
+    ["doc-values.tsx", { docValues: 2 }],
     ["drain.ts", { drain: 1 }],
     ["drain-held.ts", { drain: 2 }],
     ["drain-mention.ts", {}],

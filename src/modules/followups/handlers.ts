@@ -13,6 +13,7 @@ import {
   type TenantContext,
 } from "@/lib/tenancy";
 import { hasLiveAppointment } from "@/modules/appointments/reminders";
+import { owedResumeAt } from "@/modules/availability/resume";
 import {
   isOpenAt,
   NEXT_OPEN_SCAN_DAYS,
@@ -885,7 +886,7 @@ export async function followUpHandler(
         testActivatedAt: conv.testActivatedAt,
         status: conv.status,
         assigneeType: conv.assigneeType,
-        // NOTE: Never decided from the mirror here: `agentNudge` runs with `requireLiveBotOwnership`,
+        // NOTE: Never decided from the mirror here: `agentNudge` runs with `ifNotOurs: "stop"`,
         // which GETs the real conversation before any model spend.
         mirrorHolder: "not-asked",
         // NOTE: The sweep never arms a conversation our side has not spoken in, but a row armed
@@ -1047,6 +1048,21 @@ export async function followUpHandler(
     if (stamped > 0) run?.commit();
     return stamped > 0;
   };
+
+  // A message received out of hours is still waiting for its answer at the opening, so the silence is
+  // ours: a nudge would talk over that answer, and a last step that resolves would cancel it.
+  if (!retryingHandover) {
+    const answerAt = await owedResumeAt(tenantId, threadId, base);
+    if (answerAt !== null) {
+      return {
+        outcome: "reschedule",
+        runAt: new Date(
+          Math.max(answerAt.getTime(), Date.now()) + IN_FLIGHT_BACKOFF_MS,
+        ),
+        payload: { ...job.payload, deferredUnder: BACKOFF_DEFERRAL },
+      };
+    }
+  }
 
   // Business hours: reschedule into the next open window rather than messaging out of hours (the step
   // index is preserved, and the configuration version marked, as for the cadence above).
@@ -1323,7 +1339,7 @@ export async function followUpHandler(
     // NOTE: An inactivity follow-up must verify the LIVE conversation state before posting: the mirror can
     // be stale forever (a lost resolve webhook has no reconciliation), and following up a resolved
     // conversation was the community-reported incident this gate exists for.
-    requireLiveBotOwnership: true,
+    ifNotOurs: "stop",
     // NOTE: And the live gate is not enough on its own, because it asks about OWNERSHIP and /reset can
     // give ownership back. A follow-up already inside the model call has passed the first probe; the
     // operator resets, which returns the conversation to the agent, and the second probe then finds

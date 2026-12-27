@@ -270,6 +270,40 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     ]);
   });
 
+  test("the thread says which message a system sent through a person's account", async () => {
+    const sent = (id: number, content_attributes: Record<string, unknown>) => ({
+      id,
+      content: "x",
+      message_type: 1,
+      private: false,
+      created_at: id,
+      sender: { type: "user", id: 3, name: "Ana" },
+      content_attributes,
+    });
+    const makeClient = async () =>
+      ({
+        getMessages: async () => ({
+          payload: [
+            sent(920, { fazer_ai_platform_sent: true }),
+            sent(921, {}),
+            // Only the boolean is the mark, as every other reader of it asks.
+            sent(922, { fazer_ai_platform_sent: "true" }),
+          ],
+        }),
+      }) as unknown as ChatwootClient;
+    const { messages } = await getConversationMessages(
+      ctx(),
+      convId,
+      { makeClient },
+      appDb,
+    );
+    expect(messages.map((m) => [m.id, m.senderName, m.platformSent])).toEqual([
+      [920, "Ana", true],
+      [921, "Ana", false],
+      [922, "Ana", false],
+    ]);
+  });
+
   test("the thread carries the ad a contact came from, and nothing on a message from no ad", async () => {
     const makeClient = async () =>
       ({

@@ -6,6 +6,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { isNudgeTurn } from "@/graph/markers";
+import { resumeDedupeKey } from "@/modules/availability/resume";
 import {
   armRedirectChatFollowUp,
   chatFollowupNudge,
@@ -1596,6 +1597,65 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
     }
   }
 
+  const person = (c: number) => ({
+    id: c,
+    status: "open",
+    meta: { assignee_type: "User", assignee: { id: 55, name: "Ana" } },
+  });
+  const runOwned = async (
+    mirror: {
+      status: string;
+      assigneeType: string | null;
+      assigneeId: number | null;
+    },
+    live: (c: number) => unknown,
+  ) => {
+    await suDb.agentTurnDelivery.deleteMany({ where: { tenantId } });
+    await suDb.conversation.updateMany({
+      where: {
+        tenantId,
+        chatwootConversationId: { in: [WIDGET_CONV, ENTRY_CONV] },
+      },
+      data: { ...mirror, redirectClosedAt: null },
+    });
+    const job = await claimed();
+    const s = stubClient();
+    const client = (await s.makeClient()) as unknown as Record<string, unknown>;
+    client.getConversation = async (c: number) => live(c);
+    try {
+      await redirectFollowUpHandler(job, appDb, {
+        ...deps(),
+        makeClient: async () => client as unknown as ChatwootClient,
+      });
+    } finally {
+      await suDb.conversation.updateMany({
+        where: {
+          tenantId,
+          chatwootConversationId: { in: [WIDGET_CONV, ENTRY_CONV] },
+        },
+        data: {
+          status: "pending",
+          assigneeType: null,
+          assigneeId: null,
+          redirectClosedAt: null,
+        },
+      });
+    }
+    return s.sent;
+  };
+  const heldByBot = { status: "pending", assigneeType: null, assigneeId: null };
+
+  test("a chat nudge goes out over a mirror still snoozed when Chatwoot says pending", async () => {
+    const r = await runOwned(
+      { status: "snoozed", assigneeType: null, assigneeId: null },
+      (c) => ({ id: c, status: "pending", meta: {} }),
+    );
+    expect(r).toEqual([[WIDGET_CONV, "Ainda por aí?"]]);
+  });
+  test("a chat nudge is not sent over a person the mirror has not seen yet", async () => {
+    const r = await runOwned(heldByBot, person);
+    expect(r).toEqual([]);
+  });
   // Every reschedule here rebuilds the payload field by field, so the episode stamp the retirement
   // reads has to be listed on each one or the ladder loses it at the first stage advance, and a
   // ladder with no stamp reads as the PREVIOUS episode's, which is
@@ -2049,6 +2109,39 @@ describe.skipIf(!dbUp)("a ladder retired while claimed", () => {
 
   // The control: the same stage, un-retired, does reach the wire — otherwise the assertion above
   // would pass on a stage that never does anything.
+  test("a chat still owed its answer at the opening is neither chased nor closed", async () => {
+    const answerAt = new Date(Date.now() + 90_000);
+    const owed = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "RESUME_AT_OPENING",
+        dedupeKey: resumeDedupeKey(widgetThread),
+        runAt: answerAt,
+        payload: {},
+      },
+    });
+    const s = stubClient();
+    const delays = { chat: 15, whatsapp: 45, closing: 60 };
+    try {
+      for (const stage of ["chat", "whatsapp", "closing"] as const) {
+        const held = await redirectFollowUpHandler(
+          await claimed(stage),
+          appDb,
+          { ...deps(), makeClient: s.makeClient },
+        );
+        if (held.outcome !== "reschedule") throw new Error("expected a hold");
+        // The stage's own delay, counted from the answer.
+        expect(held.runAt.getTime() - answerAt.getTime()).toBe(
+          delays[stage] * 60_000,
+        );
+        expect(held.payload).toBeUndefined();
+      }
+      expect(s.resolved).toEqual([]);
+    } finally {
+      await suDb.schedulerJob.delete({ where: { id: owed.id } });
+    }
+  });
+
   test("an un-retired WhatsApp stage does escalate", async () => {
     const job = await claimed("whatsapp");
     const s = stubClient();

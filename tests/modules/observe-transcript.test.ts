@@ -39,6 +39,7 @@ function row(
     location: null,
     inReplyTo: null,
     isReaction: false,
+    platformSent: false,
     activityType: null,
     senderType: null,
     visuals: [],

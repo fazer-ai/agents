@@ -11,7 +11,7 @@ import {
   runHumanReplyTakeover,
 } from "./human-takeover";
 import { agentBotChatwootId } from "./instance";
-import { resolveHumanReplyRoute } from "./normalize";
+import { resolveHumanReplyRoute, takeoverRoute } from "./normalize";
 import { isHumanReplyShape } from "./stranded-delivery";
 
 // Re-running the human-reply takeover a process death lost. A delivery that carried a COLLEAGUE's
@@ -185,9 +185,9 @@ export async function recoverStrandedTakeover(
   // THE HALF THE PAYLOAD COULD NOT ANSWER. A `device` shape on a provider that does not reserve its
   // send ids is an echo of our OWN reply wearing an attendant's marker, and taking the conversation
   // over on it would have the agent step aside for itself.
-  const route = resolveHumanReplyRoute(shape, {
-    whatsappProvider: bound.whatsappProvider,
-  });
+  const route = takeoverRoute(
+    resolveHumanReplyRoute(shape, { whatsappProvider: bound.whatsappProvider }),
+  );
   if (route === null) return "not-owed";
   // The same two gates the live path applies, read as they stand now. Production only, for the
   // reason stated there: a takeover is a fact about the conversation, and a test-mode agent lives in

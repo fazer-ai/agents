@@ -13,7 +13,7 @@ import {
   toAttendantRenderable,
   toRenderable,
 } from "@/modules/chatwoot/messages";
-import { phoneReplyMarked } from "@/modules/chatwoot/normalize";
+import { messageAuthor } from "@/modules/chatwoot/normalize";
 import {
   renderAttendantMessage,
   renderInboundMessage,
@@ -181,17 +181,13 @@ function outgoingRole(
   whatsappProvider: string | null,
 ): TranscriptLine["role"] {
   if (m.imported) return "attendant";
-  if (m.platformSent === true) return "assistant";
-  if (m.senderType === "agent_bot")
+  const by = messageAuthor(m, whatsappProvider);
+  if (by === "platform") return "assistant";
+  if (by === "agent_bot")
     return m.senderId !== null && ownBotIds.has(m.senderId)
       ? "assistant"
       : "attendant";
-  if (m.senderType === "user") return "person";
-  // A paired-phone reply is a person only where its marks can be trusted (`phoneReplyMarked`):
-  // elsewhere a lost send response comes back as the same sender-less, marked echo of our own reply.
-  if (m.senderType === null && phoneReplyMarked(m, whatsappProvider))
-    return "person";
-  return "attendant";
+  return by === "person" ? "person" : "attendant";
 }
 
 // The newest `limit` public messages of the conversation, oldest first, rendered per direction the

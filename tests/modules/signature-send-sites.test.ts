@@ -176,6 +176,7 @@ describe.skipIf(!dbUp)("a one-message send carries the badge once", () => {
       toggleTyping: async () => ({}),
     } as unknown as ChatwootClient;
     const outcome = await runAgentNudge({
+      ifNotOurs: "note",
       tenantId,
       threadId: `${tenantId}:${instanceId}:1200`,
       nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },

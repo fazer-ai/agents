@@ -258,6 +258,7 @@
               "modelNotRunnable",
               "outOfHoursBoth",
               "outOfHoursChatwoot",
+              "outOfHoursUnconfirmed",
               "redirect",
               "stt",
               "suggestionReviewModel",
@@ -959,6 +960,9 @@
               }
             ]
           },
+          "platformSent": {
+            "type": "boolean"
+          },
           "senderName": {
             "anyOf": [
               {
@@ -976,6 +980,7 @@
           "createdAt",
           "fromCustomer",
           "id",
+          "platformSent",
           "senderName"
         ],
         "type": "object"
@@ -3282,6 +3287,9 @@
               }
             ]
           },
+          "platformSent": {
+            "type": "boolean"
+          },
           "private": {
             "type": "boolean"
           },
@@ -3336,6 +3344,7 @@
           "inReplyTo",
           "isReaction",
           "messageType",
+          "platformSent",
           "private",
           "resendOf",
           "senderName",
@@ -3472,6 +3481,7 @@
               "decision",
               "event",
               "followup",
+              "opening",
               "redirect",
               "reminder",
               "snoozed",
@@ -10042,6 +10052,9 @@
           "answerWindowHours": {
             "type": "number"
           },
+          "canSend": {
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -10051,6 +10064,20 @@
           },
           "id": {
             "type": "string"
+          },
+          "inboxContent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "template",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "inboxId": {
             "anyOf": [
@@ -10087,6 +10114,16 @@
               }
             ]
           },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "updatedAt": {
             "format": "date-time",
             "type": "string"
@@ -10095,15 +10132,18 @@
         "required": [
           "agentId",
           "answerWindowHours",
+          "canSend",
           "createdAt",
           "description",
           "id",
+          "inboxContent",
           "inboxId",
           "inboxSupportsTemplates",
           "key",
           "name",
           "options",
           "template",
+          "text",
           "updatedAt"
         ],
         "type": "object"
@@ -10207,6 +10247,23 @@
       },
       "ProactiveInboxOption": {
         "properties": {
+          "banRisk": {
+            "type": "boolean"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "enum": [
+                  "template",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -10231,14 +10288,31 @@
           },
           "templatesRead": {
             "type": "boolean"
+          },
+          "textReach": {
+            "anyOf": [
+              {
+                "enum": [
+                  "anyone",
+                  "existing_conversation"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
+          "banRisk",
+          "content",
           "id",
           "name",
           "supportsTemplates",
           "templates",
-          "templatesRead"
+          "templatesRead",
+          "textReach"
         ],
         "type": "object"
       },
@@ -23231,7 +23305,7 @@
           "Agents"
         ],
         "summary": "Get agent",
-        "description": "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective.limits`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60 and `maxProactivePerDay` 10. A stored `0` on the last two means no limit.",
+        "description": "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `limits` (`maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60, `maxProactivePerDay` 10) and `availability.outOfHoursAction` (`answer_at_opening`). A `0` on the last two limits means no limit.",
         "parameters": [
           {
             "name": "id",
@@ -23258,11 +23332,28 @@
                     },
                     "effective": {
                       "properties": {
+                        "availability": {
+                          "properties": {
+                            "outOfHoursAction": {
+                              "enum": [
+                                "answer_at_opening",
+                                "note_only",
+                                "open_for_team"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "outOfHoursAction"
+                          ],
+                          "type": "object"
+                        },
                         "limits": {
                           "$ref": "#/components/schemas/LimitsConfig"
                         }
                       },
                       "required": [
+                        "availability",
                         "limits"
                       ],
                       "type": "object"
@@ -39136,7 +39227,7 @@
           "Resources"
         ],
         "summary": "Create proactive message",
-        "description": "Register a proactive message on an agent. The key must be unique in the workspace.",
+        "description": "Register a proactive message on an agent, with either a `template` or a `text`. The key must be unique in the workspace.",
         "requestBody": {
           "required": true,
           "content": {
@@ -39147,7 +39238,6 @@
                   "key",
                   "name",
                   "inboxId",
-                  "template",
                   "agentId"
                 ],
                 "properties": {
@@ -39155,8 +39245,63 @@
                     "description": "What this message is and how to act on replies. The agent reads it in the send record.",
                     "type": "string"
                   },
+                  "template": {
+                    "description": "The approved template, for an inbox that sends one. Sending it clears `text`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "required": [
+                      "name",
+                      "language",
+                      "category"
+                    ],
+                    "properties": {
+                      "name": {
+                        "description": "The approved template's name.",
+                        "type": "string"
+                      },
+                      "language": {
+                        "description": "The template's language, e.g. pt_BR.",
+                        "type": "string"
+                      },
+                      "category": {
+                        "description": "The template's category (MARKETING, UTILITY).",
+                        "type": "string"
+                      },
+                      "bodyFields": {
+                        "description": "For each body variable, in order, the field of the dispatch data that fills it.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "headerFields": {
+                        "description": "For each header variable, in order, the data field that fills it.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "buttonFields": {
+                        "description": "One per template button, in order: the data field that ends a dynamic URL button, empty for a button that takes nothing.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "text": {
+                    "description": "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+                    "maxLength": 4000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "options": {
-                    "description": "One per template quick-reply button.",
+                    "description": "One per template quick-reply button. None for a text.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -39428,51 +39573,8 @@
                     "type": "string"
                   },
                   "inboxId": {
-                    "description": "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+                    "description": "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
                     "type": "string"
-                  },
-                  "template": {
-                    "type": "object",
-                    "required": [
-                      "name",
-                      "language",
-                      "category"
-                    ],
-                    "properties": {
-                      "name": {
-                        "description": "The approved template's name.",
-                        "type": "string"
-                      },
-                      "language": {
-                        "description": "The template's language, e.g. pt_BR.",
-                        "type": "string"
-                      },
-                      "category": {
-                        "description": "The template's category (MARKETING, UTILITY).",
-                        "type": "string"
-                      },
-                      "bodyFields": {
-                        "description": "For each body variable, in order, the field of the dispatch data that fills it.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "headerFields": {
-                        "description": "For each header variable, in order, the data field that fills it.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "buttonFields": {
-                        "description": "One per template button, in order: the data field that ends a dynamic URL button, empty for a button that takes nothing.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      }
-                    }
                   },
                   "agentId": {
                     "description": "The agent the definition belongs to (BigInt string).",
@@ -39488,7 +39590,6 @@
                   "key",
                   "name",
                   "inboxId",
-                  "template",
                   "agentId"
                 ],
                 "properties": {
@@ -39496,8 +39597,63 @@
                     "description": "What this message is and how to act on replies. The agent reads it in the send record.",
                     "type": "string"
                   },
+                  "template": {
+                    "description": "The approved template, for an inbox that sends one. Sending it clears `text`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "required": [
+                      "name",
+                      "language",
+                      "category"
+                    ],
+                    "properties": {
+                      "name": {
+                        "description": "The approved template's name.",
+                        "type": "string"
+                      },
+                      "language": {
+                        "description": "The template's language, e.g. pt_BR.",
+                        "type": "string"
+                      },
+                      "category": {
+                        "description": "The template's category (MARKETING, UTILITY).",
+                        "type": "string"
+                      },
+                      "bodyFields": {
+                        "description": "For each body variable, in order, the field of the dispatch data that fills it.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "headerFields": {
+                        "description": "For each header variable, in order, the data field that fills it.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "buttonFields": {
+                        "description": "One per template button, in order: the data field that ends a dynamic URL button, empty for a button that takes nothing.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "text": {
+                    "description": "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+                    "maxLength": 4000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "options": {
-                    "description": "One per template quick-reply button.",
+                    "description": "One per template quick-reply button. None for a text.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -39769,51 +39925,8 @@
                     "type": "string"
                   },
                   "inboxId": {
-                    "description": "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+                    "description": "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
                     "type": "string"
-                  },
-                  "template": {
-                    "type": "object",
-                    "required": [
-                      "name",
-                      "language",
-                      "category"
-                    ],
-                    "properties": {
-                      "name": {
-                        "description": "The approved template's name.",
-                        "type": "string"
-                      },
-                      "language": {
-                        "description": "The template's language, e.g. pt_BR.",
-                        "type": "string"
-                      },
-                      "category": {
-                        "description": "The template's category (MARKETING, UTILITY).",
-                        "type": "string"
-                      },
-                      "bodyFields": {
-                        "description": "For each body variable, in order, the field of the dispatch data that fills it.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "headerFields": {
-                        "description": "For each header variable, in order, the data field that fills it.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "buttonFields": {
-                        "description": "One per template button, in order: the data field that ends a dynamic URL button, empty for a button that takes nothing.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      }
-                    }
                   },
                   "agentId": {
                     "description": "The agent the definition belongs to (BigInt string).",
@@ -39829,7 +39942,6 @@
                   "key",
                   "name",
                   "inboxId",
-                  "template",
                   "agentId"
                 ],
                 "properties": {
@@ -39837,8 +39949,63 @@
                     "description": "What this message is and how to act on replies. The agent reads it in the send record.",
                     "type": "string"
                   },
+                  "template": {
+                    "description": "The approved template, for an inbox that sends one. Sending it clears `text`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "required": [
+                      "name",
+                      "language",
+                      "category"
+                    ],
+                    "properties": {
+                      "name": {
+                        "description": "The approved template's name.",
+                        "type": "string"
+                      },
+                      "language": {
+                        "description": "The template's language, e.g. pt_BR.",
+                        "type": "string"
+                      },
+                      "category": {
+                        "description": "The template's category (MARKETING, UTILITY).",
+                        "type": "string"
+                      },
+                      "bodyFields": {
+                        "description": "For each body variable, in order, the field of the dispatch data that fills it.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "headerFields": {
+                        "description": "For each header variable, in order, the data field that fills it.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "buttonFields": {
+                        "description": "One per template button, in order: the data field that ends a dynamic URL button, empty for a button that takes nothing.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "text": {
+                    "description": "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+                    "maxLength": 4000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "options": {
-                    "description": "One per template quick-reply button.",
+                    "description": "One per template quick-reply button. None for a text.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -40110,51 +40277,8 @@
                     "type": "string"
                   },
                   "inboxId": {
-                    "description": "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+                    "description": "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
                     "type": "string"
-                  },
-                  "template": {
-                    "type": "object",
-                    "required": [
-                      "name",
-                      "language",
-                      "category"
-                    ],
-                    "properties": {
-                      "name": {
-                        "description": "The approved template's name.",
-                        "type": "string"
-                      },
-                      "language": {
-                        "description": "The template's language, e.g. pt_BR.",
-                        "type": "string"
-                      },
-                      "category": {
-                        "description": "The template's category (MARKETING, UTILITY).",
-                        "type": "string"
-                      },
-                      "bodyFields": {
-                        "description": "For each body variable, in order, the field of the dispatch data that fills it.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "headerFields": {
-                        "description": "For each header variable, in order, the data field that fills it.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "buttonFields": {
-                        "description": "One per template button, in order: the data field that ends a dynamic URL button, empty for a button that takes nothing.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      }
-                    }
                   },
                   "agentId": {
                     "description": "The agent the definition belongs to (BigInt string).",
@@ -40237,7 +40361,7 @@
           "Resources"
         ],
         "summary": "List proactive message inboxes",
-        "description": "List an agent's inboxes with whether each can send an approved template, and its templates.",
+        "description": "List an agent's inboxes with what each sends (`content`: an approved template, a text, or null for none), who a text reaches (`textReach`), whether writing first risks a ban (`banRisk`), and its templates.",
         "parameters": [
           {
             "name": "agentId",
@@ -40491,7 +40615,7 @@
                     "type": "string"
                   },
                   "inboxId": {
-                    "description": "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+                    "description": "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
                     "type": "string"
                   },
                   "description": {
@@ -40499,7 +40623,11 @@
                     "type": "string"
                   },
                   "template": {
-                    "type": "object",
+                    "description": "The approved template, for an inbox that sends one. Sending it clears `text`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
                     "required": [
                       "name",
                       "language",
@@ -40541,8 +40669,16 @@
                       }
                     }
                   },
+                  "text": {
+                    "description": "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+                    "maxLength": 4000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "options": {
-                    "description": "One per template quick-reply button.",
+                    "description": "One per template quick-reply button. None for a text.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -40826,7 +40962,7 @@
                     "type": "string"
                   },
                   "inboxId": {
-                    "description": "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+                    "description": "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
                     "type": "string"
                   },
                   "description": {
@@ -40834,7 +40970,11 @@
                     "type": "string"
                   },
                   "template": {
-                    "type": "object",
+                    "description": "The approved template, for an inbox that sends one. Sending it clears `text`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
                     "required": [
                       "name",
                       "language",
@@ -40876,8 +41016,16 @@
                       }
                     }
                   },
+                  "text": {
+                    "description": "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+                    "maxLength": 4000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "options": {
-                    "description": "One per template quick-reply button.",
+                    "description": "One per template quick-reply button. None for a text.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -41161,7 +41309,7 @@
                     "type": "string"
                   },
                   "inboxId": {
-                    "description": "One of the agent's inboxes (BigInt string). Only an official WhatsApp API inbox can send.",
+                    "description": "One of the agent's inboxes (BigInt string). It decides what the message is: an official WhatsApp API inbox sends an approved `template`, the others a `text` (`GET /inboxes` says which).",
                     "type": "string"
                   },
                   "description": {
@@ -41169,7 +41317,11 @@
                     "type": "string"
                   },
                   "template": {
-                    "type": "object",
+                    "description": "The approved template, for an inbox that sends one. Sending it clears `text`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ],
                     "required": [
                       "name",
                       "language",
@@ -41211,8 +41363,16 @@
                       }
                     }
                   },
+                  "text": {
+                    "description": "The text, for an inbox that sends one. `{{data.<field>}}` is replaced by that field of the dispatch data, and every field named is required on the dispatch. Sending it clears `template` and `options`.",
+                    "maxLength": 4000,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "options": {
-                    "description": "One per template quick-reply button.",
+                    "description": "One per template quick-reply button. None for a text.",
                     "type": "array",
                     "items": {
                       "type": "object",

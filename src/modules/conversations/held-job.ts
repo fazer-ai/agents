@@ -4,6 +4,7 @@ import type { RuntimeDeps } from "@/graph/runtime";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
+import { threadsOwedByOthers } from "@/modules/availability/resume";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import { BINDING_CLOCK_SKEW_MS } from "@/modules/chatwoot/responder-coverage";
@@ -24,7 +25,7 @@ import {
   type PassPayload,
   unansweredSince,
 } from "./held";
-import { customerWaitingOn, isSigned } from "./held-evidence";
+import { customerWaitingOn, isSigned, settledByHoursOf } from "./held-evidence";
 import {
   agentCannotAnswer,
   forgetIfGone,
@@ -108,9 +109,11 @@ export async function heldConversationsHandler(
       },
     });
     if (!inbox || inbox.instance.disconnectedAt !== null) return null;
+    const responder = await inboxResponder(db, inbox);
     return {
       inbox,
-      responder: await inboxResponder(db, inbox),
+      responder,
+      owed: responder ? await threadsOwedByOthers(db, responder.agentId) : [],
       bots: await ourBotIds(db, inbox.chatwootInstanceId),
     };
   });
@@ -166,7 +169,7 @@ export async function heldConversationsHandler(
   }
 
   const answersFrom = new Date(spanOf(p).since.getTime() - ANSWER_LOOKBACK_MS);
-  const where = heldMoves(inboxId, state.bots, responder);
+  const where = heldMoves(inboxId, state.bots, responder, state.owed);
   const deadline = now().getTime() + RUN_BUDGET_MS;
   let cursor = p.cursor;
   let ended = false;
@@ -509,6 +512,13 @@ async function look(pass: Pass): Promise<{
       const messageId = await customerWaitingOn(at);
       // Given back by the team, it is theirs to follow.
       if (messageId === null || messageId === conv.openedForTeamMessageId)
+        continue;
+      // Read after Chatwoot, so a message silenced while it was being asked counts. An agent that only
+      // watches now keeps nothing its schedule promised.
+      if (
+        !isMonitoring(responder.mode) &&
+        (await settledByHoursOf(at, messageId, responder.agentId))
+      )
         continue;
       const late = now().getTime() >= due;
       let settled = false;

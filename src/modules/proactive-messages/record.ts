@@ -1,3 +1,4 @@
+import type { ProactiveRecordMeta } from "@/graph/ingest";
 import { DATA_FENCE } from "@/graph/markers";
 import { formatWithPattern } from "@/graph/time";
 import { clipText } from "@/lib/text";
@@ -8,6 +9,9 @@ import type { ProactiveOption } from "./definition";
 // every other marker the model reads (../../graph/markers.ts). Pure.
 
 const RECORD_TEXT_MAX = 4000;
+// What a template's body takes of it at most (WhatsApp's limit). A text can be as long as the whole
+// record, so what it takes past this is added to the limit instead of taken from the other sections.
+const TEMPLATE_BODY_MAX = 1024;
 const DATA_VALUE_MAX = 300;
 const DATA_FIELDS_MAX = 30;
 
@@ -49,6 +53,10 @@ export interface SendRecordInput {
   timezone: string;
 }
 
+const AUTOMATIC_MESSAGE =
+  "(Registro do sistema: mensagem automática enviada a este cliente pelo sistema da empresa. Não foi escrita por você nem por um atendente.)";
+const TEXT_LABEL = "Texto que o cliente recebeu:";
+
 // What each behavior does, in the words the agent needs to act on a tap.
 function behaviorText(option: ProactiveOption): string {
   switch (option.behavior.type) {
@@ -84,7 +92,7 @@ function fencedWithin(lines: string[], max: number): string | null {
   return [DATA_FENCE, ...kept, DATA_FENCE].join("\n");
 }
 
-// The record within RECORD_TEXT_MAX, by section: the parts the agent needs to read a reply (what it
+// The record within RECORD_TEXT_MAX, plus what a long text adds, by section: the parts the agent needs to read a reply (what it
 // is, the options and the answer window) are always whole, and the variable sections (the text, the
 // data, the operator's description) share what is left, in that order, each cut on its own and its
 // fences kept.
@@ -104,7 +112,7 @@ export function renderSendRecord(r: SendRecordInput): string {
     "YYYY-MM-DD HH:mm",
   );
   const head = [
-    "(Registro do sistema: mensagem automática enviada a este cliente pelo sistema da empresa. Não foi escrita por você nem por um atendente.)",
+    AUTOMATIC_MESSAGE,
     `Tipo: ${inline(r.name, 120)} (${inline(r.key, 64)})`,
   ];
   const tail: string[] = [];
@@ -120,11 +128,17 @@ export function renderSendRecord(r: SendRecordInput): string {
     `Uma resposta do cliente conta como resposta a este envio até ${until} (${r.timezone}).`,
   );
   const size = (parts: string[]) => parts.reduce((n, p) => n + p.length + 1, 0);
-  let left = RECORD_TEXT_MAX - size(head) - size(tail);
+  const textLines = block(r.text);
+  const max =
+    RECORD_TEXT_MAX +
+    Math.max(
+      0,
+      textLines.reduce((n, l) => n + l.length + 3, 0) - TEMPLATE_BODY_MAX,
+    );
+  let left = max - size(head) - size(tail);
 
   const middle: string[] = [];
-  const TEXT_LABEL = "Texto que o cliente recebeu:";
-  const text = fencedWithin(block(r.text), left - TEXT_LABEL.length - 1);
+  const text = fencedWithin(textLines, left - TEXT_LABEL.length - 1);
   if (text) {
     middle.push(TEXT_LABEL, text);
     left -= size([TEXT_LABEL, text]);
@@ -144,6 +158,24 @@ export function renderSendRecord(r: SendRecordInput): string {
   if (description && room > 0)
     head.push(`${DESCRIPTION_LABEL}${clipText(description, room)}`);
   return [...head, ...middle, ...tail].join("\n");
+}
+
+// The same record for a message posted under the platform's mark, which no dispatch of ours sent: all
+// there is to tell is the text. The id is no dispatch's, so nothing is acknowledged or corrected by it.
+export function platformMessageRecord(
+  messageId: number,
+  text: string,
+): { text: string; record: ProactiveRecordMeta } {
+  const room =
+    RECORD_TEXT_MAX - AUTOMATIC_MESSAGE.length - TEXT_LABEL.length - 2;
+  return {
+    text: [
+      AUTOMATIC_MESSAGE,
+      TEXT_LABEL,
+      fencedWithin(block(text), room) ?? "",
+    ].join("\n"),
+    record: { dispatchId: `platform:${messageId}`, answerUntil: null },
+  };
 }
 
 // What takes the send record's place when the channel refused the message after it was recorded.

@@ -68,12 +68,15 @@ async function read(id: string) {
     status: res.status,
     body: (await res.json()) as {
       agent: { settings: Record<string, unknown> };
-      effective?: { limits: Record<string, unknown> };
+      effective?: {
+        limits: Record<string, unknown>;
+        availability: Record<string, unknown>;
+      };
     },
   };
 }
 
-describe.skipIf(!dbUp)("GET /v1/agents/:id effective limits", () => {
+describe.skipIf(!dbUp)("GET /v1/agents/:id effective settings", () => {
   beforeAll(async () => {
     if (!su) return;
     tenantId = (
@@ -157,6 +160,10 @@ describe.skipIf(!dbUp)("GET /v1/agents/:id effective limits", () => {
       maxTurnsPerHour: 60,
       maxProactivePerDay: 10,
       allowJsonReply: false,
+    });
+    // An agent that never chose what a message received out of hours gets.
+    expect(body.effective?.availability).toEqual({
+      outOfHoursAction: "answer_at_opening",
     });
   });
 

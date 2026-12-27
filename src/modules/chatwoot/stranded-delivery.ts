@@ -180,5 +180,7 @@ function bearsTurn(
 // `event` beside it, so the reader answers for what is actually in the row: null from an older
 // build, and anything else from a build that spells a shape this one does not know.
 export function isHumanReplyShape(v: string | null): v is HumanReplyShape {
-  return v === "composer" || v === "device" || v === "cloud_echo";
+  return (
+    v === "composer" || v === "device" || v === "cloud_echo" || v === "platform"
+  );
 }

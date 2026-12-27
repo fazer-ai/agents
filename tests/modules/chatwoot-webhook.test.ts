@@ -18,6 +18,7 @@ import {
   isNewIncomingMessage,
   normalizeChatwootEvent,
   shouldBotHandle,
+  takeoverRoute,
 } from "@/modules/chatwoot/normalize";
 import { verifyChatwootSignature } from "@/modules/chatwoot/signing";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
@@ -664,6 +665,19 @@ describe("isDeviceAttendantMessage (issue #430)", () => {
     for (const whatsappProvider of ["zapi", null]) {
       expect(n && humanReplyRoute(n, { whatsappProvider })).toBe("composer");
     }
+  });
+
+  // Filed under the token's owner, a user, whoever posted it: a route the memory reads and no takeover
+  // acts on.
+  test("the platform's mark is a route of its own, never a person's", () => {
+    const n = outgoing({
+      sender: { id: 5, name: "Ana", type: "user" },
+      content_attributes: { fazer_ai_platform_sent: true },
+    });
+    expect(n && isHumanAgentMessage(n)).toBe(false);
+    expect(n && humanReplyRoute(n, BAILEYS)).toBe("platform");
+    expect(takeoverRoute("platform")).toBeNull();
+    expect(takeoverRoute("composer")).toBe("composer");
   });
 
   // NOTE: Same rule as every other new-message predicate here: an update is our own write-back coming

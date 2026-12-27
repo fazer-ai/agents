@@ -50,6 +50,7 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   redirect: true,
   outOfHoursBoth: true,
   outOfHoursChatwoot: true,
+  outOfHoursUnconfirmed: true,
   textCap: true,
   langfuse: true,
   mcpCredential: true,

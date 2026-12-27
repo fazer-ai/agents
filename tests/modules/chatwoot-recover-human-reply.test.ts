@@ -578,6 +578,28 @@ describe.skipIf(!dbUp)(
       expect(calls.filter((c) => c.url.includes("toggle_status"))).toEqual([]);
     });
 
+    test("a lost message the platform posted under a user is remembered too", async () => {
+      const convId = 9760;
+      pages.set(convId, [
+        {
+          ...restComposerReply(700, "Seu pedido saiu para entrega."),
+          content_attributes: { fazer_ai_platform_sent: true },
+        },
+      ]);
+      const rowId = await seedStranded(convId, { shape: "platform" });
+      expect(
+        await recoverStrandedHumanReply({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          makeClient,
+        }),
+      ).toBe("remembered");
+      const [job] = await ingestJobs(convId);
+      expect(job?.payload.role).toBe("proactive_record");
+      expect(job?.text).toContain("| Seu pedido saiu para entrega.");
+    });
+
     // A lost reply that was a voice note is read as the live path reads it, by the inbox's
     // reader (docs/stt.md, "Who reads a message's media"), so the memory keeps what it said.
     test("a lost voice-note reply is transcribed by the inbox's reader and remembered with its words", async () => {

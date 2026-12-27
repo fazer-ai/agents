@@ -1,4 +1,4 @@
-import type { HumanReplyRoute } from "./normalize";
+import type { TakeoverRoute } from "./normalize";
 
 // Why an ownership gate closed, in the one vocabulary every closing gate answers in. The webhook,
 // the debounce flush and the runtime's post-LLM recheck all ask `shouldBotHandle`, and two
@@ -17,12 +17,10 @@ export type GateCloseDetail =
 // rest of this vocabulary; a test walks `src` to hold that.
 export type HumanTakeoverDetail = {
   outcome: "taken_over";
-  via: HumanReplyRoute;
+  via: TakeoverRoute;
 };
 
-export function describeHumanTakeover(
-  via: HumanReplyRoute,
-): HumanTakeoverDetail {
+export function describeHumanTakeover(via: TakeoverRoute): HumanTakeoverDetail {
   return { outcome: "taken_over", via };
 }
 
@@ -42,12 +40,12 @@ export type TakeoverRefusal =
 
 export type RefusedTakeoverDetail = {
   outcome: "refused";
-  via: HumanReplyRoute;
+  via: TakeoverRoute;
   reason: TakeoverRefusal;
 };
 
 export function describeRefusedTakeover(
-  via: HumanReplyRoute,
+  via: TakeoverRoute,
   reason: TakeoverRefusal,
 ): RefusedTakeoverDetail {
   return { outcome: "refused", via, reason };

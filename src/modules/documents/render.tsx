@@ -19,7 +19,7 @@ import {
   type TotalRow,
 } from "./blocks";
 import { formatMoney, formatNumber } from "./format";
-import { type InlineSpan, parseSimpleMarkdown } from "./markdown";
+import { type InlineSpan, parseTemplateMarkdown } from "./markdown";
 import { printableUpperCase } from "./printable";
 import { resolveFooterText, resolveTokens } from "./tokens";
 import { computeTotals, lineTotal } from "./totals";
@@ -477,7 +477,7 @@ function renderBlock(
     }
 
     case "text": {
-      const lines = parseSimpleMarkdown(text(block.text));
+      const lines = parseTemplateMarkdown(block.text, vars);
       const variant =
         block.variant === "heading"
           ? sheet.heading

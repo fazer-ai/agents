@@ -14,7 +14,8 @@
   },
   "availability": {
     "enabled": false,
-    "awayMessage": ""
+    "awayMessage": "",
+    "outOfHoursAction": "answer_at_opening"
   },
   "debounce": {
     "enabled": true,

@@ -690,6 +690,21 @@ describe.skipIf(!dbUp)("recovering a takeover a process death lost", () => {
     expect(togglesFor(convId)).toHaveLength(0);
   });
 
+  test("a message the platform posted under a user is not a takeover to run", async () => {
+    const convId = 9196;
+    const rowId = await seedStranded(convId, { shape: "platform" });
+    expect(
+      await recoverStrandedTakeover({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        makeClient,
+      }),
+    ).toBe("not-owed");
+    expect(togglesFor(convId)).toHaveLength(0);
+    expect((await convRow(convId)).status).toBe("pending");
+  });
+
   test("the ROUTE's bot is what the recovery asks ownership about", async () => {
     // Chatwoot fans one message to up to two bot routes (the conversation's assignee bot AND
     // the inbox's), and only the route holding the conversation passes the gate. This delivery

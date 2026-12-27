@@ -67,6 +67,7 @@ import {
   peekReplyClaim,
   type ReplyClaimLoss,
   type ReplyClaimPeek,
+  type ReplyInitiator,
   readSelectionState,
   selectOpenMessages,
 } from "@/modules/debounce/watermark";
@@ -501,9 +502,9 @@ export interface RunLoadedTurnParams {
     // The newest message that is not a reaction, the one a chosen silence answers; null when there is
     // only a reaction, and `toMessageId` when left out.
     silenceUpTo?: number | null;
-    // Who asked, forwarded to the claim: only the operator's re-engage may overturn a deliberate
-    // silence.
-    initiatedBy: "automatic" | "operator";
+    // Who asked, forwarded to the claim, which decides from it whether a deliberate silence may be
+    // overturned (`ReplyInitiator`).
+    initiatedBy: ReplyInitiator;
     // Why the claim was lost. The outcome word cannot carry it: every loss stands down the same way,
     // but a partial conflict leaves messages nobody claimed and nothing scheduled for them.
     onLost?: (reason: "claimed" | "handled" | "dispensed" | "partial") => void;

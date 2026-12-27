@@ -93,7 +93,10 @@ export interface AttendantRenderable {
   attachmentsUnread?: number | null;
 }
 
-export function renderAttendantMessage(m: AttendantRenderable): string {
+export function renderAttendantMessage(
+  m: AttendantRenderable,
+  sender: "atendente" | "sistema" = "atendente",
+): string {
   const types = m.attachmentTypes;
   // The spoken words of a voice note, wherever it sits among the files.
   const spoken = types.includes("audio")
@@ -111,7 +114,7 @@ export function renderAttendantMessage(m: AttendantRenderable): string {
   return [
     text,
     ...[...new Set(types)].map(
-      (type) => `<atendente enviou um arquivo do tipo '${type}'>`,
+      (type) => `<${sender} enviou um arquivo do tipo '${type}'>`,
     ),
     spoken ? `<mensagem-de-audio>${spoken}</mensagem-de-audio>` : "",
     imageDescription ? `<imagem>${imageDescription}</imagem>` : "",

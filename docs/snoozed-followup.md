@@ -60,7 +60,7 @@ Step 1 is due `delay` after the anchor (not after the snooze, which can come lat
 
 The nudge was built around "the bot owns the conversation". Under `holder: "snoozed-human"`:
 
-- the live ownership probe asks `isSnoozedForAPerson` instead of `shouldBotHandle`, before the model and again before the send, and the mirror check asks status and holder the same way. Without `requireLiveBotOwnership` the holder is refused as a caller error, because the mirror cannot see the end date.
+- the live ownership probe asks `isSnoozedForAPerson` instead of `shouldBotHandle`, before the model and again before the send, and the mirror check asks status and holder the same way. Without `ifNotOurs: "stop"` the holder is refused as a caller error, because the mirror cannot see the end date.
 - **no tools are bound.** The reminder is one message on a person's behalf; every tool would act over that person (transfer, close, labels, a case in another inbox). Silence stays possible through the follow-up's own token.
 - a repairable refusal (the agent's credential not resolving, the spend ceiling) is retried up to the nudge's limit, and that budget belongs to one message of the person (`nudgeRetriesAnchorId` in the payload): a new message starts it over. A spent budget ends the ladder on that message, as the window does: nothing reached the customer, so no later closing step runs.
 - every `stillWanted` ask, strict or not, reads the conversation and the messages after the newest one the handler saw: an operator who unsnoozed it, dated the snooze or took it over, and a person or the customer writing, while the model ran or while the post-actions read the labels, stops the reminder and the post-actions. An unreadable answer is a no.

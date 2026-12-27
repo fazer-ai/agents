@@ -444,6 +444,16 @@
     },
     {
       "includes": [
+        "src/**/*.{ts,tsx}",
+        "tests/lint/.probe-fence-*/**/*.{ts,tsx}"
+      ],
+      "plugins": [
+        "./biome-plugins/one-message-author-reader.grit",
+        "./biome-plugins/one-outbound-reader.grit"
+      ]
+    },
+    {
+      "includes": [
         "src/modules/playground/**/*.ts",
         "tests/lint/.probe-fence-*/**/*.ts"
       ],
@@ -512,6 +522,10 @@
         "tests/lint/.probe-fence-*/**/*.ts"
       ],
       "plugins": ["./biome-plugins/require-tenant-on-scheduler-drain.grit"]
+    },
+    {
+      "includes": ["src/**/*.{ts,tsx}", "tests/lint/.probe-fence-*/**/*.tsx"],
+      "plugins": ["./biome-plugins/document-values-after-markdown.grit"]
     },
     // A database probe hands its refusal to `dbProbeFailed` (biome-plugins/no-swallowed-db-probe.grit).
     // No file is listed: every probe under tests/ was moved to it with the rule.

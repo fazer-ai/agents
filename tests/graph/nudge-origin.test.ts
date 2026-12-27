@@ -17,6 +17,8 @@ describe("nudgeOrigin", () => {
     expect(nudgeOrigin({ source: "channel-redirect" })).toBe("redirect");
     // The delivery of a document the team approved is the team speaking, not an external system.
     expect(nudgeOrigin({ source: "document_approval" })).toBe("approval");
+    // The agent's own schedule opened over a message it had silenced.
+    expect(nudgeOrigin({ source: "availability" })).toBe("opening");
   });
 
   test("every other source is an inbound integration's event", () => {
@@ -25,7 +27,7 @@ describe("nudgeOrigin", () => {
     }
   });
 
-  test("the reader accepts exactly the five origins", () => {
+  test("the reader accepts exactly the known origins", () => {
     for (const o of [
       "followup",
       "snoozed",
@@ -33,6 +35,7 @@ describe("nudgeOrigin", () => {
       "redirect",
       "event",
       "approval",
+      "opening",
     ]) {
       expect(isNudgeOrigin(o)).toBe(true);
     }

@@ -1,0 +1,13 @@
+// Refuses `x.messageType === "outgoing" || x.messageType === "template"` (and its negation): the shape
+// of "did we send anything after this", which counts a message the platform sent as an answer.
+// `outboundAuthor` (src/modules/chatwoot/messages.ts) answers it with who wrote the message. A list of
+// what to show that names "incoming" too is another question, and is left alone.
+language js;
+
+JsLogicalExpression(left = $a, right = $b) as $site where {
+    or {
+        and { $a <: r"[^|&]*messageType\s*[!=]==?\s*[\x22']outgoing[\x22']", $b <: r"[^|&]*messageType\s*[!=]==?\s*[\x22']template[\x22']" },
+        and { $a <: r"[^|&]*messageType\s*[!=]==?\s*[\x22']template[\x22']", $b <: r"[^|&]*messageType\s*[!=]==?\s*[\x22']outgoing[\x22']" }
+    },
+    register_diagnostic(span = $site, message = "Read what we sent through `outboundAuthor`, which says who wrote it: a message the platform sent answers nothing.")
+}

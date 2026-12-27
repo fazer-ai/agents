@@ -140,12 +140,16 @@ def decide(f):
             "can_share_proxy": routable,
         }
     busy = [p for p in ("80", "443") if f.get(f"port_{p}") == "busy"]
+    down = coolify and f.get("proxy_state") != "running"
     if f.get("edge_mode"):
         edge, why = f["edge_mode"], "this server already has the fazer.ai entry point in this mode"
     elif coolify and coolify["can_share_proxy"]:
         edge, why = "coolify", "Coolify's proxy owns 80/443 and can route to our entry point"
-    elif coolify and coolify["proxy"] and f.get("proxy_state") != "running" and not busy:
-        # The ports look free only while it is down. Taking them would keep the sites it serves offline.
+    elif f.get("docker") == "not_running":
+        edge, why = None, "Docker is stopped, or this user cannot reach it (--sudo): what it runs is unknown"
+    elif down and not busy:
+        # Stopping the proxy in Coolify removes its container, so a missing one is not a sign that nobody needs
+        # the ports. Taking them would keep the sites it serves offline.
         edge, why = None, "Coolify's proxy is stopped: start it and probe again, or ask the user before taking 80/443"
     elif busy:
         edge, why = "host", "another proxy owns port " + "/".join(busy) + ": it has to forward our domains"

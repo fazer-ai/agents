@@ -126,7 +126,7 @@ describe("which entry point fits the server", () => {
     expect(d.coolify.can_share_proxy).toBe(false);
   });
 
-  test("Coolify without a proxy and with free ports leaves them to us", async () => {
+  test("Coolify with its proxy container gone is asked about, since stopping it removes the container", async () => {
     const { coolify_image, coolify_health } = COOLIFY;
     const d = await decide({
       coolify_image,
@@ -134,7 +134,13 @@ describe("which entry point fits the server", () => {
       port_80: "free",
       port_443: "free",
     });
-    expect(d.edge).toBe("own");
+    expect(d.edge).toBeNull();
+  });
+
+  test("Docker out of reach hides what runs there, so no mode is recommended", async () => {
+    const free = { port_80: "free", port_443: "free" };
+    expect((await decide({ ...free, docker: "not_running" })).edge).toBeNull();
+    expect((await decide({ ...free, docker: "absent" })).edge).toBe("own");
   });
 
   test("Coolify's proxy being stopped does not hand its ports to us", async () => {
@@ -346,6 +352,31 @@ test("up never pulls the tags other stacks of the server run on", async () => {
   const calls = readFileSync(join(dir, "docker.log"), "utf8");
   expect(calls).toContain("compose -p fazer-ai-agents up -d");
   expect(calls).not.toMatch(/ pull( |$)/m);
+});
+
+test("--sudo logs in to the registry as the user that pulls", async () => {
+  writeFileSync(
+    join(dir, "ssh"),
+    `#!/bin/bash\necho "\${@: -1}" >> "${dir}/ssh.log"\necho Login Succeeded\n`,
+  );
+  writeFileSync(join(dir, "secret"), "x");
+  const login = (...extra: string[]) =>
+    python([
+      STACK.replace("stack.py", "harbor-login.py"),
+      "login",
+      "--ssh",
+      "me@host",
+      "--username",
+      "robot$a",
+      "--secret-file",
+      join(dir, "secret"),
+      ...extra,
+    ]);
+  await login();
+  await login("--sudo");
+  const [plain, sudo] = readFileSync(join(dir, "ssh.log"), "utf8").split("\n");
+  expect(plain).toContain("| docker login");
+  expect(sudo).toContain("| sudo -n -- docker login");
 });
 
 test("up refuses a service that was not prepared", async () => {

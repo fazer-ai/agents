@@ -17,11 +17,13 @@ python3 scripts/stack.py probe --ssh root@<VPS_IP> --ssh-opts "-i <chave>"
 | `own` | 80 e 443 livres | publica 80/443 e emite os certificados |
 | `coolify` | Coolify com o proxy Traefik dele no ar | não publica porta nenhuma: o Traefik do Coolify chega nele por labels e emite os certificados |
 | `host` | outro proxy (nginx, Caddy, painel) ocupa 80/443 | publica `127.0.0.1:8088` (outra porta: `--edge-port`) e espera o proxy que já existe encaminhar os três domínios |
-| `null` | o proxy do Coolify existe, mas está parado | nada ainda: as portas só parecem livres. Peça ao usuário para religar o proxy pelo Coolify e rode o `probe` de novo. Só use `own` se ele disser que o Coolify não volta |
+| `null` | o Coolify está sem o proxy no ar, ou o Docker está parado ou fora do alcance do usuário do ssh | nada ainda: as portas só parecem livres. O `why` diz o que resolver (religar o proxy pelo Coolify, subir o Docker, passar `--sudo`), e depois rode o `probe` de novo. Só use `own` se o usuário disser que o Coolify não volta ou que ele não usa o proxy |
 
 O modo vale para o servidor inteiro e fica gravado em `/opt/fazer-ai/edge/mode`. O `prepare` recusa trocar de modo no meio.
 
 ## 2. Passos
+
+> **Usuário do ssh sem ser root:** passe `--sudo` em todos os comandos abaixo, inclusive `harbor-login.py`, `chatwoot-admin.py` e `langfuse-set-password.py`. O login do Harbor fica no usuário que o faz, e quem baixa a imagem é o root.
 
 1. **DNS primeiro** (A-records resolvendo antes do certificado, ver [1c](01c-pick-tier.md)).
 2. **Docker**, só se o `probe` disse `docker: absent`: `python3 scripts/stack.py docker --ssh …`. `docker: not_running` é Docker instalado e parado: descubra por quê antes de seguir.

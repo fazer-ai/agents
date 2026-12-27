@@ -74,10 +74,12 @@ def cmd_login(args):
         fail("--secret-file is empty")
     user_b64 = base64.b64encode(args.username.encode("utf-8")).decode("ascii")
     secret_b64 = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+    # The credential is stored for the user that logs in, so it has to be the one that pulls.
+    docker = "sudo -n -- docker" if args.sudo else "docker"
     # Decode the username in-shell (protects the "$") and feed the secret via --password-stdin.
     remote = (
         f"U=$(echo '{user_b64}' | base64 -d); "
-        f"echo '{secret_b64}' | base64 -d | docker login -u \"$U\" --password-stdin {args.registry}"
+        f"echo '{secret_b64}' | base64 -d | {docker} login -u \"$U\" --password-stdin {args.registry}"
     )
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", *split_ssh_opts(args.ssh_opts), args.ssh, remote]
     try:
@@ -104,6 +106,8 @@ def build_parser():
     login.add_argument("--secret-file", required=True, help="file holding the robot secret (chmod 600)")
     login.add_argument("--registry", default="harbor.fazer.ai")
     login.add_argument("--ssh-opts", default="", help="extra ssh options, e.g. '-i ~/.ssh/key -p 2222'")
+    login.add_argument("--sudo", action="store_true",
+                       help="the ssh user is not root: run docker through `sudo -n`, as stack.py does")
     login.add_argument("--timeout", type=int, default=60)
     login.set_defaults(fn=cmd_login)
     return parser

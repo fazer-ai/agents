@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import config from "@/config";
+import { runScopedOn } from "@/lib/tenancy";
 import { sweepFlowlog } from "@/modules/flowlog/retention";
 import { requeueWebhookDelivery } from "@/modules/webhooks/outbound/deliveries";
+import { outboundDeliveryPass } from "@/modules/webhooks/outbound/retention";
 import { dbProbeFailed } from "@/tests/db-gate";
 
 // The retention of finished outbound webhook deliveries (docs/logs.md, "Retention"), against the real
@@ -237,5 +239,69 @@ describe.skipIf(!dbUp)("retention of finished outbound deliveries", () => {
         appDb,
       ),
     ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  // Joined to the page, the table was read whole for each large page, and once per row examined when
+  // the planner's statistics were older than its rows: a page of 100 then ran out of its 5 s.
+  test("a page reads its own rows, not the whole table", async () => {
+    const owner = await suDb.tenant.create({
+      data: { name: "outbound-plan", slug: `outbound-plan-${process.pid}` },
+      select: { id: true },
+    });
+    try {
+      const s = await subscription(null, owner.id);
+      const total = 20_000;
+      const page = 1000;
+      await suDb.$executeRaw`
+        INSERT INTO outbound_webhook_deliveries
+          (tenant_id, subscription_id, event, status, created_at, updated_at)
+        SELECT ${owner.id}, ${s.id}, 'x', 'DEAD', ${daysAgo(LOG_DAYS + 5)}, ${daysAgo(LOG_DAYS + 5)}
+          FROM generate_series(1, ${total}::int)`;
+      await suDb.$executeRawUnsafe("ANALYZE outbound_webhook_deliveries");
+      const { step } = outboundDeliveryPass({
+        tenantId: owner.id,
+        now: new Date(),
+        logDays: LOG_DAYS,
+        logCutoff: daysAgo(LOG_DAYS),
+      });
+      type Node = {
+        "Node Type": string;
+        "Actual Rows": number;
+        "Actual Loops": number;
+        Plans?: Node[];
+      };
+      let plan: Node | undefined;
+      await runScopedOn(
+        appDb,
+        { tenantId: owner.id, userId: null, role: "TENANT_ADMIN" },
+        (db) =>
+          step(
+            {
+              $queryRaw: async (sql: Prisma.Sql) => {
+                const [r] = await db.$queryRaw<
+                  { "QUERY PLAN": [{ Plan: Node }] }[]
+                >(Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`);
+                plan = r?.["QUERY PLAN"][0].Plan;
+                return [{ examined: 0, deleted: 0, last: null }];
+              },
+            } as unknown as Prisma.TransactionClient,
+            page,
+          ),
+      );
+      const read = (n: Node): number =>
+        (/Index|Seq/.test(n["Node Type"])
+          ? n["Actual Rows"] * n["Actual Loops"]
+          : 0) + (n.Plans ?? []).reduce((sum, c) => sum + read(c), 0);
+      expect(plan).toBeDefined();
+      // The page's rows are gone, so the plan read is of a page that ran.
+      expect(
+        await suDb.outboundWebhookDelivery.count({
+          where: { tenantId: owner.id },
+        }),
+      ).toBe(total - page);
+      expect(read(plan as Node)).toBeLessThan(5 * page);
+    } finally {
+      await suDb.$executeRaw`DELETE FROM tenants WHERE id = ${owner.id}`;
+    }
   });
 });

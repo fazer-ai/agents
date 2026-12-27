@@ -17,6 +17,8 @@ const cursors = new Map<string, bigint>();
 // asked to keep the payload that long means the delivery too. `updated_at` is when a dead one died: the
 // worker's write of DEAD is the last one a dead row takes, and the content retention does not touch it.
 // The page bounds the rows EXAMINED, so rows the pass must keep are walked once and not once per batch.
+// The page reaches the table as an array and never as a join: joined, it read the workspace's rows once
+// per row examined on a table the statistics did not know yet, and the whole table on a large page.
 // SKIP LOCKED leaves a row being requeued, or going with its subscription, to the next sweep.
 export const outboundDeliveryPass: SweepPassOf = ({
   tenantId,
@@ -36,10 +38,10 @@ export const outboundDeliveryPass: SweepPassOf = ({
       gone AS (
         DELETE FROM outbound_webhook_deliveries WHERE id = ANY(ARRAY(
           SELECT d.id
-            FROM page p
-            JOIN outbound_webhook_deliveries d ON d.id = p.id
+            FROM outbound_webhook_deliveries d
             JOIN webhook_subscriptions s ON s.id = d.subscription_id
-           WHERE d.status IN ('DELIVERED', 'DEAD')
+           WHERE d.id = ANY(ARRAY(SELECT id FROM page))
+             AND d.status IN ('DELIVERED', 'DEAD')
              AND (CASE WHEN d.status = 'DELIVERED'
                        THEN COALESCE(d.delivered_at, d.updated_at)
                        ELSE d.updated_at END)

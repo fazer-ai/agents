@@ -1,8 +1,13 @@
-import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
-import { AppError, NotFoundError } from "@/lib/errors";
+import { MAX_DB_ID } from "@/lib/db-id";
+import {
+  AppError,
+  NotFoundError,
+  TenantTargetRequiredError,
+} from "@/lib/errors";
 import { assertUsableCount, badQueryParam } from "@/lib/query-param";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
 import { emitDeliveryRequeued } from "@/modules/flowlog/webhook";
 import { pausedUntilNow, resumeSubscription } from "./pause";
@@ -134,9 +139,8 @@ function assertUsableFilters(opts: ListDeliveriesOpts): void {
 
 // An event name is free text (the closed set lives in OUTBOUND_EVENTS, and a delivery can outlive
 // an event being retired), so the only thing to refuse here is the empty one.
-function assertUsableEvent(e: string): string {
+function assertUsableEvent(e: string): void {
   if (e === "") badQueryParam("event");
-  return e;
 }
 
 function assertKnownStatus(s: string): OutboundDeliveryStatus {
@@ -152,6 +156,41 @@ function assertKnownStatus(s: string): OutboundDeliveryStatus {
   return s;
 }
 
+// The ids of one page of a tenant's deliveries in one status, newest first, read as the fleet: under the
+// tenant policy a status never reaches an index (docs/tenancy.md), and a page of a rare one walks the
+// tenant's whole history before it gives up. The tenant is named here because no policy adds it.
+// The status is a RANGE on (status, id), never an equality: with `status = X` the order is `id` alone,
+// an index without the status serves it too, and the planner, blind to how rare a status is, picks that one.
+function deliveryIdsByStatusSql(
+  tenantId: bigint,
+  status: OutboundDeliveryStatus,
+  opts: Omit<ListDeliveriesOpts, "status" | "limit">,
+  rows: number,
+): Prisma.Sql {
+  const value = Prisma.sql`${status}::"WebhookDeliveryStatus"`;
+  const filters = [
+    ...(opts.since ? [Prisma.sql`created_at >= ${opts.since}::timestamp`] : []),
+    ...(opts.until ? [Prisma.sql`created_at <= ${opts.until}::timestamp`] : []),
+    ...(opts.subscriptionId !== undefined
+      ? [Prisma.sql`subscription_id = ${opts.subscriptionId}`]
+      : []),
+    ...(opts.event !== undefined ? [Prisma.sql`event = ${opts.event}`] : []),
+  ];
+  return Prisma.sql`
+    SELECT id FROM outbound_webhook_deliveries
+     WHERE ${Prisma.join(
+       [
+         Prisma.sql`tenant_id = ${tenantId}`,
+         Prisma.sql`status >= ${value}`,
+         Prisma.sql`(status, id) < (${value}, ${opts.cursor ?? MAX_DB_ID})`,
+         ...filters,
+       ],
+       " AND ",
+     )}
+     ORDER BY status DESC, id DESC
+     LIMIT ${rows}`;
+}
+
 export async function listWebhookDeliveries(
   ctx: TenantContext,
   opts: ListDeliveriesOpts = {},
@@ -159,24 +198,24 @@ export async function listWebhookDeliveries(
 ): Promise<ListDeliveriesResult> {
   assertUsableFilters(opts);
   const take = Math.min(opts.limit ?? 50, 200);
+  // `!== undefined`, never truthiness: a filter the caller SENT is a filter, and an empty one is
+  // unusable rather than absent. `status: ""` under a truthiness check answers a request for one
+  // status with every status, which is the same widening the id parsers refuse one layer up, and
+  // this is the layer MCP arrives at, so the rule has to live here to hold for both.
+  const status =
+    opts.status !== undefined ? assertKnownStatus(opts.status) : undefined;
+  if (opts.event !== undefined) assertUsableEvent(opts.event);
+  if (status !== undefined)
+    return listDeliveriesByStatus(ctx, status, opts, take, base);
   const createdAt: Prisma.DateTimeFilter = {};
   if (opts.since) createdAt.gte = opts.since;
   if (opts.until) createdAt.lte = opts.until;
   const where: Prisma.OutboundWebhookDeliveryWhereInput = {
     ...(opts.since || opts.until ? { createdAt } : {}),
-    // `!== undefined`, never truthiness: a filter the caller SENT is a filter, and an empty one is
-    // unusable rather than absent. `status: ""` under a truthiness check answers a request for one
-    // status with every status, which is the same widening the id parsers refuse one layer up —
-    // and this is the layer MCP arrives at, so the rule has to live here to hold for both.
-    ...(opts.status !== undefined
-      ? { status: assertKnownStatus(opts.status) }
-      : {}),
     ...(opts.subscriptionId !== undefined
       ? { subscriptionId: opts.subscriptionId }
       : {}),
-    ...(opts.event !== undefined
-      ? { event: assertUsableEvent(opts.event) }
-      : {}),
+    ...(opts.event !== undefined ? { event: opts.event } : {}),
     ...(opts.cursor !== undefined ? { id: { lt: opts.cursor } } : {}),
   };
   const rows = await runScopedOn(base, ctx, (db) =>
@@ -192,6 +231,38 @@ export async function listWebhookDeliveries(
   return {
     items: page.map(toDto),
     nextCursor: hasMore ? String(page[page.length - 1]?.id) : null,
+  };
+}
+
+async function listDeliveriesByStatus(
+  ctx: TenantContext,
+  status: OutboundDeliveryStatus,
+  opts: ListDeliveriesOpts,
+  take: number,
+  base: PrismaClient,
+): Promise<ListDeliveriesResult> {
+  const { tenantId } = ctx;
+  if (tenantId === null) throw new TenantTargetRequiredError();
+  const found = await asSuperAdminOn(base, (db) =>
+    db.$queryRaw<{ id: bigint }[]>(
+      deliveryIdsByStatusSql(tenantId, status, opts, take + 1),
+    ),
+  );
+  const hasMore = found.length > take;
+  const ids = found.slice(0, take).map((r) => r.id);
+  // The rows themselves under the tenant policy, so what leaves here is fenced by the database whatever
+  // the read above found. The status is asked again: a delivery that left it in between is not listed.
+  const rows = await runScopedOn(base, ctx, (db) =>
+    db.outboundWebhookDelivery.findMany({
+      where: { id: { in: ids }, status },
+      orderBy: { id: "desc" },
+      select: SELECT,
+    }),
+  );
+  return {
+    items: rows.map(toDto),
+    // From the ids, not the rows: the page may have lost some, and the next one still starts here.
+    nextCursor: hasMore ? String(ids[ids.length - 1]) : null,
   };
 }
 

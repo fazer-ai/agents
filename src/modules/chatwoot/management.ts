@@ -2617,6 +2617,9 @@ export async function listAgentsAndTeams(
   ctx: TenantContext,
   agentId: bigint,
   deps: LoadChatwootClientDeps & {
+    // Only this one of the agent's inboxes, so its account alone: the picker of something that always
+    // goes out on one inbox. Everything returned is then about it.
+    inboxId?: bigint;
     // Injectable for tests: resolves when the listing stops waiting.
     deadline?: Promise<void>;
   } = {},
@@ -2645,7 +2648,10 @@ export async function listAgentsAndTeams(
   // watcher's rules and tools hand off too, to someone in the account it watches.
   const rows = await runScopedOn(base, ctx, (db) =>
     db.inbox.findMany({
-      where: { OR: [{ agentId }, { observers: { some: { agentId } } }] },
+      where: {
+        id: deps.inboxId,
+        OR: [{ agentId }, { observers: { some: { agentId } } }],
+      },
       select: {
         id: true,
         name: true,

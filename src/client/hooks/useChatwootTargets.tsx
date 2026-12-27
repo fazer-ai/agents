@@ -38,16 +38,19 @@ const FAILED: ChatwootTargets = {
   failed: true,
 };
 
-// null while loading (or while `enabled` is false). Read once per agent.
+// null while loading (or while `enabled` is false). Read once per agent, or per inbox when `inboxId`
+// narrows the listing to one of the agent's inboxes and its account.
 export function useChatwootTargets(
   agentId: string,
   enabled = true,
+  inboxId?: string,
 ): ChatwootTargets | null {
   const [state, setState] = useState<{
     agentId: string;
+    inboxId: string | undefined;
     data: ChatwootTargets;
   } | null>(null);
-  const loaded = state?.agentId === agentId;
+  const loaded = state?.agentId === agentId && state.inboxId === inboxId;
   useEffect(() => {
     if (!enabled || loaded) return;
     let cancelled = false;
@@ -56,7 +59,7 @@ export function useChatwootTargets(
       try {
         const { data: d } = await api.api.v1.chatwoot["agents-teams"]({
           agentId,
-        }).get();
+        }).get({ query: { inboxId } });
         if (d)
           data = {
             agents: d.agents,
@@ -71,12 +74,12 @@ export function useChatwootTargets(
       } catch {
         // NOTE: the request failed, so FAILED stands.
       }
-      if (!cancelled) setState({ agentId, data });
+      if (!cancelled) setState({ agentId, inboxId, data });
     })();
     return () => {
       cancelled = true;
     };
-  }, [agentId, enabled, loaded]);
+  }, [agentId, inboxId, enabled, loaded]);
   return loaded ? (state?.data ?? null) : null;
 }
 

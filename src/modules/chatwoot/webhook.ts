@@ -6812,6 +6812,7 @@ async function processDelivery(
       tap,
       heldByPerson: n.assigneeType === "User",
       passed: params.passedTap,
+      deliveryRowId: params.deliveryRowId,
       base,
       deps: {
         ...params.tapDeps,

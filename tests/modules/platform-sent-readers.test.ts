@@ -20,6 +20,8 @@ import {
   MAX_ATTEMPTS,
 } from "@/modules/scheduler/service";
 import {
+  getDeadLetterHandler,
+  getJobHandler,
   registerDeadLetterHandler,
   registerJobHandler,
   runClaimed,
@@ -283,7 +285,14 @@ async function runBurst(): Promise<number> {
 }
 
 describe.skipIf(!dbUp)("a question behind an automatic message", () => {
+  // Put back at the end: `registerDebounceHandler` registers once per process, so the pair another
+  // file installed does not come back by itself.
+  let previousHandler: ReturnType<typeof getJobHandler>;
+  let previousHook: ReturnType<typeof getDeadLetterHandler>;
+
   beforeAll(async () => {
+    previousHandler = getJobHandler("DEBOUNCE");
+    previousHook = getDeadLetterHandler("DEBOUNCE");
     globalThis.fetch = chatwoot;
     registerJobHandler("DEBOUNCE", (job, base) =>
       flushDebounceJob({ job, base, deps: burstDeps as RuntimeDeps }),
@@ -301,8 +310,10 @@ describe.skipIf(!dbUp)("a question behind an automatic message", () => {
   });
   afterAll(async () => {
     globalThis.fetch = realFetch;
-    unregisterJobHandler("DEBOUNCE");
-    unregisterDeadLetterHandler("DEBOUNCE");
+    if (previousHandler) registerJobHandler("DEBOUNCE", previousHandler);
+    else unregisterJobHandler("DEBOUNCE");
+    if (previousHook) registerDeadLetterHandler("DEBOUNCE", previousHook);
+    else unregisterDeadLetterHandler("DEBOUNCE");
     if (world) {
       for (const table of [
         "execution_logs",

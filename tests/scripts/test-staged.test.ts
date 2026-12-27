@@ -225,7 +225,7 @@ describe("test-staged", () => {
     expect(calls.trim().split(" ").slice(-count)).toEqual(files);
   });
 
-  test("a failure in one worker of a large selection refuses the commit, with every file run", () => {
+  test("a failure in one worker of a large selection refuses the commit, with every file run", async () => {
     const files = manyTests(
       101,
       'import { test } from "bun:test";\ntest("ok", () => {});\n',
@@ -239,7 +239,8 @@ describe("test-staged", () => {
     mkdirSync(join(repo, "bin"));
     symlinkSync(process.execPath, join(repo, "bin/bun"));
 
-    const out = Bun.spawnSync(["sh", "scripts/test-staged.sh"], {
+    // Awaited, not `spawnSync`, which can hang inside a `bun test --parallel` worker (tests/db-clone.ts).
+    const proc = Bun.spawn(["sh", "scripts/test-staged.sh"], {
       cwd: repo,
       env: {
         ...process.env,
@@ -248,9 +249,15 @@ describe("test-staged", () => {
         TEST_STAGED_FILES: files.join("\n"),
         PATH: `${join(repo, "bin")}:${process.env.PATH ?? ""}`,
       },
+      stdout: "ignore",
+      stderr: "pipe",
     });
+    const [err, code] = await Promise.all([
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
 
-    expect(out.exitCode).not.toBe(0);
-    expect(out.stderr.toString()).toContain("Ran 101 tests across 101 files");
+    expect(code).not.toBe(0);
+    expect(err).toContain("Ran 101 tests across 101 files");
   });
 });

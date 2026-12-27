@@ -71,6 +71,7 @@ function Harness({ initial }: { initial: ProactiveOptionView }) {
     <ul>
       <ProactiveOptionEditor
         agentId="54"
+        inboxId="258"
         option={option}
         choices={{
           tools: [],

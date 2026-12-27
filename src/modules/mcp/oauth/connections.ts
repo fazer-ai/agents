@@ -7,7 +7,8 @@ import {
 } from "@/lib/tenancy";
 import { roleIn } from "@/lib/tenancy/role-in";
 import { auditMutationOn } from "@/modules/audit/service";
-import { lockGrant } from "@/modules/mcp/oauth/grant-lock";
+import { endCodes } from "@/modules/mcp/oauth/grant";
+import { lockClientShared, lockGrant } from "@/modules/mcp/oauth/grant-lock";
 
 // Self-service view of a user's OWN MCP connections (the apps they approved via OAuth) and the
 // ability to disconnect them. The mcp_oauth_* tables are GLOBAL (no RLS), so every query runs on the
@@ -90,8 +91,8 @@ export interface DisconnectResult {
 
 // Disconnects an app for THIS user: forgets the remembered approval (so the next /authorize prompts
 // again) AND revokes the user's live access + refresh tokens for that client (so existing sessions
-// die now, not only future consent). Idempotent and strictly userId-scoped — calling it for a client
-// another user connected has no effect on that user.
+// die now, not only future consent), AND ends the codes not exchanged yet (`endCodes`). Idempotent and
+// strictly userId-scoped: calling it for a client another user connected has no effect on that user.
 export async function disconnectClient(
   ctx: TenantContext & { userId: bigint },
   clientId: string,
@@ -99,6 +100,7 @@ export async function disconnectClient(
 ): Promise<DisconnectResult> {
   const userId = ctx.userId;
   return asPrincipalOn(base, ctx, async (db) => {
+    await lockClientShared(db, clientId);
     await lockGrant(db, clientId, userId);
     const now = new Date();
     const approval = await db.mcpOAuthClientApproval.deleteMany({
@@ -116,14 +118,21 @@ export async function disconnectClient(
       data: { revokedAt: now },
       select: { tenantId: true, expiresAt: true },
     });
+    const codes = await endCodes(db, { clientId, userId });
     // NOTE: Recorded only when something actually went. The route is idempotent and the console
     // offers it on a connection that may already be gone, so an unconditional row would append one
     // per click.
-    if (approval.count > 0 || access.length > 0 || refresh.length > 0) {
+    if (
+      approval.count > 0 ||
+      access.length > 0 ||
+      refresh.length > 0 ||
+      codes.length > 0
+    ) {
       const live = (t: { expiresAt: Date }) => t.expiresAt > now;
       const trails = await disconnectTrails(db, ctx, [
         ...access.filter(live),
         ...refresh.filter(live),
+        ...codes,
       ]);
       const inTrail =
         (trail: bigint | null) => (t: { tenantId: bigint | null }) =>
@@ -137,6 +146,7 @@ export async function disconnectClient(
             removedApproval: approval.count > 0,
             revokedAccessTokens: access.filter(inTrail(trail)).length,
             revokedRefreshTokens: refresh.filter(inTrail(trail)).length,
+            endedCodes: codes.filter(inTrail(trail)).length,
           },
         });
       }

@@ -33,6 +33,7 @@ import { SKIP_REPLY_TOOL } from "@/graph/silence";
 import {
   HANDOFF_TOOL_NAME,
   OPEN_CASE_TOOL_NAME,
+  packDeclaresTool,
   toolpackOfToolName,
 } from "@/graph/tools/catalog";
 import { customerLine } from "@/graph/tools/customer-line";
@@ -579,8 +580,11 @@ export function turnRuleExcusers(
   const out = new Set<string>();
   for (const t of tools) {
     if (!isTurnRuleExcusingTool(t.name)) continue;
-    const pack = toolpackOfToolName(t.name);
-    if (pack === null || t.metadata?.toolpack === pack) out.add(t.name);
+    if (
+      toolpackOfToolName(t.name) === null ||
+      packDeclaresTool(t.metadata?.toolpack, t.name)
+    )
+      out.add(t.name);
   }
   return out;
 }

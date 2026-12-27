@@ -56,6 +56,7 @@ import {
   examplePayload,
   formFromDefinition,
   formFromTemplate,
+  keepTemplatesRead,
   type ProactiveForm,
   type ProactiveInboxView,
   type ProactiveTemplateDef,
@@ -78,6 +79,8 @@ type ListData = Awaited<
   ReturnType<(typeof api.api.v1)["proactive-messages"]["get"]>
 >["data"];
 type Definition = NonNullable<ListData>["proactiveMessages"][number];
+// `outdated`: a save was refused because the stored revision is another one, and it was not read yet.
+type ListedDefinition = Definition & { outdated?: true };
 type Dispatch = {
   id: string;
   eventId: string;
@@ -128,7 +131,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
   const { showToast } = useToast();
   const confirm = useModalController<ConfirmPayload>();
   const [loading, setLoading] = useState(true);
-  const [definitions, setDefinitions] = useState<Definition[]>([]);
+  const [definitions, setDefinitions] = useState<ListedDefinition[]>([]);
   const [inboxes, setInboxes] = useState<ProactiveInboxView[]>([]);
   const [integrations, setIntegrations] = useState<GenericIntegration[]>([]);
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -157,20 +160,23 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
         if (read !== reading.current) return;
         setDefinitions(list.data?.proactiveMessages ?? []);
         setReads((n) => n + 1);
-        setInboxes((ibs.data?.inboxes ?? []) as ProactiveInboxView[]);
-        setIntegrations(
-          (ints.data?.instances ?? [])
-            .filter((i) => i.catalogType === "GENERIC")
-            .map((i) => ({ id: String(i.id), name: i.name })),
-        );
+        const answered = (ibs.data?.inboxes ?? []) as ProactiveInboxView[];
+        setInboxes((before) => keepTemplatesRead(answered, before));
+        if (!ints.error)
+          setIntegrations(
+            (ints.data?.instances ?? [])
+              .filter((i) => i.catalogType === "GENERIC")
+              .map((i) => ({ id: String(i.id), name: i.name })),
+          );
       } catch (e) {
+        if (read !== reading.current) return;
         showToast(
           apiErrorMessage(e) ||
             t("proactive.loadError", "Could not load the proactive messages."),
           "error",
         );
       } finally {
-        setLoading(false);
+        if (read === reading.current) setLoading(false);
       }
     },
     [agentId, showToast, t],
@@ -239,7 +245,10 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
     } catch (e) {
       if (readRefusal(e)?.field === "expectedUpdatedAt") {
         update((cur) => ({ ...cur, stale: true }));
-        // The list too holds the revision just refused, and the next Edit is filled from it.
+        // The list too holds the revision just refused: no Edit is filled from it.
+        setDefinitions((all) =>
+          all.map((d) => (d.id === sent.id ? { ...d, outdated: true } : d)),
+        );
         void load(true);
       } else
         setError(
@@ -251,20 +260,22 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
     }
   }
 
-  // Swaps the open form for the stored message, dropping what was typed.
+  // Opens the form on the stored message, in place of the one open, if any.
   async function reload(id: string) {
     setSaving(true);
     setError(null);
     try {
       const res = await api.api.v1["proactive-messages"]({ id }).get();
       if (res.error) throw res.error;
+      putOnList(res.data.proactiveMessage);
       setEditing(editingOf(res.data.proactiveMessage));
       void load(true);
     } catch (e) {
-      setError(
+      const message =
         apiErrorMessage(e) ||
-          t("proactive.loadError", "Could not load the proactive messages."),
-      );
+        t("proactive.loadError", "Could not load the proactive messages.");
+      if (editingRef.current?.id === id) setError(message);
+      else showToast(message, "error");
     } finally {
       setSaving(false);
     }
@@ -292,7 +303,8 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
           );
           throw res.error;
         }
-        await load();
+        setDefinitions((all) => all.filter((x) => x.id !== d.id));
+        void load(true);
       },
     });
   }
@@ -325,6 +337,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
         {!editing && (
           <Button
             size="sm"
+            disabled={saving}
             onClick={() => {
               setError(null);
               setEditing({
@@ -382,12 +395,16 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
       ) : (
         definitions.map((d) => (
           <DefinitionCard
-            // A list read again draws the cards anew, with their dispatches and address.
-            key={`${d.id}:${reads}`}
+            key={d.id}
             definition={d}
+            reads={reads}
             integrations={integrations}
             busy={saving}
             onEdit={() => {
+              if (d.outdated) {
+                void reload(d.id);
+                return;
+              }
               setError(null);
               setEditing(editingOf(d));
             }}
@@ -690,6 +707,7 @@ function DefinitionForm({
                   <ProactiveOptionEditor
                     key={o.index}
                     agentId={agentId}
+                    inboxId={form.inboxId}
                     option={o}
                     choices={choices}
                     onChange={(next) =>
@@ -768,12 +786,15 @@ function DefinitionForm({
 
 function DefinitionCard({
   definition: d,
+  reads,
   integrations,
   busy,
   onEdit,
   onDelete,
 }: {
   definition: Definition;
+  // How many times the list was read: each one reads the dispatches and the address again.
+  reads: number;
   integrations: GenericIntegration[];
   // A save or a reload is running: its form is the one on screen until it ends.
   busy: boolean;
@@ -783,7 +804,9 @@ function DefinitionCard({
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [dispatches, setDispatches] = useState<Dispatch[] | null>(null);
-  const [integrationId, setIntegrationId] = useState(integrations[0]?.id ?? "");
+  const [picked, setPicked] = useState("");
+  const integrationId =
+    (integrations.find((i) => i.id === picked) ?? integrations[0])?.id ?? "";
   const [fetchedUrl, setFetchedUrl] = useState<{
     integrationId: string;
     url: string | null;
@@ -792,18 +815,26 @@ function DefinitionCard({
   const urlPending =
     integrationId !== "" && fetchedUrl?.integrationId !== integrationId;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `reads` is what asks for them again.
   useEffect(() => {
     let live = true;
     void api.api.v1["proactive-messages"]({ id: d.id })
       .dispatches.get({ query: { limit: 10 } })
       .then((res) => {
-        if (live) setDispatches((res.data?.dispatches ?? []) as Dispatch[]);
+        // A read that failed leaves the ones on screen.
+        if (live)
+          setDispatches((shown) =>
+            res.error
+              ? (shown ?? [])
+              : ((res.data?.dispatches ?? []) as Dispatch[]),
+          );
       });
     return () => {
       live = false;
     };
-  }, [d.id]);
+  }, [d.id, reads]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `reads` is what asks for it again.
   useEffect(() => {
     if (!integrationId) return;
     let live = true;
@@ -812,15 +843,19 @@ function DefinitionCard({
       .get()
       .then((res) => {
         if (live)
-          setFetchedUrl({
-            integrationId,
-            url: res.data?.integration.inboundUrl ?? null,
-          });
+          setFetchedUrl((shown) =>
+            res.error && shown?.integrationId === integrationId
+              ? shown
+              : {
+                  integrationId,
+                  url: res.data?.integration.inboundUrl ?? null,
+                },
+          );
       });
     return () => {
       live = false;
     };
-  }, [integrationId]);
+  }, [integrationId, reads]);
 
   const payload = useMemo(() => {
     const content = contentOf({ template: d.template, text: d.text });
@@ -884,7 +919,7 @@ function DefinitionCard({
               {integrations.length > 1 && (
                 <Select
                   value={integrationId}
-                  onChange={(e) => setIntegrationId(e.target.value)}
+                  onChange={(e) => setPicked(e.target.value)}
                   wrapperClassName="w-48"
                   aria-label={t("proactive.integration", "Integration")}
                 >

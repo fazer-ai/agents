@@ -522,7 +522,7 @@ export async function agentToolsSet(
       // NOTE: the core's own question about the ids INSIDE the array, which the row's single
       // `agent_id` never reaches. Inside the branch because `replaceAgentToolSelections` asks it
       // again under its lock.
-      await assertAgentToolGrantsResolvable(ctx, grants, base);
+      await assertAgentToolGrantsResolvable(ctx, grants, base, id);
       return ok({
         dryRun: true,
         target,

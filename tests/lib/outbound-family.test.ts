@@ -3,9 +3,11 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import type { TenantContext } from "@/lib/tenancy";
 import { ChatwootClient } from "@/modules/chatwoot/client";
 import { listCredentialCalendars } from "@/modules/integrations/google-calendar.service";
+import { listCredentialCalendarsOverMcp } from "@/modules/integrations/google-calendar-mcp.service";
 import { listCredentialDriveFolders } from "@/modules/integrations/google-drive.service";
 import { asaasToolpack } from "@/modules/integrations/toolpacks/asaas";
 import { googleCalendarToolpack } from "@/modules/integrations/toolpacks/google-calendar";
+import { googleCalendarMcpToolpack } from "@/modules/integrations/toolpacks/google-calendar-mcp";
 import { googleDriveToolpack } from "@/modules/integrations/toolpacks/google-drive";
 import { googleSheetsToolpack } from "@/modules/integrations/toolpacks/google-sheets";
 import type {
@@ -148,6 +150,30 @@ describe("a stalled body ends the call at its budget", () => {
     expect(r.outcome).not.toBe(PENDING);
   });
 
+  test("a Google Calendar tool over the MCP server", async () => {
+    let asked = 0;
+    const [tool] = googleCalendarMcpToolpack.build(
+      {
+        ...sel("GOOGLE_CALENDAR_MCP", "calendar_check_availability"),
+        config: { calendarIds: ["primary"] },
+      },
+      toolpackCtx({
+        fetchImpl: ((...args: Parameters<typeof fetch>) => {
+          asked += 1;
+          return stalledBody(...args);
+        }) as unknown as typeof fetch,
+      }),
+    );
+    const r = await settlesOnTheClock(() =>
+      (tool as NonNullable<typeof tool>).invoke({
+        timeMin: "2026-01-05T09:00:00-03:00",
+        timeMax: "2026-01-05T18:00:00-03:00",
+      }),
+    );
+    expect(asked).toBe(1);
+    expectCut(r, /Failed to reach Google Calendar/);
+  });
+
   test("a Google Drive search", async () => {
     const [tool] = googleDriveToolpack.build(
       sel("GOOGLE_DRIVE", "drive_find_file"),
@@ -234,6 +260,25 @@ describe("a stalled body ends the call at its budget", () => {
             resolveToken: async () => "tok",
             assertSafe: async () => undefined,
             fetchImpl: stalledBody,
+          },
+        ),
+      ),
+    );
+  });
+
+  test("the console's calendar list over the MCP server", async () => {
+    expectCut(
+      await settlesOnTheClock(() =>
+        listCredentialCalendarsOverMcp(
+          ctx as unknown as TenantContext,
+          "vault:1",
+          noBase,
+          {
+            resolveEntry: async () => ({ kind: "google_oauth" }),
+            resolveToken: async () => "tok",
+            assertSafe: async () => undefined,
+            fetchImpl: stalledBody,
+            onCall: () => undefined,
           },
         ),
       ),

@@ -72,7 +72,7 @@ export const mcpMeController = new Elysia({
       detail: {
         ...doc(
           "Disconnect an MCP app",
-          "Disconnects an app for the logged-in user: forgets the remembered approval and revokes the user's live access + refresh tokens for that client (existing sessions die immediately). Idempotent and scoped to the caller; another user's connection is unaffected.",
+          "Disconnects an app for the logged-in user: forgets the remembered approval and revokes the user's live access + refresh tokens and unexchanged authorization codes for that client (existing sessions die immediately). Idempotent and scoped to the caller; another user's connection is unaffected.",
         ),
         ...NO_TENANT_SELECTOR,
       },

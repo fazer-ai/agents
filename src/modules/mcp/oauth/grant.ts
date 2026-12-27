@@ -10,6 +10,7 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
 import { roleIn } from "@/lib/tenancy/role-in";
+import { findApproval, isApprovalSufficient } from "./consent";
 import { lockApprovalShared, lockClientShared, lockGrant } from "./grant-lock";
 import { mcpResourceId } from "./metadata";
 import { grantableScopes, issueAccessToken } from "./tokens";
@@ -50,9 +51,8 @@ function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
-// The base client OR a scoped transaction, for the mint alone: the consent decision, the code it
-// mints and the row that records the decision commit together. Not applied to the rest of this
-// module: `/token` mints from its own request and shares no transaction with anything.
+// The transaction the code is minted in: the consent decision, the code and the row that records the
+// decision commit together, and the grant lock taken here is held to that commit.
 type CodeDb = Prisma.TransactionClient;
 
 export interface CreateCodeParams {
@@ -64,19 +64,20 @@ export interface CreateCodeParams {
   codeChallenge: string;
   codeChallengeMethod: string;
   resource?: string | null;
-  base?: CodeDb;
+  base: CodeDb;
 }
 
-// Mints an authorization code (returned once, in clear). Requires PKCE S256.
+// Mints an authorization code (returned once, in clear). Requires PKCE S256. The grant lock orders
+// it against a revocation: a code is either committed before one, which ends it, or minted after.
 export async function createAuthorizationCode(
   params: CreateCodeParams,
 ): Promise<string> {
   if (params.codeChallengeMethod !== "S256") {
     throw new AppError("only PKCE S256 is supported", 400);
   }
-  const base = params.base ?? basePrisma;
   const code = randomBytes(32).toString("base64url");
-  await base.mcpOAuthAuthorizationCode.create({
+  await lockGrant(params.base, params.clientId, params.userId);
+  await params.base.mcpOAuthAuthorizationCode.create({
     data: {
       codeHash: sha256(code),
       clientId: params.clientId,
@@ -91,6 +92,43 @@ export async function createAuthorizationCode(
     },
   });
   return code;
+}
+
+// Mints a code with no consent screen: for a trusted client, or when the remembered approval covers
+// every scope. Null when neither holds. The approval is read under the grant lock, so one that a
+// disconnect forgot while this waited does not issue a code.
+export async function createCodeWithoutConsent(
+  params: Omit<CreateCodeParams, "base"> & {
+    firstParty: boolean;
+    base?: PrismaClient;
+  },
+): Promise<string | null> {
+  const { firstParty, base = basePrisma, ...code } = params;
+  return base.$transaction(async (tx) => {
+    await lockGrant(tx, code.clientId, code.userId);
+    if (!firstParty) {
+      const approval = await findApproval(code.userId, code.clientId, tx);
+      if (!approval || !isApprovalSufficient(approval.scopes, code.scopes))
+        return null;
+    }
+    return createAuthorizationCode({ ...code, base: tx });
+  });
+}
+
+// Ends the codes issued and not exchanged yet, of one user on a client or of every user on it, as
+// part of a revocation and in its transaction. Returns the ones that could still be exchanged: an
+// abandoned code that already expired is no connection to report.
+export async function endCodes(
+  db: Pick<PrismaClient, "mcpOAuthAuthorizationCode">,
+  of: { clientId: string; userId?: bigint },
+): Promise<{ tenantId: bigint | null }[]> {
+  const now = new Date();
+  const ended = await db.mcpOAuthAuthorizationCode.updateManyAndReturn({
+    where: { ...of, consumedAt: null },
+    data: { consumedAt: now },
+    select: { tenantId: true, expiresAt: true },
+  });
+  return ended.filter((code) => code.expiresAt > now);
 }
 
 export interface TokenResponse {
@@ -175,9 +213,6 @@ export async function exchangeAuthorizationCode(
     where: { codeHash },
   });
   if (!row) throw new AppError("invalid_grant", 400);
-  if (row.consumedAt) throw new AppError("invalid_grant", 400);
-  if (row.expiresAt.getTime() < Date.now())
-    throw new AppError("invalid_grant", 400);
   if (row.clientId !== params.clientId)
     throw new AppError("invalid_grant", 400);
   if (row.redirectUri !== params.redirectUri)
@@ -189,20 +224,28 @@ export async function exchangeAuthorizationCode(
     throw new AppError("invalid_grant", 400);
   }
 
-  // Single-use: CAS consume. A concurrent/replayed exchange sees count 0 → reject.
-  const consumed = await base.mcpOAuthAuthorizationCode.updateMany({
-    where: { id: row.id, consumedAt: null },
-    data: { consumedAt: new Date() },
-  });
-  if (consumed.count === 0) throw new AppError("invalid_grant", 400);
-
-  return issuePair(base, {
-    clientId: row.clientId,
-    userId: row.userId,
-    tenantId: row.tenantId,
-    scopes: row.scopes,
-    resource: row.resource ?? params.resource ?? null,
-    familyId: randomBytes(16).toString("hex"),
+  // One transaction, with the locks in the order a refresh takes them: a revocation either sees the
+  // tokens issued here or ends the code first, and a failed write leaves the code unspent.
+  return base.$transaction(async (tx) => {
+    if (!(await lockClientShared(tx, row.clientId)))
+      throw new AppError("invalid_grant", 400);
+    await lockGrant(tx, row.clientId, row.userId);
+    await lockApprovalShared(tx, row.clientId, row.userId);
+    // Single-use: CAS consume. A code already exchanged, ended by a revocation or expired counts 0.
+    const now = new Date();
+    const consumed = await tx.mcpOAuthAuthorizationCode.updateMany({
+      where: { id: row.id, consumedAt: null, expiresAt: { gt: now } },
+      data: { consumedAt: now },
+    });
+    if (consumed.count === 0) throw new AppError("invalid_grant", 400);
+    return issuePair(tx, {
+      clientId: row.clientId,
+      userId: row.userId,
+      tenantId: row.tenantId,
+      scopes: row.scopes,
+      resource: row.resource ?? params.resource ?? null,
+      familyId: randomBytes(16).toString("hex"),
+    });
   });
 }
 

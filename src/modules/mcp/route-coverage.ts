@@ -28,6 +28,8 @@ const META =
   "the instance identity, already on every answer as `instance`; whoami covers the principal";
 const SECRET =
   "sets or mints a secret value, which is entered or shown once in the console";
+const PERSON_ANSWERS =
+  "Google asks a person, and only a person signed in to the console answers: an agent or a key approving would defeat the question.";
 const OAUTH =
   "a browser OAuth or consent step, driven by a redirect a person follows";
 const PICKER = "options for a console picker, read live to fill a form field";
@@ -44,6 +46,7 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
     gap: "guardrails health of one agent",
   },
   "GET /v1/agents/:id/config-health": { tool: "agent_config_health" },
+  "GET /v1/agents/:id/google-health": { tool: "agent_config_health" },
   "GET /v1/agents/:id/call-floor": { tool: "agent_call_floor" },
   "GET /v1/agents/:id/full-detail-usage": {
     gap: "what one agent's kept full turn detail is using; the setting itself is on agent_settings_get",
@@ -230,6 +233,8 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   },
   "POST /v1/integrations/instances": { tool: "integration_create" },
   "PATCH /v1/integrations/instances/:id": { tool: "integration_update" },
+  "GET /v1/integrations/instances/:id/switch": { tool: "integration_switch" },
+  "POST /v1/integrations/instances/:id/switch": { tool: "integration_switch" },
   "POST /v1/integrations/instances/:id/route-token": { none: SECRET },
   "POST /v1/integrations/instances/:id/test-reception": {
     gap: "test an inbound notification against a saved integration, stage by stage",
@@ -304,6 +309,16 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /v1/vault/:id/oauth/google/authorize": { none: OAUTH },
   "GET /v1/vault/:id/oauth/google/status": { none: OAUTH },
   "POST /v1/vault/:id/oauth/google/disconnect": { none: OAUTH },
+  "GET /v1/vault/:id/oauth/google/approval": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/request": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/answer": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/approval/changes": { none: PERSON_ANSWERS },
+  "POST /v1/vault/:id/oauth/google/test": {
+    gap: "the connection test of a Google credential",
+  },
+  "GET /v1/vault/:id/oauth/google/usage": {
+    gap: "the per-day count of calls to Google's MCP servers for one credential",
+  },
   "GET /v1/oauth/google/callback": { none: OAUTH },
   "POST /v1/vault/:id/oauth/mcp/authorize": { none: OAUTH },
   "GET /v1/vault/:id/oauth/mcp/status": { none: OAUTH },

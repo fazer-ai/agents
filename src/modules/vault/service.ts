@@ -1822,6 +1822,33 @@ export async function persistRefreshedOAuthSecret<
   });
 }
 
+// Records that the provider refused `refreshToken`, only while it is still the stored one: a reconnect
+// that landed during the refused call put another in its place. No audit row, the credential is the same.
+export async function markOAuthGrantRefused(
+  ctx: TenantContext,
+  id: bigint,
+  refreshToken: string,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, ctx, async (db) => {
+    await db.$queryRaw`SELECT id FROM vault_entries WHERE id = ${id} FOR UPDATE`;
+    const row = await db.vaultEntry.findFirst({
+      where: { id },
+      select: { secret: true },
+    });
+    if (!row) return;
+    const stored = decryptJson<{
+      refreshToken?: string;
+      grantRefusedAt?: number;
+    }>(row.secret);
+    if (stored.refreshToken !== refreshToken || stored.grantRefusedAt) return;
+    await db.vaultEntry.updateMany({
+      where: { id },
+      data: { secret: encryptJson({ ...stored, grantRefusedAt: Date.now() }) },
+    });
+  });
+}
+
 export async function deleteVaultEntry(
   ctx: TenantContext,
   id: bigint,

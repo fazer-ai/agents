@@ -36,6 +36,21 @@ export interface ProactiveInboxView {
   templatesRead: boolean;
 }
 
+// The inboxes as just read, each one whose templates Chatwoot did not answer with the ones read before.
+export function keepTemplatesRead(
+  answered: ProactiveInboxView[],
+  before: readonly ProactiveInboxView[],
+): ProactiveInboxView[] {
+  return answered.map((i) =>
+    i.templatesRead === false
+      ? {
+          ...i,
+          templates: before.find((b) => b.id === i.id)?.templates ?? [],
+        }
+      : i,
+  );
+}
+
 export interface ProactiveOptionView {
   index: number;
   text: string;

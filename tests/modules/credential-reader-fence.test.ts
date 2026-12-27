@@ -46,6 +46,8 @@ const ALLOWED: Record<string, string> = {
     "same as assemble.ts, for the Discover path",
   "src/modules/integrations/google-calendar.service.ts":
     "asks for one specific kind (google_oauth) by name and refuses everything else",
+  "src/modules/integrations/google-calendar-mcp.service.ts":
+    "same as google-calendar",
   "src/modules/integrations/google-drive.service.ts": "same as google-calendar",
   "src/modules/integrations/google-sheets.service.ts":
     "same as google-calendar",

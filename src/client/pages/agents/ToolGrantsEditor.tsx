@@ -123,6 +123,7 @@ function integrationIcon(catalogType: string): LucideIcon {
     case "ASAAS":
       return AsaasLogo;
     case "GOOGLE_CALENDAR":
+    case "GOOGLE_CALENDAR_MCP":
       return CalendarLogo;
     case "GOOGLE_DRIVE":
       return DriveLogo;

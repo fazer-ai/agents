@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
+import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { AppError } from "@/lib/errors";
 import { fetchBounded, fetchBoundedNoBody } from "@/lib/outbound";
@@ -9,7 +10,11 @@ import {
   newNonce,
   OAUTH_CALLBACK_SCRIPT,
 } from "./oauth-core";
-import { persistRefreshedOAuthSecret, vaultRefWhere } from "./service";
+import {
+  markOAuthGrantRefused,
+  persistRefreshedOAuthSecret,
+  vaultRefWhere,
+} from "./service";
 
 // Re-export the shared OAuth primitives under their existing names so callers of this module
 // (oauth-google.controller.ts, tests) keep importing them from here.
@@ -53,6 +58,12 @@ export interface GoogleOAuthCredential {
   expiresAt?: number;
   scopes?: string[];
   email?: string;
+  // The account's stable Google id (the id_token's `sub`): unlike the email, a Workspace admin
+  // renaming the account does not change it. Absent on a credential connected before it was kept.
+  sub?: string;
+  // When Google last refused the refresh token (`invalid_grant`: revoked or expired), ms since epoch.
+  // The tokens stay, so each use still asks Google, and an accepted refresh or a reconnect drops this.
+  grantRefusedAt?: number;
 }
 
 export interface GoogleOAuthState {
@@ -187,20 +198,28 @@ interface GoogleTokenResponse {
   error_description?: string;
 }
 
-// Decodes the email claim from the id_token. NOTE: signature verification is intentionally skipped —
-// the id_token arrives in the token-endpoint response over TLS directly from Google (not relayed by
-// the browser), so its integrity is already established by the transport; we only read the email.
-function emailFromIdToken(idToken: string | undefined): string {
-  if (!idToken) return "";
+// Decodes the email and `sub` claims from the id_token. NOTE: signature verification is intentionally
+// skipped — the id_token arrives in the token-endpoint response over TLS directly from Google (not
+// relayed by the browser), so its integrity is already established by the transport; we only read
+// the claims.
+function claimsFromIdToken(idToken: string | undefined): {
+  email: string;
+  sub: string;
+} {
+  const none = { email: "", sub: "" };
+  if (!idToken) return none;
   const parts = idToken.split(".");
-  if (parts.length !== 3) return "";
+  if (parts.length !== 3) return none;
   try {
     const payload = JSON.parse(
       Buffer.from(parts[1] as string, "base64url").toString("utf8"),
-    ) as { email?: unknown };
-    return typeof payload.email === "string" ? payload.email : "";
+    ) as { email?: unknown; sub?: unknown };
+    return {
+      email: typeof payload.email === "string" ? payload.email : "",
+      sub: typeof payload.sub === "string" ? payload.sub : "",
+    };
   } catch {
-    return "";
+    return none;
   }
 }
 
@@ -242,6 +261,7 @@ export interface ExchangedTokens {
   expiresIn: number;
   scopes: string[];
   email: string;
+  sub: string;
 }
 
 export async function exchangeCodeForTokens(params: {
@@ -279,7 +299,7 @@ export async function exchangeCodeForTokens(params: {
     refreshToken: json.refresh_token,
     expiresIn: json.expires_in ?? 3600,
     scopes: (json.scope ?? "").split(/\s+/).filter(Boolean),
-    email: emailFromIdToken(json.id_token),
+    ...claimsFromIdToken(json.id_token),
   };
 }
 
@@ -307,6 +327,24 @@ export async function revokeGoogleToken(refreshToken: string): Promise<void> {
 
 // ── refresh on consumption ──
 
+function isGrantRefused(err: unknown): boolean {
+  return (
+    err instanceof AppError && err.translationParams?.reason === "invalid_grant"
+  );
+}
+
+// For the calls a person makes on the credential's screen: what to do about a refused refresh token
+// instead of Google's code for it. Any other error comes back as it is.
+export function askToReconnect(err: unknown): unknown {
+  return isGrantRefused(err)
+    ? new AppError(
+        "Google no longer accepts this credential's access: it was revoked or it expired. Reconnect the Google account.",
+        400,
+        "errors.googleOAuthReconnect",
+      )
+    : err;
+}
+
 // Returns a fresh access token for a stored google_oauth entry, refreshing via Google when the
 // current one is within REFRESH_BUFFER_MS of expiry. The DB reads/writes are short scoped
 // transactions; the Google refresh call happens BETWEEN them (never inside a tx). The new token is
@@ -316,6 +354,22 @@ export async function ensureFreshGoogleAccessToken(
   entryId: bigint,
   base: PrismaClient = basePrisma,
 ): Promise<string> {
+  return (await ensureFreshGoogleAccess(ctx, entryId, base)).accessToken;
+}
+
+// The same, with the Google account (the consent's verified email, lowercased) read from the SAME
+// snapshot of the entry as the token. A reconnect can put another account under the entry between
+// two reads, so a caller that records which account a call went to takes both from here.
+export async function ensureFreshGoogleAccess(
+  ctx: TenantContext,
+  entryId: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<{
+  accessToken: string;
+  email: string | null;
+  sub: string | null;
+  clientId: string;
+}> {
   const ref = `vault:${entryId}`;
   const cred = await runScopedOn(base, ctx, async (db) => {
     const entry = await db.vaultEntry.findFirst({
@@ -346,17 +400,34 @@ export async function ensureFreshGoogleAccessToken(
     );
   }
 
+  const email = cred.email?.trim() ? cred.email.trim().toLowerCase() : null;
+  const sub = cred.sub?.trim() ? cred.sub.trim() : null;
   // Still fresh: nothing to do.
   if (cred.expiresAt && cred.expiresAt > Date.now() + REFRESH_BUFFER_MS) {
-    return cred.accessToken;
+    return {
+      accessToken: cred.accessToken,
+      email,
+      sub,
+      clientId: cred.clientId,
+    };
   }
 
   // Refresh (network, OUTSIDE any tx).
+  const refreshToken = cred.refreshToken;
   const json = await postToken({
     grant_type: "refresh_token",
     client_id: cred.clientId,
     client_secret: cred.clientSecret,
-    refresh_token: cred.refreshToken,
+    refresh_token: refreshToken,
+  }).catch(async (err: unknown) => {
+    if (isGrantRefused(err)) {
+      // The caller gets Google's refusal whether or not the mark could be written.
+      await markOAuthGrantRefused(ctx, entryId, refreshToken, base).catch(
+        (e: unknown) =>
+          logger.warn({ err: e }, "google oauth: refusal not recorded"),
+      );
+    }
+    throw err;
   });
   if (!json.access_token) {
     throw new AppError(
@@ -373,6 +444,7 @@ export async function ensureFreshGoogleAccessToken(
     refreshToken: json.refresh_token ?? cred.refreshToken,
     expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
     scopes: json.scope ? json.scope.split(/\s+/).filter(Boolean) : cred.scopes,
+    grantRefusedAt: undefined,
   };
 
   // Through the seam, not straight at the column: see `persistRefreshedOAuthSecret`, which writes
@@ -380,7 +452,12 @@ export async function ensureFreshGoogleAccessToken(
   // scopes the grant changed upstream). A renewed access token on its own is bookkeeping.
   await persistRefreshedOAuthSecret(ctx, entryId, refreshed, base);
 
-  return refreshed.accessToken as string;
+  return {
+    accessToken: refreshed.accessToken as string,
+    email,
+    sub,
+    clientId: cred.clientId,
+  };
 }
 
 // ── callback HTML (CSP-safe) ──
@@ -408,6 +485,9 @@ export function buildCallbackHtml(
 // client secret.
 export interface GoogleOAuthStatus {
   connected: boolean;
+  // Google refused the stored refresh token, so only a new consent brings the connection back.
+  // `email` and `scopes` are then the ones of the connection that ended.
+  needsReconnect?: boolean;
   email?: string;
   scopes?: string[];
   expiresAt?: string;
@@ -416,6 +496,13 @@ export interface GoogleOAuthStatus {
 export function projectStatus(cred: GoogleOAuthCredential): GoogleOAuthStatus {
   const connected = !!(cred.accessToken && cred.refreshToken);
   if (!connected) return { connected: false };
+  if (cred.grantRefusedAt)
+    return {
+      connected: false,
+      needsReconnect: true,
+      email: cred.email,
+      scopes: cred.scopes,
+    };
   return {
     connected: true,
     email: cred.email,

@@ -30,7 +30,7 @@ The session JWT carries `pwd`, an HMAC of the account's current password hash ke
 
 ## How long a session lasts
 
-A session ends after 30 days without use, and never later than 180 days after the sign-in, however much it is used. `GET /api/auth/me` extends it (`extendSession` in `src/api/lib/auth.ts`): it writes the cookie again with a later end, only when that moves the end by at least a day, so a session in daily use gets about one new cookie a day.
+A session ends after 30 days without use, and never later than 180 days after the sign-in, however much it is used. `GET /api/auth/me` extends it (`extendSession` in `src/api/lib/auth.ts`): it writes the cookie again with a later end, only when that moves the end by at least a day or takes it to the 180 days, so a session in daily use gets about one new cookie a day.
 
 - **The extended cookie is the same session**: same `jti`, sign-in method and time, and password fingerprint. Older copies keep working until their own end, and a logout with any of them ends them all.
 - **The 180 days count from the sign-in**, which the token carries as `start`. A password change and an invitation accepted while signed in re-sign the cookie without being a sign-in, so they keep it (`continues` and `proofSessionId` in `setAuthCookie`).

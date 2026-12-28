@@ -40,7 +40,7 @@ const COOKIE_NAME = "fazerai_auth_token";
 const LEGACY_COOKIE_NAME = "secretaria_v4_auth_token";
 // How long a session lasts (docs/auth.md): 30 days without use, and never past 180 days from the
 // sign-in, however much it is used. Extending it rewrites the cookie only when that moves its end by
-// at least a day.
+// at least a day, or takes it to the 180 days.
 const DAY_S = 60 * 60 * 24;
 const SESSION_IDLE_S = 30 * DAY_S;
 const SESSION_MAX_S = 180 * DAY_S;
@@ -650,7 +650,9 @@ export const authPlugin = new Elysia({ name: "auth" })
           if (!payload.jti || typeof payload.exp !== "number") return;
           const start = sessionStart(payload);
           const exp = sessionEnd(start);
-          if (exp - payload.exp < SESSION_EXTEND_STEP_S) return;
+          // The last step, up to the 180 days, is usually under a day, and happens once.
+          const last = exp === start + SESSION_MAX_S && exp > payload.exp;
+          if (exp - payload.exp < SESSION_EXTEND_STEP_S && !last) return;
           const { iat: _iat, ...claims } = payload;
           writeSessionCookie(await jwt.sign({ ...claims, start, exp }), exp);
         } catch (error) {

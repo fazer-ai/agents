@@ -221,6 +221,22 @@ describe.skipIf(!dbUp)("a session in use is extended", () => {
     });
   });
 
+  test("the last extension reaches the 180 days even when it is under a day, and only once", async () => {
+    // Last extended 149.5 days after the sign-in, and read again at 150.4.
+    const signedIn = await aged(await signIn(), 20);
+    let session = (await me(signedIn)).cookie as string;
+    for (const days of [20, 20, 20, 20, 20, 20, 9.5]) {
+      session = (await me(await aged(session, days))).cookie as string;
+    }
+    session = await aged(session, 0.9);
+    const { cookie } = await me(session);
+    near(claimsOf(cookie as string).exp, now() + 29.6 * DAY);
+    expect(await me(cookie as string)).toMatchObject({
+      signedIn: true,
+      cookie: null,
+    });
+  });
+
   test("logging out with the older copy ends the extended one, until past its end", async () => {
     const older = await aged(await signIn(), 25);
     const extended = (await me(older)).cookie as string;

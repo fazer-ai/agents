@@ -12,6 +12,8 @@ export interface Plan {
   "Join Filter"?: string;
   "Hash Cond"?: string;
   "Merge Cond"?: string;
+  "Join Type"?: string;
+  "Parent Relationship"?: string;
   Plans?: Plan[];
 }
 
@@ -86,15 +88,28 @@ function holds(filter: string, predicate: string, enums: Set<string>): boolean {
   });
 }
 
+// The lookups under the inner side of a nested loop, written as a join: `(job_id = j.id)`. The planner of a
+// nearly empty table may walk one side and look the other up, where a full one is read from the other end.
+function lookups(p?: Plan): string[] {
+  if (!p || p["Parent Relationship"] === "SubPlan") return [];
+  return [
+    ...(p["Index Cond"] ? [p["Index Cond"]] : []),
+    ...(p.Plans ?? []).flatMap(lookups),
+  ];
+}
+
 // The columns of `alias` a join compares bare. A cast or a concatenation on the other side is not
 // leakproof, so it does not count (docs/tenancy.md, "a key built from an outer row").
 function joined(alias: string | undefined, conditions: string[]): string[] {
-  return conditions.flatMap((c) =>
-    [...c.matchAll(/\((\w+)\.(\w+) = (\w+)\.(\w+)\)/g)].flatMap((m) => [
+  return conditions.flatMap((c) => [
+    ...[...c.matchAll(/\((\w+)\.(\w+) = (\w+)\.(\w+)\)/g)].flatMap((m) => [
       ...(m[1] === alias ? [m[2] as string] : []),
       ...(m[3] === alias ? [m[4] as string] : []),
     ]),
-  );
+    ...[...c.matchAll(/\(\w+ = (\w+)\.(\w+)\)/g)].flatMap((m) =>
+      m[1] === alias ? [m[2] as string] : [],
+    ),
+  ]);
 }
 
 // The database of a test run is nearly empty, so the planner may filter by an indexed column after
@@ -127,6 +142,7 @@ export function readsNoIndexNarrows(
     ...(["Join Filter", "Hash Cond", "Merge Cond"] as const).flatMap(
       (k) => p[k] ?? [],
     ),
+    ...(p["Join Type"] === "Inner" ? lookups(p.Plans?.[1]) : []),
   ];
   return [
     ...(hit ? [p] : []),

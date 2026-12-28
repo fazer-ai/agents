@@ -127,6 +127,40 @@ describe("the reads no index narrows", () => {
     expect(join({ "Join Filter": "(j.id = a.job_id)" }, "other")).toBe(1);
   });
 
+  test("so does the lookup an inner nested loop makes from it, the join read from the other end", () => {
+    const loop = (cond: string, p: Partial<Plan> = {}, inner = {}) =>
+      flagged({
+        "Node Type": "Nested Loop",
+        "Join Type": "Inner",
+        ...p,
+        Plans: [
+          scan({ Alias: "j", Filter: status }),
+          {
+            "Node Type": "Memoize",
+            Plans: [
+              {
+                "Node Type": "Index Scan",
+                "Relation Name": "notes",
+                Alias: "n",
+                "Index Cond": cond,
+                ...inner,
+              },
+            ],
+          },
+        ],
+      });
+    expect(loop("(job_id = j.id)")).toBe(0);
+    expect(loop("((tenant_id = '1'::bigint) AND (job_id = j.id))")).toBe(0);
+    expect(loop("(job_id = j.attempts)")).toBe(1);
+    expect(loop("(job_id = other.id)")).toBe(1);
+    expect(loop("(job_key = (j.id)::text)")).toBe(1);
+    // Every row of the outer side is wanted there, or the lookup is not the join.
+    expect(loop("(job_id = j.id)", { "Join Type": "Left" })).toBe(1);
+    expect(
+      loop("(job_id = j.id)", {}, { "Parent Relationship": "SubPlan" }),
+    ).toBe(1);
+  });
+
   test("a LIKE or a JSON field alone is one too", () => {
     const by = (filter: string) => flagged(scan({ Filter: filter }));
     expect(by("(dedupe_key ~~ 'a:%'::text)")).toBe(1);

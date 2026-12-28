@@ -57,6 +57,16 @@ const ACCEPTED: { table: string; sql: RegExp; why: string }[] = [
     sql: /^SELECT COUNT\(\*\) .*"occurrence_monitors"\."config"#>/s,
     why: "The monitors that use a credential: a thousand of them take 2.8 ms.",
   },
+  {
+    table: "execution_logs",
+    sql: /^SELECT .* FROM "public"\."execution_logs" WHERE .*"execution_logs"\."detail"#>/s,
+    why: "The log page filtered by a tool or an observed guardrail: newest first, so a tool with lines takes 3.5 ms. One with none walks them all, 0.33 s, 0.44 s at worst.",
+  },
+  {
+    table: "issued_documents",
+    sql: /^\s*SELECT "id" FROM "issued_documents" .*"title" ILIKE/s,
+    why: "The search of issued documents by title or number, which no index holds: 0.22 s, 0.25 s at worst.",
+  },
 ];
 
 interface Recorded {

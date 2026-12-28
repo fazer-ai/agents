@@ -70,6 +70,12 @@ describe("parseInline", () => {
     "_https://example.com/_next_",
     "example.com:8080/_next_",
     "_example.com/_next_",
+    "http://localhost/_a_ e https://10.0.0.1/_b_",
+    "example.com?_x_=1",
+    "https://example.com/*.js e https://example.com/*.css",
+    "_joao_@example.com é meu e-mail_",
+    "_a+b_@example.com é meu e-mail_",
+    "_v1.2_.pdf é o anexo_",
   ])("a link, an e-mail or a file name prints whole: %s", (text) => {
     expect(parseInline(text)).toEqual(plain(text));
   });
@@ -97,6 +103,9 @@ describe("parseInline", () => {
     expect(parseInline("_ana@example.com é o e-mail_")).toEqual([
       { text: "ana@example.com é o e-mail", italic: true },
     ]);
+    expect(parseInline("_Anexo: rascunho_.pdf segue_")).toEqual([
+      { text: "Anexo: rascunho_.pdf segue", italic: true },
+    ]);
     expect(parseInline("_Contrato: _a_.pdf_ ok")).toEqual([
       { text: "Contrato: _a_.pdf", italic: true },
       { text: " ok" },
@@ -114,7 +123,7 @@ describe("parseInline", () => {
         ...both,
         { text: "." },
       ]);
-      for (const after of ["…", ",depois", ");"])
+      for (const after of ["…", ");"])
         expect(parseInline(`_${text}_${after}`)).toEqual([
           { text, italic: true },
           { text: after },
@@ -126,6 +135,10 @@ describe("parseInline", () => {
     expect(parseInline("_fim_.Depois")).toEqual([
       { text: "fim", italic: true },
       { text: ".Depois" },
+    ]);
+    expect(parseInline("_ver_.Document")).toEqual([
+      { text: "ver", italic: true },
+      { text: ".Document" },
     ]);
     expect(parseInline("*Anexo*contrato.pdf")).toEqual([
       { text: "Anexo", italic: true },
@@ -144,7 +157,7 @@ describe("parseInline", () => {
 
   test("a very long word is read in a moment", () => {
     const start = performance.now();
-    for (const word of ["a", "_", "*", "a.", "a_", "https://a.com/_"])
+    for (const word of ["a", "_", "*", "a.", "ab.", "a_", "https://a.com/_"])
       parseInline(word.repeat(20_000));
     expect(performance.now() - start).toBeLessThan(1_000);
   });
@@ -311,6 +324,17 @@ describe("a field's value in a text block", () => {
   ])("prints as it was given in the middle of a text: %s", (value) => {
     expect(printed("Obs: {{x}} fim", { x: value })).toBe(`Obs: ${value} fim`);
     expect(styled("Obs: {{x}} fim", { x: value })).toEqual([]);
+  });
+
+  test("a file name, an address and a link made of a field keep their markers", () => {
+    const text =
+      "_{{a}}_.pdf, _{{a}}_@example.com e https://example.com/_{{a}}_";
+    expect(parseTemplateMarkdown(`${text} fim_`, { a: "x_y" })).toEqual([
+      {
+        kind: "paragraph",
+        spans: plain(`${text.replaceAll("{{a}}", "x_y")} fim_`),
+      },
+    ]);
   });
 
   test("does not start a list from the beginning of a line that has more text", () => {

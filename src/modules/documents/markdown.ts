@@ -40,7 +40,7 @@ const wrappedOr = (chars: string) =>
   `(?<![${chars}])(?:\\*[${chars}]+\\*|[${chars}]+)`;
 const NAME = `\\p{L}\\p{N}_.${HELD}\\-`;
 const LITERAL_RES = [
-  /(?:https?:\/\/|www\.|(?<![\p{L}\p{N}.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[/?])\S*/giu,
+  /(?:https?:\/\/|(?<![\p{L}\p{N}.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[/?])\S*/giu,
   new RegExp(`${wrappedOr(`${NAME}%+`)}@[a-z0-9-]+(?:\\.[a-z0-9-]+)+`, "giu"),
   new RegExp(
     `${wrappedOr(NAME)}\\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|md|json|xml|html?|zip|rar|7z|png|jpe?g|gif|webp|svg|heic|mp[34]|ogg|wav|mov)(?![\\p{L}\\p{N}])`,
@@ -78,7 +78,7 @@ function literalMarkers(text: string): Set<number> {
         const own =
           at === from
             ? inside((i) => canClose(text, i, ch))
-            : at === last || AFTER_LINK_RE.test(text[at + 1] ?? "")
+            : at === last
               ? inside((i) => startsItalic(text, i, ch))
               : true;
         if (own) literal.add(at);

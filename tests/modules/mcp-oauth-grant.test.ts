@@ -128,7 +128,7 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
 
   test("wrong PKCE verifier is rejected", async () => {
     const code = await mintCode(randomBytes(32).toString("base64url"));
-    expect(
+    await expect(
       exchangeAuthorizationCode({
         code,
         clientId: CLIENT,
@@ -142,7 +142,7 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
   test("redirect_uri mismatch is rejected", async () => {
     const verifier = randomBytes(32).toString("base64url");
     const code = await mintCode(verifier);
-    expect(
+    await expect(
       exchangeAuthorizationCode({
         code,
         clientId: CLIENT,
@@ -163,7 +163,7 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
       codeVerifier: verifier,
       base: suDb,
     });
-    expect(
+    await expect(
       exchangeAuthorizationCode({
         code,
         clientId: CLIENT,

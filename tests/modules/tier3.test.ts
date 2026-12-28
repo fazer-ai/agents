@@ -414,7 +414,7 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(persisted.chatwootAgentBotId).toBe(77);
 
     // cross-tenant agent → rejected BEFORE any network (no extra bot/connect calls)
-    expect(
+    await expect(
       bindInbox(
         ctx(tenant),
         inbox.id,

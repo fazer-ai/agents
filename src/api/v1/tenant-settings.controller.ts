@@ -6,6 +6,7 @@ import {
   successResponses,
 } from "@/api/lib/openapi";
 import { tRanged } from "@/api/lib/ranged";
+import { uploadedFile } from "@/api/lib/uploaded-file";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import {
@@ -524,7 +525,10 @@ export const tenantSettingsController = new Elysia({
     "/company/logo",
     async ({ tenantContext, body }) => ({
       instance: instanceIdentity,
-      company: await setCompanyLogo(ctxOrThrow(tenantContext), body.file),
+      company: await setCompanyLogo(
+        ctxOrThrow(tenantContext),
+        uploadedFile(body.file),
+      ),
     }),
     {
       requireRole: "TENANT_ADMIN",

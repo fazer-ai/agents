@@ -84,7 +84,8 @@ describe("the groups of a window", () => {
     expect(week.tick("2026-03-09")).toBe("Mar 11");
     const month = periodLabels("en-US", "month", bounds);
     expect(month.long("2026-03-01")).toBe("March 2026");
-    expect(month.tick("2026-03-01")).toBe("Mar 26");
+    // CLDR 49 writes the short year with an apostrophe, and the runtime decides which data it has.
+    expect(month.tick("2026-03-01")).toMatch(/^Mar ’?26$/);
     expect(periodLabels("en-US", "day").long("2026-03-09")).toBe("Mar 9");
   });
 

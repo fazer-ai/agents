@@ -18,9 +18,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import * as AuthModule from "@/client/contexts/AuthContext";
-import * as ThemeModule from "@/client/contexts/ThemeContext";
-import * as UpdatesModule from "@/client/contexts/UpdatesContext";
 import { stubClientEnv } from "@/tests/utils/client-env";
 import { stubExports } from "@/tests/utils/module-stub";
 
@@ -37,6 +34,13 @@ stubClientEnv({
   APP_VERSION: "9.9.1",
   APP_BUILD_ID: "9.9.1+a",
 });
+
+// The modules stubbed below are imported after the mock. Bun evaluates a module that depends on a
+// mocked one again, so a static import can hold an earlier instance than the one the code under test
+// reads, and the stub would land on the wrong one.
+const AuthModule = await import("@/client/contexts/AuthContext");
+const ThemeModule = await import("@/client/contexts/ThemeContext");
+const UpdatesModule = await import("@/client/contexts/UpdatesContext");
 
 let update = {
   available: false,

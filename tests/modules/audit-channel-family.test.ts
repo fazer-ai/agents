@@ -463,7 +463,7 @@ describe.skipIf(!dbUp)("the channel family records its own changes", () => {
       where: { id: dep.id },
       data: { adminToken: "isto-nao-e-um-blob" },
     });
-    expect(
+    await expect(
       rotateChatwootDeploymentToken(
         ctx(),
         "cw-outro-token",

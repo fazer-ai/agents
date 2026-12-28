@@ -151,7 +151,7 @@ function citesRepoFile(description: string, files: RepoFiles): boolean {
 
 // The files git tracks in the working directory, or null when there is no git to ask (a source
 // archive, an image without it): the file check is then off, and the other checks still run.
-type GitRun = (cmd: string[]) => { exitCode: number; stdout: Buffer };
+type GitRun = (cmd: string[]) => { exitCode: number | null; stdout: Buffer };
 const runGit: GitRun = (cmd) =>
   Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
 

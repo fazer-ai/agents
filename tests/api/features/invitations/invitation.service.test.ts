@@ -108,7 +108,7 @@ describe.skipIf(!dbUp)("invitation service (DB)", () => {
   });
 
   test("createInvite refuses SUPER_ADMIN role", async () => {
-    expect(
+    await expect(
       createInvite(
         inviter(tenantA),
         {
@@ -159,7 +159,7 @@ describe.skipIf(!dbUp)("invitation service (DB)", () => {
     expect(user.role).toBe("TENANT_ADMIN");
     expect(user.email).toBe("join@x.com");
     // Second accept of the same token → rejected (consumed).
-    expect(
+    await expect(
       acceptInvite({ token: inv.token, password: "supersecret" }, appDb),
     ).rejects.toBeInstanceOf(InviteInvalidError);
   });
@@ -175,8 +175,8 @@ describe.skipIf(!dbUp)("invitation service (DB)", () => {
       },
       appDb,
     );
-    expect(findValidInviteByToken(inv.token, appDb)).resolves.toBeNull();
-    expect(
+    await expect(findValidInviteByToken(inv.token, appDb)).resolves.toBeNull();
+    await expect(
       acceptInvite({ token: inv.token, password: "supersecret" }, appDb),
     ).rejects.toBeInstanceOf(InviteInvalidError);
   });
@@ -190,7 +190,7 @@ describe.skipIf(!dbUp)("invitation service (DB)", () => {
         role: "AGENT",
       }),
     });
-    expect(
+    await expect(
       createInvite(
         inviter(tenantA),
         {
@@ -219,7 +219,7 @@ describe.skipIf(!dbUp)("invitation service (DB)", () => {
     expect(bList.some((i) => i.email === "scoped@x.com")).toBe(false);
 
     // tenant B cannot revoke tenant A's invite.
-    expect(
+    await expect(
       revokeInvite(inviter(tenantB), BigInt(inv.id), appDb),
     ).rejects.toBeInstanceOf(InviteNotFoundError);
     await revokeInvite(inviter(tenantA), BigInt(inv.id), appDb);

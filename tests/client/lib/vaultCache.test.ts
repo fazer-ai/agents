@@ -290,7 +290,7 @@ describe("useVaultRefs", () => {
 describe("a failed vault load", () => {
   test("rejects instead of resolving to an empty list", async () => {
     failNext = true;
-    expect(loadVault()).rejects.toThrow();
+    await expect(loadVault()).rejects.toThrow();
   });
 
   test("leaves useVaultRefs at not-loaded", async () => {

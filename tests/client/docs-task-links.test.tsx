@@ -4,9 +4,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import * as AuthModule from "@/client/contexts/AuthContext";
-import * as BrandingModule from "@/client/contexts/BrandingContext";
-import * as ThemeModule from "@/client/contexts/ThemeContext";
 import { stubClientEnv } from "@/tests/utils/client-env";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 import { stubExports } from "@/tests/utils/module-stub";
@@ -19,6 +16,13 @@ import { stubExports } from "@/tests/utils/module-stub";
 // node serializes a cyclic happy-dom tree and stalls the runner.
 
 stubClientEnv({ IS_FREE: true, EDITION: "free" });
+
+// The modules stubbed below are imported after the mock. Bun evaluates a module that depends on a
+// mocked one again, so a static import can hold an earlier instance than the one the code under test
+// reads, and the stub would land on the wrong one.
+const AuthModule = await import("@/client/contexts/AuthContext");
+const BrandingModule = await import("@/client/contexts/BrandingContext");
+const ThemeModule = await import("@/client/contexts/ThemeContext");
 
 let productLinks = true;
 stubExports(BrandingModule, {

@@ -146,6 +146,7 @@ export const STORED: Record<string, unknown> = {
   contactFields: { context: ["email"], writable: [] },
   takeover: { onHumanReply: false },
   conversationNotes: { toolsUsed: "activity", errors: "note" },
+  readReceipt: { mode: "never" },
   otherInboxes: {
     enabled: true,
     inboxes: [{ instanceId: 3, inboxId: 12 }],

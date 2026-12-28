@@ -145,6 +145,10 @@ import {
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import type { MonitoringEngine } from "@/modules/observe/settings";
+import {
+  type ReadReceiptConfig,
+  readReadReceiptConfig,
+} from "@/modules/read-receipt/settings";
 import { DEFAULT_EXTRACTION_PROMPT } from "@/modules/vision/prompt-default";
 import { DEFAULT_CALL_VOICE } from "@/modules/voice-call/settings";
 import {
@@ -744,6 +748,7 @@ function readBehaviorState(a: Agent) {
     },
     // NOTE: Off unless the stored bag says otherwise, through readConversationNotesConfig.
     conversationNotes: readConversationNotesConfig(s),
+    readReceipt: readReadReceiptConfig(s),
     // NOTE: through the SAME reader the runtime uses, not a hand-rolled check: a bag that came from
     // REST or an import can carry the string "true", which the runtime honors — reading it stricter
     // here would show the switch off while values were being logged, and would then persist that lie
@@ -1227,6 +1232,9 @@ function AgentEditor() {
   });
   const [conversationNotes, setConversationNotes] =
     useState<ConversationNotesState>({ toolsUsed: "off", errors: "off" });
+  const [readReceipt, setReadReceipt] = useState<ReadReceiptConfig>(() =>
+    readReadReceiptConfig({}),
+  );
   const [otherInboxes, setOtherInboxes] = useState<OtherInboxesState>(() =>
     readOtherInboxesState({}),
   );
@@ -1883,6 +1891,7 @@ function AgentEditor() {
       setModelFallback(b.modelFallback);
       setTakeover(b.takeover);
       setConversationNotes(b.conversationNotes);
+      setReadReceipt(b.readReceipt);
       setOtherInboxes(b.otherInboxes);
       setAttributeContext(b.attributeContext);
       setContactFields(b.contactFields);
@@ -1941,6 +1950,7 @@ function AgentEditor() {
     if (chat) setModelFallback(b.modelFallback);
     setTakeover(b.takeover);
     setConversationNotes(b.conversationNotes);
+    setReadReceipt(b.readReceipt);
     setOtherInboxes(b.otherInboxes);
     setAttributeContext(b.attributeContext);
     setContactFields(b.contactFields);
@@ -2215,6 +2225,7 @@ function AgentEditor() {
       contactFields: f.contactFields,
       takeover: f.takeover,
       conversationNotes: f.conversationNotes,
+      readReceipt: f.readReceipt,
       otherInboxes: f.otherInboxes,
     };
   }
@@ -2251,6 +2262,7 @@ function AgentEditor() {
       contactFields,
       takeover,
       conversationNotes,
+      readReceipt,
       otherInboxes,
     } = f;
     return {
@@ -2371,6 +2383,7 @@ function AgentEditor() {
         toolsUsed: conversationNotes.toolsUsed,
         errors: conversationNotes.errors,
       },
+      readReceipt: { mode: readReceipt.mode },
       ...otherInboxesPatch(otherInboxes, agentMode === "monitoring"),
     };
   }
@@ -2469,6 +2482,7 @@ function AgentEditor() {
     contactFields: typeof contactFields;
     takeover: typeof takeover;
     conversationNotes: typeof conversationNotes;
+    readReceipt: typeof readReceipt;
     otherInboxes: typeof otherInboxes;
     observability: typeof observability;
     memory: MemoryState;
@@ -2516,6 +2530,7 @@ function AgentEditor() {
     contactFields,
     takeover,
     conversationNotes,
+    readReceipt,
     otherInboxes,
     observability,
     memory,
@@ -2581,6 +2596,7 @@ function AgentEditor() {
       contactFields: b.contactFields,
       takeover: b.takeover,
       conversationNotes: b.conversationNotes,
+      readReceipt: b.readReceipt,
       otherInboxes: b.otherInboxes,
       observability: b.observability,
       memory: b.memory,
@@ -3765,6 +3781,7 @@ function AgentEditor() {
     setModelFallback(b.modelFallback);
     setTakeover(b.takeover);
     setConversationNotes(b.conversationNotes);
+    setReadReceipt(b.readReceipt);
     setOtherInboxes(b.otherInboxes);
     setAttributeContext(b.attributeContext);
     setContactFields(b.contactFields);
@@ -5956,6 +5973,8 @@ function AgentEditor() {
                 setTakeover={setTakeover}
                 conversationNotes={conversationNotes}
                 setConversationNotes={setConversationNotes}
+                readReceipt={readReceipt}
+                setReadReceipt={setReadReceipt}
                 otherInboxes={otherInboxes}
                 setOtherInboxes={setOtherInboxes}
                 attributeContext={attributeContext}

@@ -175,6 +175,10 @@ import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
 import { proactiveDataReader } from "@/modules/proactive-messages/tool-data";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
 import {
+  type ReadReceiptMode,
+  readReadReceiptConfig,
+} from "@/modules/read-receipt/settings";
+import {
   readServiceWindowConfig,
   type ServiceWindowConfig,
 } from "@/modules/service-window/service";
@@ -532,6 +536,8 @@ export interface AgentConfig {
   // Where a turn that hit an error and still ended says so in the conversation
   // (agent.settings.conversationNotes.errors; "off" by default).
   turnErrors: ConversationNoteFormat;
+  // When this agent marks the customer's WhatsApp messages as read (agent.settings.readReceipt.mode).
+  readReceiptMode: ReadReceiptMode;
 }
 
 export interface LoadAgentArgs {
@@ -1294,6 +1300,7 @@ export async function loadAgentConfig(
     modelFallbackCredentialBaseUrl,
     contactVoiceReply: conv?.contact?.voiceReply ?? null,
     splitConfig: readSplitConfig(effSettings),
+    readReceiptMode: readReadReceiptConfig(effSettings).mode,
     signatureConfig: readSignatureConfig(effSettings),
     serviceWindowConfig: readServiceWindowConfig(effSettings),
     handoffConfig: readHandoffConfig(effSettings),

@@ -40,6 +40,7 @@ export const BEHAVIOR_BLOCKS = [
   "tts",
   "calls",
   "split",
+  "readReceipt",
   "signature",
   "serviceWindow",
   "followUp",

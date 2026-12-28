@@ -42,6 +42,7 @@ import { readMemoryConfig } from "@/modules/memory/settings";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import { readOtherInboxesConfig } from "@/modules/other-inboxes/settings";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
+import { readReadReceiptConfig } from "@/modules/read-receipt/settings";
 import { readServiceWindowConfig } from "@/modules/service-window/service";
 import { readSignatureConfig } from "@/modules/signature/service";
 import { readSplitConfig } from "@/modules/split/service";
@@ -80,6 +81,7 @@ export interface BehaviorSettings {
   calls: ReturnType<typeof readCallsConfig>;
   vision: ReturnType<typeof readVisionConfig>;
   split: ReturnType<typeof readSplitConfig>;
+  readReceipt: ReturnType<typeof readReadReceiptConfig>;
   signature: ReturnType<typeof readSignatureConfig>;
   serviceWindow: ReturnType<typeof readServiceWindowConfig>;
   grounding: { maxDistance: number | null };
@@ -146,6 +148,7 @@ export const BEHAVIOR_SETTINGS_KEYS = [
   "calls",
   "vision",
   "split",
+  "readReceipt",
   "signature",
   "serviceWindow",
   "grounding",
@@ -195,6 +198,7 @@ export function readBehaviorSettings(
     calls: readCallsConfig(settings),
     vision: readVisionConfig(settings),
     split: readSplitConfig(settings),
+    readReceipt: readReadReceiptConfig(settings),
     signature: readSignatureConfig(settings),
     serviceWindow: readServiceWindowConfig(settings),
     grounding: readGrounding(settings),
@@ -244,6 +248,7 @@ export interface BehaviorSettingsPatch {
   calls?: Record<string, unknown>;
   vision?: Record<string, unknown>;
   split?: Record<string, unknown>;
+  readReceipt?: Record<string, unknown>;
   signature?: Record<string, unknown>;
   serviceWindow?: Record<string, unknown>;
   grounding?: Record<string, unknown>;

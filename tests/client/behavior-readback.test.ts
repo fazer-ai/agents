@@ -151,6 +151,7 @@ const DEFAULTS: Record<string, unknown> = {
   contactFields: { context: [], writable: [] },
   takeover: { onHumanReply: true },
   conversationNotes: { toolsUsed: "off", errors: "off" },
+  readReceipt: { mode: "on_read" },
   otherInboxes: {
     enabled: false,
     inboxes: [],

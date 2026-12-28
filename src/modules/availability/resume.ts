@@ -128,8 +128,8 @@ export interface OwedToTeam {
   error: string | null;
   // The failure note already went out, so another try only opens the conversation.
   told: boolean;
-  // A try spent the failure note's window without the note going out.
-  noteLost: boolean;
+  // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
+  opening: boolean;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -142,7 +142,7 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     since,
     error: typeof error === "string" && error !== "" ? error : null,
     told: payload.teamTold === true,
-    noteLost: payload.teamNoteLost === true,
+    opening: payload.teamOpening === true,
   };
 }
 

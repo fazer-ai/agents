@@ -93,6 +93,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
   let cw = {
     down: false,
     refuseToggle: false,
+    loseToggleAnswer: false,
     refuseNotes: false,
     status: "pending",
     assignee: null as { id: number; type: string } | null,
@@ -126,6 +127,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     cw = {
       down: false,
       refuseToggle: false,
+      loseToggleAnswer: false,
       refuseNotes: false,
       status: "pending",
       assignee: null,
@@ -144,6 +146,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       if (url.includes("/toggle_status")) {
         if (cw.refuseToggle) return json({}, 500);
         cw.status = "open";
+        if (cw.loseToggleAnswer) return json({}, 504);
         return json({});
       }
       if (url.includes("/messages") && method === "POST") {
@@ -657,6 +660,87 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.notes).toHaveLength(1);
     expect(cw.notes[0]).toContain("Alguém da equipe precisa assumir.");
     expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  for (const mode of ["production", "monitoring"] as const)
+    test(`${mode}: a note lost before the tries ran out does not silence the late one`, async () => {
+      const o = await owed("resume", since(MIN));
+      await suDb.conversation.update({
+        where: { id: o.id },
+        data: { failureNoticeSentAt: new Date(Date.now() - 5 * MIN) },
+      });
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: { mode },
+      });
+      try {
+        await next(o);
+      } finally {
+        await suDb.agent.update({
+          where: { id: world.agentId },
+          data: { mode: "production" },
+        });
+      }
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.status).toBe(mode === "production" ? "open" : "pending");
+    });
+
+  for (const lost of ["the answer", "the note"] as const)
+    test(`an opening that landed without ${lost} is finished by the next try`, async () => {
+      const o = await owed("resume", since(MIN));
+      cw.loseToggleAnswer = lost === "the answer";
+      cw.refuseNotes = true;
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect((await rowOf(o)).status).toBe("PENDING");
+      cw.refuseNotes = false;
+      await next(o);
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain("Ela foi aberta para a equipe assumir.");
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  test("a conversation somebody opened before any late try is left alone", async () => {
+    const o = await owed("resume", since(MIN));
+    cw.status = "open";
+    await next(o);
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("an agent in test mode opens nothing, activated or not", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: { testActivatedAt: new Date() },
+    });
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { mode: "test" },
+    });
+    try {
+      await next(o);
+    } finally {
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: { mode: "production" },
+      });
+    }
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a turn in the way is waited for however often, with no failure note", async () => {
+    const o = await owed("resume", { ...since(MIN), waits: 40 });
+    const threadId = o.dedupeKey.slice(o.dedupeKey.indexOf(":") + 1);
+    markTurnInFlight(threadId);
+    try {
+      await next(o);
+    } finally {
+      clearTurnInFlight(threadId);
+    }
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("PENDING");
   });
 
   test("a refused opening announces no status change that Chatwoot never made", async () => {

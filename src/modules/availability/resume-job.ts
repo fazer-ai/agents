@@ -332,6 +332,11 @@ async function runResume(
     why: string,
     patch: Record<string, unknown> = {},
   ): JobResult => {
+    // A row that owes the team waits by its own pace, and a busy conversation is not a failure of it.
+    const later =
+      owed && nextHandOverAt(owed.since, deps.now?.() ?? new Date());
+    if (later)
+      return { outcome: "reschedule", runAt: later, payloadPatch: patch };
     const waits =
       typeof job.payload.waits === "number" ? job.payload.waits + 1 : 1;
     if (waits > BUSY_LIMIT)
@@ -448,7 +453,14 @@ async function runResume(
     else await post();
     if (refused !== null) throw refused;
   };
-  if (!ownedLive) {
+  // A late try whose opening landed with its answer lost, or whose note was refused after it.
+  const openedBefore =
+    !ownedLive &&
+    owed !== null &&
+    owed.opening &&
+    !openForTeam &&
+    (await openWithNobody(tenantId, conv.id, base));
+  if (!ownedLive && !openedBefore) {
     // An attempt whose answer was lost may have opened it all the same, and the note is still owed.
     if (openForTeam && (await openWithNobody(tenantId, conv.id, base)))
       await noteForTeam("opened-for-team");
@@ -574,6 +586,8 @@ async function runResume(
       },
       client: async () => client,
     });
+    if (outcome === "failed" || outcome === "opened")
+      learned.teamOpening = true;
     if (outcome === "failed")
       throw new Error("the conversation could not be opened for the team");
     if (ahead) return comeBack("a newer message is being answered");
@@ -590,20 +604,21 @@ async function runResume(
     await note();
     return DONE;
   };
-  // The failure note of a row out of tries, once in its life.
+  // The failure note of a row out of tries. Whether the team has it: the row trusts only its own memory,
+  // since the notice's 30 minutes are also spent by a note that Chatwoot refused.
   const tellOfFailure = async (
     due: OwedToTeam,
     opened: boolean,
-  ): Promise<void> => {
-    if (due.told || !(await stillWanted({ strict: true }))) return;
+  ): Promise<boolean> => {
+    if (due.told || !(await stillWanted({ strict: true }))) return true;
     const claimed = await claimFailureNotice({
       tenantId,
       instanceId,
       chatwootConversationId: conversationId,
-      ...(due.noteLost ? { cooldownMs: 0 } : {}),
+      cooldownMs: 0,
       base,
     });
-    if (!claimed) return;
+    if (!claimed) return false;
     try {
       await client.sendPrivateNote(
         conversationId,
@@ -613,12 +628,13 @@ async function runResume(
         ),
       );
       learned.teamTold = true;
+      return true;
     } catch (err) {
-      learned.teamNoteLost = true;
       logger.warn(
         { err, conversationId: String(conversationId) },
         "resume: the note about an unanswered conversation was refused",
       );
+      return false;
     }
   };
   // Chatwoot can answer and refuse only the opening: the note tells the team, and the late tries go on,
@@ -658,32 +674,37 @@ async function runResume(
   // leaves. The mirror is not claimed first, as `announceFailedTurn` does: a status refused at every try
   // would announce a change each time that Chatwoot never made.
   const handOverOwed = async (due: OwedToTeam): Promise<JobResult> => {
+    const untold = "the team was not told of the unanswered conversation";
     // An agent that only watches, or in test mode, opens nothing, and nothing else tells the team.
     if (changed !== null) {
-      await tellOfFailure(due, false);
-      if (learned.teamNoteLost)
-        throw new Error("the team was not told of the unanswered conversation");
+      if (!(await tellOfFailure(due, openedBefore))) throw new Error(untold);
       return standDown(changed);
     }
-    // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent.
-    if (
-      !readContactAuthConfig(agent.settings).handoffEnabled &&
-      (await serves()) === "refused"
-    ) {
-      await tell(RESUME_NOT_AUTHORIZED_NOTE);
-      return DONE;
-    }
-    return openOwed(async () => {
-      await assignPinnedTarget({
-        client,
-        conversationId,
-        instanceId,
-        handoff: readHandoffConfig(agent.settings),
-        stillWanted: () => openWithNobody(tenantId, conv.id, base),
-        logLabel: "late hand-over",
+    if (!openedBefore) {
+      // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent.
+      if (
+        !readContactAuthConfig(agent.settings).handoffEnabled &&
+        (await serves()) === "refused"
+      ) {
+        await tell(RESUME_NOT_AUTHORIZED_NOTE);
+        return DONE;
+      }
+      let opened = false;
+      const result = await openOwed(async () => {
+        opened = true;
       });
-      await tellOfFailure(due, true);
+      if (!opened) return result;
+    }
+    await assignPinnedTarget({
+      client,
+      conversationId,
+      instanceId,
+      handoff: readHandoffConfig(agent.settings),
+      stillWanted: () => openWithNobody(tenantId, conv.id, base),
+      logLabel: "late hand-over",
     });
+    if (!(await tellOfFailure(due, true))) throw new Error(untold);
+    return DONE;
   };
   if (tail.owed.length === 0) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
@@ -1020,7 +1041,7 @@ function changedSince(
     return "the agent is switched off or only watching";
   if (isTestSilenced(agent.mode, testActivatedAt))
     return "the agent is in test mode and not activated here";
-  if (openForTeam && agent.mode === "test")
+  if ((openForTeam || owed !== null) && agent.mode === "test")
     return "an agent in test mode opens nothing";
   // What the option chose for the message no longer matters to an answer that did not come.
   if (owed !== null && !openForTeam) return null;

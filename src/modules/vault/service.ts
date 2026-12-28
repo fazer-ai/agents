@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
@@ -984,6 +985,55 @@ function validateOperatorFields(value: unknown): void {
       );
     }
   }
+}
+
+// What of a managed OAuth value is the operator's: the app and the account. The tokens beside them are
+// written again by use.
+const OAUTH_IDENTITY = ["clientId", "email", "issuer", "resource"] as const;
+
+// A fingerprint of what a request takes from a credential: where it goes, how the secret is sent and
+// the secret itself. It moves when an operator edits any of them, not when the entry is renamed, the
+// same value is saved again or an access token is renewed. Null when the reference names no entry.
+export async function vaultEntryRevision(
+  db: ScopedDb,
+  ref: string,
+): Promise<string | null> {
+  const entry = await db.vaultEntry.findFirst({
+    where: vaultRefWhere(ref),
+    select: {
+      secret: true,
+      kind: true,
+      baseUrl: true,
+      paramName: true,
+      oauth: true,
+      status: true,
+    },
+  });
+  if (!entry) return null;
+  let secret: unknown = entry.secret;
+  try {
+    const value = decryptJson<unknown>(entry.secret);
+    secret = isManagedOAuthKind(entry.kind)
+      ? OAUTH_IDENTITY.map(
+          (k) => (value as Record<string, unknown> | null)?.[k] ?? null,
+        )
+      : value;
+  } catch {
+    // A value this key cannot open is told apart by its blob.
+  }
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        entry.status,
+        entry.kind,
+        dialableBaseUrl(entry.kind, entry.baseUrl),
+        entry.paramName,
+        // How a credential that obtains its own token asks for one. The token itself is kept elsewhere.
+        entry.oauth,
+        secret,
+      ]),
+    )
+    .digest("hex");
 }
 
 // The stored map of a `multi_field` entry, or null when it is not one: every field a string. One

@@ -107,3 +107,23 @@ test("a revision that is no date is refused, not ignored", async () => {
   expect(res.status).toBeLessThan(500);
   expect(calls).toEqual([]);
 });
+
+test("a field of `retry` left out stays out, so the service can keep the stored one", async () => {
+  const behavior = (retry: object) => ({
+    type: "action",
+    tool: { kind: "http", id: "5" },
+    retry,
+    reply: { success: "Ok", failure: "Não deu" },
+  });
+  for (const retry of [{ attempts: 2 }, {}, { enabled: false }]) {
+    calls.length = 0;
+    const res = await patch({
+      options: [{ index: 0, text: "Confirmar", behavior: behavior(retry) }],
+    });
+    expect(res.status).toBe(200);
+    const sent = calls[0]?.[2] as {
+      options: Array<{ behavior: { retry: object } }>;
+    };
+    expect(sent.options[0]?.behavior.retry).toEqual(retry);
+  }
+});

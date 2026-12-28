@@ -199,6 +199,8 @@ export interface TapRecordInput {
   data: Record<string, unknown>;
   outcome:
     | { kind: "agent" }
+    // The option's action was not run, and nothing was sent.
+    | { kind: "not_run"; why: "replaced" | "withdrawn" }
     | {
         kind: "action";
         toolName: string;
@@ -233,6 +235,10 @@ export function renderTapRecord(r: TapRecordInput): string {
     head.push(
       "(Registro do sistema: o cliente tocou numa opção de uma mensagem automática. Nenhuma ação automática foi executada: o toque é a próxima mensagem do cliente, e cabe a você responder.)",
     );
+  } else if (o.kind === "not_run") {
+    head.push(
+      "(Registro do sistema: o cliente tocou numa opção de uma mensagem automática, mas a ação fixa dela NÃO foi executada e nenhum texto foi enviado por este toque.)",
+    );
   } else if (
     o.result === "repeated" ||
     o.result === "repeat_unsent" ||
@@ -263,6 +269,12 @@ export function renderTapRecord(r: TapRecordInput): string {
         return `${inline(k, 64)}: ${inline(value ?? "", DATA_VALUE_MAX)}`;
       });
     if (dataLines.length > 0) parts.push(["Dados do envio:", dataLines]);
+  } else if (o.kind === "not_run") {
+    head.push(
+      o.why === "replaced"
+        ? "Motivo: o cliente já tinha escolhido outra opção da mesma mensagem."
+        : "Motivo: a conversa foi reiniciada, ou o atendente deixou de responder a ela.",
+    );
   } else {
     head.push(`Ação executada: ${inline(o.toolName, 120)}`);
     head.push(

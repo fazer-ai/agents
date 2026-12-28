@@ -107,7 +107,8 @@ export function newTapClaim(): { claimedBy: string | null; claimedAt: Date } {
   return { claimedBy: claimingProcessId(), claimedAt: new Date() };
 }
 
-// Takes an abandoned row, or null when another process took it first. The new instant is always after the
+// Takes an abandoned row, or one whose run gave way to another option, or null when another process took
+// it first. The new instant is always after the
 // old one, which is what tells the two runs apart.
 export async function takeOverTap(
   db: ScopedDb,
@@ -117,8 +118,8 @@ export async function takeOverTap(
   if (row.claimedAt !== null && claim.claimedAt <= row.claimedAt)
     claim.claimedAt = new Date(row.claimedAt.getTime() + 1);
   const { count } = await db.proactiveTap.updateMany({
-    where: { id: row.id, outcome: "running", claimedAt: row.claimedAt },
-    data: claim,
+    where: { id: row.id, outcome: row.outcome, claimedAt: row.claimedAt },
+    data: { ...claim, outcome: "running", finishedAt: null },
   });
   return count === 1 ? claim.claimedAt : null;
 }

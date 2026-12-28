@@ -83,6 +83,8 @@ describe("parseInline", () => {
     "(*.pdf ou (*.docx)",
     "*https://a.com*,*https://b.com*",
     "_backup_.7z",
+    "Liberar *.example.com e https://example.com/* no firewall",
+    "Envie *.pdf para https://example.com/*",
     "https://example.com/**/a e *.pdf",
     "https://example.com/*.js e https://example.com/*.css",
     "_joao_@example.com é meu e-mail_",
@@ -178,15 +180,18 @@ describe("parseInline", () => {
       "Fale com _ana@example.com até _isto_",
       "Envie *.pdf até *isto*",
       "https://example.com/**/a até *isto*",
+      "(https://example.com/**) e *isto*",
+      "Envie **/*.ts até *isto*",
     ])
       expect(parseInline(text)).toEqual([{ text: text.slice(0, -6) }, isto]);
     expect(parseInline("_Siga https://example.com/ana_ hoje_")).toEqual([
       { text: "Siga https://example.com/ana_ hoje", italic: true },
     ]);
-    expect(parseInline("Envie *.pdf até **isto**")).toEqual([
-      { text: "Envie *.pdf até " },
-      { text: "isto", bold: true },
-    ]);
+    for (const text of ["Envie *.pdf até ", "Envie *nota.pdf até "])
+      expect(parseInline(`${text}**isto**`)).toEqual([
+        { text },
+        { text: "isto", bold: true },
+      ]);
     expect(parseInline("_ana@example.com ou nota\\_")).toEqual(
       plain("_ana@example.com ou nota_"),
     );
@@ -210,12 +215,27 @@ describe("parseInline", () => {
     expect(
       parseInline("*Veja https://example.com/*, example.com/a*, ok"),
     ).toEqual([
-      { text: "Veja https://example.com/*, example.com/a", italic: true },
-      { text: ", ok" },
+      { text: "Veja https://example.com/", italic: true },
+      { text: ", example.com/a*, ok" },
     ]);
     expect(parseInline("*Veja example.com/a* 2 * 3 hoje* ok")).toEqual([
       { text: "Veja example.com/a* 2 * 3 hoje", italic: true },
       { text: " ok" },
+    ]);
+    for (const mark of ["*", "_"]) {
+      const link = `https://example.com/a${mark}`;
+      expect(parseInline(`${mark}Veja nota.pdf${mark} e ${link}`)).toEqual([
+        { text: "Veja nota.pdf", italic: true },
+        { text: ` e ${link}` },
+      ]);
+    }
+    expect(parseInline("*Veja https://example.com/** ok*")).toEqual([
+      { text: "Veja https://example.com/** ok", italic: true },
+    ]);
+    expect(parseInline("(*.pdf*) ou *.docx")).toEqual([
+      { text: "(" },
+      { text: ".pdf", italic: true },
+      { text: ") ou *.docx" },
     ]);
     expect(parseInline("*isto* e *mais")).toEqual([
       { text: "isto", italic: true },

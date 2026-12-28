@@ -75,14 +75,16 @@ function markerRoles(text: string): Map<number, Role> {
       else if (!token) i += 1;
       else {
         const pair = first.get(token);
+        // Both halves of a bold marker, which prints as two characters when it has no pair.
+        roles.set(at, "text").set(at + token.length - 1, "text");
         if (i < head) {
-          roles.set(at, "opens");
+          // The asterisk of "*.pdf" opens nothing beyond its own word.
+          const wildcard = word[i + 1] === "." && !word.includes(token, tail);
+          if (!wildcard) roles.set(at, "opens");
           first.set(token, at);
-        } else if (i >= tail)
-          roles.set(at, open.has(token) ? "text" : "closes");
-        else {
-          // Both halves of a bold marker, which prints as two characters when it has no pair.
-          roles.set(at, "text").set(at + token.length - 1, "text");
+        } else if (i >= tail) {
+          if (!open.has(token)) roles.set(at, "closes");
+        } else {
           const closes = canClose(text, at, token);
           if (closes && open.has(token)) open.delete(token);
           else if (closes && pair !== undefined) roles.set(pair, "text");
@@ -97,7 +99,8 @@ function markerRoles(text: string): Map<number, Role> {
 
 // Where the italic markers of a line stop closing one, by token: without a closer after it, a lone asterisk
 // would turn the rest of the line italic. On the way back from the end, a marker at the edge of an address
-// becomes text when the markers after it pair without it: `_ana@example.com e _isto_`.
+// becomes text when the markers after it pair without it: `_ana@example.com e _isto_`. Between the edges of two
+// addresses the nearest closes.
 function settleRoles(
   text: string,
   roles: Map<number, Role>,
@@ -109,22 +112,25 @@ function settleRoles(
     at += text[at] === "\\" ? 2 : (token?.length ?? 1);
   }
   const lastCloser = new Map<string, number>();
-  const next = new Map<string, { closes: boolean; opens: boolean }>();
+  const next = new Map<
+    string,
+    { closes: boolean; opens: boolean; edge: boolean }
+  >();
   for (const { at, token } of markers.reverse()) {
     const role = roles.get(at);
     const after = next.get(token);
     if (
       role === "text" ||
       (role === "opens" && !after?.closes) ||
-      (role === "closes" && after?.closes && !after.opens)
+      (role === "closes" && after?.closes && !after.opens && !after.edge)
     ) {
       roles.set(at, "text");
       continue;
     }
     const closes = role !== "opens" && canClose(text, at, token);
-    const opens = role !== "closes" && startsItalic(text, at, token);
+    const opens = startsItalic(text, at, token);
     if (!closes && !opens) continue;
-    next.set(token, { closes, opens });
+    next.set(token, { closes, opens, edge: role !== undefined });
     if (closes && !lastCloser.has(token)) lastCloser.set(token, at);
   }
   return lastCloser;

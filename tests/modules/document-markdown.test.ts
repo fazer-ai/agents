@@ -85,6 +85,8 @@ describe("parseInline", () => {
     "_backup_.7z",
     "Liberar *.example.com e https://example.com/* no firewall",
     "Envie *.pdf para https://example.com/*",
+    "Liberar *@example.com e https://example.com/* no firewall",
+    "Liberar *://example.com/a e https://example.com/* no firewall",
     "https://example.com/**/a e *.pdf",
     "https://example.com/*.js e https://example.com/*.css",
     "_joao_@example.com é meu e-mail_",
@@ -218,9 +220,27 @@ describe("parseInline", () => {
       { text: "Veja https://example.com/", italic: true },
       { text: ", example.com/a*, ok" },
     ]);
-    expect(parseInline("*Veja example.com/a* 2 * 3 hoje* ok")).toEqual([
-      { text: "Veja example.com/a* 2 * 3 hoje", italic: true },
-      { text: " ok" },
+    for (const [before, inner, after] of [
+      ["Envie *nota.pdf (", "isto", ")"],
+      ["Envie *a.pdf ou Site:", "b.pdf", ""],
+      ["", "nota.pdf 2 * 3 hoje", " ok"],
+    ] as const)
+      expect(parseInline(`${before}*${inner}*${after}`)).toEqual(
+        [
+          { text: before },
+          { text: inner, italic: true },
+          { text: after },
+        ].filter((span) => span.text),
+      );
+    for (const text of ["example.com", "Site: example.com"])
+      expect(parseInline(`*${text}* a partir de 99*`)).toEqual([
+        { text, italic: true },
+        { text: " a partir de 99*" },
+      ]);
+    for (const text of ["@loja no site", "@example.com"])
+      expect(parseInline(`*${text}*`)).toEqual([{ text, italic: true }]);
+    expect(parseInline("_.env é o arquivo_")).toEqual([
+      { text: ".env é o arquivo", italic: true },
     ]);
     for (const mark of ["*", "_"]) {
       const link = `https://example.com/a${mark}`;

@@ -37,14 +37,18 @@ const isInk = (ch = "") => /\S/.test(ch);
 // after it, or a field with a path after it. A looser test than any of the three on purpose: a customer
 // copies the word, and an emphasis that prints its markers costs less than an address missing one.
 const ADDRESS_RE = new RegExp(
-  `://|[\\p{L}\\p{N}_*${HELD}]@[\\p{L}\\p{N}${HELD}]|[^\\s.]\\.[\\p{L}${HELD}]|${HELD}[/?]`,
+  `://|[\\p{L}\\p{N}_*${HELD}]@[\\p{L}\\p{N}${HELD}]|[^\\s.]\\.\\d?[\\p{L}${HELD}]|${HELD}(?:[/?#]|:\\d)`,
   "u",
 );
 // What may come before the emphasis around one ("(", "Site:"), and after it.
-const BEFORE_RE = /^(?:[^*_/@.\\]*[^*_/@.\\\p{L}\p{N}])?(?=[*_])/u;
+const BEFORE_RE = /^(?:[^*_/@.?#=\\]*[^*_/@.?#=\\\p{L}\p{N}])?(?=[*_])/u;
+const OPENING_RE = /[([{"'“‘«<]/u;
 const AFTER_RE = /[.,;:!?…)\]}"'”’»>]/u;
 
 type Role = "text" | "opens" | "closes";
+
+const tokenAt = (text: string, at: number) =>
+  MARKERS.find((m) => text.startsWith(m.token, at))?.token;
 
 // What each italic marker of those words may be, by position. One inside is a character of the word. One at
 // the start may only open the emphasis around it and one at the end may only close it
@@ -55,18 +59,18 @@ function markerRoles(text: string): Map<number, Role> {
   for (const match of text.matchAll(/\S+/g)) {
     const word = match[0];
     if (!ADDRESS_RE.test(word)) continue;
-    const isMarker = (at: number) => word[at] === "*" || word[at] === "_";
+    const isEdge = (at: number, around: RegExp) =>
+      word[at] === "*" || word[at] === "_" || around.test(word[at] ?? "");
     let head = BEFORE_RE.exec(word)?.[0].length ?? 0;
-    while (isMarker(head)) head += 1;
+    while (isEdge(head, OPENING_RE)) head += 1;
     let tail = word.length;
-    while (tail > head && AFTER_RE.test(word[tail - 1] ?? "")) tail -= 1;
-    while (tail > head && isMarker(tail - 1)) tail -= 1;
+    while (tail > head && isEdge(tail - 1, AFTER_RE)) tail -= 1;
 
     const first = new Map<string, number>();
     const open = new Set<string>();
     for (let i = 0; i < word.length; ) {
       const at = match.index + i;
-      const token = MARKERS.find((m) => word.startsWith(m.token, i))?.token;
+      const token = tokenAt(word, i);
       if (word[i] === "\\") i += 2;
       else if (!token) i += 1;
       else {
@@ -77,7 +81,8 @@ function markerRoles(text: string): Map<number, Role> {
         } else if (i >= tail)
           roles.set(at, open.has(token) ? "text" : "closes");
         else {
-          roles.set(at, "text");
+          // Both halves of a bold marker, which prints as two characters when it has no pair.
+          roles.set(at, "text").set(at + token.length - 1, "text");
           const closes = canClose(text, at, token);
           if (closes && open.has(token)) open.delete(token);
           else if (closes && pair !== undefined) roles.set(pair, "text");
@@ -88,6 +93,41 @@ function markerRoles(text: string): Map<number, Role> {
     }
   }
   return roles;
+}
+
+// Where the italic markers of a line stop closing one, by token: without a closer after it, a lone asterisk
+// would turn the rest of the line italic. On the way back from the end, a marker at the edge of an address
+// becomes text when the markers after it pair without it: `_ana@example.com e _isto_`.
+function settleRoles(
+  text: string,
+  roles: Map<number, Role>,
+): Map<string, number> {
+  const markers: { at: number; token: string }[] = [];
+  for (let at = 0; at < text.length; ) {
+    const token = tokenAt(text, at);
+    if (token === "*" || token === "_") markers.push({ at, token });
+    at += text[at] === "\\" ? 2 : (token?.length ?? 1);
+  }
+  const lastCloser = new Map<string, number>();
+  const next = new Map<string, { closes: boolean; opens: boolean }>();
+  for (const { at, token } of markers.reverse()) {
+    const role = roles.get(at);
+    const after = next.get(token);
+    if (
+      role === "text" ||
+      (role === "opens" && !after?.closes) ||
+      (role === "closes" && after?.closes && !after.opens)
+    ) {
+      roles.set(at, "text");
+      continue;
+    }
+    const closes = role !== "opens" && canClose(text, at, token);
+    const opens = role !== "closes" && startsItalic(text, at, token);
+    if (!closes && !opens) continue;
+    next.set(token, { closes, opens });
+    if (closes && !lastCloser.has(token)) lastCloser.set(token, at);
+  }
+  return lastCloser;
 }
 
 // An italic marker beside a space on its inner side is text ("2 * 3 * 4"), and so is an underscore
@@ -119,28 +159,10 @@ function canClose(text: string, at: number, token: string): boolean {
   return token !== "_" || !(inner === "_" || isWord(text[at + 1]));
 }
 
-// An italic only opens when its closer exists later on the same line. Without that lookahead, a lone
-// asterisk turns the rest of the line italic. The last one of the line answers it for every opener.
-function lastCloserOf(
-  text: string,
-  token: string,
-  roles: Map<number, Role>,
-): number {
-  for (let at = text.length - 1; at >= 0; at--) {
-    if (text[at] !== token || (roles.get(at) ?? "closes") !== "closes")
-      continue;
-    if (canClose(text, at, token)) return at;
-  }
-  return -1;
-}
-
 export function parseInline(text: string): InlineSpan[] {
   const spans: InlineSpan[] = [];
   const roles = markerRoles(text);
-  const lastCloser: Record<string, number> = {
-    "*": lastCloserOf(text, "*", roles),
-    _: lastCloserOf(text, "_", roles),
-  };
+  const lastCloser = settleRoles(text, roles);
   let buffer = "";
   let bold = false;
   // The TOKEN that opened the current italic, not a boolean: in `_3 * 4_` the asterisk must
@@ -181,7 +203,7 @@ export function parseInline(text: string): InlineSpan[] {
         !blocked &&
         (open
           ? canClose(text, i, marker.token)
-          : canOpen(text, i, marker.token, lastCloser[marker.token] ?? -1));
+          : canOpen(text, i, marker.token, lastCloser.get(marker.token) ?? -1));
       if (applies) {
         flush();
         if (marker.key === "bold") bold = !bold;

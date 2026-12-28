@@ -82,6 +82,8 @@ describe("parseInline", () => {
     "(https://example.com/*) ou (https://example.org/*)",
     "(*.pdf ou (*.docx)",
     "*https://a.com*,*https://b.com*",
+    "_backup_.7z",
+    "https://example.com/**/a e *.pdf",
     "https://example.com/*.js e https://example.com/*.css",
     "_joao_@example.com é meu e-mail_",
     "_a+b_@example.com é meu e-mail_",
@@ -168,6 +170,71 @@ describe("parseInline", () => {
         { text: " e " },
         { text: "isso", italic: true },
       ]);
+  });
+
+  test("a marker at the edge of one is text when the others of the line pair without it", () => {
+    const isto = { text: "isto", italic: true };
+    for (const text of [
+      "Fale com _ana@example.com até _isto_",
+      "Envie *.pdf até *isto*",
+      "https://example.com/**/a até *isto*",
+    ])
+      expect(parseInline(text)).toEqual([{ text: text.slice(0, -6) }, isto]);
+    expect(parseInline("_Siga https://example.com/ana_ hoje_")).toEqual([
+      { text: "Siga https://example.com/ana_ hoje", italic: true },
+    ]);
+    expect(parseInline("Envie *.pdf até **isto**")).toEqual([
+      { text: "Envie *.pdf até " },
+      { text: "isto", bold: true },
+    ]);
+    expect(parseInline("_ana@example.com ou nota\\_")).toEqual(
+      plain("_ana@example.com ou nota_"),
+    );
+  });
+
+  test("an emphasis closed at the edge of one ends there", () => {
+    expect(parseInline("*Veja nota.pdf* e 2*3*4")).toEqual([
+      { text: "Veja nota.pdf", italic: true },
+      { text: " e 2" },
+      { text: "3", italic: true },
+      { text: "4" },
+    ]);
+  });
+
+  test("of several edge markers, the ones that pair are the nearest", () => {
+    expect(parseInline("(*a.pdf e (*b.pdf*) ok")).toEqual([
+      { text: "(*a.pdf e (" },
+      { text: "b.pdf", italic: true },
+      { text: ") ok" },
+    ]);
+    expect(
+      parseInline("*Veja https://example.com/*, example.com/a*, ok"),
+    ).toEqual([
+      { text: "Veja https://example.com/*, example.com/a", italic: true },
+      { text: ", ok" },
+    ]);
+    expect(parseInline("*Veja example.com/a* 2 * 3 hoje* ok")).toEqual([
+      { text: "Veja example.com/a* 2 * 3 hoje", italic: true },
+      { text: " ok" },
+    ]);
+    expect(parseInline("*isto* e *mais")).toEqual([
+      { text: "isto", italic: true },
+      { text: " e *mais" },
+    ]);
+  });
+
+  test("punctuation between the italic and the bold around one", () => {
+    const span = { text: "nota.pdf", bold: true, italic: true };
+    expect(parseInline("**Veja (_nota.pdf_).**")).toEqual([
+      { text: "Veja (", bold: true },
+      span,
+      { text: ").", bold: true },
+    ]);
+    expect(parseInline("**(_nota.pdf_)**")).toEqual([
+      { text: "(", bold: true },
+      span,
+      { text: ")", bold: true },
+    ]);
   });
 
   test("bold is read in one as in any other word", () => {
@@ -430,6 +497,9 @@ describe("a field's value in a text block", () => {
     ["_vendas_@{{x}}", "example.com"],
     ["_vendas_@{{x}}.com", "example"],
     ["_nota_.{{x}}", "pdf"],
+    ["{{x}}:8080/_promo_", "example.com"],
+    ["{{x}}#_promo_", "example.com"],
+    ["{{x}}?_x_=1", "example.com"],
   ])("a field may be part of the address: %s", (text, x) => {
     expect(parseTemplateMarkdown(`${text} ok`, { x })).toEqual([
       { kind: "paragraph", spans: plain(`${text.replace("{{x}}", x)} ok`) },

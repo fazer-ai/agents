@@ -34,7 +34,8 @@ a word and a run of underscores are text, so `2 * 3 * 4` or a line to sign print
 `://`, an `@`, a dot and a letter after it, or a field and a path after it is a link, an e-mail address or a
 file name, and keeps its italic markers (`https://example.com/_next_`, `{{company_website}}/_promo_`,
 `_ana_@example.com`, `_rascunho_.pdf`). One at its start or end is still the emphasis around it when it has
-no pair inside (`_ana@example.com_`). Bold is read in any word, so a link with `**` in it takes `\*\*`, and
+no pair inside (`_ana@example.com_`) and the rest of the line does not pair without it (`Envie *.pdf até
+*sexta*`). Bold is read in any word, so a link with `**` in it takes `\*\*`, and
 it takes a space on one inner side (`**Nome: **{{nome}}`), not on both. An asterisk with no space beside it
 still pairs (`2*3*4`, `{{a}}*{{b}}*{{c}}`), and so does an underscore in a path with no address before it
 (`/_next_/`): write `\*` or `\_` there. That

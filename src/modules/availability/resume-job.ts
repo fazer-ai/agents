@@ -367,8 +367,8 @@ async function runResume(
   if (
     state.changing &&
     (agent.id !== payload.agentId ||
-      // Until it opened this one, which is all an opening for the team is waiting for.
-      (openForTeam && !agent.enabled && conv.status === "pending"))
+      // Until it opened this one: switched on again before Chatwoot is back, the pass leaves it here.
+      (!agent.enabled && conv.status === "pending"))
   )
     return {
       outcome: "reschedule",

@@ -526,6 +526,44 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect((await rowOf(o)).status).toBe("DONE");
   });
 
+  for (const tries of [0, 1, 4])
+    test(`switched off and on during the outage after ${tries} tries, the answer is still owed`, async () => {
+      const o = await owed("resume");
+      await settledByHours(o);
+      cw.down = true;
+      for (let i = 0; i < tries; i++) await next(o);
+      await switchAgent(false);
+      await heldPass();
+      await next(o);
+      expect((await rowOf(o)).status).toBe("PENDING");
+      await switchAgent(true);
+      await heldPass();
+      // A wait is not a failed try, and the count starts over after it.
+      for (let i = 0; i < 5; i++) await next(o);
+      expect((await rowOf(o)).payload).toHaveProperty("owesTeam");
+      cw.down = false;
+      for (let i = 0; i < 4; i++) {
+        await heldPass();
+        await next(o);
+      }
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+    });
+
+  test("an agent that stays off ends the answer it owed, once the pass opened the conversation", async () => {
+    const o = await owed("resume");
+    await settledByHours(o);
+    await switchAgent(false);
+    await next(o);
+    expect((await rowOf(o)).status).toBe("PENDING");
+    await heldPass();
+    expect(cw.status).toBe("open");
+    const notes = cw.notes.length;
+    await next(o);
+    expect((await rowOf(o)).status).toBe("DONE");
+    expect(cw.notes).toHaveLength(notes);
+  });
+
   test("an agent that stays off leaves the conversation to the pass, and the row ends with it", async () => {
     const o = await owed("resume", since(MIN));
     await settledByHours(o);

@@ -55,6 +55,79 @@ describe("parseInline", () => {
     expect(parseInline(text).some((s) => s.bold || s.italic)).toBe(false);
   });
 
+  test.each([
+    "https://example.com/_next_",
+    "https://example.com/_next_/app.js e mais",
+    "Veja https://example.com/?_x_=1, depois",
+    "(www.example.com/*promo*)",
+    "example.com/*promo*/ e example.com/_b_",
+    "_joao_@example.com",
+    "_b@example.com e ana_@example.com",
+    "*joao*@example.com",
+    "_rascunho_.pdf",
+    "Anexo: _rascunho_final_.PDF.",
+    "_a_.pdf, https://example.com/_b_ e _c_@example.com",
+    "_https://example.com/_next_",
+  ])("a link, an e-mail or a file name prints whole: %s", (text) => {
+    expect(parseInline(text)).toEqual(plain(text));
+  });
+
+  test.each([
+    "https://example.com/_next_",
+    "https://example.com/a_b",
+    "joao_silva@example.com",
+    "_joao_@example.com",
+    "nota_final.pdf",
+    "Veja https://example.com/_next_ e _a_.pdf hoje",
+  ])("emphasis around one still applies: %s", (text) => {
+    expect(parseInline(`*${text}*`)).toEqual([{ text, italic: true }]);
+    expect(parseInline(`(*${text}*).`)).toEqual([
+      { text: "(" },
+      { text, italic: true },
+      { text: ")." },
+    ]);
+    expect(parseInline(`**${text}**`)).toEqual([{ text, bold: true }]);
+  });
+
+  test("an underscore around one is emphasis when it has no pair inside", () => {
+    for (const text of ["https://a.com/b_c", "ana_b@example.com", "nota_1.pdf"])
+      expect(parseInline(`_${text}_`)).toEqual([{ text, italic: true }]);
+    expect(parseInline("_ana@example.com é o e-mail_")).toEqual([
+      { text: "ana@example.com é o e-mail", italic: true },
+    ]);
+    expect(parseInline("_Contrato: _a_.pdf_ ok")).toEqual([
+      { text: "Contrato: _a_.pdf", italic: true },
+      { text: " ok" },
+    ]);
+  });
+
+  test("a word that only resembles one is formatted as before", () => {
+    expect(parseInline("_fim_.Depois")).toEqual([
+      { text: "fim", italic: true },
+      { text: ".Depois" },
+    ]);
+    expect(parseInline("*Anexo*contrato.pdf")).toEqual([
+      { text: "Anexo", italic: true },
+      { text: "contrato.pdf" },
+    ]);
+    expect(parseInline("*E-mail:*ana@example.com")).toEqual([
+      { text: "E-mail:", italic: true },
+      { text: "ana@example.com" },
+    ]);
+    expect(parseInline("2*3*4")).toEqual([
+      { text: "2" },
+      { text: "3", italic: true },
+      { text: "4" },
+    ]);
+  });
+
+  test("a very long word is read in a moment", () => {
+    const start = performance.now();
+    for (const word of ["a", "_", "*", "a.", "a_", "https://a.com/_"])
+      parseInline(word.repeat(20_000));
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   test("bold takes a space on one of its inner sides, and not on both", () => {
     expect(parseInline("**Nome: **Ana")).toEqual([
       { text: "Nome: ", bold: true },

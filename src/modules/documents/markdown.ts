@@ -33,18 +33,73 @@ const isWord = (ch = "") => ch === HELD || WORD_RE.test(ch);
 
 const isInk = (ch = "") => /\S/.test(ch);
 
+// What a customer copies or opens: a link, an e-mail address, a file name. Their underscores and asterisks
+// belong to them, except the ones that wrap the whole of it. A run is matched from its first character
+// only, so a long word costs one pass. The extensions are listed because "fim.Depois" is not a file.
+const wrappedOr = (chars: string) =>
+  `(?<![${chars}])(?:\\*[${chars}]+\\*|[${chars}]+)`;
+const NAME = `\\p{L}\\p{N}_.${HELD}\\-`;
+const LITERAL_RES = [
+  /(?:https?:\/\/|www\.|(?<![\p{L}\p{N}_.-])(?:[a-z0-9-]+\.)+[a-z]{2,}[/?])\S*/giu,
+  new RegExp(`${wrappedOr(`${NAME}%+`)}@[a-z0-9-]+(?:\\.[a-z0-9-]+)+`, "giu"),
+  new RegExp(
+    `${wrappedOr(NAME)}\\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|md|json|xml|html?|zip|rar|7z|png|jpe?g|gif|webp|svg|heic|mp[34]|ogg|wav|mov)(?![\\p{L}\\p{N}])`,
+    "giu",
+  ),
+];
+const AFTER_LINK_RE = /[.,;:!?)\]}"'”’»>]+$/u;
+
+// Where the italic markers of those are. The first and the last character of one may be the emphasis
+// around it (`_ana@example.com_`), so each counts only when its pair is inside too (`_ana_@example.com`).
+function literalMarkers(text: string): Set<number> {
+  const literal = new Set<number>();
+  for (const re of LITERAL_RES) {
+    for (const match of text.matchAll(re)) {
+      const from = match.index;
+      const last = from + match[0].replace(AFTER_LINK_RE, "").length - 1;
+      for (let at = from; at <= last; at++) {
+        const ch = text[at] as string;
+        if (ch !== "_" && ch !== "*") continue;
+        const inside = (holds: (at: number) => boolean) => {
+          for (let i = from; i <= last; i++)
+            if (i !== at && text[i] === ch && holds(i)) return true;
+          return false;
+        };
+        const own =
+          at === from
+            ? inside((i) => canClose(text, i, ch))
+            : at === last
+              ? inside((i) => startsItalic(text, i, ch))
+              : true;
+        if (own) literal.add(at);
+      }
+    }
+  }
+  return literal;
+}
+
 // An italic marker beside a space on its inner side is text ("2 * 3 * 4"), and so is an underscore
 // between two letters or digits: an e-mail or a file name must print as it was written. Bold may have a
 // space on one inner side, since a label is often written "**Nome: **Ana", and not on both.
-function canOpen(text: string, at: number, token: string): boolean {
-  const inner = text[at + token.length] ?? "";
+function canOpen(
+  text: string,
+  at: number,
+  token: string,
+  literal: Set<number>,
+): boolean {
   if (token === "**") {
     const closer = text.indexOf(token, at + 2);
-    return closer !== -1 && (isInk(inner) || isInk(text[closer - 1]));
+    return closer !== -1 && (isInk(text[at + 2]) || isInk(text[closer - 1]));
   }
+  return (
+    startsItalic(text, at, token) && hasCloser(text, at + 1, token, literal)
+  );
+}
+
+function startsItalic(text: string, at: number, token: string): boolean {
+  const inner = text[at + 1] ?? "";
   if (!isInk(inner)) return false;
-  if (token === "_" && (inner === "_" || isWord(text[at - 1]))) return false;
-  return hasCloser(text, at + 1, token);
+  return token !== "_" || !(inner === "_" || isWord(text[at - 1]));
 }
 
 function canClose(text: string, at: number, token: string): boolean {
@@ -56,19 +111,25 @@ function canClose(text: string, at: number, token: string): boolean {
 
 // An italic only opens when its closer exists later on the same line. Without that lookahead, a lone
 // asterisk turns the rest of the line italic.
-function hasCloser(text: string, from: number, token: string): boolean {
+function hasCloser(
+  text: string,
+  from: number,
+  token: string,
+  literal: Set<number>,
+): boolean {
   for (
     let at = text.indexOf(token, from);
     at !== -1;
     at = text.indexOf(token, at + 1)
   ) {
-    if (canClose(text, at, token)) return true;
+    if (!literal.has(at) && canClose(text, at, token)) return true;
   }
   return false;
 }
 
 export function parseInline(text: string): InlineSpan[] {
   const spans: InlineSpan[] = [];
+  const literal = literalMarkers(text);
   let buffer = "";
   let bold = false;
   // The TOKEN that opened the current italic, not a boolean: in `_3 * 4_` the asterisk must
@@ -101,11 +162,15 @@ export function parseInline(text: string): InlineSpan[] {
       // else, and while it is open an asterisk is just an asterisk.
       const open: boolean =
         marker.key === "bold" ? bold : italicToken === marker.token;
-      const blocked = marker.key === "italic" && italicToken !== null && !open;
-      const applies = open
-        ? canClose(text, i, marker.token)
-        : canOpen(text, i, marker.token);
-      if (!blocked && applies) {
+      const blocked =
+        marker.key === "italic" &&
+        (literal.has(i) || (italicToken !== null && !open));
+      const applies =
+        !blocked &&
+        (open
+          ? canClose(text, i, marker.token)
+          : canOpen(text, i, marker.token, literal));
+      if (applies) {
         flush();
         if (marker.key === "bold") bold = !bold;
         else italicToken = open ? null : marker.token;

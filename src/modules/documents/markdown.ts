@@ -40,14 +40,24 @@ const wrappedOr = (chars: string) =>
   `(?<![${chars}])(?:\\*[${chars}]+\\*|[${chars}]+)`;
 const NAME = `\\p{L}\\p{N}_.${HELD}\\-`;
 const LITERAL_RES = [
-  /(?:https?:\/\/|www\.|(?<![\p{L}\p{N}_.-])(?:[a-z0-9-]+\.)+[a-z]{2,}[/?])\S*/giu,
+  /(?:https?:\/\/|www\.|(?<![\p{L}\p{N}.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[/?])\S*/giu,
   new RegExp(`${wrappedOr(`${NAME}%+`)}@[a-z0-9-]+(?:\\.[a-z0-9-]+)+`, "giu"),
   new RegExp(
     `${wrappedOr(NAME)}\\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|md|json|xml|html?|zip|rar|7z|png|jpe?g|gif|webp|svg|heic|mp[34]|ogg|wav|mov)(?![\\p{L}\\p{N}])`,
     "giu",
   ),
 ];
-const AFTER_LINK_RE = /[.,;:!?)\]}"'”’»>]+$/u;
+const AFTER_LINK_RE = /[.,;:!?…)\]}"'”’»>]/u;
+
+// A link takes everything up to a space, and so the punctuation and the bold marker after it.
+function lastOf(text: string, from: number, end: number): number {
+  let last = end - 1;
+  for (;;) {
+    if (AFTER_LINK_RE.test(text[last] ?? "")) last -= 1;
+    else if (last > from && text.startsWith("**", last - 1)) last -= 2;
+    else return last;
+  }
+}
 
 // Where the italic markers of those are. The first and the last character of one may be the emphasis
 // around it (`_ana@example.com_`), so each counts only when its pair is inside too (`_ana_@example.com`).
@@ -56,7 +66,7 @@ function literalMarkers(text: string): Set<number> {
   for (const re of LITERAL_RES) {
     for (const match of text.matchAll(re)) {
       const from = match.index;
-      const last = from + match[0].replace(AFTER_LINK_RE, "").length - 1;
+      const last = lastOf(text, from, from + match[0].length);
       for (let at = from; at <= last; at++) {
         const ch = text[at] as string;
         if (ch !== "_" && ch !== "*") continue;
@@ -68,7 +78,7 @@ function literalMarkers(text: string): Set<number> {
         const own =
           at === from
             ? inside((i) => canClose(text, i, ch))
-            : at === last
+            : at === last || AFTER_LINK_RE.test(text[at + 1] ?? "")
               ? inside((i) => startsItalic(text, i, ch))
               : true;
         if (own) literal.add(at);

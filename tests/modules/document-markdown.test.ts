@@ -68,6 +68,8 @@ describe("parseInline", () => {
     "Anexo: _rascunho_final_.PDF.",
     "_a_.pdf, https://example.com/_b_ e _c_@example.com",
     "_https://example.com/_next_",
+    "example.com:8080/_next_",
+    "_example.com/_next_",
   ])("a link, an e-mail or a file name prints whole: %s", (text) => {
     expect(parseInline(text)).toEqual(plain(text));
   });
@@ -100,6 +102,25 @@ describe("parseInline", () => {
       { text: " ok" },
     ]);
   });
+
+  test.each(["https://example.com/a_b", "ana@example.com", "nota.pdf"])(
+    "bold and italic together around one, and a closer against punctuation: %s",
+    (text) => {
+      const both = [{ text, bold: true, italic: true }];
+      expect(parseInline(`**_${text}_**`)).toEqual(both);
+      expect(parseInline(`***${text}***`)).toEqual(both);
+      expect(parseInline(`**Site: _${text}_**.`)).toEqual([
+        { text: "Site: ", bold: true },
+        ...both,
+        { text: "." },
+      ]);
+      for (const after of ["…", ",depois", ");"])
+        expect(parseInline(`_${text}_${after}`)).toEqual([
+          { text, italic: true },
+          { text: after },
+        ]);
+    },
+  );
 
   test("a word that only resembles one is formatted as before", () => {
     expect(parseInline("_fim_.Depois")).toEqual([

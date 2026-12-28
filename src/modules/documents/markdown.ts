@@ -40,8 +40,9 @@ const ADDRESS_RE = new RegExp(
   `://|@[\\p{L}\\p{N}_${HELD}]|[^\\s.]\\.\\d?[\\p{L}${HELD}]|${HELD}(?:[/?#]|:\\d)`,
   "u",
 );
-// What may come before the emphasis around one ("(", "Site:"), and after it.
-const BEFORE_RE = /^(?:[^*_/@.?#=\\]*[^*_/@.?#=\\\p{L}\p{N}])?(?=[*_])/u;
+// What may come before the emphasis around one ("(", "Site:", "**Site:**"), and after it.
+const BEFORE_RE =
+  /^(?:[^*_/@.?#=\\]*\*\*)*(?:[^*_/@.?#=\\]*[^*_/@.?#=\\\p{L}\p{N}])?(?=[*_])/u;
 const OPENING_RE = /[([{"'“‘«<]/u;
 const AFTER_RE = /[.,;:!?…)\]}"'”’»>]/u;
 
@@ -87,7 +88,8 @@ function markerRoles(text: string): Map<number, Role> {
         if (i < head) {
           const wildcard =
             WILDCARD_RE.test(word.slice(i)) &&
-            (word[tail - 1] === "/" || !word.includes(token, tail));
+            (word[tail - 1] === "/" ||
+              !word.slice(tail).replaceAll("**", "").includes(token));
           if (!wildcard) roles.set(at, "opens");
           first.set(token, at);
         } else if (i >= tail) {
@@ -108,8 +110,8 @@ function markerRoles(text: string): Map<number, Role> {
 // Where the italic markers of a line stop closing one, by token: without a closer after it, a lone asterisk
 // would turn the rest of the line italic. On the way back from the end, a marker that may open an emphasis
 // around an address becomes text when the markers after it pair without it (`_ana@example.com e _isto_`),
-// and so does an underscore that may close one (`_Siga example.com/ana_ hoje_`). An asterisk closes at the
-// first: the one after it is often of a note (`*example.com* e frete*`).
+// and so does one that may close it (`_Siga example.com/ana_ hoje_`). An asterisk does only after a "/", as
+// the wildcard of a link: the one after it is often of a note (`*example.com* e frete*`).
 function settleRoles(
   text: string,
   roles: Map<number, Role>,
@@ -128,7 +130,10 @@ function settleRoles(
     if (
       role === "text" ||
       (role === "opens" && !after?.closes) ||
-      (role === "closes" && token === "_" && after?.closes && !after.edge)
+      (role === "closes" &&
+        (token === "_" || text[at - 1] === "/") &&
+        after?.closes &&
+        !after.edge)
     ) {
       roles.set(at, "text");
       continue;
@@ -136,8 +141,12 @@ function settleRoles(
     const closes = role !== "opens" && canClose(text, at, token);
     const opens = startsItalic(text, at, token);
     if (!closes && !opens) continue;
-    // After a "(" it is the start of another emphasis.
-    const starts = OPENING_RE.test(text[at - 1] ?? "");
+    // After a "(" it is the start of another emphasis. A straight quote may also end a quotation.
+    const before = text[at - 1] ?? "";
+    const beside = text[at + 1] ?? "";
+    const starts =
+      OPENING_RE.test(before) &&
+      (!/["']/.test(before) || (isInk(beside) && !AFTER_RE.test(beside)));
     next.set(token, { closes: closes && !starts, edge: role !== undefined });
     if (closes && !lastCloser.has(token)) lastCloser.set(token, at);
   }

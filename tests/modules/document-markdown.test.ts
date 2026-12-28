@@ -243,6 +243,40 @@ describe("parseInline", () => {
       ]);
     for (const text of ["@loja no site", "@example.com"])
       expect(parseInline(`*${text}*`)).toEqual([{ text, italic: true }]);
+    for (const mark of ["*", "_"])
+      for (const text of [
+        '"nota.pdf"',
+        "'ana@example.com'",
+        'example.com é o "site"',
+        'https://example.com/ana_ tem o "cupom"',
+      ])
+        for (const after of ["", ", fim"])
+          expect(parseInline(mark + text + mark + after)).toEqual(
+            [{ text, italic: true }, { text: after }].filter((s) => s.text),
+          );
+    expect(parseInline('Envie *nota.pdf até "*isto*"')).toEqual([
+      { text: 'Envie *nota.pdf até "' },
+      { text: "isto", italic: true },
+      { text: '"' },
+    ]);
+    for (const text of ["*.pdf", "Liberar *.example.com", "(*.pdf)"])
+      expect(parseInline(`**${text}** e https://example.com/* hoje`)).toEqual([
+        { text, bold: true },
+        { text: " e https://example.com/* hoje" },
+      ]);
+    for (const text of [
+      "Liberar https://example.com/* no firewall",
+      "Liberar *.example.com/* no firewall",
+      "Liberar https://example.com/* e https://example.org/* hoje",
+    ])
+      expect(parseInline(`*${text}*`)).toEqual([{ text, italic: true }]);
+    for (const mark of ["*", "_"])
+      for (const text of ["example.com", "ana@example.com"])
+        for (const label of ["Site:", "Meu site:", "Site"])
+          expect(parseInline(`**${label}**${mark}${text}${mark}`)).toEqual([
+            { text: label, bold: true },
+            { text, italic: true },
+          ]);
     expect(parseInline("_.env é o arquivo_")).toEqual([
       { text: ".env é o arquivo", italic: true },
     ]);

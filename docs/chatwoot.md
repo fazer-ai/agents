@@ -341,6 +341,8 @@ A `RESUME_AT_OPENING` row that spends its five tries (about 18 minutes) does not
 - **What the team gets.** The `open:` row opens the conversation with the note of an opening on arrival. The `resume:` row opens it whatever the schedule says at that hour, assigns the agent's pinned target and leaves the note of a failed turn. When Chatwoot takes the note and refuses only the opening, the note goes out and the opening is still tried. The row remembers what it did, not the notice's 30 minutes, which a refused note spends too: an opening that landed without its note, or with its answer lost, is finished by the next try. A note left by a try before the mark can be followed by one more. An option changed in the meantime does not matter to the `resume:` row, and an agent that only watches now, or is in test mode, opens nothing and leaves the note.
 - **What ends it.** Everything the run asks again above, a turn that answered since, a resolve, `/reset`. A new message out of hours re-arms the row from the start, and one received by an agent that is answering goes first: the row comes back while its flush is queued or a turn is running. A contact the gate refuses gets the note and stays out of the queue when the hand-off of refused contacts is off. A schedule edit does not move a marked row.
 
+An owed row whose agent was switched off waits, by the same pace and limit, for the held-conversations pass to end, and then looks at the agent again: one switched back on before Chatwoot returned still has the conversation.
+
 A marked row that fails five times in a row outside Chatwoot's answer (its deadline, a crash loop) is `DEAD` for good, with one last hand-over from the dead-letter hook.
 
 ## Attribution gate (`shouldBotHandle`)

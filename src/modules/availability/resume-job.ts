@@ -354,6 +354,10 @@ async function runResume(
   const changed = changedSince(state, payload.agentId, openForTeam, owed);
   // The pass over the change reads this row to know the team is owed the conversation, so the row waits
   // for it to end.
+  // One that owes the team the conversation also waits while the agent is off: switched on again before
+  // Chatwoot is back, it has the conversation still, and the pass leaves it. Bounded like any late try.
+  if (state.changing && owed !== null && !openForTeam && !agent.enabled)
+    throw new Error("the pass over the switched-off agent has not ended");
   if (agent.id !== payload.agentId && state.changing)
     return {
       outcome: "reschedule",
@@ -695,15 +699,26 @@ async function runResume(
       });
       if (!opened) return result;
     }
+    // Before the assignment: with a person on it, the next try would leave the conversation alone.
+    if (!(await tellOfFailure(due, true))) throw new Error(untold);
     await assignPinnedTarget({
       client,
       conversationId,
       instanceId,
       handoff: readHandoffConfig(agent.settings),
-      stillWanted: () => openWithNobody(tenantId, conv.id, base),
+      // Chatwoot's word, since the mirror may not have learned of the opening yet. Unreadable does not
+      // block: the opening just landed.
+      stillWanted: async () => {
+        const holder = parseLiveConversation(
+          await client.getConversation(conversationId).catch(() => null),
+        );
+        return (
+          holder === null ||
+          (holder.status === "open" && holder.assigneeType !== "User")
+        );
+      },
       logLabel: "late hand-over",
     });
-    if (!(await tellOfFailure(due, true))) throw new Error(untold);
     return DONE;
   };
   if (tail.owed.length === 0) {

@@ -10,6 +10,7 @@ import {
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
+import { updateAgent } from "@/modules/agents/service";
 import { outOfHoursNote } from "@/modules/availability/away";
 import {
   openForTeamDedupeKey,
@@ -23,6 +24,8 @@ import {
   registerResumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
 import { FAILURE_NOTICE_COOLDOWN_MS } from "@/modules/conversations/failure-note";
+import { heldConversationsKey } from "@/modules/conversations/held";
+import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
 import {
   type ClaimedJob,
   claimDueByKeyPrefix,
@@ -121,6 +124,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       data: { baseUrl: outboundUrl("").replace(/\/$/, "") },
     });
     registerResumeAtOpeningHandler();
+    registerHeldConversationsHandler();
   });
   beforeEach(() => {
     seq += 1;
@@ -450,6 +454,102 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.calls).toBe(0);
   });
 
+  // The switch as the console makes it, which arms the pass over the inbox.
+  const switchAgent = (enabled: boolean) =>
+    updateAgent(
+      { tenantId: world.tenantId, userId: null, role: "TENANT_ADMIN" },
+      world.agentId,
+      { enabled },
+      appDb,
+    );
+  const heldPass = async () => {
+    const dedupeKey = heldConversationsKey(world.inboxDbId);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId: world.tenantId, dedupeKey, status: "PENDING" },
+      data: { runAt: new Date(0) },
+    });
+    const [job] = await claimDueByKeyPrefix(
+      "HELD_CONVERSATIONS",
+      dedupeKey,
+      1,
+      appDb,
+      world.tenantId,
+    );
+    if (job) await runClaimed(job, appDb);
+    return suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId: world.tenantId, dedupeKey },
+    });
+  };
+  // The message as the webhook leaves it when the closed schedule settles it.
+  const settledByHours = (o: Owed) =>
+    suDb.conversation.update({
+      where: { id: o.id },
+      data: {
+        lastInboundMessageId: 10,
+        outOfHoursMessageId: 10,
+        outOfHoursAgentId: world.agentId,
+      },
+    });
+
+  test("an agent switched off and on during the outage still hands the conversation over", async () => {
+    const o = await owed("resume");
+    await settledByHours(o);
+    cw.down = true;
+    for (let i = 0; i < 5; i++) await next(o);
+    expect((await rowOf(o)).payload).toHaveProperty("owesTeam");
+
+    await switchAgent(false);
+    await heldPass();
+    await next(o);
+    await switchAgent(true);
+    await heldPass();
+    cw.down = false;
+    for (let i = 0; i < 4; i++) {
+      await heldPass();
+      await next(o);
+    }
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("an agent that stays off leaves the conversation to the pass, and the row ends with it", async () => {
+    const o = await owed("resume", since(MIN));
+    await settledByHours(o);
+    cw.down = true;
+    await switchAgent(false);
+    await heldPass();
+    await next(o);
+    const waiting = await rowOf(o);
+    expect(waiting.status).toBe("PENDING");
+    expect(waiting.runAt.getTime()).toBeGreaterThan(Date.now() + MIN / 2);
+
+    cw.down = false;
+    // The row's own turn comes before the pass: it opens and says nothing.
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    await suDb.schedulerJob.updateMany({
+      where: { dedupeKey: heldConversationsKey(world.inboxDbId) },
+      data: { status: "DONE" },
+    });
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("an agent off for the whole 72 hours ends the row, with nothing opened or said to the customer", async () => {
+    const o = await owed("resume", since(HAND_OVER_LIMIT_MS + MIN));
+    const before = (await deaths()).length;
+    await switchAgent(false);
+    await next(o);
+    expect((await rowOf(o)).status).toBe("DONE");
+    expect((await deaths()).length).toBe(before + 1);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
   test("a customer message that lands during the hand-over keeps the conversation with its turn", async () => {
     const o = await owed("resume", since(MIN));
     const faked = globalThis.fetch;
@@ -753,6 +853,47 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(conv.status).toBe("pending");
     expect(conv.statusClaimUntil).toBeNull();
   });
+
+  // A pinned person, and Chatwoot failing one more call right after it opened the conversation.
+  for (const broken of ["the note", "the read"] as const)
+    test(`${broken} refused right after the opening costs neither the note nor the pinned person`, async () => {
+      const o = await owed("resume", since(MIN));
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: {
+          settings: {
+            availability: { outOfHoursAction: "answer_at_opening" },
+            handoff: { mode: "pinned", targetAgentId: 44 },
+          },
+        },
+      });
+      const faked = globalThis.fetch;
+      let assigned = 0;
+      let readsLost = broken === "the read";
+      cw.refuseNotes = broken === "the note";
+      globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(i instanceof Request ? i.url : i);
+        if (url.includes("/assignments")) {
+          assigned += 1;
+          cw.assignee = { id: 44, type: "User" };
+        }
+        if (
+          readsLost &&
+          cw.status === "open" &&
+          /conversations\/\d+$/.test(url)
+        )
+          return json({}, 503);
+        return faked(i, init);
+      }) as typeof fetch;
+      await next(o);
+      readsLost = false;
+      cw.refuseNotes = false;
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(assigned).toBe(1);
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
 
   test("the hand-over lands on the agent's pinned team", async () => {
     const o = await owed("resume", since(MIN));

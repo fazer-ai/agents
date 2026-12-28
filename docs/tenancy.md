@@ -94,8 +94,9 @@ isolation there is by explicit `tenant_id` filtering + the `authorize()` gate (s
 Under `tenant_isolation` Postgres evaluates a user predicate below the policy only when every function
 in it is `LEAKPROOF`, and enum equality (`enum_eq`) is not. So in a scoped transaction `kind = 'X'` or
 `status = 'PENDING'` stays above the security barrier, as a `Filter`, and never reaches an index:
-`(tenant_id, kind, dedupe_key)` is walked across every kind of the tenant, and a partial index on
-`status` is not provably usable. `bigint` and `text` equality are leakproof and do reach the index, and
+`(tenant_id, kind, dedupe_key)` is walked across every kind of the tenant. A partial index is the
+exception: its predicate is proved when the query is planned, so it serves a scoped read when the enum is
+a literal in the SQL (below, on what the client sends). `bigint` and `text` equality are leakproof and do reach the index, and
 the fleet role (`fleet_super_admin`, `USING (true)`) has no barrier to stay above. Measured on a
 production tenant (issue #1700): the snoozed follow-up selection took 43 ms as a superuser and
 8,429 ms as the app role, and the stranded-delivery drain 16 s with 6.9M rows removed by filter.
@@ -105,6 +106,8 @@ database owner, which bypasses the policy and shows the fast plan. And an index 
 on must not need the enum column: `scheduler_jobs (tenant_id, dedupe_key)` exists for this, and a
 system sweep that filters by an enum runs as the fleet with the tenant as an explicit filter
 (`drainStoredChatwootDeliveries`). `tests/modules/scoped-index-plans.test.ts` holds both.
+
+A new read of this kind fails the CI. The tests record every statement sent under a workspace (`tests/scoped-plan-recorder.ts`), and `scripts/scoped-plans.ts` reads their plans and refuses one that only an enum, a `LIKE` or a JSON field narrows. Three ways out, in this order: narrow by a text key (`dedupeKeyStartsWith`, since `LIKE` is not leakproof and `starts_with` is), a partial index with the enum as a literal (`alert_deliveries_open_burst_idx`), or an entry in the script's `ACCEPTED` with the time measured. The script's header says what it does not see, so a green check is not proof that a read is fast.
 
 A list an operator pages by `id` and filters by an enum needs one thing more. As the fleet, `status = 'DEAD' ORDER BY id DESC` can still walk the whole history: an equality makes the order `id` alone, which the primary key and `(tenant_id, id)` serve too, and the planner cannot see that the status is rare (below). So the webhook delivery list (`src/modules/webhooks/outbound/deliveries.ts`) asks for the status as a range, `status >= X AND (status, id) < (X, cursor) ORDER BY status DESC, id DESC`, an order only `(tenant_id, status, id)` serves, whose scan starts at the cursor. It also turns sorts off for its transaction (`enable_sort`, `enable_incremental_sort`): with one more filter that few rows pass, the planner otherwise takes the worker's `(status, next_attempt_at)`, reads that status for every tenant, and sorts. That list (`listDeliveriesByStatus`) is the only place where the rows of ONE tenant are found as the fleet for that tenant's own caller, and a second one takes its shape out of there instead of calling `asSuperAdminOn` on its own. The direct calls behind a tenant's route ask what one tenant cannot answer: which tenant a token belongs to, whether an account is claimed elsewhere. It is safe because the tenant is required, the fleet read answers ids only, the rows are read again by id under the tenant policy, and nothing of the first read reaches the answer: the rows, the cursor and whether there is a next page all come from the second. Rows that leave the status between the two reads are made up for by reading on, up to five times, and a page still not filled is an error rather than a false end of the list. `tests/modules/webhook-delivery-list-cost.test.ts` counts the rows each status reads.
 

@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
@@ -11,7 +11,7 @@ import {
   parseSchedule,
   type Schedule,
 } from "@/modules/business-hours/hours";
-import { upsertJobRow } from "@/modules/scheduler/service";
+import { dedupeKeyStartsWith, upsertJobRow } from "@/modules/scheduler/service";
 
 // The answer a closed schedule still owes (`outOfHoursAction: "answer_at_opening"`): the message
 // silenced out of hours arms one RESUME_AT_OPENING row per conversation for the next opening, and
@@ -233,6 +233,31 @@ export async function owedResumeAt(
   return row?.runAt ?? null;
 }
 
+// Both kinds of row still on their way, of the tenant in scope. By key prefix, which reaches an index
+// under the tenant policy (`dedupeKeyStartsWith`): by `kind` alone the read walked the tenant's rows.
+export function owedRowsSql(): Prisma.Sql {
+  return Prisma.sql`
+    SELECT payload
+      FROM scheduler_jobs
+     WHERE (${dedupeKeyStartsWith(resumeDedupeKey(""))}
+            OR ${dedupeKeyStartsWith(openForTeamDedupeKey(""))})
+       AND kind = 'RESUME_AT_OPENING'
+       AND status IN ('PENDING', 'CLAIMED')`;
+}
+
+// The rows of these agents that wait for an opening, by the same prefix; the retry of a failed opening
+// for the team does not wait for one.
+export function waitingResumesSql(agentIds: readonly bigint[]): Prisma.Sql {
+  return Prisma.sql`
+    SELECT id, payload, run_at AS "runAt"
+      FROM scheduler_jobs
+     WHERE ${dedupeKeyStartsWith(resumeDedupeKey(""))}
+       AND kind = 'RESUME_AT_OPENING'
+       AND status = 'PENDING'
+       AND last_error IS NULL
+       AND payload->'agentId' IN (${Prisma.join(agentIds.map((id) => Prisma.sql`to_jsonb(${String(id)}::text)`))})`;
+}
+
 // The conversations still owed one of the two by an agent that is not the inbox's any more, of the tenant
 // in scope. The pass after a change of agent asks (../conversations/held.ts): the row dies with the agent
 // that armed it.
@@ -240,13 +265,9 @@ export async function threadsOwedByOthers(
   db: ScopedDb,
   agentId: bigint,
 ): Promise<string[]> {
-  const rows = await db.schedulerJob.findMany({
-    where: {
-      kind: "RESUME_AT_OPENING",
-      status: { in: ["PENDING", "CLAIMED"] },
-    },
-    select: { payload: true },
-  });
+  const rows = await db.$queryRaw<{ payload: Prisma.JsonValue }[]>(
+    owedRowsSql(),
+  );
   return rows.flatMap((r) => {
     const p = readResumePayload(r.payload as Prisma.JsonObject);
     return p && p.agentId !== agentId ? [p.threadId] : [];
@@ -313,19 +334,9 @@ export async function retimeResumesOfAgents(
   if (agentIds.length === 0) return;
   try {
     const moves = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-      const rows = await db.schedulerJob.findMany({
-        where: {
-          kind: "RESUME_AT_OPENING",
-          // NOTE: the rows that wait for an opening; the retry of a failed opening for the team does not.
-          dedupeKey: { startsWith: resumeDedupeKey("") },
-          status: "PENDING",
-          lastError: null,
-          OR: agentIds.map((id) => ({
-            payload: { path: ["agentId"], equals: String(id) },
-          })),
-        },
-        select: { id: true, payload: true, runAt: true },
-      });
+      const rows = await db.$queryRaw<
+        { id: bigint; payload: Prisma.JsonValue; runAt: Date }[]
+      >(waitingResumesSql(agentIds));
       if (rows.length === 0) return [];
       const agents = await db.agent.findMany({
         where: { id: { in: [...agentIds] } },

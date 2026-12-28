@@ -320,6 +320,24 @@ interface AlertToDeliver {
   ) => Promise<string | null>;
 }
 
+// Counts one more event on the channel's delivery still waiting to go out for this (stage, level). The
+// status is a literal and the cause a NULL test, which is what lets the planner use the partial index on
+// the rows waiting: under the tenant policy a status sent as a parameter reaches no index.
+export function bumpOpenBurstSql(
+  channelId: bigint,
+  stage: string,
+  level: string,
+): Prisma.Sql {
+  return Prisma.sql`
+    UPDATE alert_deliveries
+       SET count = count + 1, updated_at = now()
+     WHERE channel_id = ${channelId}
+       AND stage = ${stage}
+       AND level = ${level}
+       AND status = 'PENDING'
+       AND cause_key IS NULL`;
+}
+
 async function deliverAlert(
   ctx: FlowContext,
   base: PrismaClient,
@@ -383,17 +401,10 @@ async function deliverAlert(
       } else {
         // Coalesce a burst: bump an existing pending delivery for this (channel, stage, level),
         // else insert one. A rare race may insert two rows; the worker's window still coalesces most.
-        const bumped = await db.alertDelivery.updateMany({
-          where: {
-            channelId: ch.id,
-            stage,
-            level,
-            status: "PENDING",
-            causeKey: null,
-          },
-          data: { count: { increment: 1 } },
-        });
-        if (bumped.count > 0) continue;
+        const bumped = await db.$executeRaw(
+          bumpOpenBurstSql(ch.id, stage, level),
+        );
+        if (bumped > 0) continue;
       }
       await db.alertDelivery.create({
         data: {

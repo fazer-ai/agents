@@ -309,9 +309,10 @@ describe.skipIf(!dbUp)(
           ),
         ],
       );
-      const [pendingWas, waitingWas, remindersWas] = await runScopedOn(
+      // As the fleet, since the old forms are what the CI refuses under a workspace
+      // (scripts/scoped-plans.ts).
+      const [pendingWas, waitingWas, remindersWas] = await asSuperAdminOn(
         appDb,
-        ctx,
         async (db) => [
           await db.schedulerJob.findMany({
             where: {
@@ -335,6 +336,7 @@ describe.skipIf(!dbUp)(
           }),
           await db.schedulerJob.findMany({
             where: {
+              tenantId,
               kind: "APPOINTMENT_REMINDER",
               status: "PENDING",
               payload: { path: ["threadId"], equals: "t" },

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
@@ -446,16 +446,33 @@ export type ReviewerMatch =
 // Released here, unreviewed and with no comment, the same as the dead letter would have, so it is
 // never invisible for longer than it takes someone to open the queue.
 async function releaseStrandedScreening(db: ScopedDb): Promise<void> {
-  await db.$executeRaw`
-    UPDATE approval_queue_items a
+  // NOTE: no JIT for this transaction. The tenant policy hides how few rows are in screening, so the
+  // planner expects a share of the whole queue and compiles for longer than the update takes.
+  await db.$executeRaw`SELECT set_config('jit', 'off', true)`;
+  await db.$executeRaw(releaseStrandedScreeningSql());
+}
+
+// The status is a literal, which is what lets the planner use the partial index on SCREENING rows. The
+// job's key is built beside each row, under OFFSET 0: cast inside the lookup, it reaches no index and the
+// tenant's jobs are walked (docs/tenancy.md, "a key built from an outer row").
+export function releaseStrandedScreeningSql(): Prisma.Sql {
+  return Prisma.sql`
+    UPDATE approval_queue_items
        SET status = 'PENDING', updated_at = now()
-     WHERE a.status = 'SCREENING'
-       AND NOT EXISTS (
-         SELECT 1 FROM scheduler_jobs j
-          WHERE j.tenant_id = a.tenant_id
-            AND j.kind = 'SUGGESTION_REVIEW'
-            AND j.dedupe_key = a.id::text
-            AND j.status IN ('PENDING', 'CLAIMED'))`;
+     WHERE status = 'SCREENING'
+       AND id = ANY(ARRAY(
+         SELECT a.id
+           FROM (SELECT id, tenant_id, id::text AS review_key
+                   FROM approval_queue_items
+                  WHERE status = 'SCREENING'
+                 OFFSET 0) a
+          WHERE NOT EXISTS (
+            SELECT 1 FROM scheduler_jobs j
+             WHERE j.tenant_id = a.tenant_id
+               AND j.kind = 'SUGGESTION_REVIEW'
+               AND j.dedupe_key = a.review_key
+               AND j.status IN ('PENDING', 'CLAIMED')
+            OFFSET 0)))`;
 }
 
 export async function listApprovals(

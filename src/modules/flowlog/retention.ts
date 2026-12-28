@@ -290,6 +290,8 @@ export async function armContentRetention(
         where: {
           tenantId,
           kind: "FLOWLOG_SWEEP",
+          // What reaches an index under the tenant policy (docs/tenancy.md).
+          dedupeKey: job.dedupeKey,
           OR: [
             { status: "CLAIMED" },
             { status: "PENDING", runAt: { lte: job.runAt } },

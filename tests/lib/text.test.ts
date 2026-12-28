@@ -238,7 +238,8 @@ describe("makeStorableDeep", () => {
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
     // What actually reaches the column is the serialization, which is where the loss shows up.
     expect(JSON.parse(JSON.stringify(out))).toEqual({
-      __proto__: { a: 1 },
+      // Computed, because `__proto__: x` in a literal sets the prototype and adds no key.
+      ["__proto__"]: { a: 1 },
       keep: "x",
     });
   });

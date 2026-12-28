@@ -6,6 +6,7 @@ import { noteServerDate } from "@/client/lib/serverClock";
 import { noteServedBuild } from "@/client/lib/staleBuild";
 import { recoverFromRejectedSelector } from "@/client/lib/tenantSelectorRecovery";
 import { holdingWrites } from "@/client/lib/unsavedGuard";
+import { PAGE_HIDDEN_HEADER } from "@/shared/page-hidden";
 
 // `parseDate: false` disables Eden treaty's default JSON reviver that
 // auto-converts any string matching an ISO 8601 / RFC 1123 / dd-mm-yyyy regex
@@ -25,6 +26,8 @@ export const api = treaty<App>(window.location.origin, {
     // and `recoverFromRejectedSelector` below drops it.
     const tenantId = getActiveTenantId();
     if (tenantId) headers["X-Tenant-Id"] = tenantId;
+    // What a page in the background reads does not extend the session (docs/auth.md).
+    if (document.hidden) headers[PAGE_HIDDEN_HEADER] = "1";
     return headers;
   },
   onResponse: onApiResponse,

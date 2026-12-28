@@ -259,7 +259,7 @@ describe.skipIf(!dbUp)("logging out", () => {
     expect(await endedRows()).toBe(before + 1);
   });
 
-  test("keeps an ended session until its token expires, and drops the expired ones on the next write", async () => {
+  test("keeps an ended session past the end of every copy of it, and drops the expired ones on the next write", async () => {
     const token = await signIn();
     await logout(session(token));
     const row = await suDb.$queryRaw<{ expires_at: Date }[]>`
@@ -267,7 +267,7 @@ describe.skipIf(!dbUp)("logging out", () => {
     const exp = JSON.parse(
       Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"),
     ).exp as number;
-    expect(row[0]?.expires_at.getTime()).toBe(exp * 1000);
+    expect(row[0]?.expires_at.getTime()).toBeGreaterThan(exp * 1000);
 
     await suDb.$executeRaw`
       INSERT INTO ended_sessions (jti, user_id, expires_at)

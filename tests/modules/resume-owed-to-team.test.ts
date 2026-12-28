@@ -18,6 +18,7 @@ import {
 import {
   HAND_OVER_LIMIT_MS,
   nextHandOverAt,
+  RESUME_NOT_AUTHORIZED_NOTE,
   registerResumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
 import { FAILURE_NOTICE_COOLDOWN_MS } from "@/modules/conversations/failure-note";
@@ -512,6 +513,91 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     await next(o);
     expect(cw.status).toBe("open");
     expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a newer message left out of the answer does not keep the conversation from the team", async () => {
+    const o = await owed("resume", { ...since(MIN), notOwed: [11] });
+    cw.messages.push(customer(11));
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: { lastInboundMessageId: 11 },
+    });
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  for (const which of ["open", "resume"] as const)
+    test(`${which}: a turn already queued for a newer message goes first`, async () => {
+      const o = await owed(which, since(MIN));
+      const threadId = o.dedupeKey.slice(o.dedupeKey.indexOf(":") + 1);
+      cw.messages.push(customer(12));
+      const flush = await suDb.schedulerJob.create({
+        data: {
+          tenantId: world.tenantId,
+          kind: "DEBOUNCE",
+          dedupeKey: `debounce:${threadId}`,
+          runAt: new Date(Date.now() + MIN),
+          payload: { threadId },
+        },
+      });
+      await next(o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect((await rowOf(o)).status).toBe("PENDING");
+      await suDb.schedulerJob.update({
+        where: { id: flush.id },
+        data: { status: "DEAD" },
+      });
+      await next(o);
+      expect(cw.status).toBe("open");
+    });
+
+  test("a contact the gate refuses stays out of the team's queue with that hand-off off", async () => {
+    for (const [answer, status, note] of [
+      [{ code: 200, authorized: false }, "pending", RESUME_NOT_AUTHORIZED_NOTE],
+      [{ code: 503, authorized: false }, "open", null],
+    ] as const) {
+      seq += 100;
+      cw.status = "pending";
+      cw.notes = [];
+      const o = await owed("resume", since(MIN));
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId: world.tenantId,
+          chatwootInstanceId: world.instanceId,
+          chatwootContactId: 700_000 + seq,
+          phone: `+55119${String(80_000_000 + seq)}`,
+        },
+      });
+      await suDb.conversation.update({
+        where: { id: o.id },
+        data: { contactId: contact.id },
+      });
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: {
+          settings: {
+            availability: { outOfHoursAction: "answer_at_opening" },
+            contactAuth: {
+              enabled: true,
+              mode: "always",
+              handoffEnabled: false,
+              url: outboundUrl("/check"),
+            },
+          },
+        },
+      });
+      const faked = globalThis.fetch;
+      globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) =>
+        String(i instanceof Request ? i.url : i).endsWith("/check")
+          ? json({ authorized: answer.authorized }, answer.code)
+          : faked(i, init)) as typeof fetch;
+      await next(o);
+      expect(cw.status).toBe(status);
+      if (note !== null) expect(cw.notes).toEqual([note]);
+      expect((await rowOf(o)).status).toBe("DONE");
+    }
   });
 
   test("an edited schedule does not push the hand-over to the next opening", async () => {

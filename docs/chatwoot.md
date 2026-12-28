@@ -339,7 +339,7 @@ A `RESUME_AT_OPENING` row that spends its five tries (about 18 minutes) does not
 - **Pace.** It reschedules itself instead of failing: a quarter of the time already waited, between 1 and 15 minutes (`nextHandOverAt`), for 72 hours (`HAND_OVER_LIMIT_MS`), and then it stops with a second error line. The minimum outlasts the mirror's status claim that a refused hand-over leaves, and a claim still standing sends the run back instead of reading as somebody having the conversation.
 - **Chatwoot is read first.** While it does not answer, a try is one read, and neither the mirror's claim nor the failure note's 30 minutes is spent.
 - **What the team gets.** The `open:` row opens the conversation with the note of an opening on arrival. The `resume:` row hands it over as any failed turn (`announceFailedTurn`), whatever the schedule says at that hour. When Chatwoot takes the note and refuses only the opening, one note goes out and the opening is still tried.
-- **What ends it.** Everything the run asks again above, a turn that answered since, a resolve, `/reset`. A new message out of hours re-arms the row from the start. A schedule edit does not move a marked row.
+- **What ends it.** Everything the run asks again above, a turn that answered since, a resolve, `/reset`. A new message out of hours re-arms the row from the start, and one received by an agent that is answering goes first: the row comes back while its flush is queued. A contact the gate refuses gets the note and stays out of the queue when the hand-off of refused contacts is off. A schedule edit does not move a marked row.
 
 A marked row that fails five times in a row outside Chatwoot's answer (its deadline, a crash loop) is `DEAD` for good, with one last hand-over from the dead-letter hook.
 

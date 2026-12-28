@@ -58,6 +58,7 @@ import {
   type ReengageOutcome,
 } from "@/modules/conversations/reengage";
 import { readBurstPage } from "@/modules/debounce/handler";
+import { debounceDedupeKey } from "@/modules/debounce/service";
 import {
   foreignReplyBoundary,
   readSelectionState,
@@ -527,6 +528,10 @@ async function runResume(
     });
   const page = await readTail();
   const tail = await splitTail(page);
+  // The tries reach past the opening, so the customer may have written to an agent that is answering: that
+  // turn comes first, and opening the conversation would drop its reply.
+  if (owed !== null && (await turnQueued(base, tenantId, threadId)))
+    return comeBack("a newer message is about to be answered");
   // Opens the conversation for the team, on Chatwoot's word that it is still the bot's. A refusal means
   // somebody has it already. A failure fails the run: its retries open it, and past them the hand-over
   // of any failed turn tells the team.
@@ -634,7 +639,11 @@ async function runResume(
           waiting(await splitTail(await readTail())) !== waiting(tail);
         return { path: "direct", fence: moved ? "superseded" : "clear" };
       },
-      aboutMessageId: newest,
+      // Every message read, one left out of the answer included: the mirror counts them all.
+      aboutMessageId: Math.max(
+        newest,
+        ...page.filter((m) => m.messageType === "incoming").map((m) => m.id),
+      ),
       error:
         owed?.error ??
         conv.lastError ??
@@ -699,14 +708,24 @@ async function runResume(
     }
     return standDown("somebody already answered");
   }
-  if (owed !== null) return handToTeam();
-
   // The one thing that tells the team the promised answer did not go out, so a note Chatwoot refuses
   // fails the run: its retries post it, and past them the conversation is handed to the team.
   const tell = async (text: string): Promise<void> => {
     if (!(await stillWanted({ strict: false }))) return;
     await client.sendPrivateNote(conversationId, text);
   };
+
+  if (owed !== null) {
+    // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent.
+    if (
+      !readContactAuthConfig(agent.settings).handoffEnabled &&
+      (await serves()) === "refused"
+    ) {
+      await tell(RESUME_NOT_AUTHORIZED_NOTE);
+      return DONE;
+    }
+    return handToTeam();
+  }
 
   const mode = proactiveSendMode(
     readServiceWindowConfig(agent.settings),
@@ -933,6 +952,24 @@ async function settledSinceOpening(p: {
       ),
     ];
   });
+}
+
+async function turnQueued(
+  base: PrismaClient,
+  tenantId: bigint,
+  threadId: string,
+): Promise<boolean> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.schedulerJob.findFirst({
+      where: {
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(threadId),
+        status: { in: ["PENDING", "CLAIMED"] },
+      },
+      select: { id: true },
+    }),
+  );
+  return row !== null;
 }
 
 async function chatwootSaysOurs(

@@ -3527,6 +3527,7 @@ async function maybeConsumeCommandOrGate(params: {
       const at = await armResumeAtOpening({
         tenantId,
         threadId,
+        conversationDbId: ctx.conv.id,
         agentId: ctx.agentId,
         messageId,
         hours,

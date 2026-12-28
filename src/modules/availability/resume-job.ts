@@ -195,7 +195,18 @@ function loadState(
         },
       },
     });
-    if (!conv?.inbox?.agentId) return null;
+    if (!conv?.inbox) return null;
+    const changing =
+      (await db.schedulerJob.count({
+        where: {
+          kind: "HELD_CONVERSATIONS",
+          dedupeKey: heldConversationsKey(conv.inbox.id),
+          status: { in: ["PENDING", "CLAIMED"] },
+        },
+      })) > 0;
+    // Without an agent the pass opens it, unless the same agent is back first.
+    if (!conv.inbox.agentId)
+      return changing && conv.status === "pending" ? "no-agent-yet" : null;
     const agent = await db.agent.findUnique({
       where: { id: conv.inbox.agentId },
       select: {
@@ -229,14 +240,7 @@ function loadState(
     });
     return {
       conv,
-      changing:
-        (await db.schedulerJob.count({
-          where: {
-            kind: "HELD_CONVERSATIONS",
-            dedupeKey: heldConversationsKey(conv.inbox.id),
-            status: { in: ["PENDING", "CLAIMED"] },
-          },
-        })) > 0,
+      changing,
       inbox: conv.inbox,
       agent,
       hours: bh ? parseSchedule(bh) : null,
@@ -356,6 +360,11 @@ async function runResume(
 
   const state = await loadState(base, tenantId, instanceId, conversationId);
   if (!state) return standDown("no agent answers this conversation any more");
+  const waitForPass = (): JobResult => ({
+    outcome: "reschedule",
+    runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
+  });
+  if (state === "no-agent-yet") return waitForPass();
   const { conv, inbox, agent, hours } = state;
   const changed = changedSince(state, payload.agentId, openForTeam, owed);
   // The pass over the change reads this row to know the team is owed the conversation, so the row waits
@@ -370,15 +379,11 @@ async function runResume(
       // Until it opened this one: switched on again before Chatwoot is back, the pass leaves it here.
       (!agent.enabled && conv.status === "pending"))
   )
-    return {
-      outcome: "reschedule",
-      runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
-    };
+    return waitForPass();
   // An agent replaced or switched off leaves its conversations to that pass. Any other change is nobody
   // else's to tell the team, once the row owes them the conversation.
   const heldPass = agent.id !== payload.agentId || !agent.enabled;
-  if (changed !== null && !openForTeam && (owed === null || heldPass))
-    return standDown(changed);
+  if (changed !== null && !openForTeam && heldPass) return standDown(changed);
 
   const now = deps.now?.() ?? new Date();
   // The team can take a conversation whatever the hour.
@@ -390,9 +395,9 @@ async function runResume(
     !isOpenAt(hours, now)
   ) {
     const runAt = resumeRunAt(hours, now, threadId);
-    return runAt
-      ? { outcome: "reschedule", runAt }
-      : standDown("the schedule does not open again");
+    // With no opening to wait for, the tries run out and the team gets the conversation.
+    if (!runAt) throw new Error("the schedule does not open again");
+    return { outcome: "reschedule", runAt };
   }
 
   // A try of this run that acted and failed around a change of the inbox's agent is the team's now: it
@@ -428,12 +433,16 @@ async function runResume(
     givenBackSince({
       tenantId,
       conversationDbId: conv.id,
+      openForTeam,
       heldSince: payload.heldSince,
       owedSince: owed?.since ?? null,
       base,
     });
   if (await givenBack())
     return standDown("the team had it since, and gave it back");
+  // Only now that Chatwoot answers: a change undone during an outage leaves the answer owed.
+  if (changed !== null && !openForTeam && owed === null)
+    return standDown(changed);
   const noteOnOpened = async (text: string): Promise<boolean> => {
     try {
       await client.sendPrivateNote(conversationId, text);
@@ -1071,7 +1080,7 @@ async function chatwootSaysOurs(
 
 // Why this run no longer applies: the agent or its settings changed since the message arrived.
 function changedSince(
-  state: NonNullable<Awaited<ReturnType<typeof loadState>>>,
+  state: Exclude<Awaited<ReturnType<typeof loadState>>, null | "no-agent-yet">,
   agentId: bigint,
   openForTeam: boolean,
   owed: OwedToTeam | null,

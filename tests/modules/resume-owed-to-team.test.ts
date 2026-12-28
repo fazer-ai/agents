@@ -10,10 +10,12 @@ import {
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
+import { runScopedOn } from "@/lib/tenancy";
 import { updateAgent } from "@/modules/agents/service";
 import { outOfHoursNote } from "@/modules/availability/away";
 import {
   armOpenForTeam,
+  armResumeAtOpening,
   openForTeamDedupeKey,
   resumeDedupeKey,
   retimeResumesOfAgents,
@@ -27,7 +29,10 @@ import {
 import { mirrorChatwootEvent } from "@/modules/chatwoot/mirror";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { FAILURE_NOTICE_COOLDOWN_MS } from "@/modules/conversations/failure-note";
-import { heldConversationsKey } from "@/modules/conversations/held";
+import {
+  armHeldConversations,
+  heldConversationsKey,
+} from "@/modules/conversations/held";
 import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
 import { returnConversationToAgent } from "@/modules/conversations/service";
 import {
@@ -210,6 +215,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       where: { id: world.agentId },
       data: {
         enabled: true,
+        mode: "production",
+        businessHoursId: null,
         settings: {
           availability: {
             outOfHoursAction:
@@ -217,6 +224,10 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           },
         },
       },
+    });
+    await suDb.inbox.update({
+      where: { id: world.inboxDbId },
+      data: { agentId: world.agentId },
     });
     const threadId = `${world.tenantId}:${world.instanceId}:${convId}`;
     const dedupeKey =
@@ -564,6 +575,172 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.notes).toHaveLength(notes);
   });
 
+  // What an operator can do to the agent while Chatwoot is down, and undo before it is back.
+  const setOf = (data: object) =>
+    suDb.agent.update({ where: { id: world.agentId }, data });
+  const bindTo = async (agentId: bigint | null) => {
+    await suDb.inbox.update({
+      where: { id: world.inboxDbId },
+      data: { agentId },
+    });
+    await runScopedOn(
+      appDb,
+      { tenantId: world.tenantId, userId: null, role: "TENANT_ADMIN" },
+      (db) =>
+        armHeldConversations(db, {
+          tenantId: world.tenantId,
+          inboxId: world.inboxDbId,
+        }),
+    );
+  };
+  const neverOpen = async () => {
+    const bh = await suDb.businessHours.create({
+      data: {
+        tenantId: world.tenantId,
+        name: `never-${seq}`,
+        timezone: "UTC",
+        windows: [{ day: 1, start: "08:00", end: "18:00" }],
+        exceptions: [
+          {
+            date: "2026-01-01",
+            dateEnd: "2026-12-31",
+            recurring: true,
+            ranges: [],
+          },
+        ],
+      },
+    });
+    await setOf({ businessHoursId: bh.id });
+  };
+  const CHANGES = {
+    "switched off": async (on: boolean) => {
+      await switchAgent(!on);
+    },
+    "set to only watch": async (on: boolean) => {
+      await setOf({ mode: on ? "monitoring" : "production" });
+    },
+    "put in test mode": async (on: boolean) => {
+      await setOf({ mode: on ? "test" : "production" });
+    },
+    "taken off the inbox": (on: boolean) => bindTo(on ? null : world.agentId),
+    "replaced on the inbox": async (on: boolean) => {
+      if (!on) return bindTo(world.agentId);
+      const other = await suDb.agent.create({
+        data: { tenantId: world.tenantId, name: "Outro", systemPrompt: "." },
+      });
+      await bindTo(other.id);
+    },
+    "set to another option": async (on: boolean, which: Which) => {
+      const own = which === "open" ? "open_for_team" : "answer_at_opening";
+      await setOf({
+        settings: {
+          availability: { outOfHoursAction: on ? "note_only" : own },
+        },
+      });
+    },
+    "given a schedule that never opens": async (on: boolean) => {
+      if (on) await neverOpen();
+      else await setOf({ businessHoursId: null });
+    },
+  } as const;
+
+  for (const [what, change] of Object.entries(CHANGES))
+    for (const which of ["open", "resume"] as const)
+      for (const tries of [0, 5])
+        test(`${which}: an agent ${what} and back during the outage, after ${tries} tries, loses nobody`, async () => {
+          const o = await owed(which);
+          await settledByHours(o);
+          cw.down = true;
+          for (let i = 0; i < tries; i++) await next(o);
+          await change(true, which);
+          // Only some of them arm the pass.
+          await heldPass().catch(() => undefined);
+          await next(o);
+          expect((await rowOf(o)).status).toBe("PENDING");
+          await change(false, which);
+          await heldPass().catch(() => undefined);
+          for (let i = 0; i < 6; i++) await next(o);
+          cw.down = false;
+          for (let i = 0; i < 3; i++) await next(o);
+          expect(cw.status).toBe("open");
+          expect(cw.notes).toHaveLength(1);
+          expect((await rowOf(o)).status).toBe("DONE");
+        });
+
+  // The same changes, still standing when Chatwoot is back: who has the conversation then.
+  const STANDING: Record<
+    keyof typeof CHANGES,
+    { status: string; notes: Record<Which, number> }
+  > = {
+    "switched off": { status: "open", notes: { open: 1, resume: 0 } },
+    "taken off the inbox": { status: "open", notes: { open: 0, resume: 0 } },
+    "replaced on the inbox": { status: "open", notes: { open: 0, resume: 0 } },
+    // Nothing opens it: the operator's choice, which only the row of an opening says in a note.
+    "set to only watch": { status: "pending", notes: { open: 1, resume: 0 } },
+    "put in test mode": { status: "pending", notes: { open: 1, resume: 0 } },
+    "set to another option": {
+      status: "pending",
+      notes: { open: 1, resume: 0 },
+    },
+    "given a schedule that never opens": {
+      status: "open",
+      notes: { open: 1, resume: 1 },
+    },
+  };
+  for (const [what, left] of Object.entries(STANDING))
+    for (const which of ["open", "resume"] as const)
+      test(`${which}: an agent ${what} for good leaves the conversation ${left.status}`, async () => {
+        const o = await owed(which);
+        await settledByHours(o);
+        cw.down = true;
+        await next(o);
+        await CHANGES[what as keyof typeof CHANGES](true, which);
+        await heldPass().catch(() => undefined);
+        await next(o);
+        cw.down = false;
+        for (let i = 0; i < 6; i++) {
+          await next(o);
+          await heldPass().catch(() => undefined);
+        }
+        expect(cw.status).toBe(left.status);
+        expect(cw.notes).toHaveLength(left.notes[which]);
+        // The one with no agent ends once it is open, with its pass still on the way.
+        if (what === "taken off the inbox")
+          expect((await rowOf(o)).status).toBe("DONE");
+      });
+
+  test("a claim of ours older than the row does not hide an answer's conversation given back", async () => {
+    const o = await owed("resume");
+    await suDb.schedulerJob.delete({ where: { id: o.rowId } });
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: { statusClaimFrom: "pending", statusClaimUntil: new Date(0) },
+    });
+    await armResumeAtOpening({
+      tenantId: world.tenantId,
+      threadId: o.dedupeKey.slice("resume:".length),
+      conversationDbId: o.id,
+      agentId: world.agentId,
+      messageId: 10,
+      hours: { timezone: "UTC", windows: [], exceptions: [] },
+      now: new Date(),
+      base: appDb,
+    });
+    const row = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId: world.tenantId, dedupeKey: o.dedupeKey },
+    });
+    const armedRow = { ...o, rowId: row.id };
+    cw.down = true;
+    for (let i = 0; i < 5; i++) await next(armedRow);
+    expect((await rowOf(armedRow)).payload).toHaveProperty("owesTeam");
+    cw.down = false;
+    await GIVEN_BACK["in Chatwoot"]();
+    await next(armedRow);
+    expect((await rowOf(armedRow)).status).toBe("DONE");
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
   test("an agent that stays off leaves the conversation to the pass, and the row ends with it", async () => {
     const o = await owed("resume", since(MIN));
     await settledByHours(o);
@@ -762,7 +939,9 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     });
 
   test("given back before the opening, an answer that did not come still goes to the team", async () => {
-    const o = await owed("resume");
+    const o = await owed("resume", {
+      heldSince: { resetAt: null, claimUntil: null },
+    });
     await GIVEN_BACK["in Chatwoot"]();
     cw.down = true;
     for (let i = 0; i < 5; i++) await next(o);

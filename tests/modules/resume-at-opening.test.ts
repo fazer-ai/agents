@@ -1189,6 +1189,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       armResumeAtOpening({
         tenantId,
         threadId: night.threadId,
+        conversationDbId: night.id,
         agentId: world.agentId,
         messageId,
         hours,

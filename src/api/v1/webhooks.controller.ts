@@ -117,7 +117,7 @@ const deliverySettingsBody = {
         t.Null(),
       ],
       {
-        description: `For how many days the payload of a finished delivery is kept (${CONTENT_RETENTION_DAYS_RANGE.min} to ${CONTENT_RETENTION_DAYS_RANGE.max}). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.`,
+        description: `For how many days the payload of a finished delivery is kept (${CONTENT_RETENTION_DAYS_RANGE.min} to ${CONTENT_RETENTION_DAYS_RANGE.max}). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.`,
       },
     ),
   ),

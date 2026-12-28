@@ -297,6 +297,17 @@ describe("prepare", () => {
     );
   });
 
+  test("what waits for the schema gets the same time, not only the web service", async () => {
+    await prepare("chatwoot");
+    const { services } = Bun.YAML.parse(
+      read("chatwoot/docker-compose.override.yml"),
+    ) as {
+      services: Record<string, { healthcheck?: { start_period?: string } }>;
+    };
+    expect(services.chatwoot?.healthcheck?.start_period).toBe("10m");
+    expect(services.sidekiq?.healthcheck?.start_period).toBe("10m");
+  });
+
   test("another host or another mode over an install is refused, and nothing is written", async () => {
     await prepare("agents");
     const before = read("edge/Caddyfile");

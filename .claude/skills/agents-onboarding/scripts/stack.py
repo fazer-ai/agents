@@ -38,6 +38,8 @@ SERVICES = {
     "chatwoot": ("chatwoot/docker-compose.yml", "chatwoot", 3000, "/api"),
     "langfuse": ("langfuse/docker-compose.yml", "langfuse", 3000, "/api/public/health"),
 }
+# Services besides the web one whose check only passes once the web one has created the schema.
+AFTER_SCHEMA = {"chatwoot": ("sidekiq",)}
 EDGES = ("own", "coolify", "host")
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 IMAGE_RE = re.compile(r"^[a-z0-9][A-Za-z0-9./_:@-]*$")
@@ -247,9 +249,11 @@ def override(service):
     web = SERVICES[service][1]
     # `name` makes a plain `docker compose` run in the directory reach this project, not a new one with empty
     # volumes. `up --wait` gives up at the first `unhealthy`, so the migrations of a first boot get a grace period.
+    waiting = "".join(f"  {name}:\n    healthcheck:\n      start_period: 10m\n" for name in AFTER_SCHEMA.get(service, ()))
     return (f"name: fazer-ai-{service}\nservices:\n  {web}:\n    healthcheck:\n      start_period: 10m\n"
             f"    networks:\n      default:\n      {NETWORK}:\n"
             f"        aliases:\n          - fazer-ai-{service}\n"
+            f"{waiting}"
             f"networks:\n  {NETWORK}:\n    external: true\n")
 
 

@@ -8,6 +8,7 @@ import {
 } from "@/api/lib/openapi";
 import { parseQueryText } from "@/api/lib/query-filters";
 import { confirmStepUp, STEP_UP_PASSWORD_DESCRIPTION } from "@/api/lib/step-up";
+import { uploadedFile } from "@/api/lib/uploaded-file";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { requireDbId } from "@/lib/db-id";
@@ -1347,7 +1348,7 @@ export const agentsController = new Elysia({
         ...(await runPlaygroundTranscribe({
           ctx,
           agentId: requireDbId(params.id),
-          file: b.file,
+          file: uploadedFile(b.file),
           overrides: parseDraft(b.draft),
         })),
       };
@@ -1398,7 +1399,7 @@ export const agentsController = new Elysia({
         ...(await runPlaygroundAudioTurn({
           ctx,
           agentId: requireDbId(params.id),
-          file: b.file,
+          file: uploadedFile(b.file),
           threadId: b.threadId,
           overrides,
           forceAudio: b.forceAudio === "true",
@@ -1472,7 +1473,7 @@ export const agentsController = new Elysia({
         ...(await runPlaygroundExtract({
           ctx,
           agentId: requireDbId(params.id),
-          file: b.file,
+          file: uploadedFile(b.file),
           threadId: b.threadId,
           overrides: parseDraft(b.draft),
         })),
@@ -1532,7 +1533,7 @@ export const agentsController = new Elysia({
         ...(await runPlaygroundFileTurn({
           ctx,
           agentId: requireDbId(params.id),
-          file: b.file,
+          file: uploadedFile(b.file),
           threadId: b.threadId,
           overrides,
           forceAudio: b.forceAudio === "true",

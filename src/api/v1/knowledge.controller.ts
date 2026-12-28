@@ -2,6 +2,7 @@ import { Elysia, t } from "elysia";
 import { doc, errors } from "@/api/lib/openapi";
 import { parseQueryCount, parseQueryText } from "@/api/lib/query-filters";
 import { tRanged } from "@/api/lib/ranged";
+import { uploadedFile } from "@/api/lib/uploaded-file";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
@@ -498,7 +499,7 @@ export const knowledgeController = new Elysia({
   .post(
     "/bases/:id/documents/upload",
     async ({ tenantContext, params, body }) => {
-      const file = body.file as File;
+      const file = uploadedFile(body.file as File);
       const bytes = new Uint8Array(await file.arrayBuffer());
       const { text } = await extractText({
         name: file.name,

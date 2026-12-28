@@ -33,11 +33,11 @@ export const LOGO_ALLOWED_FORMATS = [
   .map((e) => e.toUpperCase())
   .join(", ");
 
-// The BYTES decide the format, not the label on them. `file.type` is whatever the caller put in the
-// multipart part (and Bun derives it from the file NAME's extension, which a REST caller controls
-// outright), so a JPEG announced as image/png would be stored under a .png key and handed to
-// @react-pdf/renderer as a PNG — which then fails every preview and every issuance of a template
-// showing the logo, until someone thinks to remove it. Two signatures, matching the allowlist above.
+// The BYTES decide the format, not the label on them. `file.type` comes from the file's name, or from
+// what the caller declared for the multipart part, and a REST caller controls both, so a JPEG
+// announced as image/png would be stored under a .png key and handed to @react-pdf/renderer as a PNG,
+// which then fails every preview and every issuance of a template showing the logo, until someone
+// thinks to remove it. Two signatures, matching the allowlist above.
 const LOGO_SIGNATURES: Record<"png" | "jpg", number[]> = {
   png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
   jpg: [0xff, 0xd8, 0xff],

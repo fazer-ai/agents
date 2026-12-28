@@ -12,10 +12,10 @@ export async function normalizeAudioUpload(
   if (file.size > maxBytes) {
     throw new AppError("audio too large", 413, "errors.audioTooLarge");
   }
-  // Bun derives a multipart File's content-type from the filename extension, not the
-  // browser-set `type`. MediaRecorder voice notes are `.webm`, which maps to `video/webm` (webm
-  // is a video-container MIME even when it carries only an audio track), so an audio-only
-  // recording legitimately arrives as `video/webm`. Accept it alongside `audio/*`, then normalize
+  // An uploaded file's type is read from its name (`uploadedFile`), not from the type the browser
+  // set. MediaRecorder voice notes are `.webm`, which maps to `video/webm` (webm is a video-container
+  // MIME even when it carries only an audio track), so an audio-only recording legitimately arrives as
+  // `video/webm`. Accept it alongside `audio/*`, then normalize
   // it so the downstream STT request advertises an audio mime.
   const rawType = file.type || null;
   const isAudioLike =

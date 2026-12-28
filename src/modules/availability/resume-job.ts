@@ -396,8 +396,8 @@ async function runResume(
   ) {
     const runAt = resumeRunAt(hours, now, threadId);
     // With no opening to wait for, the tries run out and the team gets the conversation.
-    if (!runAt) throw new Error("the schedule does not open again");
-    return { outcome: "reschedule", runAt };
+    if (runAt) return { outcome: "reschedule", runAt };
+    if (changed === null) throw new Error("the schedule does not open again");
   }
 
   // A try of this run that acted and failed around a change of the inbox's agent is the team's now: it

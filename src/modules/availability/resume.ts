@@ -59,14 +59,17 @@ async function readBotHold(
   db: ScopedDb,
   conversationDbId: bigint,
 ): Promise<BotHold | null> {
-  const row = await db.conversation.findUnique({
-    where: { id: conversationDbId },
-    select: { silenceResetAt: true, statusClaimUntil: true },
-  });
+  // The database's clock, which is the trigger's. Not the stamp alone: a person's reply writes it too, with
+  // its own time, and one from before the row can be recorded after it.
+  const [row] = await db.$queryRaw<{ at: Date; claimUntil: Date | null }[]>`
+    SELECT GREATEST(silence_reset_at, now()) AS at,
+           status_claim_until AS "claimUntil"
+      FROM conversations
+     WHERE id = ${conversationDbId}`;
   return row
     ? {
-        resetAt: row.silenceResetAt?.toISOString() ?? null,
-        claimUntil: row.statusClaimUntil?.toISOString() ?? null,
+        resetAt: row.at.toISOString(),
+        claimUntil: row.claimUntil?.toISOString() ?? null,
       }
     : null;
 }

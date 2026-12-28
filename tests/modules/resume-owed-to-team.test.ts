@@ -35,6 +35,7 @@ import {
 } from "@/modules/conversations/held";
 import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
 import { returnConversationToAgent } from "@/modules/conversations/service";
+import { stampSilenceReset } from "@/modules/followups/silence-reset";
 import {
   type ClaimedJob,
   claimDueByKeyPrefix,
@@ -950,6 +951,31 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     await next(o);
     expect(cw.status).toBe("open");
     expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a person's earlier reply, recorded late, is not a conversation given back", async () => {
+    const repliedAt = new Date(Date.now() - 5000);
+    const o = await armed();
+    await stampSilenceReset(appDb, world.tenantId, o.id, repliedAt);
+    expect(
+      (await suDb.conversation.findUniqueOrThrow({ where: { id: o.id } }))
+        .silenceResetAt,
+    ).toEqual(repliedAt);
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("another option chosen, and a schedule that never opens: nothing is sent", async () => {
+    const o = await owed("resume");
+    await setOf({
+      settings: { availability: { outOfHoursAction: "note_only" } },
+    });
+    await neverOpen();
+    await next(o);
+    expect((await rowOf(o)).status).toBe("DONE");
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
   });
 
   test("a row armed before the reading existed goes on opening", async () => {

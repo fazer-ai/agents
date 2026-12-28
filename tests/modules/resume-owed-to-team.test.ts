@@ -179,7 +179,10 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     const id = await seedReengageConversation(suDb, world, convId, {});
     await suDb.conversation.update({
       where: { id },
-      data: { lastInboundAt: new Date(Date.now() - 3_600_000) },
+      data: {
+        lastInboundAt: new Date(Date.now() - 3_600_000),
+        replyClaimFloorMessageId: 5,
+      },
     });
     await suDb.agent.update({
       where: { id: world.agentId },
@@ -227,6 +230,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     // flowlog-scope: tenant-wide, the subject is how many lines the end of the tries wrote.
     flowLogRows(suDb, {
       where: { tenantId: world.tenantId, stage: "dead_letter" },
+      orderBy: { id: "asc" },
       select: { errorMessage: true },
     });
 
@@ -458,6 +462,56 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.status).toBe("pending");
     expect(cw.notes).toEqual([]);
     expect((await rowOf(o)).status).toBe("PENDING");
+  });
+
+  test("a schedule that is closed again does not hold the hand-over", async () => {
+    const hours = await suDb.businessHours.create({
+      data: {
+        tenantId: world.tenantId,
+        name: "Fechado agora",
+        timezone: "UTC",
+        // A minute of the day three days from now, so it is closed whatever the hour the test runs.
+        windows: [
+          {
+            day: (new Date().getUTCDay() + 3) % 7,
+            start: "10:00",
+            end: "10:01",
+          },
+        ],
+      },
+    });
+    const o = await owed("resume", since(MIN));
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { businessHoursId: hours.id },
+    });
+    try {
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect((await rowOf(o)).status).toBe("DONE");
+    } finally {
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: { businessHoursId: null },
+      });
+      await suDb.businessHours.delete({ where: { id: hours.id } });
+    }
+  });
+
+  test("a reply claimed and never sent before the outage is handed over too", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId: world.tenantId,
+        conversationId: o.id,
+        messageId: 10,
+        reason: "CLAIMED",
+        createdAt: new Date(Date.now() - 30 * MIN),
+      },
+    });
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
   });
 
   test("an edited schedule does not push the hand-over to the next opening", async () => {

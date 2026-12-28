@@ -13,6 +13,7 @@ import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { updateAgent } from "@/modules/agents/service";
 import { outOfHoursNote } from "@/modules/availability/away";
 import {
+  armOpenForTeam,
   openForTeamDedupeKey,
   resumeDedupeKey,
   retimeResumesOfAgents,
@@ -23,9 +24,12 @@ import {
   RESUME_NOT_AUTHORIZED_NOTE,
   registerResumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
+import { mirrorChatwootEvent } from "@/modules/chatwoot/mirror";
+import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { FAILURE_NOTICE_COOLDOWN_MS } from "@/modules/conversations/failure-note";
 import { heldConversationsKey } from "@/modules/conversations/held";
 import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
+import { returnConversationToAgent } from "@/modules/conversations/service";
 import {
   type ClaimedJob,
   claimDueByKeyPrefix,
@@ -149,9 +153,18 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       if (cw.down) return json({}, 503);
       if (url.includes("/toggle_status")) {
         if (cw.refuseToggle) return json({}, 500);
-        cw.status = "open";
+        cw.status = JSON.parse(String(init?.body)).status;
         if (cw.loseToggleAnswer) return json({}, 504);
         return json({});
+      }
+      if (
+        url.includes("/assignments") &&
+        String(init?.body).includes("AgentBot")
+      ) {
+        // The fork's bot assignment: names the bot and sets `pending` in one write.
+        cw.status = "pending";
+        cw.assignee = { id: 9, type: "AgentBot" };
+        return json({ id: 9, bot_type: 0 });
       }
       if (url.includes("/messages") && method === "POST") {
         if (cw.refuseNotes) return json({}, 500);
@@ -548,6 +561,218 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect((await deaths()).length).toBe(before + 1);
     expect(cw.status).toBe("pending");
     expect(cw.notes).toEqual([]);
+  });
+
+  // The row as the webhook arms it, when Chatwoot refuses the opening on arrival.
+  async function armed(messageId = 10): Promise<Owed> {
+    const o = await owed("open");
+    await suDb.schedulerJob.delete({ where: { id: o.rowId } });
+    return arm(o, messageId);
+  }
+  async function arm(o: Owed, messageId: number): Promise<Owed> {
+    await armOpenForTeam({
+      tenantId: world.tenantId,
+      threadId: o.dedupeKey.slice("open:".length),
+      conversationDbId: o.id,
+      agentId: world.agentId,
+      messageId,
+      now: new Date(),
+      base: appDb,
+    });
+    const row = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId: world.tenantId, dedupeKey: o.dedupeKey },
+    });
+    return { ...o, rowId: row.id };
+  }
+  // Chatwoot's own event of a status change, through the mirror.
+  async function statusEvent(status: string, assignee: object | null = null) {
+    cw.status = status;
+    const convId = 7000 + seq;
+    const n = normalizeChatwootEvent({
+      event: "conversation_status_changed",
+      id: convId,
+      inbox_id: 7,
+      status,
+      account: { id: 9 },
+      updated_at: Date.now() / 1000,
+      last_activity_at: Math.floor(Date.now() / 1000),
+      meta: { assignee, assignee_type: assignee ? "User" : null },
+    });
+    if (!n) throw new Error("the event was not read");
+    await mirrorChatwootEvent(world.tenantId, world.instanceId, n, appDb);
+  }
+  const giveBack = (o: Owed) =>
+    returnConversationToAgent(
+      { tenantId: world.tenantId, userId: null, role: "TENANT_ADMIN" },
+      o.id,
+      {},
+      appDb,
+    );
+  const GIVEN_BACK = {
+    // The console, REST and MCP call the same function.
+    "from the console": async (o: Owed) => {
+      await statusEvent("open");
+      await giveBack(o);
+    },
+    "in Chatwoot": async () => {
+      await statusEvent("open");
+      await statusEvent("pending");
+    },
+    "after a person took it": async () => {
+      await statusEvent("open", { id: 55, name: "Ana", type: "user" });
+      await statusEvent("pending");
+    },
+    "resolved, then reopened by the customer": async () => {
+      await statusEvent("resolved");
+      await statusEvent("pending");
+    },
+  } as const;
+
+  for (const [how, back] of Object.entries(GIVEN_BACK))
+    for (const phase of ["open", "open, out of tries", "resume"] as const)
+      test(`${phase}: a conversation given back (${how}) is left alone by the row from before`, async () => {
+        const o =
+          phase === "resume" ? await owed("resume", since(MIN)) : await armed();
+        if (phase === "open, out of tries") {
+          cw.down = true;
+          for (let i = 0; i < 5; i++) await next(o);
+          expect((await rowOf(o)).payload).toHaveProperty("owesTeam");
+          cw.down = false;
+        }
+        await back(o);
+        expect(cw.status).toBe("pending");
+        await next(o);
+        expect((await rowOf(o)).status).toBe("DONE");
+        for (let i = 0; i < 3; i++) await next(o);
+        expect(cw.status).toBe("pending");
+        expect(cw.notes).toEqual([]);
+      });
+
+  test("a message received after the conversation was given back is owed by a row of its own", async () => {
+    const first = await armed();
+    await GIVEN_BACK["in Chatwoot"]();
+    cw.messages = [customer(10), customer(11)];
+    const second = await arm(first, 11);
+    await next(second);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toEqual([outOfHoursNote("opened-for-team")]);
+  });
+
+  test("given back between the read and the opening, the conversation stays with the agent", async () => {
+    const o = await armed();
+    const faked = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(i instanceof Request ? i.url : i);
+      if (/\/conversations\/\d+$/.test(url) && ++reads === 2) {
+        await statusEvent("open");
+        await statusEvent("pending");
+      }
+      return faked(i, init);
+    }) as typeof fetch;
+    await next(o);
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
+  test("a hand-over of ours that never reached Chatwoot is not a conversation given back", async () => {
+    const o = await armed();
+    // The claim of a lost turn: the mirror says open, and Chatwoot was never told.
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: {
+        status: "open",
+        statusClaimFrom: "pending",
+        statusClaimUntil: new Date(0),
+      },
+    });
+    await statusEvent("pending");
+    expect(
+      (await suDb.conversation.findUniqueOrThrow({ where: { id: o.id } }))
+        .silenceResetAt,
+    ).not.toBeNull();
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  for (const [when, claim] of [
+    ["before the row was armed", { statusClaimUntil: new Date(0) }],
+    [
+      "since, and that Chatwoot took",
+      { statusClaimUntil: new Date(1), statusClaimStampedAt: 1_700_000_000.5 },
+    ],
+  ] as const)
+    test(`a hand-over of ours ${when} does not hide a conversation given back`, async () => {
+      const first = await armed();
+      const claimed = (data: object) =>
+        suDb.conversation.update({
+          where: { id: first.id },
+          data: { statusClaimFrom: "pending", ...data },
+        });
+      if ("statusClaimStampedAt" in claim) await claimed(claim);
+      else {
+        await claimed(claim);
+        await arm(first, 10);
+      }
+      await GIVEN_BACK["in Chatwoot"]();
+      await next(first);
+      expect((await rowOf(first)).status).toBe("DONE");
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+    });
+
+  test("given back before the opening, an answer that did not come still goes to the team", async () => {
+    const o = await owed("resume");
+    await GIVEN_BACK["in Chatwoot"]();
+    cw.down = true;
+    for (let i = 0; i < 5; i++) await next(o);
+    expect((await rowOf(o)).payload).toHaveProperty("owesTeam");
+    cw.down = false;
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a row armed before the reading existed goes on opening", async () => {
+    const o = await owed("open");
+    await GIVEN_BACK["in Chatwoot"]();
+    await next(o);
+    expect(cw.status).toBe("open");
+  });
+
+  test("given back, and the agent set to do something else since: no note either", async () => {
+    const o = await armed();
+    await GIVEN_BACK["in Chatwoot"]();
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { settings: { availability: { outOfHoursAction: "note_only" } } },
+    });
+    await next(o);
+    expect((await rowOf(o)).status).toBe("DONE");
+    expect(cw.notes).toEqual([]);
+  });
+
+  test("a bot named on a conversation that never left it changes nothing", async () => {
+    const o = await armed();
+    cw.assignee = { id: 9, type: "AgentBot" };
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("switched off, the row waits for the pass instead of saying nobody opens it", async () => {
+    const o = await armed();
+    await switchAgent(false);
+    await next(o);
+    expect((await rowOf(o)).status).toBe("PENDING");
+    expect(cw.notes).toEqual([]);
+    await heldPass();
+    expect(cw.status).toBe("open");
+    await next(o);
+    expect((await rowOf(o)).status).toBe("DONE");
+    expect(cw.notes).toEqual([outOfHoursNote("opened-for-team")]);
   });
 
   test("a customer message that lands during the hand-over keeps the conversation with its turn", async () => {

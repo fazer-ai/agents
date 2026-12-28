@@ -3503,6 +3503,7 @@ async function maybeConsumeCommandOrGate(params: {
         await armOpenForTeam({
           tenantId,
           threadId,
+          conversationDbId: ctx.conv.id,
           agentId: ctx.agentId,
           messageId,
           now,

@@ -97,7 +97,12 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { postOutOfHoursNotice } from "./notice";
-import { type OwedToTeam, readResumePayload, resumeRunAt } from "./resume";
+import {
+  givenBackSince,
+  type OwedToTeam,
+  readResumePayload,
+  resumeRunAt,
+} from "./resume";
 import { servesContact } from "./serves";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
@@ -173,6 +178,7 @@ function loadState(
       },
       select: {
         id: true,
+        status: true,
         contactId: true,
         testActivatedAt: true,
         lastInboundAt: true,
@@ -358,7 +364,12 @@ async function runResume(
   // Chatwoot is back, it has the conversation still, and the pass leaves it. Bounded like any late try.
   if (state.changing && owed !== null && !openForTeam && !agent.enabled)
     throw new Error("the pass over the switched-off agent has not ended");
-  if (agent.id !== payload.agentId && state.changing)
+  if (
+    state.changing &&
+    (agent.id !== payload.agentId ||
+      // Until it opened this one, which is all an opening for the team is waiting for.
+      (openForTeam && !agent.enabled && conv.status === "pending"))
+  )
     return {
       outcome: "reschedule",
       runAt: new Date(Date.now() + BUSY_BACKOFF_MS),
@@ -412,6 +423,17 @@ async function runResume(
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
+  // Asked after each read of Chatwoot, which brings the mirror up to date.
+  const givenBack = () =>
+    givenBackSince({
+      tenantId,
+      conversationDbId: conv.id,
+      heldSince: payload.heldSince,
+      owedSince: owed?.since ?? null,
+      base,
+    });
+  if (await givenBack())
+    return standDown("the team had it since, and gave it back");
   const noteOnOpened = async (text: string): Promise<boolean> => {
     try {
       await client.sendPrivateNote(conversationId, text);
@@ -583,7 +605,11 @@ async function runResume(
       gate: "out-of-hours",
       conversationId,
       stillOurs: async () => {
-        if (!(await stillWanted({ strict: true })) || (await live()) !== true)
+        if (
+          !(await stillWanted({ strict: true })) ||
+          (await live()) !== true ||
+          (await givenBack())
+        )
           return false;
         ahead = owed !== null && (await turnAhead());
         return !ahead;

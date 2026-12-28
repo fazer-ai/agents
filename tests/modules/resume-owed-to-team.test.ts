@@ -886,6 +886,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         return faked(i, init);
       }) as typeof fetch;
       await next(o);
+      if (broken === "the read") expect(assigned).toBe(1);
       readsLost = false;
       cw.refuseNotes = false;
       await next(o);
@@ -894,6 +895,32 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       expect(assigned).toBe(1);
       expect((await rowOf(o)).status).toBe("DONE");
     });
+
+  test("a person who takes it as it opens is not replaced by the pinned team", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: {
+        settings: {
+          availability: { outOfHoursAction: "answer_at_opening" },
+          handoff: { mode: "pinned", targetTeamId: 55 },
+        },
+      },
+    });
+    const faked = globalThis.fetch;
+    let assigned = 0;
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(i instanceof Request ? i.url : i);
+      if (url.includes("/assignments")) assigned += 1;
+      const res = await faked(i, init);
+      if (url.includes("/toggle_status")) cw.assignee = { id: 3, type: "User" };
+      return res;
+    }) as typeof fetch;
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(assigned).toBe(0);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
 
   test("the hand-over lands on the agent's pinned team", async () => {
     const o = await owed("resume", since(MIN));

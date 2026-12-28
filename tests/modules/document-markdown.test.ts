@@ -72,9 +72,12 @@ describe("parseInline", () => {
     "_example.com/_next_",
     "http://localhost/_a_ e https://10.0.0.1/_b_",
     "example.com?_x_=1",
-    "https://example.com/**/*.js e https://example.com/**/*.css",
-    "https://example.com/**promo**/x",
-    "https://example.com/***a***",
+    "https://pt.example.org/wiki/Java_(linguagem)",
+    "_https://example.org/wiki/Java_(linguagem)_",
+    "_rascunho_(1).pdf",
+    "açaí.com.br/_promo_",
+    "_vendas_@açaí.com.br",
+    "nota*1.pdf e nota*2.pdf",
     "https://example.com/*.js e https://example.com/*.css",
     "_joao_@example.com é meu e-mail_",
     "_a+b_@example.com é meu e-mail_",
@@ -134,29 +137,36 @@ describe("parseInline", () => {
     },
   );
 
-  test("an emphasis closed with no space after it ends the link", () => {
-    const [a, b] = ["https://example.com/a", "https://example.org"];
-    expect(parseInline(`*${a}*,*${b}*`)).toEqual([
-      { text: a, italic: true },
-      { text: "," },
-      { text: b, italic: true },
-    ]);
-    expect(parseInline(`**Site: ${a}**,**${b}**`)).toEqual([
-      { text: `Site: ${a}`, bold: true },
-      { text: "," },
-      { text: b, bold: true },
-    ]);
-    for (const after of ["(novo)", "—ligue", ",depois", ": veja", ". Fim"])
-      expect(parseInline(`_Veja ${a}_${after}`)).toEqual([
-        { text: `Veja ${a}`, italic: true },
-        { text: after },
+  test("the emphasis of the sentence ends where it was closed, not inside one", () => {
+    for (const inner of [
+      "Fonte: https://example.org/wiki/Java_(linguagem)",
+      "Veja nota_(1).pdf hoje",
+      "Veja https://example.com/foto_.jpg",
+      "Veja https://example.com/a_?_b=1 ok",
+    ])
+      expect(parseInline(`_${inner}_ fim`)).toEqual([
+        { text: inner, italic: true },
+        { text: " fim" },
       ]);
-    expect(parseInline("*Conhece example.com?*Sim")).toEqual([
-      { text: "Conhece example.com?", italic: true },
-      { text: "Sim" },
+    expect(parseInline("Site:*https://example.com/a*")).toEqual([
+      { text: "Site:" },
+      { text: "https://example.com/a", italic: true },
     ]);
-    expect(parseInline("_https://example.com/foto_.jpg_")).toEqual([
-      { text: "https://example.com/foto_.jpg", italic: true },
+    expect(parseInline("*https://a.com*,*https://b.com*")).toEqual([
+      { text: "https://a.com*,*https://b.com", italic: true },
+    ]);
+  });
+
+  test("bold is read in one as in any other word", () => {
+    const site = "https://example.com";
+    expect(parseInline(`** Site: ${site}** ok`)).toEqual([
+      { text: ` Site: ${site}`, bold: true },
+      { text: " ok" },
+    ]);
+    expect(parseInline(`**${site}**/**ana@example.com**`)).toEqual([
+      { text: site, bold: true },
+      { text: "/" },
+      { text: "ana@example.com", bold: true },
     ]);
   });
 
@@ -181,10 +191,6 @@ describe("parseInline", () => {
     ]);
     const named = "-_a.pdf https://example.com/a_,/_b_/";
     expect(parseInline(named)).toEqual([{ text: named }]);
-    expect(parseInline("example.com?_x_")).toEqual([
-      { text: "example.com?" },
-      { text: "x", italic: true },
-    ]);
   });
 
   test("an escaped marker is no pair of the one around the link", () => {
@@ -200,22 +206,27 @@ describe("parseInline", () => {
     ]);
   });
 
-  test("a word that only resembles one is formatted as before", () => {
-    expect(parseInline("_fim_.Depois")).toEqual([
-      { text: "fim", italic: true },
-      { text: ".Depois" },
+  // The price of a loose test: a word that only looks like an address prints its markers, and loses nothing.
+  test.each([
+    "_fim_.Depois",
+    "*Anexo*contrato.pdf",
+    "*E-mail:*ana@example.com",
+  ])("a word glued to a dot or an address prints its markers: %s", (text) => {
+    expect(parseInline(text)).toEqual(plain(text));
+  });
+
+  test("a word with none of the signs is formatted as before", () => {
+    expect(parseInline("24.7/_mês_")).toEqual([
+      { text: "24.7/" },
+      { text: "mês", italic: true },
     ]);
-    expect(parseInline("_ver_.Document")).toEqual([
-      { text: "ver", italic: true },
-      { text: ".Document" },
+    expect(parseInline("_espere_...Veja")).toEqual([
+      { text: "espere", italic: true },
+      { text: "...Veja" },
     ]);
-    expect(parseInline("*Anexo*contrato.pdf")).toEqual([
-      { text: "Anexo", italic: true },
-      { text: "contrato.pdf" },
-    ]);
-    expect(parseInline("*E-mail:*ana@example.com")).toEqual([
-      { text: "E-mail:", italic: true },
-      { text: "ana@example.com" },
+    expect(parseInline("*Obs.:*veja")).toEqual([
+      { text: "Obs.:", italic: true },
+      { text: "veja" },
     ]);
     expect(parseInline("2*3*4")).toEqual([
       { text: "2" },
@@ -405,23 +416,26 @@ describe("a field's value in a text block", () => {
     ["example.com:{{x}}/_promo_", "8080"],
     ["_vendas_@{{x}}", "example.com"],
     ["_vendas_@{{x}}.com", "example"],
+    ["_nota_.{{x}}", "pdf"],
   ])("a field may be part of the address: %s", (text, x) => {
     expect(parseTemplateMarkdown(`${text} ok`, { x })).toEqual([
       { kind: "paragraph", spans: plain(`${text.replace("{{x}}", x)} ok`) },
     ]);
   });
 
-  test.each(["Ana", "v.ab1"])(
-    "a field that is no address takes emphasis after a slash: %s",
-    (x) => {
-      expect(parseTemplateMarkdown("{{x}}/_obs_", { x })).toEqual([
-        {
-          kind: "paragraph",
-          spans: [{ text: `${x}/` }, { text: "obs", italic: true }],
-        },
-      ]);
-    },
-  );
+  test("a path after a field is one of an address, whatever the value is", () => {
+    expect(parseTemplateMarkdown("{{x}}/_obs_ {{x}}", { x: "Ana" })).toEqual([
+      { kind: "paragraph", spans: plain("Ana/_obs_ Ana") },
+    ]);
+    expect(
+      parseTemplateMarkdown("*E-mail:*{{x}}", { x: "ana@example.com" }),
+    ).toEqual([
+      {
+        kind: "paragraph",
+        spans: [{ text: "E-mail:", italic: true }, { text: "ana@example.com" }],
+      },
+    ]);
+  });
 
   test("an address alone on its line is read as the whole text", () => {
     const x = "https://example.com/a\\_b";

@@ -25,110 +25,61 @@ const MARKERS: { token: string; key: "bold" | "italic" }[] = [
 // Stands for a field's value while the template is read. No text can carry it: a template and a value
 // are both stored where Postgres refuses it.
 const HELD = "\u0000";
-// The same for a value that is an address of a site, since a path may come after it. Half of a surrogate
-// pair, which Postgres refuses too.
-const HELD_SITE = "\ud800";
-const SITE_VALUE_RE =
-  /^(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}(?![a-z0-9]))\S*$/i;
 
 // A held value counts as a word, so `{{a}}_{{b}}` keeps its underscore whatever the values are. An
 // underscore beside another counts as one too: a line to sign is text.
 const WORD_RE = /[\p{L}\p{N}_]/u;
-const isWord = (ch = "") => ch === HELD || ch === HELD_SITE || WORD_RE.test(ch);
-
-const HELD_RE = new RegExp(`[${HELD}${HELD_SITE}]`, "gu");
+const isWord = (ch = "") => ch === HELD || WORD_RE.test(ch);
 
 const isInk = (ch = "") => /\S/.test(ch);
 
-// What a customer copies or opens: a link, an e-mail address, a file name. Their markers belong to them,
-// except the ones of an emphasis around the whole. A run is matched from its first character only, so a
-// long word costs one pass. The extensions are listed because "fim.Depois" is not a file.
-const H = `${HELD}${HELD_SITE}`;
-const PATH = `(?::[\\d${H}]+)?(?:/|\\?(?=[\\p{L}\\p{N}_${H}]{1,64}=))`;
-const LINK_RE = new RegExp(
-  `https?://|(?<![\\p{L}\\p{N}.${H}\\-])(?:[a-z0-9${H}\\-]+\\.)+(?:[a-z]{2,}|[${H}])${PATH}|${HELD_SITE}${PATH}`,
-  "giu",
+// A word with one of these is a link, an e-mail address or a file name: "://", an "@", a dot with a letter
+// after it, or a field with a path after it. A looser test than any of the three on purpose: a customer
+// copies the word, and an emphasis that prints its markers costs less than an address missing one.
+const ADDRESS_RE = new RegExp(
+  `://|[\\p{L}\\p{N}_*${HELD}]@[\\p{L}\\p{N}${HELD}]|[^\\s.]\\.[\\p{L}${HELD}]|${HELD}[/?]`,
+  "u",
 );
-const wrappedOr = (chars: string) =>
-  `(?<![${chars}])(?:\\*[${chars}]+\\*|[${chars}]+)`;
-const NAME = `\\p{L}\\p{N}_.${H}\\-`;
-const NAME_RES = [
-  new RegExp(
-    `${wrappedOr(`${NAME}%+`)}@(?:[a-z0-9${H}\\-]+(?:\\.[a-z0-9${H}\\-]+)+|[${H}])`,
-    "giu",
-  ),
-  new RegExp(
-    `${wrappedOr(NAME)}\\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|md|json|xml|html?|zip|rar|7z|png|jpe?g|gif|webp|svg|heic|mp[34]|ogg|wav|mov)(?![\\p{L}\\p{N}])`,
-    "giu",
-  ),
-];
+// What may come before the emphasis around one ("(", "Site:"), and after it.
+const BEFORE_RE = /^(?:[^*_/@.\\]*[^*_/@.\\\p{L}\p{N}])?(?=[*_])/u;
+const AFTER_RE = /[.,;:!?…)\]}"'”’»>]/u;
 
-// What follows the closer of an emphasis around a link. A link takes everything up to a space, so
-// `https://example.com/*.js` goes on after its asterisk and `*https://example.com*, ` does not.
-const AFTER_CLOSER_RE =
-  /^(?:$|[\s,;!…()[\]{}"'“”‘’«»<>—–|*_]|[.:?](?![\p{L}\p{N}/_*=&%]))/u;
+// The italic markers that are characters of one of those words, by position. The ones at its two ends may
+// be the emphasis around it (`_ana@example.com_`), unless they pair with one inside (`_ana_@example.com`).
+function literalMarkers(text: string): Set<number> {
+  const literal = new Set<number>();
+  for (const match of text.matchAll(/\S+/g)) {
+    const word = match[0];
+    if (!ADDRESS_RE.test(word)) continue;
+    const isMarker = (at: number) => word[at] === "*" || word[at] === "_";
+    let head = BEFORE_RE.exec(word)?.[0].length ?? 0;
+    while (isMarker(head)) head += 1;
+    let tail = word.length;
+    while (tail > head && AFTER_RE.test(word[tail - 1] ?? "")) tail -= 1;
+    while (tail > head && isMarker(tail - 1)) tail -= 1;
 
-const markerAt = (text: string, at: number) =>
-  MARKERS.find((m) => text.startsWith(m.token, at))?.token;
-
-// Which markers of the text are characters of one of those, by position.
-function literalMarkers(text: string): Map<number, string> {
-  const literal = new Map<number, string>();
-  for (const re of NAME_RES) {
-    for (const match of text.matchAll(re)) {
-      const from = match.index;
-      const to = from + match[0].length;
-      for (let at = from; at < to; at++) {
-        const ch = text[at] as string;
-        if (ch !== "_" && ch !== "*") continue;
-        // The first one may be the emphasis around it (`_ana@example.com_`), so it counts only when
-        // its pair is inside too (`_ana_@example.com`).
-        let own = at > from;
-        for (let i = from + 1; i < to && !own; i++)
-          own = text[i] === ch && canClose(text, i, ch);
-        if (own) literal.set(at, ch);
+    const ends = new Map<string, number>();
+    const open = new Set<string>();
+    for (let i = 0; i < word.length; ) {
+      const at = match.index + i;
+      const token = MARKERS.find((m) => word.startsWith(m.token, i))?.token;
+      if (word[i] === "\\") i += 2;
+      else if (!token) i += 1;
+      else {
+        if (token === "**") {
+          // Bold is read as in any other word.
+        } else if (i < head) ends.set(token, at);
+        else if (i < tail) {
+          literal.add(at);
+          if (open.has(token) && canClose(text, at, token)) open.delete(token);
+          else if (startsItalic(text, at, token)) open.add(token);
+          else if (canClose(text, at, token)) {
+            const first = ends.get(token);
+            if (first !== undefined) literal.add(first);
+          }
+        } else if (open.has(token)) literal.add(at);
+        i += token.length;
       }
-    }
-  }
-
-  // The emphasis open at this point of the line, and the pairs open inside the link being read.
-  const around = new Set<string>();
-  const inside = new Set<string>();
-  const toggle = (open: Set<string>, at: number, token: string) => {
-    if (open.has(token) && canClose(text, at, token)) open.delete(token);
-    else if (starts(text, at, token)) open.add(token);
-  };
-  LINK_RE.lastIndex = 0;
-  let link = LINK_RE.exec(text);
-  let inLink = false;
-  let i = 0;
-  while (i < text.length) {
-    if (!inLink && link && i >= link.index) {
-      inLink = true;
-      inside.clear();
-    }
-    if (inLink && !isInk(text[i])) inLink = false;
-    const token = markerAt(text, i);
-    if (text[i] === "\\") i += 2;
-    else if (!token) i += 1;
-    else {
-      const closes =
-        around.has(token) &&
-        !inside.has(token) &&
-        canClose(text, i, token) &&
-        AFTER_CLOSER_RE.test(
-          text.slice(i + token.length, i + token.length + 2),
-        );
-      if (inLink && closes) inLink = false;
-      if (inLink) {
-        toggle(inside, i, token);
-        literal.set(i, token);
-      } else if (literal.get(i) !== token) toggle(around, i, token);
-      i += token.length;
-    }
-    if (!inLink && link && i > link.index) {
-      LINK_RE.lastIndex = i;
-      link = LINK_RE.exec(text);
     }
   }
   return literal;
@@ -141,16 +92,19 @@ function canOpen(
   text: string,
   at: number,
   token: string,
-  literal: Map<number, string>,
+  literal: Set<number>,
 ): boolean {
-  if (token !== "**" && !starts(text, at, token)) return false;
-  const closer = closerOf(text, at + token.length, token, literal);
-  if (closer === -1) return false;
-  return token !== "**" || isInk(text[at + 2]) || isInk(text[closer - 1]);
+  if (token === "**") {
+    const closer = text.indexOf(token, at + 2);
+    return closer !== -1 && (isInk(text[at + 2]) || isInk(text[closer - 1]));
+  }
+  return (
+    startsItalic(text, at, token) && hasCloser(text, at + 1, token, literal)
+  );
 }
 
-function starts(text: string, at: number, token: string): boolean {
-  const inner = text[at + token.length] ?? "";
+function startsItalic(text: string, at: number, token: string): boolean {
+  const inner = text[at + 1] ?? "";
   if (!isInk(inner)) return false;
   return token !== "_" || !(inner === "_" || isWord(text[at - 1]));
 }
@@ -164,20 +118,20 @@ function canClose(text: string, at: number, token: string): boolean {
 
 // An italic only opens when its closer exists later on the same line. Without that lookahead, a lone
 // asterisk turns the rest of the line italic.
-function closerOf(
+function hasCloser(
   text: string,
   from: number,
   token: string,
-  literal: Map<number, string>,
-): number {
+  literal: Set<number>,
+): boolean {
   for (
     let at = text.indexOf(token, from);
     at !== -1;
-    at = text.indexOf(token, at + token.length)
+    at = text.indexOf(token, at + 1)
   ) {
-    if (literal.get(at) !== token && canClose(text, at, token)) return at;
+    if (!literal.has(at) && canClose(text, at, token)) return true;
   }
-  return -1;
+  return false;
 }
 
 export function parseInline(text: string): InlineSpan[] {
@@ -216,8 +170,8 @@ export function parseInline(text: string): InlineSpan[] {
       const open: boolean =
         marker.key === "bold" ? bold : italicToken === marker.token;
       const blocked =
-        literal.get(i) === marker.token ||
-        (marker.key === "italic" && italicToken !== null && !open);
+        marker.key === "italic" &&
+        (literal.has(i) || (italicToken !== null && !open));
       const applies =
         !blocked &&
         (open
@@ -227,11 +181,6 @@ export function parseInline(text: string): InlineSpan[] {
         flush();
         if (marker.key === "bold") bold = !bold;
         else italicToken = open ? null : marker.token;
-        i += marker.token.length;
-        continue;
-      }
-      if (literal.get(i) === marker.token) {
-        buffer += marker.token;
         i += marker.token.length;
         continue;
       }
@@ -266,17 +215,16 @@ export function parseTemplateMarkdown(
 ): MarkdownLine[] {
   const values: string[] = [];
   const held = template.replace(DOCUMENT_TOKEN_RE, (_match, name: string) => {
-    const value = sanitizeDocumentValue(vars[name] ?? "");
-    values.push(value);
-    return SITE_VALUE_RE.test(value.trim()) ? HELD_SITE : HELD;
+    values.push(sanitizeDocumentValue(vars[name] ?? ""));
+    return HELD;
   });
   let next = 0;
   const fill = (text: string) =>
-    text.replace(HELD_RE, () => values[next++] ?? "");
+    text.replaceAll(HELD, () => values[next++] ?? "");
   return held
     .split("\n")
     .flatMap((line) =>
-      line.trim() === HELD || line.trim() === HELD_SITE
+      line.trim() === HELD
         ? parseLines(fill(line))
         : parseLines(line).flatMap((parsed) => fillLine(parsed, fill)),
     );

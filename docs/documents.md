@@ -30,13 +30,14 @@ The set is closed because every block is something the renderer knows how to lay
 not cover goes into a `text` block as prose — that is the escape hatch, and it is why there is no
 `html` or `raw` block. `text` understands a small markdown: `**bold**`, `*italic*` / `_italic_`,
 `- ` bullets, and nothing else. An italic marker beside a space on its inner side, an underscore inside
-a word and a run of underscores are text, so `2 * 3 * 4` or a line to sign prints as written. A link, an
-e-mail address and a file name with a known extension print whole, with a field in them or not
-(`https://example.com/_next_`, `{{company_website}}/_promo_`, `_ana_@example.com`, `_rascunho_.pdf`). A
-marker that closes an emphasis opened before one still closes it (`_ana@example.com_`,
-`**https://example.com**`). Bold takes a space on one inner side (`**Nome: **{{nome}}`), not on both. An
-asterisk with no space beside it still pairs (`2*3*4`, `{{a}}*{{b}}*{{c}}`), and so does an underscore in a
-path with no address before it (`/_next_/`): write `\*` or `\_` there. That
+a word and a run of underscores are text, so `2 * 3 * 4` or a line to sign prints as written. A word with
+`://`, an `@`, a dot and a letter after it, or a field and a path after it is a link, an e-mail address or a
+file name, and keeps its italic markers (`https://example.com/_next_`, `{{company_website}}/_promo_`,
+`_ana_@example.com`, `_rascunho_.pdf`). One at its start or end is still the emphasis around it when it has
+no pair inside (`_ana@example.com_`). Bold is read in any word, so a link with `**` in it takes `\*\*`, and
+it takes a space on one inner side (`**Nome: **{{nome}}`), not on both. An asterisk with no space beside it
+still pairs (`2*3*4`, `{{a}}*{{b}}*{{c}}`), and so does an underscore in a path with no address before it
+(`/_next_/`): write `\*` or `\_` there. That
 formatting is the TEMPLATE's: a field's value goes in after it is read, as text, so `*urgente*` in a
 value prints with its asterisks and never undoes the bold around the field. The exception is a field
 alone on its line (`{{escopo}}` in the proposal): there the value is the whole text and its own bold,

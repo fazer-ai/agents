@@ -1033,12 +1033,12 @@ export function runHeldTick(
     const slotMs = deadlineMs + (opts.lateMs ?? HELD_LATE_MS);
     const holdSlot = (job: ClaimedJob) => {
       const since = performance.now();
-      heldRunning.set(job.id, {
-        kind: job.kind,
-        since,
-        until: since + slotMs,
-      });
+      const slot = { kind: job.kind, since, until: since + slotMs };
+      heldRunning.set(job.id, slot);
       return () => {
+        // This run's outcome can still be being written when its row is claimed again: the slot under
+        // the id is then the later run's.
+        if (heldRunning.get(job.id) !== slot) return;
         heldRunning.delete(job.id);
         opts.onFreed?.();
       };

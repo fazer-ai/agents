@@ -49,6 +49,7 @@ import { recordConversationError } from "@/modules/conversations/error";
 import {
   announceFailedTurn,
   claimFailureNotice,
+  deliveryMarked,
   noteText,
   turnRunning,
 } from "@/modules/conversations/failure-note";
@@ -701,6 +702,11 @@ async function runResume(
   // leaves. The mirror is not claimed first, as `announceFailedTurn` does: a status refused at every try
   // would announce a change each time that Chatwoot never made.
   const handOverOwed = async (due: OwedToTeam): Promise<JobResult> => {
+    if (
+      due.deliveryRowId !== null &&
+      (await deliveryMarked(tenantId, due.deliveryRowId, base))
+    )
+      return standDown("the reply may have landed");
     const untold = "the team was not told of the unanswered conversation";
     // An agent that only watches, or in test mode, opens nothing, and nothing else tells the team.
     if (changed !== null) {
@@ -773,6 +779,7 @@ async function runResume(
     if (unsent === "yes") {
       if (owed !== null) return handOverOwed(owed);
       const handedOver = await announceFailedTurn({
+        retriesItself: true,
         tenantId,
         instanceId,
         chatwootConversationId: conversationId,
@@ -1227,6 +1234,7 @@ export async function announceDeadResume(
   const parsed = payload ? parseThreadId(payload.threadId) : null;
   if (!payload || !parsed || parsed.tenantId !== job.tenantId) return;
   await announceFailedTurn({
+    retriesItself: true,
     tenantId: job.tenantId,
     instanceId: parsed.instanceId,
     chatwootConversationId: parsed.conversationId,

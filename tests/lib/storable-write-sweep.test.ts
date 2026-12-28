@@ -387,7 +387,7 @@ const GUARD_CALLS: Record<string, number> = {
   "src/modules/conversation-notes/tools-used.ts": 1,
   "src/modules/conversation-notes/turn-errors.ts": 1,
   "src/modules/conversations/error.ts": 1,
-  "src/modules/conversations/failure-note.ts": 1,
+  "src/modules/conversations/failure-note.ts": 2,
   // The worker's send, shared with the console's Test button, sanitizes in its own `catch`. The
   // column it guards (`alert_deliveries.last_error`) is written by the worker, from a string this
   // file built.

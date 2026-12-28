@@ -15,6 +15,7 @@ import { updateAgent } from "@/modules/agents/service";
 import { outOfHoursNote } from "@/modules/availability/away";
 import {
   armOpenForTeam,
+  lostTurnDedupeKey,
   openForTeamDedupeKey,
   resumeDedupeKey,
   retimeResumesOfAgents,
@@ -27,14 +28,22 @@ import {
   registerResumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
-import { FAILURE_NOTICE_COOLDOWN_MS } from "@/modules/conversations/failure-note";
+import { announceUnanswered } from "@/modules/chatwoot/recover-delivery";
+import {
+  processChatwootDelivery,
+  recordAndProcessChatwootDelivery,
+} from "@/modules/chatwoot/webhook";
+import {
+  announceFailedTurn,
+  FAILURE_NOTICE_COOLDOWN_MS,
+} from "@/modules/conversations/failure-note";
 import {
   armHeldConversations,
   heldConversationsKey,
 } from "@/modules/conversations/held";
 import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
 import { returnConversationToAgent } from "@/modules/conversations/service";
+import { announceDeadDebounceFlush } from "@/modules/debounce/handler";
 import {
   type ClaimedJob,
   claimDueByKeyPrefix,
@@ -51,6 +60,8 @@ import {
   seedReengageConversation,
   seedReengageWorld,
 } from "../utils/reengage";
+
+import { FailingModel } from "../utils/scripted-models";
 
 // A Chatwoot that stays down past the job's tries, driven through the real claim, worker and
 // dead-letter, with only the network faked.
@@ -1611,6 +1622,231 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     await next(o);
     expect(assigned).toHaveLength(1);
     expect(assigned[0]).toContain("55");
+  });
+
+  // Every other turn that ends in the same hand-over, lost while Chatwoot is down.
+  const LOST = [
+    "a debounced burst",
+    "a direct turn",
+    "a recovery that gave up",
+    "a recovery that died",
+  ] as const;
+  async function lose(how: (typeof LOST)[number]) {
+    const night = await owed("resume", {});
+    await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+    const threadId = night.dedupeKey.slice(night.dedupeKey.indexOf(":") + 1);
+    const conversationId = Number(threadId.split(":")[2]);
+    let deliveryRowId: bigint | null = null;
+    if (how === "a debounced burst") {
+      cw.down = true;
+      const row = await suDb.schedulerJob.create({
+        data: {
+          tenantId: world.tenantId,
+          kind: "DEBOUNCE",
+          dedupeKey: `debounce:${threadId}`,
+          runAt: new Date(),
+          status: "DEAD",
+          attempts: 5,
+          payload: { threadId, lastMessageId: 10 },
+        },
+      });
+      await announceDeadDebounceFlush(
+        { ...row, payload: row.payload } as unknown as ClaimedJob,
+        "model provider returned 503",
+        appDb,
+      );
+    } else if (how === "a direct turn") {
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: { settings: { debounce: { enabled: false } } },
+      });
+      const normalized = normalizeChatwootEvent({
+        event: "message_created",
+        id: 10,
+        content: "vocês entregam?",
+        message_type: "incoming",
+        private: false,
+        conversation: {
+          id: conversationId,
+          inbox_id: 7,
+          status: "pending",
+          contact_inbox: { id: 88_000 + conversationId },
+          meta: {
+            assignee_type: null,
+            assignee: null,
+            sender: { id: 700, name: "Cliente" },
+          },
+          channel: "Channel::WebWidget",
+          last_activity_at: Math.floor(Date.now() / 1000),
+        },
+      });
+      if (!normalized) throw new Error("unreachable");
+      let modelAsked = false;
+      await recordAndProcessChatwootDelivery({
+        tenantId: world.tenantId,
+        instanceId: world.instanceId,
+        deliveryId: `lost-${process.pid}-${conversationId}`,
+        agentBotId: 9,
+        normalized,
+        base: appDb,
+        deps: {
+          makeModel: () => {
+            modelAsked = true;
+            cw.down = true;
+            return new FailingModel(new Error("model provider returned 400"));
+          },
+          sleep: async () => {},
+        },
+      });
+      expect(modelAsked).toBe(true);
+    } else {
+      cw.down = true;
+      const row = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId: world.tenantId,
+          chatwootInstanceId: world.instanceId,
+          deliveryId: `lost-${process.pid}-${conversationId}`,
+          event: "message_created",
+          status: "DEAD",
+          conversationId,
+          inboundMessageId: 10,
+          routeObserved: false,
+        },
+      });
+      deliveryRowId = row.id;
+      await announceUnanswered(world.tenantId, row.id, appDb, {
+        readConversation: how === "a recovery that gave up",
+      });
+    }
+    const dedupeKey = lostTurnDedupeKey(threadId);
+    const armed = await suDb.schedulerJob.findFirst({
+      where: { tenantId: world.tenantId, dedupeKey },
+      select: { id: true },
+    });
+    return { id: night.id, rowId: armed?.id ?? 0n, dedupeKey, deliveryRowId };
+  }
+
+  for (const how of LOST)
+    test(`${how}, lost while Chatwoot is down, reaches the team when it is back`, async () => {
+      const o = await lose(how);
+      expect((await rowOf(o)).status).toBe("PENDING");
+      await next(o);
+      expect((await rowOf(o)).status).toBe("PENDING");
+      expect(cw.status).toBe("pending");
+      cw.down = false;
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain("Ela foi aberta para a equipe assumir.");
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  for (const how of LOST)
+    test(`${how}: a person who answered meanwhile keeps the conversation`, async () => {
+      const o = await lose(how);
+      cw.down = false;
+      cw.messages.push({
+        id: 11,
+        content: "Oi, entregamos sim.",
+        message_type: 1,
+        private: false,
+        created_at: Math.floor(Date.now() / 1000),
+        sender: { id: 3, type: "user" },
+      } as never);
+      await next(o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  // Nothing proves that an opening covered the lost turn, so a give-back does not end its row.
+  for (const how of LOST)
+    test(`${how}: taken by hand and given back before the next try, the team still gets it, once`, async () => {
+      const o = await lose(how);
+      cw.down = false;
+      await suDb.conversation.updateMany({
+        where: { id: o.id },
+        data: { silenceResetAt: new Date() },
+      });
+      for (let i = 0; i < 3; i++) await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect((await rowOf(o)).status).toBe("DONE");
+      cw.status = "pending";
+      await next(o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toHaveLength(1);
+    });
+
+  test("a send marked as doubtful since ends the hand-over of its delivery", async () => {
+    const o = await lose("a recovery that gave up");
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: o.deliveryRowId ?? 0n },
+      data: { sendUnconfirmedAt: new Date() },
+    });
+    cw.down = false;
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  // The same step with Chatwoot answering: what it does at once, and what is left for the row.
+  const announce = async (
+    o: Owed,
+    fence: "clear" | "superseded",
+    retriesItself = false,
+  ) => {
+    await suDb.schedulerJob.deleteMany({ where: { id: o.rowId } });
+    const threadId = o.dedupeKey.slice(o.dedupeKey.indexOf(":") + 1);
+    await announceFailedTurn({
+      tenantId: world.tenantId,
+      instanceId: world.instanceId,
+      chatwootConversationId: Number(threadId.split(":")[2]),
+      assess: async () => ({ path: "direct", fence }),
+      aboutMessageId: 10,
+      retriesItself,
+      error: new Error("boom"),
+      base: appDb,
+    });
+    const dedupeKey = lostTurnDedupeKey(threadId);
+    const row = await suDb.schedulerJob.findFirst({
+      where: { tenantId: world.tenantId, dedupeKey },
+      select: { id: true },
+    });
+    return row && { id: o.id, rowId: row.id, dedupeKey };
+  };
+
+  test("only the opening refused: the note is not repeated and the opening goes on", async () => {
+    cw.refuseToggle = true;
+    const lost = await announce(await owed("resume"), "clear");
+    expect(cw.notes).toHaveLength(1);
+    cw.refuseToggle = false;
+    if (!lost) throw new Error("nothing was armed");
+    await next(lost);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("only the note refused: the next try leaves it", async () => {
+    cw.refuseNotes = true;
+    const lost = await announce(await owed("resume"), "clear");
+    expect(cw.status).toBe("open");
+    cw.refuseNotes = false;
+    if (!lost) throw new Error("nothing was armed");
+    await next(lost);
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("nothing is armed for a hand-over that happened, was not due, or belongs to a caller that retries", async () => {
+    expect(await announce(await owed("resume"), "clear")).toBeNull();
+    expect(cw.status).toBe("open");
+    cw.status = "pending";
+    seq += 1;
+    expect(await announce(await owed("resume"), "superseded")).toBeNull();
+    seq += 1;
+    cw.down = true;
+    expect(await announce(await owed("resume"), "clear", true)).toBeNull();
   });
 
   test("an edited schedule does not push the hand-over to the next opening", async () => {

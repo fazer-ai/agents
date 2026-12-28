@@ -2523,7 +2523,7 @@ describe.skipIf(!dbUp)(
 
     // The answer a closed schedule still owed is to a message of the episode the command closes, and a
     // run already claimed would answer it over the clean slate.
-    test.each(["resume", "open"])(
+    test.each(["resume", "open", "lost"])(
       "an answer waiting for the opening is retired, claimed or not, and so is an opening being retried (%s)",
       async (prefix) => {
         const dedupeKey = `${prefix}:${tenantId}:${instanceId}:${CONV_ID}`;

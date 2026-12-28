@@ -12,6 +12,7 @@ import {
 import { turnOwnsThread } from "@/graph/thread-claim";
 import { sanitizeErrorMessage } from "@/lib/redact";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { armLostTurn } from "@/modules/availability/resume";
 import {
   claimOpenForHumanQueue,
   conversationOwnershipNow,
@@ -171,7 +172,7 @@ export async function claimFailureNotice(params: {
 }
 
 // Whether a doubtful send marked the delivery row (`send_unconfirmed_at`).
-async function deliveryMarked(
+export async function deliveryMarked(
   tenantId: bigint,
   rowId: bigint,
   base: PrismaClient,
@@ -340,13 +341,7 @@ export function noteText(reason: string, opened: boolean): string {
   ].join("\n\n");
 }
 
-// Best-effort end to end: a Chatwoot that is down must never turn one failed turn into two. `assess`
-// is called right before acting, since a message arriving after the failure can start a new turn.
-// A lost turn is HANDED OVER, not only announced: a note on a conversation still `pending` with the
-// bot is in nobody's queue. Status, then the pinned target, note last (as graph/skip-handover.ts).
-// The note's window coalesces only the note: a conversation returned to the bot and failing again
-// still has to reach a person. More in docs/chatwoot.md, "A full database pool".
-export async function announceFailedTurn(params: {
+interface FailedTurn {
   tenantId: bigint;
   instanceId: bigint;
   chatwootConversationId: number;
@@ -362,9 +357,100 @@ export async function announceFailedTurn(params: {
   error: unknown;
   now?: Date;
   cooldownMs?: number;
+  // The caller runs again until the team has the conversation, so nothing else is armed for it.
+  retriesItself?: boolean;
   base?: PrismaClient;
   deps?: LoadChatwootClientDeps;
-}): Promise<"posted" | "not-lost" | "coalesced" | "failed"> {
+}
+
+type Announced = "posted" | "not-lost" | "coalesced" | "failed";
+
+// What one try learned that its answer does not say.
+interface HandOverTry {
+  // The fence could not be read, so whether the turn is lost is not known.
+  unread: boolean;
+  // Chatwoot was asked to open the conversation, and whether it said yes.
+  toggle: "opened" | "failed" | null;
+  // No agent answers the conversation, so there is nobody to hand it over from.
+  nobody: boolean;
+}
+
+// One try now, and when Chatwoot did not take it, a row that goes on trying (`armLostTurn`): it reads
+// Chatwoot first, so a turn that was not lost after all, or an answer since, ends it.
+export async function announceFailedTurn(
+  params: FailedTurn,
+): Promise<Announced> {
+  const seen: HandOverTry = { unread: false, toggle: null, nobody: false };
+  const result = await tryHandOver(params, seen);
+  const messageId = params.aboutMessageId ?? null;
+  if (
+    params.retriesItself ||
+    messageId === null ||
+    seen.nobody ||
+    !(result === "failed" || seen.unread || seen.toggle === "failed")
+  )
+    return result;
+  await oweLostTurn({
+    ...params,
+    messageId,
+    told: result === "posted",
+    opening: seen.toggle !== null,
+  });
+  return result;
+}
+
+// Arms the row, for a caller that could not even try. Best-effort, like the announcement.
+export async function oweLostTurn(
+  p: Pick<
+    FailedTurn,
+    | "tenantId"
+    | "instanceId"
+    | "chatwootConversationId"
+    | "unlessDeliveryMarked"
+    | "error"
+    | "base"
+  > & { messageId: number; told?: boolean; opening?: boolean },
+): Promise<void> {
+  try {
+    await armLostTurn({
+      tenantId: p.tenantId,
+      threadId: chatwootThreadId(
+        p.tenantId,
+        p.instanceId,
+        p.chatwootConversationId,
+      ),
+      instanceId: p.instanceId,
+      conversationId: p.chatwootConversationId,
+      messageId: p.messageId,
+      error: sanitizeErrorMessage(p.error),
+      told: p.told ?? false,
+      opening: p.opening ?? false,
+      deliveryRowId: p.unlessDeliveryMarked ?? null,
+      base: p.base,
+    });
+  } catch (err) {
+    logger.error(
+      { err, conversationId: String(p.chatwootConversationId) },
+      "conversations: the hand-over of a lost turn could not be armed again",
+    );
+  }
+}
+
+// Best-effort end to end: a Chatwoot that is down must never turn one failed turn into two. `assess`
+// is called right before acting, since a message arriving after the failure can start a new turn.
+// A lost turn is HANDED OVER, not only announced: a note on a conversation still `pending` with the
+// bot is in nobody's queue. Status, then the pinned target, note last (as graph/skip-handover.ts).
+// The note's window coalesces only the note: a conversation returned to the bot and failing again
+// still has to reach a person. More in docs/chatwoot.md, "A full database pool".
+async function tryHandOver(
+  params: FailedTurn,
+  seen: HandOverTry,
+): Promise<Announced> {
+  const assess = async () => {
+    const failure = await params.assess();
+    seen.unread = failure.path === "direct" && failure.fence === "unknown";
+    return failure;
+  };
   const base = params.base ?? basePrisma;
   const {
     tenantId,
@@ -384,9 +470,10 @@ export async function announceFailedTurn(params: {
         "conversations: no persona bot to announce a failed turn as (conv=%s)",
         String(conversationId),
       );
+      seen.nobody = true;
       return "failed";
     }
-    if (!isTurnLost(await params.assess())) return "not-lost";
+    if (!isTurnLost(await assess())) return "not-lost";
     const client = await loadChatwootClient(tenantId, instanceId, {
       ...params.deps,
       base,
@@ -472,7 +559,7 @@ export async function announceFailedTurn(params: {
             conversationId,
             base,
           );
-          lastAsk = isTurnLost(await params.assess()) ? "lost" : "not-lost";
+          lastAsk = isTurnLost(await assess()) ? "lost" : "not-lost";
           if (lastAsk === "not-lost") return false;
           // An unmirrored conversation has no claim to read the delivery's mark with, so it is asked
           // here, BEFORE the mirror is read again below: a row a webhook created meanwhile goes through
@@ -609,6 +696,7 @@ export async function announceFailedTurn(params: {
       }
     }
     const opened = queued === "opened";
+    if (queued !== "refused") seen.toggle = queued;
     const claim = claimHeld;
     const row = rowOf;
     // Chatwoot refused the toggle after the claim (it moved on in between): the row says `open`

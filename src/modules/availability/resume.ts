@@ -38,9 +38,19 @@ export function openForTeamDedupeKey(threadId: string): string {
   return `open:${threadId}`;
 }
 
-// Both rows: while either is on its way the customer is waiting for us.
+// The row of a turn lost for good whose hand-over Chatwoot did not take, of any turn and at any hour. It
+// is armed already owing the team the conversation (`OWES_TEAM`): no agent answers it.
+export function lostTurnDedupeKey(threadId: string): string {
+  return `lost:${threadId}`;
+}
+
+// Every row: while any is on its way the customer is waiting for us.
 export function owedDedupeKeys(threadId: string): string[] {
-  return [resumeDedupeKey(threadId), openForTeamDedupeKey(threadId)];
+  return [
+    resumeDedupeKey(threadId),
+    openForTeamDedupeKey(threadId),
+    lostTurnDedupeKey(threadId),
+  ];
 }
 
 const OPEN_RETRY_DELAY_MS = 30_000;
@@ -106,6 +116,66 @@ export async function settleOpenForTeam(params: {
   );
 }
 
+// Past the mirror's status claim that the refused hand-over leaves.
+const LOST_TURN_RETRY_DELAY_MS = 60_000;
+
+// Arms the hand-over that did not happen (`announceFailedTurn`), with the agent the inbox has now. A
+// conversation the mirror never learned has no agent to ask about and arms nothing. Throws when it cannot.
+export async function armLostTurn(params: {
+  tenantId: bigint;
+  threadId: string;
+  instanceId: bigint;
+  conversationId: number;
+  messageId: number;
+  error: string;
+  // The failure note already left, and Chatwoot was asked to open the conversation.
+  told: boolean;
+  opening: boolean;
+  deliveryRowId: bigint | null;
+  now?: Date;
+  base?: PrismaClient;
+}): Promise<void> {
+  const { tenantId, threadId } = params;
+  const now = params.now ?? new Date();
+  await retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) => {
+        const conv = await db.conversation.findUnique({
+          where: {
+            tenantId_chatwootInstanceId_chatwootConversationId: {
+              tenantId,
+              chatwootInstanceId: params.instanceId,
+              chatwootConversationId: params.conversationId,
+            },
+          },
+          select: { inbox: { select: { agentId: true } } },
+        });
+        const agentId = conv?.inbox?.agentId;
+        if (!agentId) return;
+        await upsertJobRow(db, {
+          tenantId,
+          kind: "RESUME_AT_OPENING",
+          dedupeKey: lostTurnDedupeKey(threadId),
+          runAt: new Date(now.getTime() + LOST_TURN_RETRY_DELAY_MS),
+          payload: {
+            threadId,
+            agentId: String(agentId),
+            sinceMessageId: params.messageId,
+            [OWES_TEAM]: now.toISOString(),
+            [OWES_TEAM_ERROR]: params.error,
+            ...(params.told ? { teamTold: true } : {}),
+            ...(params.opening ? { teamOpening: true } : {}),
+            ...(params.deliveryRowId === null
+              ? {}
+              : { deliveryRowId: String(params.deliveryRowId) }),
+          },
+          rearm: "new-work",
+        });
+      }),
+    { label: `lost turn arm (thread=${threadId})` },
+  );
+}
+
 // A night's conversations are spread over the first minutes of the opening, so their replies do not
 // all leave together and the customers writing at that moment find the model free.
 export const RESUME_SPREAD_MS = 5 * 60_000;
@@ -159,6 +229,8 @@ export interface OwedToTeam {
   told: boolean;
   // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
   opening: boolean;
+  // The delivery whose turn was lost. A doubtful-send mark on it says the reply may have landed.
+  deliveryRowId: bigint | null;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -172,6 +244,10 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     error: typeof error === "string" && error !== "" ? error : null,
     told: payload.teamTold === true,
     opening: payload.teamOpening === true,
+    deliveryRowId:
+      typeof payload.deliveryRowId === "string"
+        ? parseDbId(payload.deliveryRowId)
+        : null,
   };
 }
 
@@ -293,14 +369,15 @@ export async function owedResumeAt(
   return row?.runAt ?? null;
 }
 
-// Both kinds of row still on their way, of the tenant in scope. By key prefix, which reaches an index
+// Every row still on their way, of the tenant in scope. By key prefix, which reaches an index
 // under the tenant policy (`dedupeKeyStartsWith`): by `kind` alone the read walked the tenant's rows.
 export function owedRowsSql(): Prisma.Sql {
   return Prisma.sql`
     SELECT payload
       FROM scheduler_jobs
      WHERE (${dedupeKeyStartsWith(resumeDedupeKey(""))}
-            OR ${dedupeKeyStartsWith(openForTeamDedupeKey(""))})
+            OR ${dedupeKeyStartsWith(openForTeamDedupeKey(""))}
+            OR ${dedupeKeyStartsWith(lostTurnDedupeKey(""))})
        AND kind = 'RESUME_AT_OPENING'
        AND status IN ('PENDING', 'CLAIMED')`;
 }

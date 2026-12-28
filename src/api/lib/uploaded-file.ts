@@ -10,7 +10,7 @@ function uploadedType(file: File): string {
   // Only the extension: a whole name is the client's text, and `Bun.file` refuses some (a null byte).
   const named = extension ? Bun.file(`file${extension}`).type : UNKNOWN;
   if (named !== UNKNOWN) return named;
-  const declared = file.type.toLowerCase().split(";")[0]?.trim() ?? "";
+  const declared = file.type.split(";")[0]?.trim() ?? "";
   return declared === UNKNOWN ? "" : declared;
 }
 

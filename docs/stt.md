@@ -106,8 +106,10 @@ Per-agent, in `agent.settings.stt` (free-form bag, validated by `readSttConfig`)
 
 Read before touching `src/modules/stt/*`, `chatwoot/render.ts`, the message parser, or the eager-STT seam in the webhook.
 
-## Bun derives a multipart file's MIME from the filename extension
+## An uploaded file's type is read from its name
 
-In Bun's `multipart/form-data` round trip (`request.formData()`), the `File.type` the server sees comes from the **filename extension**, ignoring the `type` the browser set on the `File`/`Blob`. Measured on Bun 1.3.14: a file sent as `recording.webm` with `type: "audio/webm;codecs=opus"` arrives as `type: "video/webm"`, because the mime DB maps `.webm` to the video container even for pure audio. Also `.ogg`→`audio/ogg`, `.m4a`→`audio/x-m4a`, `.bin`→`application/octet-stream`, and no extension→`""`.
+Up to Bun 1.4 the `File.type` of a file in a `multipart/form-data` body came from the **filename extension**. Bun 1.5 hands over the type the client declared, and falls back to the name only when the part has no type or declares `application/octet-stream`. Clients declare the same file in ways the code does not compare: `image/jpg` for a JPEG, `application/ogg` for a voice note, `audio/webm;codecs=opus` for a browser recording.
 
-This reaches every multipart endpoint (playground STT, branding image upload, RAG documents): never validate an audio or image by `file.type.startsWith("audio/")` alone — a MediaRecorder voice note would be rejected. Accept `video/webm` and normalize it to `audio/webm` before anything downstream, and on the frontend name the file with the real container extension (Chrome→webm, Firefox→ogg, Safari→m4a) so the derived mime matches. Fixed once in `src/modules/playground/service.ts`, with a NOTE in the code.
+So every route with a `t.File` field passes the file through `uploadedFile` (`src/api/lib/uploaded-file.ts`) before a service reads its `type`. It reads the name first, keeps the declared type, without its parameters, when the extension is unknown or missing, and answers `""` when neither says anything. **A new upload route calls it too**: nothing else does it, and `tests/api/v1/uploaded-file-type.test.ts` lists the routes it covers.
+
+The name still decides, so never validate an audio by `file.type.startsWith("audio/")` alone: `recording.webm` is read as `video/webm`, because the mime table maps `.webm` to the video container even for pure audio. `normalizeAudioUpload` (`src/modules/stt/upload.ts`) accepts `video/webm` and turns it into `audio/webm` before anything downstream. On the frontend, name the file with the real container extension (Chrome→webm, Firefox→ogg, Safari→m4a) so the type read from it matches.

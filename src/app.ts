@@ -4,7 +4,9 @@ import { staticPlugin } from "@elysiajs/static";
 import Elysia, { NotFoundError, ValidationError } from "elysia";
 import { helmet } from "elysia-helmet";
 import api from "@/api";
+import { getGlobalBranding } from "@/api/features/branding/branding.service";
 import { refusedForSession } from "@/api/lib/auth";
+import { readIdentity } from "@/api/lib/branded-document";
 import { cspDirectives } from "@/api/lib/csp";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import { getLocaleFromHeader, translateWithLocale } from "@/api/lib/i18n";
@@ -42,16 +44,18 @@ import {
   protectedResourceMetadata,
 } from "@/modules/mcp/oauth/metadata";
 
-// SPA catch-all for BrowserRouter. Dev hands Elysia the HTMLBundle
-// from public/index.html so Bun's bundler resolves the <script> reference
-// and HMR keeps working on deep routes; prod serves the pre-built
-// dist/index.html via Bun.file. Without this, refreshes on /settings,
-// /admin, etc. would 404 because only `/` is registered by staticPlugin.
-// The production handler also sets the document's cache policy and answers
-// 404 for a missing file (see api/lib/static-cache.ts).
+// SPA catch-all for BrowserRouter. Dev hands Elysia the HTMLBundle from public/index.html so
+// Bun's bundler resolves the <script> reference and HMR keeps working on deep routes; prod
+// serves the pre-built dist/index.html via Bun.file. Without this, refreshes on /settings,
+// /admin, etc. would 404 because only `/` is registered by staticPlugin. The production
+// handler also sets the document's cache policy, answers 404 for a missing file (see
+// api/lib/static-cache.ts) and writes the operator's identity into it: a link preview reads
+// this HTML and never runs the JavaScript that applies the branding in a browser.
 const indexHandler =
   config.env === "production"
-    ? productionIndexHandler("dist/index.html")
+    ? productionIndexHandler("dist/index.html", () =>
+        readIdentity(config.publicUrl, () => getGlobalBranding()),
+      )
     : (await import("@/public/index.html")).default;
 
 // The build dist/ holds, named on every response (api/lib/served-build.ts). Dev serves no build.

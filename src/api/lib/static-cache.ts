@@ -1,6 +1,11 @@
 // Cache policy for what the SPA catch-all and staticPlugin serve. The rules and why each one is
 // load-bearing: docs/routing.md, "Cache policy of the document and the assets".
 
+import {
+  type DocumentIdentity,
+  injectBranding,
+} from "@/api/lib/branded-document";
+
 // Bun's bundler names every build output `<name>-<hash>.<ext>`, so a hashed name never changes
 // content and can be cached for good. Everything else under the static root can change between
 // deploys without its name changing.
@@ -80,11 +85,32 @@ function missingAsset(set: CatchAllContext["set"]): string {
 // The production SPA catch-all. staticPlugin registers only the files that exist, so every other
 // GET lands here: a deep route gets the shell, revalidated on every load so a deploy is picked up,
 // and a missing file gets a 404 nothing may store, instead of HTML under a `.js` URL.
-export function productionIndexHandler(documentPath: string) {
-  return ({ path, set }: CatchAllContext) => {
+//
+// The shell carries the operator's identity (its title, its icon, the OpenGraph tags a link preview
+// reads), because a preview crawler reads this document and never runs the JavaScript that would
+// have applied the branding in a browser. A read that fails leaves the document as the build wrote
+// it, because a document without the name is better than a document that failed to answer at all.
+export function productionIndexHandler(
+  documentPath: string,
+  readIdentity?: () => Promise<DocumentIdentity | null>,
+) {
+  return async ({ path, set }: CatchAllContext) => {
     if (isStaticAssetPath(path)) return missingAsset(set);
     set.headers["cache-control"] = DOCUMENT_CACHE_CONTROL;
-    return Bun.file(documentPath);
+    if (!readIdentity) return Bun.file(documentPath);
+    // A read that fails must not take the console down over a cosmetic detail: the document
+    // answers as the build wrote it, which is a page without the operator's name.
+    let identity: DocumentIdentity | null = null;
+    try {
+      identity = await readIdentity();
+    } catch {
+      identity = null;
+    }
+    if (!identity) return Bun.file(documentPath);
+    const html = await Bun.file(documentPath).text();
+    return new Response(injectBranding(html, identity), {
+      headers: { "content-type": "text/html;charset=utf-8" },
+    });
   };
 }
 

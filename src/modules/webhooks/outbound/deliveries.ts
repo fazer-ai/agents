@@ -223,14 +223,19 @@ export async function listWebhookDeliveries(
     ...(opts.event !== undefined ? { event: opts.event } : {}),
     ...(opts.cursor !== undefined ? { id: { lt: opts.cursor } } : {}),
   };
-  const rows = await runScopedOn(base, ctx, (db) =>
-    db.outboundWebhookDelivery.findMany({
+  const rows = await runScopedOn(base, ctx, async (db) => {
+    // The primary key serves this order too, and by default it looks as cheap as `(tenant_id, id)` for a
+    // tenant with a large share of the table: the planner assumes its rows are spread evenly, and the
+    // page walks past everything other tenants wrote since. A dearer row makes it count the ones it
+    // would discard. No JIT, which those costs would otherwise turn on.
+    await db.$executeRaw`SELECT set_config('cpu_tuple_cost', '10', true), set_config('jit', 'off', true)`;
+    return db.outboundWebhookDelivery.findMany({
       where,
       orderBy: { id: "desc" },
       take: take + 1, // one extra row tells us whether a next page exists
       select: SELECT,
-    }),
-  );
+    });
+  });
   const hasMore = rows.length > take;
   const page = hasMore ? rows.slice(0, take) : rows;
   return {

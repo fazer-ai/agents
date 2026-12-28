@@ -63,4 +63,9 @@ describe("what happens to the rows of each table", () => {
     for (const table of ["message_reply_claims", "reply_dispensals"])
       expect(TABLE_RETENTION[table]).toHaveProperty("kept");
   });
+
+  test("the rules' state per conversation is not declared as limited in size", () => {
+    for (const table of ["decision_rule_claims", "decision_rule_states"])
+      expect(TABLE_RETENTION[table]).toHaveProperty("kept");
+  });
 });

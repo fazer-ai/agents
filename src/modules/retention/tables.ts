@@ -174,10 +174,10 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
     kept: "the result of an experiment, and what keeps a payment from being announced twice",
   },
   dashboard_days: {
-    kept: "nothing writes or reads it and nothing deletes from it yet",
+    kept: "empty: nothing writes or reads it, and the next release drops it",
   },
   dashboard_dirty: {
-    kept: "triggers still write it, nothing reads it and nothing deletes from it yet",
+    kept: "empty: nothing writes or reads it, and the next release drops it",
   },
   dashboard_viewer_codes: {
     kept: "nothing deletes from it yet; the limit on codes reads the last day",
@@ -188,6 +188,9 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   data_table_rows: { kept: "the operator's own data" },
   decision_rule_claims: {
     kept: "one per agent and conversation, deleted with either; no period was decided",
+  },
+  decision_rule_states: {
+    kept: "one per agent, conversation and rule that acted, deleted when the rule lets go or with either; no period was decided",
   },
   document_approval_requests: {
     kept: "the record of each decision, and what keeps one from being applied twice",
@@ -290,9 +293,6 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   dashboard_viewers: { bounded: "one per workspace and e-mail" },
   dashboards: { bounded: "an operator creates each" },
   data_tables: { bounded: "an operator creates each" },
-  decision_rule_states: {
-    bounded: "one per rule and conversation, deleted when the rule lets go",
-  },
   document_templates: { bounded: "an operator creates each" },
   experiments: { bounded: "an operator creates each" },
   google_tool_approvals: { bounded: "one per tool and Google account" },

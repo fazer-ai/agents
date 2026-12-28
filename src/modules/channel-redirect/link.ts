@@ -46,11 +46,7 @@ export function normalizeWebsiteUrl(
 }
 
 export type WidgetHealthStatus =
-  | "ok"
-  | "recovered"
-  | "invalid"
-  | "missing"
-  | "unknown";
+  "ok" | "recovered" | "invalid" | "missing" | "unknown";
 
 export interface WidgetHealth {
   // The website_url observed on the Chatwoot web-widget inbox (raw), or null when unset/unverifiable.

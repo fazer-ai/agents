@@ -7,8 +7,7 @@ import type { TakeoverRoute } from "./normalize";
 // resolved, one still `pending` is held by another party's bot). The status rides along instead of
 // being re-read where the line is written, because a second query answers about another moment.
 export type GateCloseDetail =
-  | { outcome: "taken_over" }
-  | { outcome: "ownership_lost"; status: string };
+  { outcome: "taken_over" } | { outcome: "ownership_lost"; status: string };
 
 // The same word for the moment a person takes over by answering the customer. That transition
 // assigns nobody (no Chatwoot `User` behind a reply typed on the paired phone), so the next gate

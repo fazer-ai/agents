@@ -412,7 +412,7 @@ describe.skipIf(!dbUp)("the knowledge family records its own changes", () => {
   test("re-indexing a document that is not failed records nothing", async () => {
     const doc = await makeDoc();
     await clearAudit();
-    expect(retryDocument(ctx(), doc.id, appDb)).rejects.toThrow(AppError);
+    await expect(retryDocument(ctx(), doc.id, appDb)).rejects.toThrow(AppError);
     expect(await rows()).toEqual([]);
   });
 
@@ -569,7 +569,7 @@ describe.skipIf(!dbUp)("the knowledge family records its own changes", () => {
   test("an edit that names no field is refused before anything is written", async () => {
     const item = await makeSuggestion();
     await clearAudit();
-    expect(
+    await expect(
       editApprovalItem({ ctx: ctx(), id: item.id, base: appDb }),
     ).rejects.toThrow(AppError);
     expect(await rows()).toEqual([]);

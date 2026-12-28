@@ -368,9 +368,7 @@ export interface NudgePostActions {
 // Why a nudge ended before the model with nothing left on the conversation, where the outcome alone
 // reads like the agent's own silence (`silent`) or like a note that was posted (`noted-window`).
 export type NudgeHeldBack =
-  | "not-authorized"
-  | "authorization-unavailable"
-  | "proactive-limit";
+  "not-authorized" | "authorization-unavailable" | "proactive-limit";
 
 export interface RunAgentNudgeParams {
   // Told when the nudge was held back, for a caller that owes the conversation an explanation.

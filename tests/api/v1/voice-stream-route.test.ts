@@ -6,9 +6,8 @@ import {
   resetShutdownForTest,
 } from "@/lib/shutdown";
 import type { CallRecord } from "@/modules/voice-call/bridge";
-import * as service from "@/modules/voice-call/service";
-import * as setup from "@/modules/voice-call/setup";
-import * as tools from "@/modules/voice-call/tools";
+import type { CallContext, VoiceRoute } from "@/modules/voice-call/service";
+import type { CallsSetup } from "@/modules/voice-call/setup";
 import { stubExports } from "@/tests/utils/module-stub";
 import { until } from "@/tests/utils/poll";
 import { setupPrismaMock } from "@/tests/utils/prisma-mock";
@@ -20,6 +19,12 @@ import { setupPrismaMock } from "@/tests/utils/prisma-mock";
 
 setupPrismaMock();
 
+// The modules stubbed below are imported after the mock. Bun evaluates a module that depends on a
+// mocked one again, so a static import can hold an earlier instance than the one the code under test
+// reads, and the stub would land on the wrong one.
+const service = await import("@/modules/voice-call/service");
+const setup = await import("@/modules/voice-call/setup");
+const tools = await import("@/modules/voice-call/tools");
 const { voiceController, callSummary } = await import(
   "@/api/v1/voice.controller"
 );
@@ -30,7 +35,7 @@ const nativeGlobals = globalThis as unknown as {
 };
 const happyResponse = globalThis.Response;
 
-const route: service.VoiceRoute = {
+const route: VoiceRoute = {
   tenantId: 1n,
   instanceId: 2n,
   inboxId: 501,
@@ -67,15 +72,15 @@ stubExports(service, {
       return reboundReads++ === 0 ? route : { ...route, agentId: 4n };
     return null;
   },
-  fenceConversation: async (_r: service.VoiceRoute, id: number | null) => {
+  fenceConversation: async (_r: VoiceRoute, id: number | null) => {
     if (id === 12) await new Promise<void>((go) => (fenceHeld = go));
     return id !== null && conversations[id] === route.inboxId ? id : null;
   },
-  conversationHistory: async (_r: service.VoiceRoute, id: number | null) => {
+  conversationHistory: async (_r: VoiceRoute, id: number | null) => {
     read.history.push(id);
     return "";
   },
-  reportCall: async (_r: service.VoiceRoute, c: service.CallContext) => {
+  reportCall: async (_r: VoiceRoute, c: CallContext) => {
     read.reported.push(c.conversationId);
     read.directions.push(c.direction);
     if (c.conversationId === 10 && failReport) throw new Error("Chatwoot down");
@@ -84,7 +89,7 @@ stubExports(service, {
   },
 });
 stubExports(tools, {
-  loadVoiceAgent: async (_r: service.VoiceRoute, id: number | null) => {
+  loadVoiceAgent: async (_r: VoiceRoute, id: number | null) => {
     read.tools.push(id);
     return { systemPrompt: "", tools: [] };
   },
@@ -274,7 +279,7 @@ describe("the call stream route", () => {
 });
 
 describe("the summary of a call that ended", () => {
-  const setup = { apiKey: "k" } as unknown as setup.CallsSetup;
+  const setup = { apiKey: "k" } as unknown as CallsSetup;
   const done = { engineConversationId: "conv-1" } as CallRecord;
 
   test("is asked of the engine, except once a shutdown cut the report", async () => {

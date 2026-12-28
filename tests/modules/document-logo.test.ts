@@ -117,8 +117,8 @@ describe("logoBytesLookLike", () => {
     expect(logoBytesLookLike(bytes(...JPEG_END), "jpg")).toBe(false);
   });
 
-  // The case the check exists for: `file.type` is whatever the caller wrote in the multipart part,
-  // and Bun derives it from the file NAME's extension — which a REST caller controls outright.
+  // The case the check exists for: `file.type` comes from the file's name, or from what the caller
+  // declared for the multipart part, and a REST caller controls both.
   test("refuses bytes of the other format, and bytes of no format", () => {
     expect(logoBytesLookLike(jpeg(), "png")).toBe(false);
     expect(logoBytesLookLike(png(), "jpg")).toBe(false);

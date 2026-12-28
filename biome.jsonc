@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.3/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -488,6 +488,13 @@
         "tests/lint/.probe-fence-*/**/*.ts"
       ],
       "plugins": ["./biome-plugins/no-vault-entry-write-outside-service.grit"]
+    },
+    {
+      "includes": [
+        "src/modules/proactive-messages/tap.ts",
+        "tests/lint/.probe-tap-exit-*/**/*.ts"
+      ],
+      "plugins": ["./biome-plugins/tap-acts-through-exit.grit"]
     },
     // rename.ts owns a custom tool's name: it moves every setting that refers to the tool with it.
     {

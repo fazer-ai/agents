@@ -691,8 +691,7 @@ export interface SelectionState {
 // both, and so does `/reset`. A union rather than a flag, so the reply identity is required exactly
 // where the boundary is computed.
 export type SelectionPurpose =
-  | ({ purpose: "reply" } & ReplyIdentity)
-  | { purpose: "memory" };
+  ({ purpose: "reply" } & ReplyIdentity) | { purpose: "memory" };
 // The messages on the page still open for the question `purpose` names. Every gate that asks it
 // (the flush's burst, both supersede gates, the observer) calls this one function so they cannot
 // drift. `scalarFloor` is `max(last_handled, last_replied)` and decides below the per-message floor;

@@ -381,12 +381,7 @@ function newestCustomerAt(
 // `deferred`: left due for the next round without a failure (a transcription still running).
 // `covered`: a swept conversation whose activity brought no customer message the reading had not read.
 type ReadOutcome =
-  | "read"
-  | "failed"
-  | "withdrawn"
-  | "skipped"
-  | "deferred"
-  | "covered";
+  "read" | "failed" | "withdrawn" | "skipped" | "deferred" | "covered";
 
 export interface ReadingDeps extends RecoveryDeps {
   makeChatwootClient?: LoadChatwootClientDeps["makeClient"];

@@ -34,8 +34,7 @@ export interface RuleFacts {
 }
 
 export type RuleVerdict =
-  | { outcome: "allowed" }
-  | { outcome: "denied"; reason: string };
+  { outcome: "allowed" } | { outcome: "denied"; reason: string };
 
 // A Chatwoot without the field still names a WhatsApp group by its contact: the group's JID.
 export function conversationTypeOf(

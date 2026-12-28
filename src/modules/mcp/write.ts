@@ -90,8 +90,7 @@ import { hasScope, type VerifiedToken } from "./oauth/tokens";
 //   - audit: a successful apply appends an AuditLog row, allowlist-projected and length-bounded.
 
 export type WriteResult =
-  | { ok: true; data: Record<string, unknown> }
-  | { ok: false; error: string };
+  { ok: true; data: Record<string, unknown> } | { ok: false; error: string };
 
 export const ok = (data: Record<string, unknown>): WriteResult => ({
   ok: true,

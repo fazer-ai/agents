@@ -11,8 +11,7 @@ import { emitFlowEvent } from "./service";
 // `info`, except `no_persona` at `warn`: level is what alert channels filter on, and that one is a
 // misconfiguration that eats every command until the binding is repaired.
 export type CommandDrop =
-  | { reason: "inactive"; mode: string }
-  | CommandRouteDrop;
+  { reason: "inactive"; mode: string } | CommandRouteDrop;
 
 export function emitCommandDropped(args: {
   tenantId: bigint;

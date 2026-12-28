@@ -67,7 +67,7 @@ export interface WebhookSubscriptionDto {
   // Until when nothing is sent, because the receiver refused the credential several times in a row;
   // null when it is not paused.
   pausedUntil: Date | null;
-  // For how many days the payload of a finished delivery is kept; null keeps it for good.
+  // For how many days the payload of a finished delivery is kept; null keeps it as long as the delivery.
   contentRetentionDays: number | null;
   createdAt: Date;
   updatedAt: Date;

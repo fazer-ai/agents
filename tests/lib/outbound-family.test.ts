@@ -342,7 +342,16 @@ describe("a stalled body ends the call at its budget", () => {
       },
       stalledBody,
     );
-    const r = await settlesOnTheClock(() => client.getMessages(9));
+    // happy-dom's signal keeps the timer it saved at load, which the fake clock does not move.
+    const domSignal = globalThis.AbortSignal;
+    globalThis.AbortSignal = (
+      globalThis as unknown as { BunAbortSignal: typeof AbortSignal }
+    ).BunAbortSignal;
+    const r = await settlesOnTheClock(() => client.getMessages(9)).finally(
+      () => {
+        globalThis.AbortSignal = domSignal;
+      },
+    );
     expect(r.advances).toBeGreaterThan(0);
     expect(r.outcome).not.toBe(PENDING);
   });

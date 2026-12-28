@@ -198,9 +198,11 @@ test("two separate nodes with the same content are equal", () => {
 });
 
 test("toEqual decides on the nodes themselves, not on their markup", () => {
-  const a = document.createElement("input");
-  const b = document.createElement("input");
-  a.value = "typed";
+  // Both print as `<p>`. Bun compares nodes with `isEqualNode`, which reads attributes and children
+  // and not a property such as an input's `value`: assert that one on its own.
+  const a = document.createElement("p");
+  const b = document.createElement("p");
+  a.textContent = "typed";
   expect(a).not.toEqual(b);
   const { message, ms } = failureOf(() => expect([a]).toEqual([b]));
   expect(message.length).toBeLessThan(2000);

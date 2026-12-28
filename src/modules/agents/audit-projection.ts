@@ -31,9 +31,7 @@ export const AUDITED_AGENT_FIELDS = [
 export type AuditedAgentField = (typeof AUDITED_AGENT_FIELDS)[number];
 
 export type AgentUpdateAction =
-  | "agent.update"
-  | "agent.prompt_set"
-  | "agent.settings_set";
+  "agent.update" | "agent.prompt_set" | "agent.settings_set";
 
 export interface AgentUpdateAudit {
   action: AgentUpdateAction;

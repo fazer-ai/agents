@@ -14,9 +14,7 @@ export interface TurnRulesRequest {
 }
 
 export type TurnRulesProgress =
-  | { testing: number }
-  | { match: number }
-  | { failed: number };
+  { testing: number } | { match: number } | { failed: number };
 
 // `match`, `timeout` and `error` carry the index of the pattern in the list given. A timeout with
 // index -1 means the thread never started or failed before testing anything. `error` is the engine

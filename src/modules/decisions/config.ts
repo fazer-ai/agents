@@ -534,8 +534,7 @@ export function decisionsIssues(block: unknown): DecisionsIssue[] {
 }
 
 export type DecisionsReading =
-  | { ok: true; config: DecisionsConfig }
-  | { ok: false; problem: string };
+  { ok: true; config: DecisionsConfig } | { ok: false; problem: string };
 
 // THE TICK'S READER: the same rules as the schema, answered as a problem rather than thrown. The
 // first problem is enough: the tick stops on it and the operator fixes the block.

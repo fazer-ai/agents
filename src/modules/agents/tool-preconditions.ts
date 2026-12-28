@@ -37,8 +37,7 @@ export type AttributePrecondition = {
 export type CustomerChoicePrecondition = { kind: "customer_choice" };
 
 export type ToolPrecondition =
-  | AttributePrecondition
-  | CustomerChoicePrecondition;
+  AttributePrecondition | CustomerChoicePrecondition;
 
 const SCOPES = new Set(["conversation", "contact"]);
 function str(v: unknown): string | null {

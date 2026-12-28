@@ -42,8 +42,7 @@ export function foldText(text: string): string {
 }
 
 export type CellResult =
-  | { ok: true; value: Cell | null }
-  | { ok: false; problem: TranslatedParam };
+  { ok: true; value: Cell | null } | { ok: false; problem: TranslatedParam };
 
 const refused = (problem: TranslatedParam): CellResult => ({
   ok: false,

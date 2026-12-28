@@ -44,8 +44,7 @@ type LoadState =
 // could also be an option's name: it is searched for too, and Enter chooses it only when no option
 // matches.
 export type ComboTextValue =
-  | { id: string; label: string; maybeName?: boolean }
-  | { error: string };
+  { id: string; label: string; maybeName?: boolean } | { error: string };
 
 type CommonProps = {
   items?: ComboItem[];

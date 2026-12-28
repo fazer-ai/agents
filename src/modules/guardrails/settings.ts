@@ -37,11 +37,7 @@ import { askedChecks, judgesAnything } from "./prompts";
 // nothing is replaced, suppressed or handed over, and no note is posted. It is how an operator measures
 // a policy on real traffic before letting it act.
 export type GuardrailAction =
-  | "template"
-  | "generated"
-  | "silent"
-  | "handoff"
-  | "observe";
+  "template" | "generated" | "silent" | "handoff" | "observe";
 export const GUARDRAIL_ACTIONS: readonly GuardrailAction[] = [
   "template",
   "generated",

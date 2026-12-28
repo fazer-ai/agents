@@ -7,8 +7,7 @@
 // every route drops the command. `other_route`: the persona will run it on its own delivery. The
 // reason is returned as data so the reporting line does not re-derive it and disagree.
 export type CommandRouteDrop =
-  | { reason: "other_route"; personaBot: number }
-  | { reason: "no_persona" };
+  { reason: "other_route"; personaBot: number } | { reason: "no_persona" };
 
 export type CommandRoute = { reason: "ours" } | CommandRouteDrop;
 

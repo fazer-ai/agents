@@ -118,13 +118,7 @@ export function fieldSourceType(source: FieldSource): FieldSourceType {
 // "ai"), which are the ones the tool object's schema asks for. Both shapes a tool row may hold, the
 // compact map and standard JSON Schema, read the way the tool build reads them.
 export type ArgType =
-  | "string"
-  | "integer"
-  | "number"
-  | "boolean"
-  | "enum"
-  | "array"
-  | "object";
+  "string" | "integer" | "number" | "boolean" | "enum" | "array" | "object";
 export interface ToolArgSpec {
   name: string;
   type: ArgType;
@@ -221,10 +215,7 @@ export function fixedFits(v: unknown, spec: ToolArgSpec): boolean {
 }
 
 export type ArgIssueCode =
-  | "arg_required"
-  | "arg_unknown"
-  | "arg_type"
-  | "arg_source_type";
+  "arg_required" | "arg_unknown" | "arg_type" | "arg_source_type";
 export interface ArgIssue {
   arg: string;
   // Where the argument is written: fixed (`args`) or filled (`fill`). `arg_required` has neither.

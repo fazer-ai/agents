@@ -1,0 +1,35 @@
+// Refuses, in src/modules/proactive-messages/tap.ts, any way of acting on the customer or on a system
+// outside that is not `tapExit` (tap-exit.ts), which reads right before each call, text and step whether
+// it is still wanted: the channel's writes, the injected `actions` and `runTool` handed to anything
+// else, a request, and an import that could bring one. A module that can act is imported there only if
+// it is on the list below, so a new one is a decision made here.
+language js;
+
+or {
+    JsCallExpression(callee = $callee) as $site where {
+        $callee <: or {
+            r"[\s\S]*\.\s*(?:reply|handOff|addLabels|resolve)",
+            r"(?:globalThis\.)?fetch"
+        },
+        not $callee <: r"Promise\.resolve",
+        register_diagnostic(span = $site, message = "A tap acts through `tapExit` (tap-exit.ts), which asks right before each effect whether it is still wanted.")
+    },
+    JsImportCallExpression() as $site where {
+        register_diagnostic(span = $site, message = "A tap acts through `tapExit` (tap-exit.ts): import statically, so the rule sees what comes in.")
+    },
+    JsStaticMemberExpression(member = $member) as $site where {
+        $member <: or { "actions", "runTool" },
+        not $site <: within JsCallExpression(callee = $exit) where { $exit <: r"tapExit" },
+        register_diagnostic(span = $site, message = "Only `tapExit` (tap-exit.ts) takes a tap's `actions` and `runTool`: it asks before each effect whether it is still wanted.")
+    },
+    JsImport() as $site where {
+        not $site <: r"^import\s+type\s[\s\S]*$",
+        $site <: r"^import\s+[\s\S]*from\s*[\"'](?:\.|@/(?:modules|graph)/)[\s\S]*$",
+        or {
+            not $site <: r"^[\s\S]*from\s*[\"'](?:\./(?:action|action-limit|chatwoot-channel|definition|record|tap-claim|tap-exit)|@/graph/(?:checkpointer|ingest-job|reset-episode|time)|@/modules/(?:agents/mode|agents/test-mode|availability/resume|chatwoot/constants|chatwoot/delivery-slot|chatwoot/messages|debounce/service|memory/settings))[\"'][\s\S]*$",
+            $site <: r"^[\s\S]*\b(?:runActionTool|chatwootConversationActions)\b[\s\S]*$",
+            $site <: r"^import\s+\*[\s\S]*$"
+        },
+        register_diagnostic(span = $site, message = "tap.ts imports nothing that can act on the conversation or call a tool: that goes through `tapExit` (tap-exit.ts). A module that only reads is added to the list in biome-plugins/tap-acts-through-exit.grit.")
+    }
+}

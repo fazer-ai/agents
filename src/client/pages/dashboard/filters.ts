@@ -480,10 +480,7 @@ export function drillDownHref(
 }
 
 export type TrendMetric =
-  | "involvement"
-  | "resolution"
-  | "automation"
-  | "handoff";
+  "involvement" | "resolution" | "automation" | "handoff";
 
 // The conversations behind each rate: its numerator's outcome.
 export const METRIC_DRILL: Record<

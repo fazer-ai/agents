@@ -477,11 +477,11 @@ unbounded. The JPEG walk skips **fill bytes** — any marker may be preceded by 
 and steps the walk off the file, and the operator then sees a standards-valid logo refused as too
 large.
 
-The upload's **bytes decide the format**, not the label on them: `file.type` is whatever the caller
-put in the multipart part (and Bun derives it from the file name's extension, which a REST caller
-controls outright), so a JPEG announced as a PNG would be stored under a `.png` key and then fail
-every preview and every issuance of a template showing the logo. The signature is checked before
-anything is written.
+The upload's **bytes decide the format**, not the label on them: `file.type` comes from the file's
+name, or from what the caller declared for the multipart part (`docs/stt.md`, "An uploaded file's
+type is read from its name"), and a REST caller controls both, so a JPEG announced as a PNG would be
+stored under a `.png` key and then fail every preview and every issuance of a template showing the
+logo. The signature is checked before anything is written.
 
 The logo is read from disk as **bytes** and never as a URL: `@react-pdf/renderer` will fetch an
 `<Image src>` over the network, which on a server renderer is a request driven by tenant input. Its

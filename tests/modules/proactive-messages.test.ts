@@ -780,6 +780,38 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(opts[1]?.behavior).toMatchObject({
       retry: { enabled: false, attempts: 3, windowSeconds: 60 },
     });
+    // What the next update leaves out of the two stays as stored.
+    for (const [on_failure, onFailure] of [
+      [{ labels: ["outra"] }, { labels: ["outra"], handoffTeamId: 22 }],
+      [{ handoff_team_id: null }, { labels: ["outra"], handoffTeamId: null }],
+    ] as const) {
+      await proactiveMessageUpdate(
+        principal(),
+        {
+          proactive_message_id: String(first.id),
+          options: [
+            {
+              index: 0,
+              text: "Confirmar",
+              behavior: "action",
+              action: action({
+                on_failure: { ...on_failure } as Parameters<
+                  typeof action
+                >[0]["on_failure"],
+              }),
+            },
+          ],
+          dry_run: false,
+        },
+        mcpDeps,
+      );
+      expect(
+        ((await row()).options as Array<{ behavior: object }>)[0]?.behavior,
+      ).toMatchObject({
+        retry: { enabled: true, attempts: 2, windowSeconds: 30 },
+        onFailure,
+      });
+    }
     await deleteProactiveDefinition(ctx(), first.id, appDb);
   });
 
@@ -912,6 +944,141 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     ).rejects.toMatchObject({
       translationKey: "errors.proactiveOptionTeamOtherAccount",
     });
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
+  });
+
+  // An editor opened before the upgrade, or a client that does not know the fields.
+  test("a save whose options leave out the retry or the failure's steps keeps the stored ones", async () => {
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar_guardado",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    const behavior = {
+      type: "action" as const,
+      tool: { kind: "http" as const, id: String(tool.id) },
+      args: {},
+      handoffTeamId: null,
+      labels: [],
+      resolve: false,
+      reply: { success: "Confirmada!", failure: "Não deu.", field: null },
+    };
+    const stored = {
+      retry: { enabled: false, attempts: 2, windowSeconds: 30 },
+      onFailure: { labels: ["falhou"], handoffTeamId: 9 },
+    };
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "acao-guardada",
+        options: [
+          { index: 0, text: "Confirmar", behavior: { ...behavior, ...stored } },
+        ],
+      }),
+      serviceDeps(),
+    );
+    const save = async (sent: Record<string, unknown>) => {
+      const dto = await updateProactiveDefinition(
+        ctx(),
+        BigInt(def.id),
+        {
+          options: [
+            { index: 0, text: "Confirmar", behavior: { ...behavior, ...sent } },
+          ],
+        },
+        serviceDeps(),
+      );
+      const b = dto.options[0]?.behavior;
+      return b?.type === "action"
+        ? { retry: b.retry, onFailure: b.onFailure }
+        : null;
+    };
+    expect(await save({})).toEqual(stored);
+    expect(await save({ retry: { attempts: 4 } })).toEqual({
+      ...stored,
+      retry: { enabled: false, attempts: 4, windowSeconds: 30 },
+    });
+    expect(await save({ onFailure: { labels: [] } })).toEqual({
+      retry: { enabled: false, attempts: 4, windowSeconds: 30 },
+      onFailure: { labels: [], handoffTeamId: 9 },
+    });
+    // The settings follow the button, also when the template now brings it in another place.
+    const swapped = await updateProactiveDefinition(
+      ctx(),
+      BigInt(def.id),
+      {
+        options: [
+          { index: 0, text: "Remarcar", behavior },
+          { index: 1, text: "Confirmar", behavior },
+        ],
+      },
+      {
+        ...serviceDeps(),
+        channel: (a: bigint) => ({
+          ...channelFor({ tenantId, agentId: a }),
+          templates: async () => {
+            throw new Error("down");
+          },
+        }),
+      },
+    );
+    expect(
+      swapped.options.map((o) =>
+        o.behavior.type === "action" ? o.behavior.onFailure.handoffTeamId : 0,
+      ),
+    ).toEqual([null, 9]);
+    expect(await save({ onFailure: { labels: [], handoffTeamId: 9 } })).toEqual(
+      {
+        retry: { enabled: false, attempts: 4, windowSeconds: 30 },
+        onFailure: { labels: [], handoffTeamId: 9 },
+      },
+    );
+    // The team kept is the old account's, and this inbox is another one's.
+    const other = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 3,
+      baseUrl: `https://${SLUG}.test.local`,
+    });
+    const elsewhere = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: other.id,
+        chatwootInboxId: CW_INBOX,
+        name: "Inbox de uma terceira conta",
+        channelType: "Channel::Whatsapp",
+        provider: "whatsapp_cloud",
+        agentId,
+      },
+    });
+    const move = (sent: Record<string, unknown>) =>
+      updateProactiveDefinition(
+        ctx(),
+        BigInt(def.id),
+        {
+          inboxId: String(elsewhere.id),
+          options: [
+            { index: 0, text: "Confirmar", behavior: { ...behavior, ...sent } },
+          ],
+        },
+        serviceDeps(),
+      );
+    await expect(move({})).rejects.toMatchObject({
+      translationKey: "errors.proactiveOptionTeamOtherAccount",
+    });
+    const moved = await move({ onFailure: { handoffTeamId: null } });
+    expect(moved.inboxId).toBe(String(elsewhere.id));
+    // What is sent is written, the default's own values included.
+    const defaults = {
+      retry: { enabled: true, attempts: 3, windowSeconds: 60 },
+      onFailure: { labels: [], handoffTeamId: null },
+    };
+    expect(await save(defaults)).toEqual(defaults);
     await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
   });
 

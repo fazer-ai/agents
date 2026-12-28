@@ -8,9 +8,7 @@
 import type { ErrorTranslationKey } from "@/lib/errors";
 
 export type EmbeddingBlockReason =
-  | "embedding_not_configured"
-  | "credential_pending"
-  | "credential_empty";
+  "embedding_not_configured" | "credential_pending" | "credential_empty";
 
 // Typed as the catalog's keys, so a token here is by construction a key the API can translate for a
 // REST caller: the same value is both the wire token the console matches and the i18n key `onError`

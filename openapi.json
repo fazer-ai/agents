@@ -39428,18 +39428,16 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
-                                      "default": true,
                                       "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
                                       "type": "boolean"
                                     },
                                     "attempts": {
                                       "minimum": 2,
                                       "maximum": 5,
-                                      "default": 3,
                                       "description": "Calls in all, the first included. Default 3.",
                                       "anyOf": [
                                         {
@@ -39450,7 +39448,6 @@
                                         {
                                           "minimum": 2,
                                           "maximum": 5,
-                                          "default": 3,
                                           "description": "Calls in all, the first included. Default 3.",
                                           "type": "integer"
                                         }
@@ -39459,7 +39456,6 @@
                                     "windowSeconds": {
                                       "minimum": 10,
                                       "maximum": 300,
-                                      "default": 60,
                                       "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                       "anyOf": [
                                         {
@@ -39470,7 +39466,6 @@
                                         {
                                           "minimum": 10,
                                           "maximum": 300,
-                                          "default": 60,
                                           "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                           "type": "integer"
                                         }
@@ -39479,7 +39474,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -39780,18 +39775,16 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
-                                      "default": true,
                                       "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
                                       "type": "boolean"
                                     },
                                     "attempts": {
                                       "minimum": 2,
                                       "maximum": 5,
-                                      "default": 3,
                                       "description": "Calls in all, the first included. Default 3.",
                                       "anyOf": [
                                         {
@@ -39802,7 +39795,6 @@
                                         {
                                           "minimum": 2,
                                           "maximum": 5,
-                                          "default": 3,
                                           "description": "Calls in all, the first included. Default 3.",
                                           "type": "integer"
                                         }
@@ -39811,7 +39803,6 @@
                                     "windowSeconds": {
                                       "minimum": 10,
                                       "maximum": 300,
-                                      "default": 60,
                                       "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                       "anyOf": [
                                         {
@@ -39822,7 +39813,6 @@
                                         {
                                           "minimum": 10,
                                           "maximum": 300,
-                                          "default": 60,
                                           "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                           "type": "integer"
                                         }
@@ -39831,7 +39821,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -40132,18 +40122,16 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
-                                      "default": true,
                                       "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
                                       "type": "boolean"
                                     },
                                     "attempts": {
                                       "minimum": 2,
                                       "maximum": 5,
-                                      "default": 3,
                                       "description": "Calls in all, the first included. Default 3.",
                                       "anyOf": [
                                         {
@@ -40154,7 +40142,6 @@
                                         {
                                           "minimum": 2,
                                           "maximum": 5,
-                                          "default": 3,
                                           "description": "Calls in all, the first included. Default 3.",
                                           "type": "integer"
                                         }
@@ -40163,7 +40150,6 @@
                                     "windowSeconds": {
                                       "minimum": 10,
                                       "maximum": 300,
-                                      "default": 60,
                                       "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                       "anyOf": [
                                         {
@@ -40174,7 +40160,6 @@
                                         {
                                           "minimum": 10,
                                           "maximum": 300,
-                                          "default": 60,
                                           "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                           "type": "integer"
                                         }
@@ -40183,7 +40168,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -40805,18 +40790,16 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
-                                      "default": true,
                                       "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
                                       "type": "boolean"
                                     },
                                     "attempts": {
                                       "minimum": 2,
                                       "maximum": 5,
-                                      "default": 3,
                                       "description": "Calls in all, the first included. Default 3.",
                                       "anyOf": [
                                         {
@@ -40827,7 +40810,6 @@
                                         {
                                           "minimum": 2,
                                           "maximum": 5,
-                                          "default": 3,
                                           "description": "Calls in all, the first included. Default 3.",
                                           "type": "integer"
                                         }
@@ -40836,7 +40818,6 @@
                                     "windowSeconds": {
                                       "minimum": 10,
                                       "maximum": 300,
-                                      "default": 60,
                                       "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                       "anyOf": [
                                         {
@@ -40847,7 +40828,6 @@
                                         {
                                           "minimum": 10,
                                           "maximum": 300,
-                                          "default": 60,
                                           "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                           "type": "integer"
                                         }
@@ -40856,7 +40836,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -41152,18 +41132,16 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
-                                      "default": true,
                                       "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
                                       "type": "boolean"
                                     },
                                     "attempts": {
                                       "minimum": 2,
                                       "maximum": 5,
-                                      "default": 3,
                                       "description": "Calls in all, the first included. Default 3.",
                                       "anyOf": [
                                         {
@@ -41174,7 +41152,6 @@
                                         {
                                           "minimum": 2,
                                           "maximum": 5,
-                                          "default": 3,
                                           "description": "Calls in all, the first included. Default 3.",
                                           "type": "integer"
                                         }
@@ -41183,7 +41160,6 @@
                                     "windowSeconds": {
                                       "minimum": 10,
                                       "maximum": 300,
-                                      "default": 60,
                                       "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                       "anyOf": [
                                         {
@@ -41194,7 +41170,6 @@
                                         {
                                           "minimum": 10,
                                           "maximum": 300,
-                                          "default": 60,
                                           "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                           "type": "integer"
                                         }
@@ -41203,7 +41178,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -41499,18 +41474,16 @@
                                   "type": "boolean"
                                 },
                                 "retry": {
-                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out: on, 3 calls within 60 seconds.",
+                                  "description": "The short retry of a failed call, silent for the customer, with the same arguments. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, on, 3 calls within 60 seconds.",
                                   "type": "object",
                                   "properties": {
                                     "enabled": {
-                                      "default": true,
                                       "description": "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx), for any method. The tool's route must be idempotent: every call of one tap carries the same Idempotency-Key header. Default on.",
                                       "type": "boolean"
                                     },
                                     "attempts": {
                                       "minimum": 2,
                                       "maximum": 5,
-                                      "default": 3,
                                       "description": "Calls in all, the first included. Default 3.",
                                       "anyOf": [
                                         {
@@ -41521,7 +41494,6 @@
                                         {
                                           "minimum": 2,
                                           "maximum": 5,
-                                          "default": 3,
                                           "description": "Calls in all, the first included. Default 3.",
                                           "type": "integer"
                                         }
@@ -41530,7 +41502,6 @@
                                     "windowSeconds": {
                                       "minimum": 10,
                                       "maximum": 300,
-                                      "default": 60,
                                       "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                       "anyOf": [
                                         {
@@ -41541,7 +41512,6 @@
                                         {
                                           "minimum": 10,
                                           "maximum": 300,
-                                          "default": 60,
                                           "description": "Seconds from the first call in which a new call may start. Default 60. The pause before each new call is 10 s and doubles, longer when the system sends Retry-After; a call that would start past the window is not made.",
                                           "type": "integer"
                                         }
@@ -41550,7 +41520,7 @@
                                   }
                                 },
                                 "onFailure": {
-                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out: nothing (no labels, no team).",
+                                  "description": "What happens after the last failed call, besides the failure text, best effort. Left out, whole or a field of it: on an update, what the option of the same text has stored. On a new option, nothing (no labels, no team).",
                                   "type": "object",
                                   "properties": {
                                     "labels": {
@@ -52433,7 +52403,7 @@
                     ]
                   },
                   "contentRetentionDays": {
-                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.",
                     "anyOf": [
                       {
                         "minimum": 1,
@@ -52562,7 +52532,7 @@
                     ]
                   },
                   "contentRetentionDays": {
-                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.",
                     "anyOf": [
                       {
                         "minimum": 1,
@@ -52691,7 +52661,7 @@
                     ]
                   },
                   "contentRetentionDays": {
-                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.",
                     "anyOf": [
                       {
                         "minimum": 1,
@@ -52905,7 +52875,7 @@
                     ]
                   },
                   "contentRetentionDays": {
-                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.",
                     "anyOf": [
                       {
                         "minimum": 1,
@@ -53030,7 +53000,7 @@
                     ]
                   },
                   "contentRetentionDays": {
-                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.",
                     "anyOf": [
                       {
                         "minimum": 1,
@@ -53155,7 +53125,7 @@
                     ]
                   },
                   "contentRetentionDays": {
-                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it for good.",
+                    "description": "For how many days the payload of a finished delivery is kept (1 to 3650). Past it the payload is cleared, which cannot be undone, and the delivery can no longer be requeued. Null, the default, keeps it as long as the delivery. A period longer than the instance's log retention keeps the finished deliveries themselves that long too.",
                     "anyOf": [
                       {
                         "minimum": 1,

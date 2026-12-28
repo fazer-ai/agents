@@ -144,6 +144,11 @@ if [ -z "$picked" ]; then
   exit 0
 fi
 if [ -n "$TEST_STAGED_LIST" ]; then printf '%s\n' $picked; exit 0; fi
-echo "[test-staged] $(printf '%s\n' $picked | wc -l | tr -d ' ') test files"
+count=$(printf '%s\n' $picked | wc -l | tr -d ' ')
+echo "[test-staged] $count test files"
+# One process holds every file it has run, and a selection of 275 files took it past 8 GB. A large one
+# is shared by a few workers, each on its own copy of the test database (tests/db-clone.ts).
+workers=""
+[ "$count" -gt 100 ] && workers="--parallel=4"
 # shellcheck disable=SC2086
-exec bun --no-env-file scripts/bun-test.ts $picked
+exec bun --no-env-file scripts/bun-test.ts $workers $picked

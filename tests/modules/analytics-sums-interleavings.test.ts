@@ -501,9 +501,7 @@ async function rawFigures(tenantId: bigint) {
 }
 
 type Shape =
-  | "commits in the gap"
-  | "open across the step"
-  | "begins in the gap";
+  "commits in the gap" | "open across the step" | "begins in the gap";
 
 // One cell: every write, each on rows of its own, against a step cut before statement `at`. Answers
 // whether the step reached the cut, which ends the walk over `at` for that shape.

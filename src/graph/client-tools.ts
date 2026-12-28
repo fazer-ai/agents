@@ -28,8 +28,7 @@ export interface ClientToolCall {
 }
 
 export type ClientToolAnswer =
-  | { ok: true; result: unknown }
-  | { ok: false; error: string };
+  { ok: true; result: unknown } | { ok: false; error: string };
 
 export interface ClientToolsInterrupt {
   kind: "client_tools";

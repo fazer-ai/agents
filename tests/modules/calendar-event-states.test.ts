@@ -60,13 +60,7 @@ const RESTORED = {
 // confirms. gone: no longer in the calendars, without saying it was cancelled. cancelled: it was.
 // empty: an empty list. failed: an error, or a list that says to try again, never an empty one.
 type Said =
-  | "done"
-  | "followed"
-  | "team"
-  | "gone"
-  | "cancelled"
-  | "empty"
-  | "failed";
+  "done" | "followed" | "team" | "gone" | "cancelled" | "empty" | "failed";
 type Row = Record<Op, Said>;
 const all = (x: Said): Row => ({ list: x, cancel: x, move: x, confirm: x });
 const listing = (list: Said, rest: Said): Row => ({ ...all(rest), list });

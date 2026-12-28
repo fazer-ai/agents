@@ -50,17 +50,12 @@ const MIN_CALL_MS = 15_000;
 // Why a call gave no answer. `budget`, `ceiling` and `unconfigured` say nothing about the input, so a
 // conversation whose reading was skipped for one of them is not counted as failing.
 export type AskMiss =
-  | "unconfigured"
-  | "ceiling"
-  | "budget"
-  | "error"
-  | "unreadable";
+  "unconfigured" | "ceiling" | "budget" | "error" | "unreadable";
 
 // `called`: the request reached the model (an error, an unreadable answer, or the budget ending
 // mid-call), so its input counts as sent and the call may be billed.
 export type AskResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; miss: AskMiss; called: boolean };
+  { ok: true; value: T } | { ok: false; miss: AskMiss; called: boolean };
 
 // What a call is about, for its ledger row: a reading is billed to its conversation and inbox.
 export interface AskScope {
@@ -145,8 +140,7 @@ export const KEYLESS_API_KEY = "no-key";
 // the credential's. Null with the reason when it cannot run: a credential deleted, of the wrong kind,
 // or an `openai-compatible` model with no endpoint anywhere.
 export type ModelResolution =
-  | { ok: true; mc: ResolvedModelConfig }
-  | { ok: false; reason: string };
+  { ok: true; mc: ResolvedModelConfig } | { ok: false; reason: string };
 
 export async function resolveMonitorModel(
   base: PrismaClient,

@@ -14,12 +14,7 @@ import type { CrossInboxCaseConfig } from "@/modules/cross-inbox-case/settings";
 // BEST-EFFORT, never throws: a label that could not be written must not keep a handled conversation
 // open. The caller reports what came back.
 export type ResolveLabelsOutcome =
-  | "none"
-  | "held"
-  | "unchanged"
-  | "written"
-  | "called_off"
-  | "failed";
+  "none" | "held" | "unchanged" | "written" | "called_off" | "failed";
 
 export interface ResolveLabelsResult {
   outcome: ResolveLabelsOutcome;

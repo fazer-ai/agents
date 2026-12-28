@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -152,7 +153,10 @@ describe("test-staged", () => {
   // own `bun` (a queue that caps concurrent runs); a filter that dropped more would lose the
   // developer's tools, a failing machine bun must still fail the commit, and a machine bun of another
   // version than the pinned one would run the tests on a runtime `bun run test` does not use.
-  function fakeBuns(machineVersion: string) {
+  function fakeBuns(
+    machineVersion: string,
+    staged = ["tests/modules/a-service.test.ts"],
+  ) {
     const local = join(repo, "node_modules/.bin");
     const machine = join(repo, "machine-bin");
     for (const [dir, version, code] of [
@@ -171,7 +175,7 @@ describe("test-staged", () => {
         ...process.env,
         TEST_STAGED_FULL: "",
         TEST_STAGED_LIST: "",
-        TEST_STAGED_FILES: "tests/modules/a-service.test.ts",
+        TEST_STAGED_FILES: staged.join("\n"),
         PATH: `${local}:${machine}:${process.env.PATH ?? ""}`,
       },
     });
@@ -196,5 +200,64 @@ describe("test-staged", () => {
     expect(readFileSync(join(local, "calls"), "utf8")).toContain(
       "--no-env-file scripts/bun-test.ts tests/modules/a-service.test.ts",
     );
+  });
+
+  function manyTests(count: number, body = "") {
+    const files = Array.from(
+      { length: count },
+      (_, i) => `tests/many/case-${i}.test.ts`,
+    );
+    for (const file of files) write(file, body);
+    // Without the sweep every case would select, so the count is exactly the staged files.
+    rmSync(join(repo, "tests/utils/source-text.ts"));
+    return files;
+  }
+
+  test.each([
+    [100, "bun-test.ts tests/"],
+    [101, "bun-test.ts --parallel=4 tests/"],
+  ])("%i selected files run as `%s`", (count, run) => {
+    const files = manyTests(count);
+    const { machine } = fakeBuns("1.4.4", files);
+
+    const calls = readFileSync(join(machine, "calls"), "utf8");
+    expect(calls).toContain(`--no-env-file scripts/${run}`);
+    expect(calls.trim().split(" ").slice(-count)).toEqual(files);
+  });
+
+  test("a failure in one worker of a large selection refuses the commit, with every file run", async () => {
+    const files = manyTests(
+      101,
+      'import { test } from "bun:test";\ntest("ok", () => {});\n',
+    );
+    write(
+      "tests/many/case-57.test.ts",
+      'import { test } from "bun:test";\ntest("bad", () => { throw new Error("bad"); });\n',
+    );
+    for (const file of ["scripts/bun-test.ts", "tests/utils/timeouts.ts"])
+      cpSync(join(ROOT, file), join(repo, file));
+    mkdirSync(join(repo, "bin"));
+    symlinkSync(process.execPath, join(repo, "bin/bun"));
+
+    // Awaited, not `spawnSync`, which can hang inside a `bun test --parallel` worker (tests/db-clone.ts).
+    const proc = Bun.spawn(["sh", "scripts/test-staged.sh"], {
+      cwd: repo,
+      env: {
+        ...process.env,
+        TEST_STAGED_FULL: "",
+        TEST_STAGED_LIST: "",
+        TEST_STAGED_FILES: files.join("\n"),
+        PATH: `${join(repo, "bin")}:${process.env.PATH ?? ""}`,
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const [err, code] = await Promise.all([
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(err).toContain("Ran 101 tests across 101 files");
   });
 });

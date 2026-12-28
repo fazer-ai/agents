@@ -9,6 +9,7 @@ import {
   NO_TENANT_SELECTOR,
   successResponses,
 } from "@/api/lib/openapi";
+import { uploadedFile } from "@/api/lib/uploaded-file";
 import { ForbiddenError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
 import {
@@ -203,7 +204,7 @@ export const brandingController = new Elysia({
         await actorOf(getAuthUser),
         params.kind,
         params.variant,
-        body.file,
+        uploadedFile(body.file),
       ),
     {
       requireRole: "SUPER_ADMIN",

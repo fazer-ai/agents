@@ -48,8 +48,7 @@ type Case = { args: Record<string, unknown>; why: string };
 // covering its tool. So every row shaped that way carries what was measured on a row that EXISTS,
 // and the test below refuses a new one without it.
 type Row =
-  | (Case & { also?: Case[]; pastOwnership?: string })
-  | { skip: string };
+  (Case & { also?: Case[]; pastOwnership?: string }) | { skip: string };
 
 const TABLE: Record<string, Row> = {
   agent_clone: {

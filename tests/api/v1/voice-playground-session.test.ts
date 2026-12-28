@@ -13,10 +13,7 @@ import {
   test,
 } from "bun:test";
 import { Elysia } from "elysia";
-import * as playgroundService from "@/modules/playground/service";
-import * as elevenlabs from "@/modules/voice-call/providers/elevenlabs";
 import type { VoiceSessionConfig } from "@/modules/voice-call/providers/types";
-import * as setup from "@/modules/voice-call/setup";
 import { stubExports } from "@/tests/utils/module-stub";
 import { POLL_DEADLINE_MS, until } from "@/tests/utils/poll";
 import {
@@ -28,6 +25,12 @@ import {
 
 setupPrismaMock();
 
+// The modules stubbed below are imported after the mock. Bun evaluates a module that depends on a
+// mocked one again, so a static import can hold an earlier instance than the one the code under test
+// reads, and the stub would land on the wrong one.
+const playgroundService = await import("@/modules/playground/service");
+const elevenlabs = await import("@/modules/voice-call/providers/elevenlabs");
+const setup = await import("@/modules/voice-call/setup");
 const { voicePlaygroundController } = await import("@/api/v1/voice.controller");
 const { closeSessionSockets, closeUserSockets } = await import(
   "@/api/features/realtime/realtime.service"

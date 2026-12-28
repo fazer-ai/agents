@@ -491,8 +491,8 @@ export interface McpPlaygroundAttachment {
 // Builds a File from an MCP playground attachment so it can flow through the SAME audio/file turn
 // the UI uses. The model supplies bytes inline (`data_base64`, also accepts a full `data:` URL) or a
 // remote `url` (anti-SSRF + https-only, no redirects). The explicit `mime` is honored verbatim
-// (we construct the File directly, so unlike the multipart path Bun does not re-derive it from the
-// filename). NEVER carries a secret — media only.
+// (we construct the File directly, so unlike an uploaded one it does not pass through `uploadedFile`,
+// which reads the type from the name). NEVER carries a secret — media only.
 export async function mcpAttachmentToFile(
   att: McpPlaygroundAttachment,
 ): Promise<File> {
@@ -4065,7 +4065,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             })
             .optional()
             .describe(
-              `Silent retry when it may pass, same Idempotency-Key per tap: the route must be idempotent. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s.`,
+              `Silent retry when it may pass, same Idempotency-Key per tap: the route must be idempotent. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s, or as stored.`,
             ),
           on_failure: z
             .object({
@@ -4074,7 +4074,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             })
             .optional()
             .describe(
-              "After the last failure: labels, team (not while a person holds it). Default none.",
+              "After the last failure: labels, team (not while a person holds it). Default none, or as stored.",
             ),
           reply_success: z.string(),
           reply_failure: z.string(),

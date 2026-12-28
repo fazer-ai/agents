@@ -3290,7 +3290,7 @@
     "readReceiptHint": "Define quando o cliente vê os tiques azuis nas mensagens que enviou pelo WhatsApp.",
     "readReceiptMode": "Marcar mensagens como lidas",
     "readReceiptNever": "Nunca",
-    "readReceiptNeverHint": "O agente não marca nada como lido. As respostas da sua equipe no Chatwoot não mudam.",
+    "readReceiptNeverHint": "O agente não marca nada como lido. As respostas da sua equipe no Chatwoot não mudam. Na API oficial do WhatsApp, \"digitando\" também marca como lida, por isso ele não aparece nesta opção.",
     "readReceiptOnRead": "Quando o agente lê a mensagem (padrão)",
     "readReceiptOnReadHint": "Os tiques ficam azuis antes da resposta, mesmo quando o agente acaba não respondendo.",
     "readReceiptOnTyping": "Quando o agente começa a digitar",

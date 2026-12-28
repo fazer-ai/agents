@@ -31,6 +31,7 @@ test("an agent with no block loads as the default, and the pick is saved and rea
   expect(section().textContent).toContain("ends up not answering");
   fireEvent.change(field(), { target: { value: "never" } });
   expect(section().textContent).toContain("The agent marks nothing as read.");
+  expect(section().textContent).toContain("so it is not shown");
   fireEvent.change(field(), { target: { value: "on_typing" } });
   expect(section().textContent).toContain("the messages stay unread");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));

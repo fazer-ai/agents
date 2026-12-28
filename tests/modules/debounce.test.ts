@@ -44,6 +44,7 @@ import {
   claimReplyBurst,
   dispenseMessagesFromReply,
   peekReplyClaim,
+  readAlsoAnswerable,
 } from "@/modules/debounce/watermark";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -2564,8 +2565,15 @@ describe.skipIf(!dbUp)("debounce", () => {
       where: { tenantId, chatwootConversationId: convId },
       select: { id: true },
     });
-    const claim = (messageIds: number[], alsoAnswers: number[]) =>
-      claimReplyBurst({
+    const claim = async (messageIds: number[], alsoAnswers: number[]) => {
+      // The read that names them ahead of the claim says what a won claim then writes.
+      const ahead = await readAlsoAnswerable({
+        tenantId,
+        conversationDbId: id,
+        messageIds: alsoAnswers,
+        base: appDb,
+      });
+      const outcome = await claimReplyBurst({
         tenantId,
         conversationDbId: id,
         toMessageId: Math.max(...messageIds),
@@ -2575,6 +2583,9 @@ describe.skipIf(!dbUp)("debounce", () => {
         initiatedBy: "automatic",
         base: appDb,
       });
+      if (outcome.won) expect(ahead).toEqual(outcome.alsoClaimed ?? []);
+      return outcome;
+    };
     const rows = async () =>
       (
         await suDb.messageReplyClaim.findMany({

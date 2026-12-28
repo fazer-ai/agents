@@ -110,6 +110,7 @@ import {
   withOtherInboxesContext,
 } from "@/modules/other-inboxes/context";
 import { fixedActionTaps } from "@/modules/proactive-messages/tap";
+import { quietTyping } from "@/modules/read-receipt/typing";
 import { signatureFor } from "@/modules/signature/service";
 import { deliverReply, type ReplyDelivery } from "@/modules/split/service";
 import type { transcribeInboundAudio } from "@/modules/stt/service";
@@ -1243,11 +1244,14 @@ async function runScopedTurnBody(
   // The bot token is the persona's, so replies are attributed to its Agent Bot. Wrapped so the
   // turn knows which messages it created, whoever sent them.
   const recorded = recordSends(
-    await loadChatwootClient(tenantId, instanceId, {
-      base,
-      makeClient: params.deps?.makeClient,
-      botToken: loaded.agentBotToken ?? undefined,
-    }),
+    quietTyping(
+      await loadChatwootClient(tenantId, instanceId, {
+        base,
+        makeClient: params.deps?.makeClient,
+        botToken: loaded.agentBotToken ?? undefined,
+      }),
+      loaded,
+    ),
   );
   const client = recorded.client;
 
@@ -1457,6 +1461,9 @@ async function runScopedTurnBody(
         checkpointer: params.deps?.checkpointer,
         // NOTE: The slow-tool ack's send is a wait after the graph's ask at the tool boundary.
         stillWanted: stillWantedFence,
+        ...(loaded.readReceiptMode === "on_typing"
+          ? { beforeCustomerSend: readBeforeReply }
+          : {}),
         messageId: params.messageId,
         imageDeps: params.deps?.imageDeps,
         documentsStorageDir: params.deps?.documentsStorageDir,

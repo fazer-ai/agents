@@ -6,14 +6,17 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { ResolvedModelConfig } from "@/graph/models";
+import { runAgentNudge } from "@/graph/nudge";
 import { loadAgentConfig } from "@/graph/prepare";
 import { runAgentTurn, runLoadedTurn } from "@/graph/runtime";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
+import { dispenseMessagesFromReply } from "@/modules/debounce/watermark";
 import type { ReadReceiptMode } from "@/modules/read-receipt/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { outboundUrl } from "../utils/outbound";
 import { guardrailModel } from "../utils/scripted-models";
 
 // When a turn marks the customer's messages as read, by `settings.readReceipt.mode`. Every case reads
@@ -46,6 +49,7 @@ let tenantId = 0n;
 let instanceId = 0n;
 let agentId = 0n;
 let whatsappInboxDbId = 0n;
+let apiInboxDbId = 0n;
 let credentialRef = "";
 
 const PNG = new Uint8Array([
@@ -76,9 +80,19 @@ interface Scenario {
   checkpointer?: MemorySaver;
   seeded?: boolean;
   markRead?: () => Promise<unknown>;
-  onTyping?: () => void;
+  // Whether Chatwoot answers for the conversation itself, which a proactive turn asks.
+  live?: boolean;
+  // Told of each pause between balloons.
+  onSleep?: (ms: number) => void;
+  // Runs while the transfer is being written.
+  onTransfer?: () => Promise<unknown>;
+  provider?: string | null;
+  // A conversation on a channel that has no read receipt.
+  api?: boolean;
   // The cap on the wait for the receipt.
   capMs?: number;
+  // Where the calls are recorded, for a test that reads them mid-turn.
+  calls?: string[];
 }
 
 const KEPT = [
@@ -105,8 +119,16 @@ function recorder(calls: string[], s: Scenario): ChatwootClient {
             })),
           };
         }
+        if (name === "getConversation" && s.live) {
+          return {
+            id: _conversationId,
+            status: "pending",
+            labels: [],
+            meta: { assignee: null },
+          };
+        }
+        if (name === "getConversationLabels" && s.live) return [];
         if (name === "toggleTyping") {
-          if (arg) s.onTyping?.();
           calls.push(arg ? "typing" : "typing off");
           return {};
         }
@@ -121,6 +143,7 @@ function recorder(calls: string[], s: Scenario): ChatwootClient {
         if (
           ["sendPrivateNote", "toggleStatus", "assignToTeam"].includes(name)
         ) {
+          if (name === "toggleStatus") await s.onTransfer?.();
           return {};
         }
         throw new Error("the stub has no answer for this read");
@@ -140,16 +163,21 @@ async function prepare(convId: number, s: Scenario) {
     where: { id: agentId },
     data: { settings: settingsOf(s) as object },
   });
+  await suDb.inbox.update({
+    where: { id: whatsappInboxDbId },
+    data: { provider: s.provider === undefined ? "baileys" : s.provider },
+  });
   if (s.seeded) return;
   await suDb.conversation.create({
     data: {
       tenantId,
       chatwootInstanceId: instanceId,
       chatwootConversationId: convId,
-      inboxId: whatsappInboxDbId,
+      inboxId: s.api ? apiInboxDbId : whatsappInboxDbId,
       status: "pending",
       threadId: `${tenantId}:${instanceId}:${convId}`,
       lastEventAt: new Date(),
+      lastInboundAt: new Date(),
     },
   });
 }
@@ -170,7 +198,7 @@ function depsOf(calls: string[], s: Scenario) {
         : main,
     makeClient: async () => recorder(calls, s),
     checkpointer: s.checkpointer ?? new MemorySaver(),
-    sleep: async () => {},
+    sleep: async (ms: number) => s.onSleep?.(ms),
     ...(s.capMs === undefined ? {} : { readBeforeReplyMs: s.capMs }),
     ttsFetch: (async () =>
       new Response(new Uint8Array([1, 2, 3]), {
@@ -190,7 +218,7 @@ function depsOf(calls: string[], s: Scenario) {
 
 async function direct(convId: number, s: Scenario) {
   await prepare(convId, s);
-  const calls: string[] = [];
+  const calls = s.calls ?? [];
   const messageId = s.messageId ?? 1;
   const event: NormalizedChatwootEvent = {
     event: "message_created",
@@ -314,6 +342,18 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
       select: { id: true },
     });
     whatsappInboxDbId = inbox.id;
+    const api = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 27,
+        name: "API",
+        agentId: agent.id,
+        channelType: "Channel::Api",
+      },
+      select: { id: true },
+    });
+    apiInboxDbId = api.id;
   });
 
   afterAll(async () => {
@@ -548,6 +588,107 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
     },
   );
 
+  // The slow-tool acknowledgement types right after itself, ahead of the reply's own indicator, and the
+  // turn can still end in a transfer with no line: the customer was answered all the same.
+  test("starts typing: a slow tool's acknowledgement comes after the read, and the reply marks nothing again", async () => {
+    const def = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "consulta_lenta",
+        label: "Consulta lenta",
+        method: "GET",
+        urlTemplate: outboundUrl("/v1/slow"),
+        allowedHosts: [new URL(outboundUrl()).hostname],
+        ackEnabled: true,
+        ackMessage: "Só um momento!",
+      },
+    });
+    const selection = await suDb.agentToolSelection.create({
+      data: {
+        tenantId,
+        agentId,
+        source: "HTTP",
+        toolDefinitionId: def.id,
+        enabledTools: [],
+        knowledgeBaseIds: [],
+      },
+    });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("{}", { status: 200 })) as unknown as typeof fetch;
+    const slow = call("consulta_lenta", { __wait_message: "Só um momento!" });
+    try {
+      const reply = await direct(340, {
+        mode: "on_typing",
+        script: [slow, say("Um.")],
+      });
+      expect(answered(reply.calls)).toEqual([
+        "read 1",
+        "send Só um momento!",
+        "typing",
+        "typing",
+        "send Um.",
+      ]);
+      const off = await direct(341, {
+        mode: "on_typing",
+        script: [slow, say("Um.")],
+        markRead: () =>
+          suDb.agent.update({
+            where: { id: agentId },
+            data: { enabled: false },
+          }),
+      });
+      expect(off.calls).toEqual(["read 1"]);
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { enabled: true },
+      });
+      const never = await direct(342, {
+        mode: "never",
+        provider: "whatsapp_cloud",
+        script: [slow, say("Um.")],
+      });
+      expect(never.calls).toEqual(["send Só um momento!", "send Um."]);
+      // A proactive turn acknowledges the same way, on a client of its own.
+      const proactive = async (convId: number, provider: string) => {
+        const s: Scenario = {
+          mode: "never",
+          provider,
+          live: true,
+          script: [slow, say("Um.")],
+        };
+        await prepare(convId, s);
+        const calls: string[] = [];
+        await runAgentNudge({
+          ifNotOurs: "note",
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          nudge: { source: "followup", kind: "inactivity", step: 1 },
+          base: appDb,
+          deps: depsOf(calls, s),
+        });
+        return calls;
+      };
+      expect(await proactive(343, "whatsapp_cloud")).toEqual([
+        "send Só um momento!",
+        "send Um.",
+      ]);
+      expect(await proactive(344, "baileys")).toEqual([
+        "send Só um momento!",
+        "typing",
+        "send Um.",
+      ]);
+    } finally {
+      globalThis.fetch = realFetch;
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { enabled: true },
+      });
+      await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+      await suDb.toolDefinition.delete({ where: { id: def.id } });
+    }
+  });
+
   test("starts typing: a Chatwoot that refuses the receipt still delivers the reply", async () => {
     const { outcome, calls } = await direct(320, {
       mode: "on_typing",
@@ -561,18 +702,28 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
   });
 
   test("starts typing: the reply waits for the receipt, and not forever", async () => {
-    let landed = false;
-    const seen: boolean[] = [];
-    await direct(321, {
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    await prepare(321, { mode: "on_typing", script: [] });
+    const calls: string[] = [];
+    const turn = direct(321, {
       mode: "on_typing",
       script: [say("Um.")],
-      markRead: async () => {
-        await suDb.$queryRaw`SELECT 1`;
-        landed = true;
+      seeded: true,
+      calls,
+      capMs: 60_000,
+      markRead: () => {
+        asked.resolve();
+        return answer.promise;
       },
-      onTyping: () => seen.push(landed),
     });
-    expect(seen).toEqual([true]);
+    await asked.promise;
+    // Far more round trips than the reply is away from its next step.
+    for (let i = 0; i < 20; i++) await appDb.$queryRaw`SELECT 1`;
+    expect(calls).toEqual(["read 1"]);
+    answer.resolve();
+    await turn;
+    expect(answered(calls)).toEqual(["read 1", "typing", "send Um."]);
     const hung = await direct(322, {
       mode: "on_typing",
       script: [say("Um.")],
@@ -580,6 +731,40 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
       capMs: 1,
     });
     expect(hung.outcome).toBe("posted");
+  });
+
+  // The gate that saw a person take the conversation silences the burst while the transfer is being
+  // written, so the closing line leaves on the claim that overturns that silence.
+  test("starts typing: a closing line sent past the silence its own transfer caused is after the read", async () => {
+    const { calls } = await direct(323, {
+      mode: "on_typing",
+      script: [
+        call("handoff_to_human", { reason: "x", customerMessage: "Já vai." }),
+        say(""),
+      ],
+      onTransfer: async () => {
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: 323 },
+          select: { id: true },
+        });
+        await dispenseMessagesFromReply({
+          tenantId,
+          conversationDbId: conv.id,
+          messageIds: [1],
+          base: appDb,
+        });
+      },
+    });
+    expect(answered(calls)).toEqual(["read 1", "typing", "send Já vai."]);
+  });
+
+  test("starts typing: a channel that is not WhatsApp gets the reply and no receipt", async () => {
+    const { calls } = await direct(324, {
+      mode: "on_typing",
+      api: true,
+      script: [say("Um.")],
+    });
+    expect(answered(calls)).toEqual(["typing", "send Um."]);
   });
 
   // The operator turning the agent off while Chatwoot answers the receipt stops the reply.
@@ -626,6 +811,35 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
     expect(all).toContain("send Um.");
     expect(all).toContain("send Já vai.");
     expect(all.filter((c) => c.startsWith("read"))).toEqual([]);
+  });
+
+  // On the Cloud API the indicator is itself a receipt, so `never` keeps the balloons and their pause and
+  // shows no typing. A provider the mirror has not named yet is treated the same.
+  test("never: no typing indicator where it would mark the messages as read", async () => {
+    const script = [say("Um.\n\nDois.")];
+    const typed = ["typing", "send Um.", "typing", "send Dois."];
+    const quiet = ["send Um.", "send Dois."];
+    const cases: Array<[Scenario, string[]]> = [
+      [{ mode: "never", provider: "whatsapp_cloud", script }, quiet],
+      [{ mode: "never", provider: null, script }, quiet],
+      [{ mode: "never", provider: "baileys", script }, typed],
+      [{ mode: "never", api: true, script }, typed],
+      [
+        { mode: "on_typing", provider: "whatsapp_cloud", script },
+        ["read 1", ...typed],
+      ],
+      [{ provider: "whatsapp_cloud", script }, ["read 1", ...typed]],
+    ];
+    for (const [i, [scenario, expected]] of cases.entries()) {
+      const slept: number[] = [];
+      const { calls } = await direct(430 + i, {
+        ...scenario,
+        onSleep: (ms) => slept.push(ms),
+      });
+      expect([i, answered(calls)]).toEqual([i, expected]);
+      expect(calls.includes("typing off")).toBe(expected.includes("typing"));
+      expect(slept.filter((ms) => ms > 0)).toHaveLength(2);
+    }
   });
 
   test("nothing saved, or the default saved: read as the turn starts, silent or not", async () => {

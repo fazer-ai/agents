@@ -3178,7 +3178,7 @@
     "readReceiptHint": "Sets when the customer sees the blue ticks on the messages they sent on WhatsApp.",
     "readReceiptMode": "Mark messages as read",
     "readReceiptNever": "Never",
-    "readReceiptNeverHint": "The agent marks nothing as read. Your team's replies in Chatwoot are not affected.",
+    "readReceiptNeverHint": "The agent marks nothing as read. Your team's replies in Chatwoot are not affected. On the official WhatsApp API, \"typing\" also marks messages as read, so it is not shown with this option.",
     "readReceiptOnRead": "When the agent reads the message (default)",
     "readReceiptOnReadHint": "The ticks turn blue before the reply, even when the agent ends up not answering.",
     "readReceiptOnTyping": "When the agent starts typing",

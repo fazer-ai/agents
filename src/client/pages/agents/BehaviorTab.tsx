@@ -3799,7 +3799,7 @@ export function BehaviorTab({
                   ),
                   never: t(
                     "editor.readReceiptNeverHint",
-                    "The agent marks nothing as read. Your team's replies in Chatwoot are not affected.",
+                    'The agent marks nothing as read. Your team\'s replies in Chatwoot are not affected. On the official WhatsApp API, "typing" also marks messages as read, so it is not shown with this option.',
                   ),
                 }[readReceipt.mode]
               }

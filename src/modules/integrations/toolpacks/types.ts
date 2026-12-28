@@ -86,10 +86,12 @@ export interface ToolpackCtx {
   // The live conversation handle, present ONLY on a real inbox turn (conversationId > 0). A tool
   // that delivers something to the customer (e.g. Drive send_file) uses it; absent on the
   // playground (conversationId 0 + stub client), so such tools degrade gracefully.
+  // `beforeSend` is awaited right before each delivery (the read receipt that has to precede it).
   // `onSent` is called after each delivery, so the turn counts as having reached the customer.
   chatwoot?: {
     client: ChatwootClient;
     conversationId: number;
+    beforeSend?: () => Promise<void>;
     onSent?: () => void;
   };
   // The turn never speaks to the customer (an observation). Said here as well as on `chatwoot.client`,

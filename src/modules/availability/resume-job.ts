@@ -97,12 +97,7 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { postOutOfHoursNotice } from "./notice";
-import {
-  givenBackSince,
-  type OwedToTeam,
-  readResumePayload,
-  resumeRunAt,
-} from "./resume";
+import { type OwedToTeam, readResumePayload, resumeRunAt } from "./resume";
 import { servesContact } from "./serves";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
@@ -179,6 +174,7 @@ function loadState(
       select: {
         id: true,
         status: true,
+        openedForTeamMessageId: true,
         contactId: true,
         testActivatedAt: true,
         lastInboundAt: true,
@@ -428,18 +424,14 @@ async function runResume(
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
-  // Asked after each read of Chatwoot, which brings the mirror up to date.
-  const givenBack = () =>
-    givenBackSince({
-      tenantId,
-      conversationDbId: conv.id,
-      openForTeam,
-      heldSince: payload.heldSince,
-      owedSince: owed?.since ?? null,
-      base,
-    });
-  if (await givenBack())
-    return standDown("the team had it since, and gave it back");
+  // The pass over a switched-off agent opened it for this message or a newer one, and the team gave it back.
+  if (
+    openForTeam &&
+    ownedLive &&
+    conv.openedForTeamMessageId !== null &&
+    conv.openedForTeamMessageId >= sinceMessageId
+  )
+    return standDown("the team already had it");
   // Only now that Chatwoot answers: a change undone during an outage leaves the answer owed.
   if (changed !== null && !openForTeam && owed === null)
     return standDown(changed);
@@ -614,11 +606,7 @@ async function runResume(
       gate: "out-of-hours",
       conversationId,
       stillOurs: async () => {
-        if (
-          !(await stillWanted({ strict: true })) ||
-          (await live()) !== true ||
-          (await givenBack())
-        )
+        if (!(await stillWanted({ strict: true })) || (await live()) !== true)
           return false;
         ahead = owed !== null && (await turnAhead());
         return !ahead;

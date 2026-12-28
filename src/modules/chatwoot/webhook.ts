@@ -72,6 +72,7 @@ import {
   openForTeamDedupeKey,
   owedDedupeKeys,
   resumeDedupeKey,
+  settleOpenForTeam,
 } from "@/modules/availability/resume";
 import { keptFromTheTeam } from "@/modules/availability/serves";
 import {
@@ -3496,6 +3497,17 @@ async function maybeConsumeCommandOrGate(params: {
       });
       if (outcome === "refused") return null;
       if (outcome === "opened") {
+        await settleOpenForTeam({
+          tenantId,
+          threadId,
+          openedOnMessageId: messageId,
+          base,
+        }).catch((err: unknown) => {
+          logger.warn(
+            { err, conversationId: String(conversationId) },
+            "chatwoot: the retry of an older message was not ended; it may open the conversation once more",
+          );
+        });
         await refreshFromLive("the out-of-hours note", null);
         return "opened-for-team";
       }
@@ -3503,7 +3515,6 @@ async function maybeConsumeCommandOrGate(params: {
         await armOpenForTeam({
           tenantId,
           threadId,
-          conversationDbId: ctx.conv.id,
           agentId: ctx.agentId,
           messageId,
           now,
@@ -3527,7 +3538,6 @@ async function maybeConsumeCommandOrGate(params: {
       const at = await armResumeAtOpening({
         tenantId,
         threadId,
-        conversationDbId: ctx.conv.id,
         agentId: ctx.agentId,
         messageId,
         hours,

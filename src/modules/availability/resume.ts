@@ -45,84 +45,10 @@ export function owedDedupeKeys(threadId: string): string[] {
 
 const OPEN_RETRY_DELAY_MS = 30_000;
 
-// When the conversation last came back to the bot, as the row was armed. The database stamps it whoever
-// makes the move, the console, MCP or somebody in Chatwoot (trigger
-// `conversations_silence_reset_on_bot_hold`), and `givenBackSince` compares it when the row runs.
-const HELD_SINCE = "heldSince";
-
-export interface BotHold {
-  resetAt: string | null;
-  claimUntil: string | null;
-}
-
-async function readBotHold(
-  db: ScopedDb,
-  conversationDbId: bigint,
-): Promise<BotHold | null> {
-  // The database's clock, which is the trigger's. Not the stamp alone: a person's reply writes it too, with
-  // its own time, and one from before the row can be recorded after it.
-  const [row] = await db.$queryRaw<{ at: Date; claimUntil: Date | null }[]>`
-    SELECT GREATEST(silence_reset_at, now()) AS at,
-           status_claim_until AS "claimUntil"
-      FROM conversations
-     WHERE id = ${conversationDbId}`;
-  return row
-    ? {
-        resetAt: row.at.toISOString(),
-        claimUntil: row.claimUntil?.toISOString() ?? null,
-      }
-    : null;
-}
-
-function heldSinceOf(payload: Record<string, unknown>): BotHold | null {
-  const v = payload[HELD_SINCE] as Partial<BotHold> | null | undefined;
-  if (typeof v !== "object" || v === null) return null;
-  return { resetAt: v.resetAt ?? null, claimUntil: v.claimUntil ?? null };
-}
-
-// Whether the conversation left the bot and came back since the row began to owe it to the team: they
-// had it already, and opening it again would undo whoever gave it back. An answer promised for the opening
-// counts from its tries running out, since one given back before that is still owed it. An opening of ours that Chatwoot never took also comes back
-// (the mirror said `open` until its claim ran out), so a claim with no version from Chatwoot, taken
-// since, proves nothing and the hand-over goes on.
-export async function givenBackSince(p: {
-  tenantId: bigint;
-  conversationDbId: bigint;
-  openForTeam: boolean;
-  heldSince: BotHold | null;
-  owedSince: Date | null;
-  base: PrismaClient;
-}): Promise<boolean> {
-  const from =
-    p.openForTeam && p.heldSince
-      ? p.heldSince.resetAt
-      : p.owedSince?.toISOString();
-  if (from === undefined) return false;
-  const now = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-    db.conversation.findUnique({
-      where: { id: p.conversationDbId },
-      select: {
-        silenceResetAt: true,
-        statusClaimUntil: true,
-        statusClaimStampedAt: true,
-      },
-    }),
-  );
-  if (!now?.silenceResetAt) return false;
-  if (from !== null && now.silenceResetAt <= new Date(from)) return false;
-  const claim = now.statusClaimUntil?.toISOString() ?? null;
-  return (
-    claim === null ||
-    now.statusClaimStampedAt !== null ||
-    claim === p.heldSince?.claimUntil
-  );
-}
-
 // Arms the retry of an opening that failed. Throws when it cannot, so the caller says so.
 export async function armOpenForTeam(params: {
   tenantId: bigint;
   threadId: string;
-  conversationDbId: bigint;
   agentId: bigint;
   messageId: number;
   now: Date;
@@ -132,9 +58,8 @@ export async function armOpenForTeam(params: {
   const { tenantId, threadId, agentId, messageId, now } = params;
   await retryWhileTransactionNeverStarted(
     () =>
-      runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) => {
-        const held = await readBotHold(db, params.conversationDbId);
-        await upsertJobRow(db, {
+      runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), (db) =>
+        upsertJobRow(db, {
           tenantId,
           kind: "RESUME_AT_OPENING",
           dedupeKey: openForTeamDedupeKey(threadId),
@@ -144,12 +69,40 @@ export async function armOpenForTeam(params: {
             agentId: String(agentId),
             sinceMessageId: messageId,
             openForTeam: true,
-            ...(held ? { [HELD_SINCE]: held } : {}),
           },
           rearm: "new-work",
-        });
-      }),
+        }),
+      ),
     { label: `open for team arm (thread=${threadId})`, sleep: params.sleep },
+  );
+}
+
+// The team got the conversation on this message, so the row of it or of an older one has nothing left to
+// open, whatever happens to the conversation next. Called once Chatwoot took the opening, and told by
+// message id: in any doubt the row stays and opens it again. One statement, so a newer message arming the
+// row at the same time keeps it. The marks are those of `retireJobsByDedupeKeyOn`, for a run on its way.
+export async function settleOpenForTeam(params: {
+  tenantId: bigint;
+  threadId: string;
+  openedOnMessageId: number;
+  base?: PrismaClient;
+}): Promise<void> {
+  const { tenantId, threadId, openedOnMessageId } = params;
+  const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
+  await runScopedOn(
+    params.base ?? basePrisma,
+    sysCtx(tenantId),
+    (db) => db.$executeRaw`
+      UPDATE scheduler_jobs
+         SET status = 'DONE',
+             payload = payload || ${stamp}::jsonb,
+             claim_seq = claim_seq + 1,
+             updated_at = now()
+       WHERE tenant_id = ${tenantId}
+         AND kind = 'RESUME_AT_OPENING'
+         AND dedupe_key = ${openForTeamDedupeKey(threadId)}
+         AND status IN ('PENDING', 'CLAIMED')
+         AND (payload->>'sinceMessageId')::int <= ${openedOnMessageId}`,
   );
 }
 
@@ -195,8 +148,6 @@ export interface ResumePayload {
   notOwed: number[];
   // The run opens the conversation for the team instead of answering it.
   openForTeam: boolean;
-  // Read at the arming. Null on a row from before it was kept.
-  heldSince: BotHold | null;
   // Set once the tries ran out: what is left is handing the conversation to the team.
   owed: OwedToTeam | null;
 }
@@ -244,7 +195,6 @@ export function readResumePayload(
         lastSilencedId: lastSilencedOf(payload),
         notOwed: notOwedOf(payload),
         openForTeam: payload.openForTeam === true,
-        heldSince: heldSinceOf(payload),
         owed: owedToTeamOf(payload),
       };
 }
@@ -272,7 +222,6 @@ function sinceOf(payload: unknown): number | null {
 export async function armResumeAtOpening(params: {
   tenantId: bigint;
   threadId: string;
-  conversationDbId: bigint;
   agentId: bigint;
   messageId: number;
   hours: Schedule;
@@ -297,7 +246,6 @@ export async function armResumeAtOpening(params: {
             row && row.status !== "DONE" && row.status !== "DEAD"
               ? sinceOf(row.payload)
               : null;
-          const held = await readBotHold(db, params.conversationDbId);
           await upsertJobRow(db, {
             tenantId,
             kind: "RESUME_AT_OPENING",
@@ -313,7 +261,6 @@ export async function armResumeAtOpening(params: {
                 (owed === null ? null : lastSilencedOf(row?.payload)) ?? 0,
               ),
               ...(owed === null ? {} : { notOwed: notOwedOf(row?.payload) }),
-              ...(held ? { [HELD_SINCE]: held } : {}),
             },
             rearm: "new-work",
           });

@@ -547,7 +547,8 @@ describe.skipIf(!s.dbUp)("switching the Google Calendar integration", () => {
     });
     for (const [externalId, contactId] of [
       [doubt, null],
-      [`named${t}`, 7n],
+      // Never the customer above: a fixed id is that customer's in a database just created.
+      [`named${t}`, contact.id + 1n],
     ] as const)
       await recordAppointment({
         tenantId: t,

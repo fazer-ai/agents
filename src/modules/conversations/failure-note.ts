@@ -301,6 +301,30 @@ function turnBusyHere(keys: { handoffKey: string; graphKey: string }): boolean {
   );
 }
 
+// Whether a turn is running on the conversation or on its contact's thread, on any replica.
+export async function turnRunning(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  base: PrismaClient;
+}): Promise<boolean> {
+  const { tenantId, instanceId, conversationId, base } = p;
+  const keys = await turnKeysOf(tenantId, instanceId, conversationId, base);
+  return (
+    turnBusyHere(keys) ||
+    (keys.contactInboxId != null &&
+      (await turnOwnsThread(
+        {
+          tenantId,
+          instanceId,
+          contactInboxId: keys.contactInboxId,
+          graphThreadId: keys.graphKey,
+        },
+        base,
+      )))
+  );
+}
+
 // Markdown, which Chatwoot renders in a private note. The first line is what an operator scanning
 // the conversation reads, so it says what happened; the second says what was done about it, which
 // is the part that tells them whether anyone has the conversation yet.

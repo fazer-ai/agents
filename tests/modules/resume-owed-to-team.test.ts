@@ -9,6 +9,7 @@ import {
 } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { outOfHoursNote } from "@/modules/availability/away";
 import {
   openForTeamDedupeKey,
@@ -510,6 +511,13 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         createdAt: new Date(Date.now() - 30 * MIN),
       },
     });
+    cw.refuseToggle = true;
+    await next(o);
+    const conv = await suDb.conversation.findUniqueOrThrow({
+      where: { id: o.id },
+    });
+    expect(conv.status).toBe("pending");
+    cw.refuseToggle = false;
     await next(o);
     expect(cw.status).toBe("open");
     expect(cw.notes).toHaveLength(1);
@@ -598,6 +606,91 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       if (note !== null) expect(cw.notes).toEqual([note]);
       expect((await rowOf(o)).status).toBe("DONE");
     }
+  });
+
+  for (const which of ["open", "resume"] as const)
+    test(`${which}: a turn running for a newer message goes first`, async () => {
+      const o = await owed(which, since(MIN));
+      const threadId = o.dedupeKey.slice(o.dedupeKey.indexOf(":") + 1);
+      markTurnInFlight(threadId);
+      try {
+        await next(o);
+      } finally {
+        clearTurnInFlight(threadId);
+      }
+      expect(cw.status).toBe("pending");
+      expect((await rowOf(o)).status).toBe("PENDING");
+      await next(o);
+      expect(cw.status).toBe("open");
+    });
+
+  test("another option chosen during the outage does not leave the conversation behind", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { settings: { availability: { outOfHoursAction: "note_only" } } },
+    });
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("an agent that only watches now opens nothing, and the team is told", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { mode: "monitoring" },
+    });
+    try {
+      cw.refuseNotes = true;
+      await next(o);
+      expect((await rowOf(o)).status).toBe("PENDING");
+      cw.refuseNotes = false;
+      await next(o);
+    } finally {
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: { mode: "production" },
+      });
+    }
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toHaveLength(1);
+    expect(cw.notes[0]).toContain("Alguém da equipe precisa assumir.");
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("a refused opening announces no status change that Chatwoot never made", async () => {
+    const o = await owed("resume", since(MIN));
+    cw.refuseToggle = true;
+    await next(o);
+    const conv = await suDb.conversation.findUniqueOrThrow({
+      where: { id: o.id },
+    });
+    expect(conv.status).toBe("pending");
+    expect(conv.statusClaimUntil).toBeNull();
+  });
+
+  test("the hand-over lands on the agent's pinned team", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: {
+        settings: {
+          availability: { outOfHoursAction: "answer_at_opening" },
+          handoff: { mode: "pinned", targetTeamId: 55 },
+        },
+      },
+    });
+    const faked = globalThis.fetch;
+    const assigned: string[] = [];
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      if (String(i instanceof Request ? i.url : i).includes("/assignments"))
+        assigned.push(String(init?.body));
+      return faked(i, init);
+    }) as typeof fetch;
+    await next(o);
+    expect(assigned).toHaveLength(1);
+    expect(assigned[0]).toContain("55");
   });
 
   test("an edited schedule does not push the hand-over to the next opening", async () => {

@@ -524,7 +524,7 @@ export async function deleteWebhookSubscription(
   base: PrismaClient = basePrisma,
   batches: SweepOptions = {},
 ): Promise<void> {
-  // NOTE: Locked, then read, in both transactions: the row is what the audit records, and the lock is
+  // Locked, then read, in both transactions: the row is what the audit records, and the lock is
   // the one the update takes, so an update committing in between cannot leave the trail describing a
   // subscription that no longer looked like that.
   const locked = async (db: ScopedDb) => {

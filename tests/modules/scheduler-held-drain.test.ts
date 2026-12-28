@@ -351,6 +351,31 @@ describe.skipIf(!dbUp)("the drain of the held conversations' pass", () => {
     },
   );
 
+  // Seen once in CI: the timer that was to free the slot never fired.
+  test("a slot is given back at the most it may take though no timer of that length fires", async () => {
+    const real = globalThis.setTimeout;
+    const staleMs = 2_500;
+    const heldLateMs = 637;
+    globalThis.setTimeout = ((
+      fn: () => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const forTheSlot = (ms ?? 0) % 1_000 === heldLateMs;
+      return forTheSlot ? real(() => {}, 0) : real(fn, ms, ...args);
+    }) as typeof setTimeout;
+    try {
+      await arm(one, "stuck");
+      start(4, { staleMs, heldLateMs });
+      await until(() => h.started.length === 1);
+      await arm(one, "healthy");
+      await until(() => h.started.length === 2, 6_000);
+      expect(h.started).toEqual(["stuck", "healthy"]);
+    } finally {
+      globalThis.setTimeout = real;
+    }
+  });
+
   test("a stopped worker claims no more", async () => {
     await arm(one, "stuck");
     start();

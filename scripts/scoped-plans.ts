@@ -5,11 +5,11 @@ import { checkoutRootFrom, testDbNameFor, withDbName } from "@/tests/db-name";
 import {
   type Catalog,
   type Plan,
-  readsOnlyAnEnumNarrows,
+  readsNoIndexNarrows,
 } from "@/tests/lib/scoped-plans";
 
-// Fails on a read under the tenant policy that only an enum narrows: it walks every row the workspace has
-// in the table (docs/tenancy.md). It reads what tests/scoped-plan-recorder.ts recorded, after the tests:
+// Fails on a read under the tenant policy that only an enum, a LIKE or a JSON field narrows: it walks every
+// row the workspace has in the table (docs/tenancy.md). It reads what tests/scoped-plan-recorder.ts recorded, after the tests:
 //   SCOPED_PLANS_FILE=plans.jsonl bun run test <files> && bun scripts/scoped-plans.ts plans.jsonl
 // It does not see a read no test runs, one an indexed column narrows to too many rows, or a plan that only
 // goes wrong with volume. tests/modules/scoped-index-plans.test.ts holds the known ones of the last two.
@@ -46,6 +46,16 @@ const ACCEPTED: { table: string; sql: RegExp; why: string }[] = [
     table: "tenant_users",
     sql: /^SELECT COUNT\(\*\) .*"tenant_users"\."role" = .*"tenant_users"\."user_id" <> /s,
     why: "The administrators left when one leaves: the table holds a workspace's members, and 10 thousand of them take 2.5 ms.",
+  },
+  {
+    table: "agents",
+    sql: /^SELECT .* FROM "public"\."agents" WHERE \(\("public"\."agents"\."model_config"#>/s,
+    why: "The agents that use a credential, by its paths in the settings: a thousand agents take 7.6 ms.",
+  },
+  {
+    table: "occurrence_monitors",
+    sql: /^SELECT COUNT\(\*\) .*"occurrence_monitors"\."config"#>/s,
+    why: "The monitors that use a credential: a thousand of them take 2.8 ms.",
   },
 ];
 
@@ -90,7 +100,12 @@ async function readCatalog(client: Client): Promise<Catalog> {
     if (!col) continue;
     reachable.set(table, (reachable.get(table) ?? new Set()).add(col));
   }
+  const policed = await client.query<{ table: string }>(
+    `SELECT relname AS table FROM pg_class
+      WHERE relrowsecurity AND relnamespace = 'public'::regnamespace`,
+  );
   return {
+    policed: new Set(policed.rows.map((r) => r.table)),
     enums: names,
     partial: new Set(partial.rows.map((r) => r.name)),
     predicates,
@@ -148,7 +163,7 @@ for (const { text, values, tenant } of statements.values()) {
   } finally {
     await client.query("ROLLBACK");
   }
-  for (const node of readsOnlyAnEnumNarrows(plan, catalog)) {
+  for (const node of readsNoIndexNarrows(plan, catalog)) {
     const table = node["Relation Name"] as string;
     if (ACCEPTED.some((a) => a.table === table && a.sql.test(text))) continue;
     problems.push(
@@ -159,7 +174,7 @@ for (const { text, values, tenant } of statements.values()) {
 await client.end();
 
 console.log(
-  `${statements.size} statements under the tenant policy, ${unread} not read, ${problems.length} narrowed by an enum alone`,
+  `${statements.size} statements under the tenant policy, ${unread} not read, ${problems.length} that no index narrows`,
 );
 if (problems.length > 0) {
   console.error(

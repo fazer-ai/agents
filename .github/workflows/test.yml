@@ -192,7 +192,7 @@ jobs:
           SCOPED_PLANS_FILE: ${{ runner.temp }}/scoped-plans.jsonl
 
       # Reads the plan of each statement those tests sent under the tenant policy, and fails on one that
-      # only an enum narrows (scripts/scoped-plans.ts).
+      # only an enum, a LIKE or a JSON field narrows (scripts/scoped-plans.ts).
       - name: Check The Plans Of Scoped Reads
         run: bun scripts/scoped-plans.ts "$RUNNER_TEMP/scoped-plans.jsonl"
 

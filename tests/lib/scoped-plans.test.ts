@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-  type Catalog,
-  type Plan,
-  readsOnlyAnEnumNarrows,
-} from "./scoped-plans";
+import { type Catalog, type Plan, readsNoIndexNarrows } from "./scoped-plans";
 
 const catalog: Catalog = {
+  policed: new Set(["jobs"]),
   enums: new Set(["JobStatus"]),
   partial: new Set(["jobs_open_idx"]),
   predicates: new Map([
@@ -27,9 +24,9 @@ const scan = (p: Partial<Plan>): Plan => ({
   "Index Cond": "(tenant_id = '1'::bigint)",
   ...p,
 });
-const flagged = (p: Plan) => readsOnlyAnEnumNarrows(p, catalog).length;
+const flagged = (p: Plan) => readsNoIndexNarrows(p, catalog).length;
 
-describe("the reads only an enum narrows", () => {
+describe("the reads no index narrows", () => {
   test("an enum alone, or beside a LIKE or a JSON field, is one", () => {
     expect(flagged(scan({ Filter: status }))).toBe(1);
     expect(
@@ -130,7 +127,35 @@ describe("the reads only an enum narrows", () => {
     expect(join({ "Join Filter": "(j.id = a.job_id)" }, "other")).toBe(1);
   });
 
-  test("no enum in the filter is not its business, and a read under a write is", () => {
+  test("a LIKE or a JSON field alone is one too", () => {
+    const by = (filter: string) => flagged(scan({ Filter: filter }));
+    expect(by("(dedupe_key ~~ 'a:%'::text)")).toBe(1);
+    expect(by("(name ~~* '%a%'::text)")).toBe(1);
+    expect(by("((payload ->> 'id'::text) = '1'::text)")).toBe(1);
+    expect(by("((payload #> '{a,b}'::text[]) = '1'::jsonb)")).toBe(1);
+    expect(
+      by("((id = '1'::bigint) AND ((payload ->> 'id'::text) = '1'::text))"),
+    ).toBe(0);
+  });
+
+  test("the rest of a partial predicate is asked for too, not only its enum", () => {
+    const by = (filter: string) =>
+      readsNoIndexNarrows(scan({ Filter: filter }), {
+        ...catalog,
+        predicates: new Map([
+          ["jobs", [`((status = 'QUEUED'::"JobStatus") AND (cause IS NULL))`]],
+        ]),
+      }).length;
+    const queued = `(status = 'QUEUED'::"JobStatus")`;
+    expect(by(`((cause IS NULL) AND ${queued})`)).toBe(0);
+    expect(by(queued)).toBe(1);
+  });
+
+  test("a table with no tenant policy is not its business", () => {
+    expect(flagged(scan({ "Relation Name": "users", Filter: status }))).toBe(0);
+  });
+
+  test("a filter with none of them is not its business, and a read under a write is", () => {
     expect(flagged(scan({ Filter: "(attempts = 0)" }))).toBe(0);
     expect(
       flagged({

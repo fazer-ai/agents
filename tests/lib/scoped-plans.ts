@@ -1,5 +1,6 @@
-// Which reads of a plan only an enum narrows (docs/tenancy.md, "A scoped read cannot index an enum
-// column"). Used by `scripts/scoped-plans.ts`, which reads the plans of the statements a test run sent.
+// Which reads of a plan only an enum, a LIKE or a JSON field narrows (docs/tenancy.md, "A scoped read
+// cannot index an enum column"). Used by `scripts/scoped-plans.ts`, which reads the plans of the
+// statements a test run sent.
 
 export interface Plan {
   "Node Type": string;
@@ -15,6 +16,8 @@ export interface Plan {
 }
 
 export interface Catalog {
+  // The tables with a tenant policy: on any other, such as `users`, the condition does reach an index.
+  policed: Set<string>;
   // Every enum type.
   enums: Set<string>;
   // The partial indexes, whose rows are few by design: a predicate on an enum is proved when the query is
@@ -42,6 +45,9 @@ function compared(condition: string): string[] {
   ].map((m) => m[1] as string);
 }
 
+// A LIKE or an ILIKE, and the operators that take a field out of a JSON column.
+const LIKE_OR_JSON = / ~~\*? | -> | ->> | #> | #>> /;
+
 // The values of each enum type a condition asks for, by type. Null for one it negates or gets from a
 // parameter cast in the SQL: no predicate is proved from those.
 function enumValues(condition: string, enums: Set<string>) {
@@ -66,10 +72,13 @@ function enumValues(condition: string, enums: Set<string>) {
 }
 
 // Whether the condition holds the predicate of a partial index: the same text or, for one on an enum,
-// no value outside it.
+// no value outside it and the rest of the predicate as it is.
 function holds(filter: string, predicate: string, enums: Set<string>): boolean {
   const wanted = enumValues(predicate, enums);
   if (wanted.size === 0) return filter.includes(predicate);
+  const rest = predicate.split(" AND ").filter((t) => !t.includes('::"'));
+  if (!rest.every((t) => filter.includes(t.replace(/^\(+|\)+$/g, ""))))
+    return false;
   const asked = enumValues(filter, enums);
   return [...wanted].every(([type, values]) => {
     const got = asked.get(type);
@@ -91,7 +100,7 @@ function joined(alias: string | undefined, conditions: string[]): string[] {
 // The database of a test run is nearly empty, so the planner may filter by an indexed column after
 // reading by workspace. On a real table it would take that index, so a column an index can find clears
 // the read, whichever plan was picked here: in the scan, or in a join above it.
-export function readsOnlyAnEnumNarrows(
+export function readsNoIndexNarrows(
   p: Plan,
   catalog: Catalog,
   joins: string[] = [],
@@ -100,9 +109,11 @@ export function readsOnlyAnEnumNarrows(
   const filter = p.Filter ?? "";
   const hit =
     table !== undefined &&
-    [...filter.matchAll(/::"(\w+)"/g)].some((m) =>
+    catalog.policed.has(table) &&
+    ([...filter.matchAll(/::"(\w+)"/g)].some((m) =>
       catalog.enums.has(m[1] as string),
-    ) &&
+    ) ||
+      LIKE_OR_JSON.test(filter)) &&
     !own(p, "Index Name").some((i) => catalog.partial.has(i)) &&
     !catalog.predicates
       .get(table)
@@ -119,8 +130,6 @@ export function readsOnlyAnEnumNarrows(
   ];
   return [
     ...(hit ? [p] : []),
-    ...(p.Plans ?? []).flatMap((c) =>
-      readsOnlyAnEnumNarrows(c, catalog, above),
-    ),
+    ...(p.Plans ?? []).flatMap((c) => readsNoIndexNarrows(c, catalog, above)),
   ];
 }

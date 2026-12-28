@@ -82,6 +82,10 @@ interface Scenario {
   markRead?: () => Promise<unknown>;
   // Whether Chatwoot answers for the conversation itself, which a proactive turn asks.
   live?: boolean;
+  // The customer message a reaction lands on.
+  reactsTo?: number;
+  // Runs while that message is being looked up.
+  onLookup?: () => Promise<unknown>;
   // Told of each pause between balloons.
   onSleep?: (ms: number) => void;
   // Runs while the transfer is being written.
@@ -128,6 +132,14 @@ function recorder(calls: string[], s: Scenario): ChatwootClient {
           };
         }
         if (name === "getConversationLabels" && s.live) return [];
+        if (name === "getLatestIncomingMessage" && s.reactsTo) {
+          await s.onLookup?.();
+          return { id: s.reactsTo, isReaction: false };
+        }
+        if (name === "addMessageReaction") {
+          calls.push(`react ${arg}`);
+          return {};
+        }
         if (name === "toggleTyping") {
           calls.push(arg ? "typing" : "typing off");
           return {};
@@ -718,6 +730,49 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
       });
       await suDb.agentToolSelection.delete({ where: { id: selection.id } });
       await suDb.toolDefinition.delete({ where: { id: def.id } });
+    }
+  });
+
+  // A reaction can be the whole answer, so it is the first thing the customer sees of it.
+  test("an emoji reaction comes after the read in starts typing, and marks nothing in never", async () => {
+    const react = call("react_to_message", { emoji: "👍" });
+    const alone = [
+      react,
+      call("skip_reply", { reason: "acknowledged" }),
+      say(""),
+    ];
+    const run = async (convId: number, s: Partial<Scenario>) =>
+      answered(
+        (await direct(convId, { reactsTo: 1, script: alone, ...s })).calls,
+      );
+    expect(await run(350, { mode: "on_typing" })).toEqual([
+      "read 1",
+      "react 1",
+    ]);
+    expect(
+      await run(351, { mode: "on_typing", script: [react, say("Um.")] }),
+    ).toEqual(["read 1", "react 1", "typing", "send Um."]);
+    expect(await run(352, { mode: "never" })).toEqual(["react 1"]);
+    expect(await run(353, {})).toEqual(["read 1", "react 1"]);
+    // Nothing to react to, so nothing was answered.
+    expect(await run(354, { mode: "on_typing", reactsTo: undefined })).toEqual(
+      [],
+    );
+    const switchOff = () =>
+      suDb.agent.update({ where: { id: agentId }, data: { enabled: false } });
+    const switchOn = () =>
+      suDb.agent.update({ where: { id: agentId }, data: { enabled: true } });
+    try {
+      // Switched off during the receipt, then during the lookup before it.
+      expect(
+        await run(355, { mode: "on_typing", markRead: switchOff }),
+      ).toEqual(["read 1"]);
+      await switchOn();
+      expect(
+        await run(356, { mode: "on_typing", onLookup: switchOff }),
+      ).toEqual([]);
+    } finally {
+      await switchOn();
     }
   });
 

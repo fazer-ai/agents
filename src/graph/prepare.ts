@@ -1438,7 +1438,8 @@ export interface ToolsetCtx {
   // that send, before the typing indicator and before the tool runs; absent, both proceed.
   // `afterOwnTransfer`: a structural mirror of `StillWanted` in tools/native.ts.
   stillWanted?: (asked?: { afterOwnTransfer?: boolean }) => Promise<boolean>;
-  // Awaited right before a message a tool sends the customer mid-turn (the slow-tool ack, a Drive file).
+  // Awaited right before a message a tool sends the customer mid-turn (the slow-tool ack, a Drive
+  // file, a reaction).
   // Absent when there is nothing to do first. See docs/graph.md, "The read receipt".
   beforeCustomerSend?: () => Promise<void>;
   // Called by a handler that refused WITHOUT writing, with that tool's own name (effect-free.ts).
@@ -1632,6 +1633,7 @@ export interface ToolBuildDeps {
       onBasisRefused?: BasisRefusalReporter;
       vocabUnavailable?: boolean;
       expiresOn?: AbortSignal;
+      beforeCustomerSend?: () => Promise<void>;
       stillWanted?: (asked?: {
         afterOwnTransfer?: boolean;
       }) => Promise<boolean>;
@@ -2210,6 +2212,7 @@ export async function buildToolset(
       // NOTE: The same fence the ack above asks, handed on to set_labels: its write waits for a queue
       // that `/reset` also uses, and that wait is after the graph's ask at the tool boundary.
       stillWanted: ctx.stillWanted,
+      beforeCustomerSend: ctx.beforeCustomerSend,
       onNoEffect: ctx.onNoEffect,
       // NOTE: A caller with its own record of the turn (the observation tick) keeps it. Every other
       // turn gets the write as its own `tool` line, so `outsideAllowed` under `accept` is counted on

@@ -46,12 +46,6 @@ if (file) {
               return Buffer.isBuffer(p) ? `\\x${p.toString("hex")}` : p;
             }),
             tenant: this.scopedTenant,
-            from: new Error().stack
-              ?.split("\n")
-              .find(
-                (l) => l.includes("/src/modules/") || l.includes("/src/graph/"),
-              )
-              ?.trim(),
           })}\n`,
         );
       }

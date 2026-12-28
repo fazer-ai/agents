@@ -3,7 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { loadAgentConfig } from "@/graph/prepare";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { loadAppointmentContext } from "@/modules/appointments/context";
 import {
   appointmentBooked,
@@ -374,11 +374,11 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
       base: appDb,
     });
     expect(res).toEqual({ record: "recorded", remindersArmed: 0 });
-    // NOTE: scoped, and by THIS appointment's dedupe prefix: an unscoped count on the app
-    // connection answers zero under RLS whatever is in the table, and a tenant-wide count is
-    // answered by the rows the tests above left behind.
+    // NOTE: by THIS appointment's dedupe prefix, since a tenant-wide count is answered by the rows the
+    // tests above left behind, and as the fleet, since a count on the app connection with no tenant set
+    // answers zero under RLS whatever is in the table.
     expect(
-      await runScopedOn(appDb, sysCtx(), (db) =>
+      await asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.count({
           where: {
             tenantId,
@@ -390,7 +390,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
     ).toBe(0);
     // The control, on the same connection and the same shape: a booking far enough out DOES arm.
     expect(
-      await runScopedOn(appDb, sysCtx(), (db) =>
+      await asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.count({
           where: {
             tenantId,
@@ -481,7 +481,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
     // And the appointment stands anyway.
     expect(await hasLiveAppointment(tenantId, threadOf(110), appDb)).toBe(true);
     expect(
-      await runScopedOn(appDb, sysCtx(), (db) =>
+      await asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.count({
           where: {
             tenantId,
@@ -668,7 +668,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
         base: appDb,
       });
     const rows = () =>
-      runScopedOn(appDb, sysCtx(), (db) =>
+      asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.findMany({
           where: {
             tenantId,
@@ -736,7 +736,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
       base: appDb,
     });
     expect(
-      await runScopedOn(appDb, sysCtx(), (db) =>
+      await asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.count({
           where: {
             tenantId,
@@ -773,7 +773,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
         base: appDb,
       });
     const pending = () =>
-      runScopedOn(appDb, sysCtx(), (db) =>
+      asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.count({
           where: {
             tenantId,
@@ -950,7 +950,7 @@ describe.skipIf(!dbUp)("per-turn appointment context (issue #22)", () => {
       });
     }
     const pending = () =>
-      runScopedOn(appDb, sysCtx(), (db) =>
+      asSuperAdminOn(appDb, (db) =>
         db.schedulerJob.findMany({
           where: {
             tenantId,

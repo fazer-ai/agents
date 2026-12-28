@@ -782,10 +782,15 @@ describe.skipIf(!dbUp)("the suggestion reviewer", () => {
       (await listApprovals(ctxOf(tenantId), "pending", appDb)).map((l) => l.id);
     expect(await listedIds()).not.toContain(String(a.id));
     expect((await item(a.id)).status).toBe("SCREENING");
-    await suDb.schedulerJob.updateMany({
-      where: { tenantId, kind: "SUGGESTION_REVIEW", dedupeKey: String(a.id) },
-      data: { status: "DEAD" },
-    });
+    const reviewIs = (status: "CLAIMED" | "DEAD") =>
+      suDb.schedulerJob.updateMany({
+        where: { tenantId, kind: "SUGGESTION_REVIEW", dedupeKey: String(a.id) },
+        data: { status },
+      });
+    // Being reviewed right now is not gone.
+    await reviewIs("CLAIMED");
+    expect(await listedIds()).not.toContain(String(a.id));
+    await reviewIs("DEAD");
     expect(await listedIds()).toContain(String(a.id));
     expect(await item(a.id)).toMatchObject({
       status: "PENDING",

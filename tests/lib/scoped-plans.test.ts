@@ -1,0 +1,143 @@
+import { describe, expect, test } from "bun:test";
+import {
+  type Catalog,
+  type Plan,
+  readsOnlyAnEnumNarrows,
+} from "./scoped-plans";
+
+const catalog: Catalog = {
+  enums: new Set(["JobStatus"]),
+  partial: new Set(["jobs_open_idx"]),
+  predicates: new Map([
+    [
+      "jobs",
+      [
+        "(cleared_at IS NULL)",
+        `(status = ANY (ARRAY['QUEUED'::"JobStatus", 'RUNNING'::"JobStatus"]))`,
+      ],
+    ],
+  ]),
+  reachable: new Map([["jobs", new Set(["id", "dedupe_key"])]]),
+};
+const status = `(status = 'PENDING'::"JobStatus")`;
+const scan = (p: Partial<Plan>): Plan => ({
+  "Node Type": "Index Scan",
+  "Relation Name": "jobs",
+  "Index Name": "jobs_tenant_id_idx",
+  "Index Cond": "(tenant_id = '1'::bigint)",
+  ...p,
+});
+const flagged = (p: Plan) => readsOnlyAnEnumNarrows(p, catalog).length;
+
+describe("the reads only an enum narrows", () => {
+  test("an enum alone, or beside a LIKE or a JSON field, is one", () => {
+    expect(flagged(scan({ Filter: status }))).toBe(1);
+    expect(
+      flagged(scan({ Filter: `((dedupe_key ~~ 'a:%'::text) AND ${status})` })),
+    ).toBe(1);
+    expect(
+      flagged(
+        scan({
+          Filter: `(((payload ->> 'id'::text) = '1'::text) AND ${status})`,
+        }),
+      ),
+    ).toBe(1);
+    expect(
+      flagged(scan({ Filter: `((id <> '1'::bigint) AND ${status})` })),
+    ).toBe(1);
+  });
+
+  test("a column an index finds clears it, in the condition or still in the filter", () => {
+    expect(
+      flagged(scan({ Filter: `((id = '1'::bigint) AND ${status})` })),
+    ).toBe(0);
+    expect(
+      flagged(
+        scan({ Filter: `(starts_with(dedupe_key, 'a:'::text) AND ${status})` }),
+      ),
+    ).toBe(0);
+    expect(
+      flagged(
+        scan({
+          "Index Cond":
+            "((tenant_id = '1'::bigint) AND (dedupe_key ~>=~ 'a:'::text))",
+          Filter: status,
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  test("a partial index on the enum clears it, under a bitmap too", () => {
+    expect(
+      flagged(scan({ "Index Name": "jobs_open_idx", Filter: status })),
+    ).toBe(0);
+    expect(
+      flagged(
+        scan({
+          "Node Type": "Bitmap Heap Scan",
+          "Index Name": undefined,
+          "Index Cond": undefined,
+          Filter: status,
+          Plans: [
+            { "Node Type": "Bitmap Index Scan", "Index Name": "jobs_open_idx" },
+          ],
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  test("the predicate of a partial index in the filter clears it, whichever index was read", () => {
+    expect(
+      flagged(scan({ Filter: `((cleared_at IS NULL) AND ${status})` })),
+    ).toBe(0);
+    expect(
+      flagged(scan({ Filter: `((cleared_at IS NOT NULL) AND ${status})` })),
+    ).toBe(1);
+  });
+
+  test("so does an enum asked for only by values that index holds, as literals", () => {
+    const by = (filter: string) => flagged(scan({ Filter: filter }));
+    expect(by(`(status = 'QUEUED'::"JobStatus")`)).toBe(0);
+    expect(
+      by(
+        `((status = 'QUEUED'::"JobStatus") OR ((status = 'RUNNING'::"JobStatus") AND (attempts = 0)))`,
+      ),
+    ).toBe(0);
+    expect(by(`(status = ANY ('{QUEUED,RUNNING}'::"JobStatus"[]))`)).toBe(0);
+    expect(by(`(status = ANY ('{QUEUED,DONE}'::"JobStatus"[]))`)).toBe(1);
+    expect(by(`(status <> 'QUEUED'::"JobStatus")`)).toBe(1);
+    expect(by(`(status <> ALL ('{QUEUED,RUNNING}'::"JobStatus"[]))`)).toBe(1);
+    expect(by(`(status = ('QUEUED'::cstring)::"JobStatus")`)).toBe(1);
+  });
+
+  test("a join on a column an index finds clears it, unless the other side is computed", () => {
+    const join = (p: Partial<Plan>, alias = "j") =>
+      flagged({
+        "Node Type": "Nested Loop",
+        ...p,
+        Plans: [
+          {
+            "Node Type": "Materialize",
+            Plans: [scan({ Alias: alias, Filter: status })],
+          },
+        ],
+      });
+    expect(join({ "Join Filter": "(j.id = a.job_id)" })).toBe(0);
+    expect(join({ "Hash Cond": "(a.key = j.dedupe_key)" })).toBe(0);
+    expect(join({ "Merge Cond": "(j.id = a.job_id)" })).toBe(0);
+    expect(join({ "Join Filter": "(j.dedupe_key = (a.id)::text)" })).toBe(1);
+    expect(join({ "Join Filter": "(j.attempts = a.n)" })).toBe(1);
+    expect(join({ "Join Filter": "(j.id = a.job_id)" }, "other")).toBe(1);
+  });
+
+  test("no enum in the filter is not its business, and a read under a write is", () => {
+    expect(flagged(scan({ Filter: "(attempts = 0)" }))).toBe(0);
+    expect(
+      flagged({
+        "Node Type": "ModifyTable",
+        "Relation Name": "jobs",
+        Plans: [scan({ Filter: status })],
+      }),
+    ).toBe(1);
+  });
+});

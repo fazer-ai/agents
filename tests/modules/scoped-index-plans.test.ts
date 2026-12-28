@@ -8,9 +8,15 @@ import {
 } from "@/modules/appointments/reminders";
 import { owedRowsSql, waitingResumesSql } from "@/modules/availability/resume";
 import { forgetMediaFallbacksSql } from "@/modules/chatwoot/channel-failure";
+import { bumpOpenBurstSql } from "@/modules/flowlog/alerts";
 import { followUpSweepSelectionSql } from "@/modules/followups/handlers";
 import { snoozedSweepSelectionSql } from "@/modules/followups/snoozed";
+import { releaseStrandedScreeningSql } from "@/modules/rag/service";
 import { syncedDocumentsSql } from "@/modules/rag/source";
+import {
+  strandedInboundPlanner,
+  strandedInboundSql,
+} from "@/modules/webhooks/inbound/sweep";
 import { dbProbeFailed } from "@/tests/db-gate";
 
 // Under the tenant policy an enum predicate never reaches an index (enum equality is not LEAKPROOF,
@@ -46,8 +52,11 @@ const appDb = app as PrismaClient;
 
 // Enough rows of another kind that the planner picks an index over a scan, as it does in production.
 const OTHER_KIND_ROWS = 30_000;
+// The rows still open, few beside the finished ones.
+const OPEN_ROWS = 5;
 let tenantId = 0n;
 let agentId = 0n;
+let channelId = 0n;
 
 interface PlanNode {
   "Node Type": string;
@@ -72,40 +81,29 @@ function bitmapScans(node: PlanNode): PlanNode[] {
   );
 }
 
-async function planOf(sql: Prisma.Sql): Promise<PlanNode> {
+// The indexes a table is read through, undefined for a read that uses none.
+const indexesOn = (plan: PlanNode, relation: string): (string | undefined)[] =>
+  nodesOn(plan, relation).flatMap((node) =>
+    (node["Node Type"] === "Bitmap Heap Scan" ? bitmapScans(node) : [node]).map(
+      (n) => n["Index Name"],
+    ),
+  );
+
+async function planOf(
+  sql: Prisma.Sql,
+  settings?: Prisma.Sql,
+): Promise<PlanNode> {
   const rows = await runScopedOn(
     appDb,
     { tenantId, userId: null, role: "TENANT_ADMIN" },
-    (db) =>
-      db.$queryRaw<{ "QUERY PLAN": [{ Plan: PlanNode }] }[]>(
+    async (db) => {
+      if (settings) await db.$executeRaw(settings);
+      return db.$queryRaw<{ "QUERY PLAN": [{ Plan: PlanNode }] }[]>(
         Prisma.sql`EXPLAIN (FORMAT JSON) ${sql}`,
-      ),
+      );
+    },
   );
   const plan = rows[0]?.["QUERY PLAN"][0]?.Plan;
-  console.log(
-    JSON.stringify(
-      plan,
-      (k, v) =>
-        [
-          "Plans",
-          "Node Type",
-          "Relation Name",
-          "Index Name",
-          "Index Cond",
-          "Filter",
-          "Join Type",
-          "Plan Rows",
-          "Hash Cond",
-          "Subplan Name",
-          "Parent Relationship",
-        ].includes(k) ||
-        /^[0-9]+$/.test(k) ||
-        k === ""
-          ? v
-          : undefined,
-      1,
-    ),
-  );
   if (!plan) throw new Error("no plan");
   return plan;
 }
@@ -143,7 +141,7 @@ async function expectDedupeLookups(plan: PlanNode): Promise<void> {
 }
 
 describe.skipIf(!dbUp)(
-  "the dedupe lookups on scheduler_jobs reach their index under the tenant policy",
+  "these reads reach their index under the tenant policy",
   () => {
     beforeAll(async () => {
       const t = await suDb.tenant.create({
@@ -166,11 +164,48 @@ describe.skipIf(!dbUp)(
         INSERT INTO scheduler_jobs (tenant_id, kind, dedupe_key, payload, status, run_at, updated_at)
         SELECT ${tenantId}, 'OBSERVE', 'observe:plans:' || g, '{}'::jsonb, 'DONE', now(), now()
           FROM generate_series(1, ${OTHER_KIND_ROWS}) AS g`;
-      await suDb.$executeRawUnsafe("ANALYZE scheduler_jobs");
+      const instance = await suDb.integrationInstance.create({
+        data: {
+          tenantId,
+          catalogType: "GENERIC",
+          name: "plans",
+          enabled: true,
+          config: {},
+          inboundAuthStrategy: "NONE",
+        },
+        select: { id: true },
+      });
+      await suDb.$executeRaw`
+        INSERT INTO inbound_deliveries (tenant_id, integration_instance_id, dedupe_key, status, received_at)
+        SELECT ${tenantId}, ${instance.id}, 'd' || g, 'PROCESSED', now() - interval '1 day'
+          FROM generate_series(1, ${OTHER_KIND_ROWS}) AS g`;
+      await suDb.$executeRaw`
+        INSERT INTO inbound_deliveries (tenant_id, integration_instance_id, dedupe_key, status, received_at)
+        SELECT ${tenantId}, ${instance.id}, 's' || g, 'PENDING', now() - interval '1 day'
+          FROM generate_series(1, ${OPEN_ROWS}) AS g`;
+      await suDb.$executeRaw`
+        INSERT INTO approval_queue_items (tenant_id, knowledge_base_id, proposed_content, status, updated_at)
+        SELECT ${tenantId}, 1, 'x',
+               (CASE WHEN g <= ${OPEN_ROWS} THEN 'SCREENING' ELSE 'APPROVED' END)::"ApprovalStatus", now()
+          FROM generate_series(1, ${OTHER_KIND_ROWS}) AS g`;
+      const channel = await suDb.alertChannel.create({
+        data: { tenantId, name: "plans", type: "webhook", url: "x" },
+        select: { id: true },
+      });
+      channelId = channel.id;
+      await suDb.$executeRaw`
+        INSERT INTO alert_deliveries (tenant_id, channel_id, stage, level, summary, status, updated_at)
+        SELECT ${tenantId}, ${channelId}, 'generate', 'error', 'x', 'DELIVERED', now()
+          FROM generate_series(1, ${OTHER_KIND_ROWS})`;
+      await suDb.$executeRawUnsafe(
+        "ANALYZE scheduler_jobs, inbound_deliveries, approval_queue_items, alert_deliveries",
+      );
     });
 
     afterAll(async () => {
       await suDb.schedulerJob.deleteMany({ where: { tenantId } });
+      await suDb.$executeRaw`DELETE FROM inbound_deliveries WHERE tenant_id = ${tenantId}`;
+      await suDb.$executeRaw`DELETE FROM alert_deliveries WHERE tenant_id = ${tenantId}`;
       await suDb.agent.deleteMany({ where: { tenantId } });
       await suDb.tenant.delete({ where: { id: tenantId } });
       await suDb.$disconnect();
@@ -219,6 +254,37 @@ describe.skipIf(!dbUp)(
       await expectDedupeLookups(
         await planOf(forgetMediaFallbacksSql("clear", 7n, 11)),
       );
+    });
+
+    test("the stranded inbound deliveries: the unfinished ones, and each one's job by key", async () => {
+      const plan = await planOf(
+        strandedInboundSql(tenantId, new Date()),
+        strandedInboundPlanner,
+      );
+      await expectDedupeLookups(plan);
+      expect(indexesOn(plan, "inbound_deliveries")).toEqual([
+        "inbound_deliveries_unfinished_idx",
+      ]);
+    });
+
+    test("the proposals still in screening, and each one's review by key", async () => {
+      const plan = await planOf(releaseStrandedScreeningSql());
+      await expectDedupeLookups(plan);
+      expect(indexesOn(plan, "approval_queue_items")).toContain(
+        "approval_queue_items_screening_idx",
+      );
+      expect(nodesOn(plan, "approval_queue_items")).not.toContainEqual(
+        expect.objectContaining({ "Node Type": "Seq Scan" }),
+      );
+    });
+
+    test("the alert waiting to go out", async () => {
+      const plan = await planOf(
+        bumpOpenBurstSql(channelId, "generate", "error"),
+      );
+      expect(indexesOn(plan, "alert_deliveries")).toEqual([
+        "alert_deliveries_open_burst_idx",
+      ]);
     });
 
     test("the portal sync's read of its documents", async () => {

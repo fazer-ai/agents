@@ -188,6 +188,13 @@ jobs:
           timeout_ms=$(bun -e 'console.log((await import("./tests/utils/timeouts.ts")).TEST_TIMEOUT_MS)')
           echo "per-test timeout: ${timeout_ms} ms"
           bun test --shard=${{ matrix.shard }}/4 --timeout "$timeout_ms"
+        env:
+          SCOPED_PLANS_FILE: ${{ runner.temp }}/scoped-plans.jsonl
+
+      # Reads the plan of each statement those tests sent under the tenant policy, and fails on one that
+      # only an enum narrows (scripts/scoped-plans.ts).
+      - name: Check The Plans Of Scoped Reads
+        run: bun scripts/scoped-plans.ts "$RUNNER_TEMP/scoped-plans.jsonl"
 
   # Evidence for `already-tested`, once the four shards passed (mark-tested.yml: a job of its own, no checkout,
   # no PR code). `!cancelled()` because a skip propagates through `needs` transitively:

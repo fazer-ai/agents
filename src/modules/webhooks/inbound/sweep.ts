@@ -47,6 +47,13 @@ export function redispatchKey(deliveryId: bigint, attempts: number): string {
   return `inbound-delivery:${deliveryId}:${attempts}`;
 }
 
+// For the transaction of the read below. Under the tenant policy the planner cannot see how few rows are
+// unfinished: it guesses from the number of distinct statuses, up to every row of the tenant, and by that
+// count a scan of the whole table is as cheap as the partial index. No JIT either, since the same guess
+// makes the read look long enough for it.
+export const strandedInboundPlanner = Prisma.sql`
+  SELECT set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true)`;
+
 // The stranded rows, oldest first. OFFSET 0 keeps the order and the LIMIT out of the read of the
 // table: with them, the planner expects matches everywhere and walks the primary key from its start,
 // the whole table when few rows are stranded, instead of the partial index on the unfinished ones.
@@ -90,6 +97,7 @@ export async function sweepStrandedInbound(params: {
     // re-dispatch died stays stranded, and filtered afterwards enough of them would fill every pass.
     // The stranded rule is `staleClaim` (./service.ts) and the key is `redispatchKey`, both restated
     // in SQL; tests/modules/inbound-sweep.test.ts pins them.
+    await db.$executeRaw(strandedInboundPlanner);
     const rows = await db.$queryRaw<{ id: bigint; attempts: number }[]>(
       strandedInboundSql(params.tenantId, cutoff),
     );

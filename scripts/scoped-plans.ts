@@ -1,138 +1,159 @@
-import { readFileSync } from "node:fs";
+#!/usr/bin/env bun
+import { existsSync, readFileSync } from "node:fs";
 import { Client } from "pg";
+import { checkoutRootFrom, testDbNameFor, withDbName } from "@/tests/db-name";
+import {
+  type Catalog,
+  type Plan,
+  readsOnlyAnEnumNarrows,
+} from "@/tests/lib/scoped-plans";
 
-interface Plan {
-  "Node Type": string;
-  "Relation Name"?: string;
-  "Index Name"?: string;
-  "Index Cond"?: string;
-  Filter?: string;
-  Plans?: Plan[];
-}
+// Fails on a read under the tenant policy that only an enum narrows: it walks every row the workspace has
+// in the table (docs/tenancy.md). It reads what tests/scoped-plan-recorder.ts recorded, after the tests:
+//   SCOPED_PLANS_FILE=plans.jsonl bun run test <files> && bun scripts/scoped-plans.ts plans.jsonl
+// It does not see a read no test runs, one an indexed column narrows to too many rows, or a plan that only
+// goes wrong with volume. tests/modules/scoped-index-plans.test.ts holds the known ones of the last two.
+
+// Reads accepted as they are. `sql` is a piece of the statement, `why` says what it costs: the figures are
+// one workspace with a million rows in the table, as the app role, on a busy machine.
+const ACCEPTED: { table: string; sql: RegExp; why: string }[] = [
+  {
+    table: "approval_queue_items",
+    sql: /^SELECT .*"reviewer_comment".* WHERE "public"\."approval_queue_items"\."status" .*ORDER BY "public"\."approval_queue_items"\."created_at" ASC/s,
+    why: "The approval queue (listApprovals): 0.22 and 0.48 s, 0.74 s at worst.",
+  },
+  {
+    table: "alert_deliveries",
+    sql: /^\s*DELETE FROM alert_deliveries .*status IN \('DELIVERED', 'DEAD'\) AND created_at </s,
+    why: "The daily retention of alerts, in batches: 0.25 and 0.43 s, 0.67 s at worst.",
+  },
+  {
+    table: "scheduler_jobs",
+    sql: /^\s*(DELETE FROM|SELECT EXISTS\(SELECT 1 FROM) scheduler_jobs .*status = 'DONE' AND attempts = 0/s,
+    why: "The daily retention of finished jobs, in the background: 0.32 to 1.1 s, 1.6 s at worst.",
+  },
+  {
+    table: "message_reply_claims",
+    sql: /EXISTS \(\s*SELECT 1 FROM "message_reply_claims" r\s+WHERE r\."conversation_id" = c\."id"\s+AND r\."message_id" = m/,
+    why: "Not a walk: with rows in the table the plan is a lookup by (conversation_id, message_id). The nearly empty one of a test run is hashed whole.",
+  },
+];
+
 interface Recorded {
   text: string;
   values: unknown[];
   tenant: string;
-  from?: string;
 }
 
-const url = process.env.TEST_APP_DATABASE_URL as string;
-const [file] = process.argv.slice(2);
-const client = new Client({ connectionString: url });
+async function readCatalog(client: Client): Promise<Catalog> {
+  const enums = await client.query<{ name: string }>(
+    "SELECT DISTINCT enumtypid::regtype::text AS name FROM pg_enum",
+  );
+  const names = new Set(enums.rows.map((r) => r.name.replaceAll('"', "")));
+  const partial = await client.query<{
+    name: string;
+    table: string;
+    pred: string;
+  }>(
+    `SELECT indexrelid::regclass::text AS name, indrelid::regclass::text AS table,
+            pg_get_expr(indpred, indrelid) AS pred
+       FROM pg_index WHERE indpred IS NOT NULL`,
+  );
+  const predicates = new Map<string, string[]>();
+  for (const { table, pred } of partial.rows)
+    predicates.set(table, [...(predicates.get(table) ?? []), pred]);
+  const keys = await client.query<{ table: string; cols: string[] }>(
+    // An enum column is dropped: no read under the policy finds it.
+    `SELECT t.relname AS table,
+            array_agg(CASE WHEN a.atttypid IN (SELECT enumtypid FROM pg_enum) THEN '' ELSE a.attname::text END
+                      ORDER BY k.ord) AS cols
+       FROM pg_index i
+       JOIN pg_class t ON t.oid = i.indrelid AND t.relnamespace = 'public'::regnamespace
+       JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+      WHERE i.indpred IS NULL
+      GROUP BY t.relname, i.indexrelid`,
+  );
+  const reachable = new Map<string, Set<string>>();
+  for (const { table, cols } of keys.rows) {
+    const col = cols[0] === "tenant_id" ? cols[1] : cols[0];
+    if (!col) continue;
+    reachable.set(table, (reachable.get(table) ?? new Set()).add(col));
+  }
+  return {
+    enums: names,
+    partial: new Set(partial.rows.map((r) => r.name)),
+    predicates,
+    reachable,
+  };
+}
+
+const file = process.argv[2];
+const declared = process.env.TEST_APP_DATABASE_URL;
+if (!file || !declared)
+  throw new Error("usage: TEST_APP_DATABASE_URL=... scoped-plans.ts <file>");
+if (!existsSync(file))
+  throw new Error(`${file} does not exist: the tests recorded no statement`);
+const url = declared.replace(
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal placeholder of .env, not a JS template.
+  "${POSTGRES_PORT}",
+  process.env.POSTGRES_PORT ?? "5432",
+);
+const name = new URL(url).pathname.slice(1);
+const client = new Client({
+  connectionString: withDbName(
+    url,
+    testDbNameFor(name, checkoutRootFrom(import.meta.url, "..")),
+  ),
+});
 await client.connect();
-const { rows: enumTypes } = await client.query(
-  `SELECT DISTINCT t.typname FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid`,
-);
-const enumNames = new Set(enumTypes.map((r) => r.typname as string));
+const catalog = await readCatalog(client);
 
-// A partial index whose predicate holds an enum is that enum reaching an index.
-const { rows: partials } = await client.query(
-  `SELECT c.relname, pg_get_expr(i.indpred, i.indrelid) AS pred
-     FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indpred IS NOT NULL`,
-);
-const byEnum = new Set(
-  partials
-    .filter((r) =>
-      [...r.pred.matchAll(/::"(\w+)"/g)].some((m) => enumNames.has(m[1])),
-    )
-    .map((r) => r.relname as string),
-);
-
-const byText = new Map<string, Recorded>();
-for (const line of readFileSync(file as string, "utf8").split("\n")) {
+const statements = new Map<string, Recorded>();
+for (const line of readFileSync(file, "utf8").split("\n")) {
   if (!line) continue;
   const r = JSON.parse(line) as Recorded;
-  if (!byText.has(r.text)) byText.set(r.text, r);
+  if (!statements.has(r.text)) statements.set(r.text, r);
 }
 
-// The columns an index can find under the policy: the first of each index, or the one after the
-// workspace. The database of a test run is nearly empty, so the planner may well filter by one of them
-// after reading by workspace; on a real table it would take the index. What no index serves is a read
-// whose only other conditions are an enum, a LIKE or a JSON field.
-const { rows: keys } = await client.query(
-  `SELECT t.relname AS table, array_agg(a.attname::text ORDER BY k.ord) AS cols,
-          array_agg(a.atttypid IN (SELECT enumtypid FROM pg_enum) ORDER BY k.ord) AS enums
-     FROM pg_index i
-     JOIN pg_class t ON t.oid = i.indrelid
-     JOIN pg_namespace n ON n.oid = t.relnamespace AND n.nspname = 'public'
-     JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
-     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-    WHERE i.indpred IS NULL
-    GROUP BY t.relname, i.indexrelid`,
-);
-const reachable = new Map<string, Set<string>>();
-for (const { table, cols, enums } of keys as {
-  table: string;
-  cols: string[];
-  enums: boolean[];
-}[]) {
-  const at = cols[0] === "tenant_id" ? 1 : 0;
-  const col = cols[at];
-  if (!col || enums[at]) continue;
-  const set = reachable.get(table) ?? new Set<string>();
-  reachable.set(table, set.add(col));
-}
-
-const own = (p: Plan, key: "Index Cond" | "Index Name"): string[] => [
-  ...(p[key] ? [p[key] as string] : []),
-  ...(p["Node Type"].startsWith("Bitmap")
-    ? (p.Plans ?? []).flatMap((c) => own(c, key))
-    : []),
-];
-// The columns a condition compares with an operator an index can use under the policy.
-function compared(condition: string): string[] {
-  return [
-    ...condition.matchAll(/\(?(\w+)\)?(?:::\w+)? (?:=|<|>|<=|>=|~>=~|~<~) /g),
-    ...condition.matchAll(/starts_with\((\w+),/g),
-  ].map((m) => m[1] as string);
-}
-
-function offenders(p: Plan): Plan[] {
-  const table = p["Relation Name"];
-  const filter = p.Filter ?? "";
-  const byEnumOnly =
-    table !== undefined &&
-    p["Node Type"] !== "ModifyTable" &&
-    [...filter.matchAll(/::"(\w+)"/g)].some((m) =>
-      enumNames.has(m[1] as string),
-    ) &&
-    !own(p, "Index Name").some((i) => byEnum.has(i)) &&
-    ![filter, ...own(p, "Index Cond")]
-      .flatMap(compared)
-      .some((c) => reachable.get(table)?.has(c));
-  return [...(byEnumOnly ? [p] : []), ...(p.Plans ?? []).flatMap(offenders)];
-}
-
-let failed = 0;
-let explained = 0;
-const found = new Map<string, number>();
-for (const r of byText.values()) {
+const problems: string[] = [];
+let unread = 0;
+for (const { text, values, tenant } of statements.values()) {
+  let plan: Plan;
   try {
     await client.query("BEGIN");
     await client.query(
       "SELECT set_config('app.tenant_id', $1, true), set_config('enable_seqscan', 'off', true)",
-      [r.tenant],
+      [tenant],
     );
     const { rows } = await client.query(
-      `EXPLAIN (FORMAT JSON) ${r.text}`,
-      r.values,
+      `EXPLAIN (FORMAT JSON) ${text}`,
+      values,
     );
-    explained++;
-    for (const o of offenders(rows[0]["QUERY PLAN"][0].Plan)) {
-      const key = `${o["Relation Name"]} ${r.text}`;
-      if (!found.has(key))
-        console.log(
-          `${key}\n   ${o["Index Name"] ?? o["Node Type"]} cond=${own(o, "Index Cond").join(" ").slice(0, 120)}\n   filter=${(o.Filter ?? "").slice(0, 200)}\n   ${r.text.replace(/\s+/g, " ").slice(0, 260)}`,
-        );
-      found.set(key, (found.get(key) ?? 0) + 1);
-    }
+    plan = rows[0]["QUERY PLAN"][0].Plan;
   } catch (err) {
-    failed++;
-    if (failed < 6)
-      console.log("FALHOU", (err as Error).message, r.text.slice(0, 120));
+    unread++;
+    console.log(`not read (${(err as Error).message}): ${text.slice(0, 160)}`);
+    continue;
   } finally {
     await client.query("ROLLBACK");
   }
+  for (const node of readsOnlyAnEnumNarrows(plan, catalog)) {
+    const table = node["Relation Name"] as string;
+    if (ACCEPTED.some((a) => a.table === table && a.sql.test(text))) continue;
+    problems.push(
+      `${table}\n  filter: ${node.Filter}\n  statement: ${text.replace(/\s+/g, " ").trim().slice(0, 600)}`,
+    );
+  }
 }
-console.log({ textos: byText.size, explained, failed, lugares: found.size });
 await client.end();
+
+console.log(
+  `${statements.size} statements under the tenant policy, ${unread} not read, ${problems.length} narrowed by an enum alone`,
+);
+if (problems.length > 0) {
+  console.error(
+    `\n${problems.join("\n\n")}\n\nUnder the tenant policy an enum, a LIKE and a JSON field reach no index, so each read above walks every row the workspace has in that table. Narrow it by a text key (dedupeKeyStartsWith, src/modules/scheduler/service.ts), or by a partial index with the enum as a literal in the SQL. A read that stays goes to ACCEPTED in scripts/scoped-plans.ts with its cost measured. A read only a test makes, to look at what it wrote, goes as the fleet (asSuperAdminOn). docs/tenancy.md, "A scoped read cannot index an enum column".`,
+  );
+  process.exit(1);
+}

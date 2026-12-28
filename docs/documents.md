@@ -31,7 +31,7 @@ not cover goes into a `text` block as prose — that is the escape hatch, and it
 `html` or `raw` block. `text` understands a small markdown: `**bold**`, `*italic*` / `_italic_`,
 `- ` bullets, and nothing else. An italic marker beside a space on its inner side, an underscore inside
 a word and a run of underscores are text, so `2 * 3 * 4` or a line to sign prints as written. A word with
-`://`, an `@`, a dot and a letter after it, or a field and a path after it is a link, an e-mail address or a
+`://`, an `@` or a dot and a letter after it, or a field and a path after it is a link, an e-mail address or a
 file name, and keeps its italic markers (`https://example.com/_next_`, `{{company_website}}/_promo_`,
 `_ana_@example.com`, `_rascunho_.pdf`). One at its start or end is still the emphasis around it when it has
 no pair inside (`_ana@example.com_`) and the rest of the line does not pair without it (`Envie *.pdf até

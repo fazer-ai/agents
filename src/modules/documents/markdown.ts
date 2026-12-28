@@ -33,11 +33,11 @@ const isWord = (ch = "") => ch === HELD || WORD_RE.test(ch);
 
 const isInk = (ch = "") => /\S/.test(ch);
 
-// A word with one of these is a link, an e-mail address or a file name: "://", an "@", a dot with a letter
+// A word with one of these is a link, an e-mail address or a file name: "://", an "@" or a dot with a letter
 // after it, or a field with a path after it. A looser test than any of the three on purpose: a customer
 // copies the word, and an emphasis that prints its markers costs less than an address missing one.
 const ADDRESS_RE = new RegExp(
-  `://|[\\p{L}\\p{N}_*${HELD}]@[\\p{L}\\p{N}${HELD}]|[^\\s.]\\.\\d?[\\p{L}${HELD}]|${HELD}(?:[/?#]|:\\d)`,
+  `://|@[\\p{L}\\p{N}_${HELD}]|[^\\s.]\\.\\d?[\\p{L}${HELD}]|${HELD}(?:[/?#]|:\\d)`,
   "u",
 );
 // What may come before the emphasis around one ("(", "Site:"), and after it.
@@ -45,8 +45,12 @@ const BEFORE_RE = /^(?:[^*_/@.?#=\\]*[^*_/@.?#=\\\p{L}\p{N}])?(?=[*_])/u;
 const OPENING_RE = /[([{"'“‘«<]/u;
 const AFTER_RE = /[.,;:!?…)\]}"'”’»>]/u;
 
-// The asterisk of "*.pdf", "*@example.com" and "*://example.com", which opens nothing beyond its own word.
-const WILDCARD_RE = /^\*(?:\.|:\/\/|@\S*\.\p{L})/u;
+// The asterisk of "*.pdf", "*@example.com" and "*://example.com", which opens nothing beyond its own word,
+// nor in it when the word ends as "*.example.com/*".
+const WILDCARD_RE = new RegExp(
+  `^\\*(?:\\.|://|@(?:${HELD}|\\S*\\.[\\p{L}${HELD}]))`,
+  "u",
+);
 
 type Role = "text" | "opens" | "closes";
 
@@ -82,7 +86,8 @@ function markerRoles(text: string): Map<number, Role> {
         roles.set(at, "text").set(at + token.length - 1, "text");
         if (i < head) {
           const wildcard =
-            WILDCARD_RE.test(word.slice(i)) && !word.includes(token, tail);
+            WILDCARD_RE.test(word.slice(i)) &&
+            (word[tail - 1] === "/" || !word.includes(token, tail));
           if (!wildcard) roles.set(at, "opens");
           first.set(token, at);
         } else if (i >= tail) {

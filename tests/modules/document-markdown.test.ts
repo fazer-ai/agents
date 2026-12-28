@@ -85,6 +85,10 @@ describe("parseInline", () => {
     "_backup_.7z",
     "Liberar *.example.com e https://example.com/* no firewall",
     "Envie *.pdf para https://example.com/*",
+    "Liberar *.example.com/* no firewall",
+    "Liberar *://example.com/* no firewall",
+    "Siga @_ana_",
+    "Siga @_ana_ e @bia_",
     "Liberar *@example.com e https://example.com/* no firewall",
     "Liberar *://example.com/a e https://example.com/* no firewall",
     "https://example.com/**/a e *.pdf",
@@ -539,6 +543,9 @@ describe("a field's value in a text block", () => {
     ["_nota_.{{x}}", "pdf"],
     ["{{x}}:8080/_promo_", "example.com"],
     ["{{x}}#_promo_", "example.com"],
+    ["*@{{x}} e https://example.com/*", "example.org"],
+    ["*@{{x}}.com e https://example.com/*", "example"],
+    ["*@a.{{x}} e https://example.com/*", "com"],
     ["{{x}}?_x_=1", "example.com"],
   ])("a field may be part of the address: %s", (text, x) => {
     expect(parseTemplateMarkdown(`${text} ok`, { x })).toEqual([

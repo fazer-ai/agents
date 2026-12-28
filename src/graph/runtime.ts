@@ -1344,17 +1344,20 @@ async function runScopedTurnBody(
   // reply, once per turn, so a turn that says nothing marks nothing. A won claim calls it, which covers
   // every send; split balloons claim after their typing pause, so `deliverText` calls it before the
   // indicator. Who owns the conversation is not asked: a transfer's closing line leaves after it moved.
-  let readBeforeReplyDone = false;
+  // One promise for every caller: the tools of one step run at once, and each waits for the same receipt.
+  let receipt: Promise<void> | null = null;
   const readBeforeReply = async (): Promise<void> => {
     if (
-      readBeforeReplyDone ||
       loaded.readReceiptMode !== "on_typing" ||
       params.conversationId <= 0 ||
       !channelCanReadReceipt(loaded.channelType)
     ) {
       return;
     }
-    readBeforeReplyDone = true;
+    receipt ??= sendReceipt();
+    await receipt;
+  };
+  const sendReceipt = async (): Promise<void> => {
     const read = async (): Promise<void> => {
       // The burst is marked even when the older messages it also answers cannot be read.
       const older = (await params.alsoAnswered?.().catch(() => [])) ?? [];

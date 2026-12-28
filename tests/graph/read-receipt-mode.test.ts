@@ -629,6 +629,38 @@ describe.skipIf(!dbUp)("when the turn marks the messages as read", () => {
         "typing",
         "send Um.",
       ]);
+      // Two slow tools in one step run at once, and neither speaks ahead of the receipt.
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const both: string[] = [];
+      const turn = direct(345, {
+        mode: "on_typing",
+        script: [
+          new AIMessage({
+            content: "",
+            tool_calls: ["a", "b"].map((id) => ({
+              id,
+              name: "consulta_lenta",
+              args: { __wait_message: `Aviso ${id}` },
+            })),
+          }),
+          say("Um."),
+        ],
+        calls: both,
+        capMs: 60_000,
+        markRead: () => {
+          asked.resolve();
+          return answer.promise;
+        },
+      });
+      await asked.promise;
+      for (let i = 0; i < 20; i++) await appDb.$queryRaw`SELECT 1`;
+      expect(both).toEqual(["read 1"]);
+      answer.resolve();
+      await turn;
+      expect(both.filter((c) => c.startsWith("read"))).toEqual(["read 1"]);
+      expect(both).toContain("send Aviso a");
+      expect(both).toContain("send Aviso b");
       const off = await direct(341, {
         mode: "on_typing",
         script: [slow, say("Um.")],

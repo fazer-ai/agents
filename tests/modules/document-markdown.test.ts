@@ -78,6 +78,10 @@ describe("parseInline", () => {
     "açaí.com.br/_promo_",
     "_vendas_@açaí.com.br",
     "nota*1.pdf e nota*2.pdf",
+    "Liberar https://example.com/*, https://example.org/* no firewall",
+    "(https://example.com/*) ou (https://example.org/*)",
+    "(*.pdf ou (*.docx)",
+    "*https://a.com*,*https://b.com*",
     "https://example.com/*.js e https://example.com/*.css",
     "_joao_@example.com é meu e-mail_",
     "_a+b_@example.com é meu e-mail_",
@@ -152,9 +156,18 @@ describe("parseInline", () => {
       { text: "Site:" },
       { text: "https://example.com/a", italic: true },
     ]);
-    expect(parseInline("*https://a.com*,*https://b.com*")).toEqual([
-      { text: "https://a.com*,*https://b.com", italic: true },
-    ]);
+    for (const text of [
+      "https://example.com/*, veja ",
+      "*nota*.pdf até ",
+      "_nota(1)_.pdf e ",
+      "*joao*@example.com e ",
+    ])
+      expect(parseInline(`${text}*isto* e _isso_`)).toEqual([
+        { text },
+        { text: "isto", italic: true },
+        { text: " e " },
+        { text: "isso", italic: true },
+      ]);
   });
 
   test("bold is read in one as in any other word", () => {
@@ -176,8 +189,8 @@ describe("parseInline", () => {
       { text: "https://example.com/a " },
       { text: "b", italic: true },
     ]);
-    expect(parseInline(`*${js} https://example.com/a* ok`)).toEqual([
-      { text: `${js} https://example.com/a`, italic: true },
+    expect(parseInline(`*Veja ${js} https://example.com/a* ok`)).toEqual([
+      { text: `Veja ${js} https://example.com/a`, italic: true },
       { text: " ok" },
     ]);
     expect(parseInline("_Veja https://example.com/__/_a_/ ok_")).toEqual([

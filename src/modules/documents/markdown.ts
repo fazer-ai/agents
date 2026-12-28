@@ -44,10 +44,14 @@ const ADDRESS_RE = new RegExp(
 const BEFORE_RE = /^(?:[^*_/@.\\]*[^*_/@.\\\p{L}\p{N}])?(?=[*_])/u;
 const AFTER_RE = /[.,;:!?…)\]}"'”’»>]/u;
 
-// The italic markers that are characters of one of those words, by position. The ones at its two ends may
-// be the emphasis around it (`_ana@example.com_`), unless they pair with one inside (`_ana_@example.com`).
-function literalMarkers(text: string): Set<number> {
-  const literal = new Set<number>();
+type Role = "text" | "opens" | "closes";
+
+// What each italic marker of those words may be, by position. One inside is a character of the word. One at
+// the start may only open the emphasis around it and one at the end may only close it
+// (`_ana@example.com_`), and neither does when it pairs with one inside (`_ana_@example.com`). Bold is
+// read as in any other word.
+function markerRoles(text: string): Map<number, Role> {
+  const roles = new Map<number, Role>();
   for (const match of text.matchAll(/\S+/g)) {
     const word = match[0];
     if (!ADDRESS_RE.test(word)) continue;
@@ -58,7 +62,7 @@ function literalMarkers(text: string): Set<number> {
     while (tail > head && AFTER_RE.test(word[tail - 1] ?? "")) tail -= 1;
     while (tail > head && isMarker(tail - 1)) tail -= 1;
 
-    const ends = new Map<string, number>();
+    const first = new Map<string, number>();
     const open = new Set<string>();
     for (let i = 0; i < word.length; ) {
       const at = match.index + i;
@@ -66,23 +70,24 @@ function literalMarkers(text: string): Set<number> {
       if (word[i] === "\\") i += 2;
       else if (!token) i += 1;
       else {
-        if (token === "**") {
-          // Bold is read as in any other word.
-        } else if (i < head) ends.set(token, at);
-        else if (i < tail) {
-          literal.add(at);
-          if (open.has(token) && canClose(text, at, token)) open.delete(token);
+        const pair = first.get(token);
+        if (i < head) {
+          roles.set(at, "opens");
+          first.set(token, at);
+        } else if (i >= tail)
+          roles.set(at, open.has(token) ? "text" : "closes");
+        else {
+          roles.set(at, "text");
+          const closes = canClose(text, at, token);
+          if (closes && open.has(token)) open.delete(token);
+          else if (closes && pair !== undefined) roles.set(pair, "text");
           else if (startsItalic(text, at, token)) open.add(token);
-          else if (canClose(text, at, token)) {
-            const first = ends.get(token);
-            if (first !== undefined) literal.add(first);
-          }
-        } else if (open.has(token)) literal.add(at);
+        }
         i += token.length;
       }
     }
   }
-  return literal;
+  return roles;
 }
 
 // An italic marker beside a space on its inner side is text ("2 * 3 * 4"), and so is an underscore
@@ -92,15 +97,13 @@ function canOpen(
   text: string,
   at: number,
   token: string,
-  literal: Set<number>,
+  lastCloser: number,
 ): boolean {
   if (token === "**") {
     const closer = text.indexOf(token, at + 2);
     return closer !== -1 && (isInk(text[at + 2]) || isInk(text[closer - 1]));
   }
-  return (
-    startsItalic(text, at, token) && hasCloser(text, at + 1, token, literal)
-  );
+  return startsItalic(text, at, token) && at < lastCloser;
 }
 
 function startsItalic(text: string, at: number, token: string): boolean {
@@ -117,26 +120,27 @@ function canClose(text: string, at: number, token: string): boolean {
 }
 
 // An italic only opens when its closer exists later on the same line. Without that lookahead, a lone
-// asterisk turns the rest of the line italic.
-function hasCloser(
+// asterisk turns the rest of the line italic. The last one of the line answers it for every opener.
+function lastCloserOf(
   text: string,
-  from: number,
   token: string,
-  literal: Set<number>,
-): boolean {
-  for (
-    let at = text.indexOf(token, from);
-    at !== -1;
-    at = text.indexOf(token, at + 1)
-  ) {
-    if (!literal.has(at) && canClose(text, at, token)) return true;
+  roles: Map<number, Role>,
+): number {
+  for (let at = text.length - 1; at >= 0; at--) {
+    if (text[at] !== token || (roles.get(at) ?? "closes") !== "closes")
+      continue;
+    if (canClose(text, at, token)) return at;
   }
-  return false;
+  return -1;
 }
 
 export function parseInline(text: string): InlineSpan[] {
   const spans: InlineSpan[] = [];
-  const literal = literalMarkers(text);
+  const roles = markerRoles(text);
+  const lastCloser: Record<string, number> = {
+    "*": lastCloserOf(text, "*", roles),
+    _: lastCloserOf(text, "_", roles),
+  };
   let buffer = "";
   let bold = false;
   // The TOKEN that opened the current italic, not a boolean: in `_3 * 4_` the asterisk must
@@ -169,14 +173,15 @@ export function parseInline(text: string): InlineSpan[] {
       // else, and while it is open an asterisk is just an asterisk.
       const open: boolean =
         marker.key === "bold" ? bold : italicToken === marker.token;
+      const role = open ? "closes" : "opens";
       const blocked =
         marker.key === "italic" &&
-        (literal.has(i) || (italicToken !== null && !open));
+        ((roles.get(i) ?? role) !== role || (italicToken !== null && !open));
       const applies =
         !blocked &&
         (open
           ? canClose(text, i, marker.token)
-          : canOpen(text, i, marker.token, literal));
+          : canOpen(text, i, marker.token, lastCloser[marker.token] ?? -1));
       if (applies) {
         flush();
         if (marker.key === "bold") bold = !bold;

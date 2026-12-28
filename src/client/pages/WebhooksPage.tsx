@@ -284,6 +284,8 @@ export function WebhooksPage() {
               t("webhooks.deleteFailed", "Could not delete the subscription"),
             "error",
           );
+          // A deletion that stopped partway left it disabled.
+          void fetchAll();
           throw new Error("delete failed");
         }
         showToast(t("webhooks.deleted", "Subscription deleted"), "success");

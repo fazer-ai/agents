@@ -53215,7 +53215,7 @@
           "Webhooks"
         ],
         "summary": "Delete webhook subscription",
-        "description": "Removes an outbound webhook subscription by id.",
+        "description": "Removes an outbound webhook subscription by id, with its deliveries. The subscription is disabled first. One with more deliveries than a request has time to delete answers 409 `errors.webhookDeleteUnfinished`: it stays disabled, and the same call continues from there.",
         "parameters": [
           {
             "name": "id",
@@ -53280,6 +53280,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "operationId": "deleteV1WebhooksSubscriptionsById"

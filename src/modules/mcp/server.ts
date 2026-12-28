@@ -3195,7 +3195,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_delete",
       {
         description:
-          "Delete an outbound webhook subscription. Previews the target and deletes NOTHING unless dry_run is false.",
+          "Delete an outbound webhook subscription and its deliveries. It is disabled first. One with too many deliveries for a single call answers with an error saying so and stays disabled: call again to continue. Previews the target and deletes NOTHING unless dry_run is false.",
         inputSchema: {
           webhook_id: z.string(),
           dry_run: z.boolean().optional(),

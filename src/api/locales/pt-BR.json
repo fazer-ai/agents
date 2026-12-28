@@ -624,6 +624,7 @@
     "voiceInboxChatwootUnreachable": "O vínculo foi salvo, mas o Chatwoot não respondeu. Salvar qualquer agente de ligações tenta de novo.",
     "voiceInboxNotConnector": "Só uma caixa do WhatsApp no conector da fazer.ai recebe ligações.",
     "voiceInboxNotWhatsapp": "Só uma caixa do WhatsApp recebe ligações.",
+    "webhookDeleteUnfinished": "Este webhook não recebe mais eventos, mas ainda tem entregas para excluir. Exclua de novo para continuar.",
     "webhookDeliveryContentCleared": "O prazo de retenção desta assinatura já limpou o conteúdo desta entrega, então ela não pode mais ser reenviada.",
     "webhookDeliveryNotDead": "Só uma entrega morta pode ser reenfileirada; esta está em {{status}}",
     "webhookDeliveryNotFound": "Entrega de webhook não encontrada",

@@ -396,7 +396,12 @@ describe.skipIf(!dbUp)("the webhook and alert-channel trail", () => {
     );
     await clearAudit();
     await deleteWebhookSubscription(ctx(), BigInt(created.id), appDb);
-    const [row] = await rows();
+    // Disabled first, in a commit of its own, which is a change like any other.
+    const [disabled, row, ...rest] = await rows();
+    expect(disabled?.action).toBe("webhook.update");
+    expect(disabled?.before).toMatchObject({ enabled: true });
+    expect(disabled?.after).toMatchObject({ enabled: false });
+    expect(rest).toEqual([]);
     expect(row?.action).toBe("webhook.delete");
     expect(row?.target).toBe(`webhook:${created.id}`);
     expect(row?.before).toMatchObject({ urlMasked: "https://203.0.113.10/…" });

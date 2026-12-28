@@ -132,7 +132,7 @@ TENANT_ADMIN. RLS fences every read/write to the active tenant; the secret value
 - `POST /webhooks/subscriptions` — create (`url`, `events[]` of names or family wildcards, optional `secretRef`, `headers[]`, `enabled`, `maxAttempts`, `retryWindowMinutes`).
 - `PATCH /webhooks/subscriptions/:id` — update any of those (`secretRef: null` clears it, `headers` replaces the whole list and `[]` clears it).
 - `POST /webhooks/subscriptions/:id/resume`: end the pause of "Pause after refused credentials" below. MCP: `webhook_resume` (dry-run by default).
-- `DELETE /webhooks/subscriptions/:id` — delete (clears its deliveries first, in the same scoped transaction).
+- `DELETE /webhooks/subscriptions/:id` — delete. The subscription is disabled in a commit of its own, its deliveries go in batches (`deleteInBatches`, the retention sweep's), and the row goes last. A request deletes for about 14 s (`DELETE_PASS_MS`): past it the answer is 409 `errors.webhookDeleteUnfinished`, the subscription stays disabled, and the same call continues from there, as it does after a crash. The trail has two lines, the `webhook.update` that disabled it (when it was enabled) and the `webhook.delete`.
 
 Validation: each `event` ∈ `OUTBOUND_EVENTS` (unknown → 400 `errors.unknownWebhookEvent`); `url` passes `assertSafeOutboundUrl` (anti-SSRF, https-only) on create/update. A foreign/missing id under RLS yields 404, never a cross-tenant write. UI: the `/webhooks` page (top-level nav, admin-gated).
 

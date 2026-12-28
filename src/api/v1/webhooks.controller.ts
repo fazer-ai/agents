@@ -44,6 +44,7 @@ import { sendWebhookTest } from "@/modules/webhooks/outbound/test";
 // here because the API i18n extractor's glob does not reach src/modules.
 // translate('errors.unknownWebhookEvent', 'Unknown webhook event: {{event}}')
 // translate('errors.webhookSubscriptionNotFound', 'Webhook subscription not found')
+// translate('errors.webhookDeleteUnfinished', 'This webhook no longer receives events, but it still has deliveries to delete. Delete it again to continue.')
 // translate('errors.webhookDeliveryNotFound', 'Webhook delivery not found')
 // translate('errors.webhookDeliveryNotDead', 'Only a dead delivery can be requeued; this one is {{status}}')
 // translate('errors.webhookDeliveryContentCleared', 'The retention period of this subscription already cleared the content of this delivery, so it can no longer be sent again.')
@@ -306,7 +307,7 @@ export const webhooksController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Delete webhook subscription",
-        "Removes an outbound webhook subscription by id.",
+        "Removes an outbound webhook subscription by id, with its deliveries. The subscription is disabled first. One with more deliveries than a request has time to delete answers 409 `errors.webhookDeleteUnfinished`: it stays disabled, and the same call continues from there.",
       ),
       params: t.Object({
         id: t.String({
@@ -314,7 +315,7 @@ export const webhooksController = new Elysia({
             "Webhook subscription id (BigInt serialized as a string).",
         }),
       }),
-      response: errors(400, 401, 403, 404),
+      response: errors(400, 401, 403, 404, 409),
     },
   )
   // Synchronously POSTs a sample `webhook.test` payload to the subscription's URL (signed if it has a

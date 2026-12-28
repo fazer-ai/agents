@@ -105,7 +105,8 @@ interface TableSweep {
 // examines fewer than n (done) or the pass deadline passes (not done). A batch that runs out of time (statement
 // timeout, lock timeout, or the transaction outliving its budget) is retried at half the size, down to
 // SWEEP_MIN_BATCH_ROWS, in this pass if time is left and in the next one otherwise.
-async function deleteInBatches(
+// Deleting a webhook subscription drains its deliveries through here too.
+export async function deleteInBatches(
   base: PrismaClient,
   ctx: TenantContext,
   key: string,

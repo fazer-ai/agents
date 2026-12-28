@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
+import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import basePrisma from "@/api/lib/prisma";
 import { CONTENT_RETENTION_DAYS_RANGE } from "@/lib/content-retention";
 import { AppError, NotFoundError } from "@/lib/errors";
@@ -13,7 +14,12 @@ import {
   undisclosedMoved,
 } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
-import { armContentRetention } from "@/modules/flowlog/retention";
+import {
+  armContentRetention,
+  deleteInBatches,
+  type SweepOptions,
+} from "@/modules/flowlog/retention";
+import { deleteExpiredRechecked } from "@/modules/retention/sweep-pass";
 import {
   readableVaultRef,
   requireVaultRef,
@@ -487,44 +493,94 @@ export async function resumeWebhookSubscription(
   });
 }
 
+// How long one request deletes deliveries for; past it the caller is told to ask again. It leaves two
+// transactions' time before the server cuts a connection that has sent nothing yet.
+const DELETE_PASS_MS = Math.max(
+  5_000,
+  Math.min(20_000, HTTP_IDLE_TIMEOUT_S * 1000 - 11_000),
+);
+
+const DELETE_BATCHES: Required<SweepOptions> = {
+  batchRows: 1000,
+  targetBatchMs: 1000,
+  passMs: DELETE_PASS_MS,
+  // Between batches, so the turns' own writes get through.
+  pauseMs: 20,
+};
+
+const subscriptionNotFound = () =>
+  new NotFoundError(
+    "webhook subscription not found",
+    "errors.webhookSubscriptionNotFound",
+  );
+
+// A subscription can hold more deliveries than one transaction has time to delete, so they go in
+// batches, each its own transaction, and the row goes last. It is disabled first, in a commit of its
+// own: nothing new is written to it or sent for it while the batches run. Stopped at any point, what is
+// left is a disabled subscription with fewer deliveries, which the same call deletes from there.
 export async function deleteWebhookSubscription(
   ctx: TenantContext,
   id: bigint,
   base: PrismaClient = basePrisma,
+  batches: SweepOptions = {},
 ): Promise<void> {
-  // The delivery FK is ON DELETE CASCADE at the database (20260727000000_init), so what keeps
-  // this from silently dropping rows the worker is mid-delivery is THIS function, not the
-  // constraint: clear the subscription's deliveries first inside the same scoped tx (RLS-fenced),
-  // then remove the subscription. Operator-initiated, so dropping its delivery ledger is
-  // acceptable.
-  const count = await runScopedOn(base, ctx, async (db) => {
-    // NOTE: Locked, then read before the delete: the row is what the audit records, and after
-    // `deleteMany` there is nothing left to name what was removed. The lock is the same one the
-    // update takes, and for the same reason: an update committing between this read and the delete
-    // would leave the row describing a subscription that no longer looked like that.
+  // NOTE: Locked, then read, in both transactions: the row is what the audit records, and the lock is
+  // the one the update takes, so an update committing in between cannot leave the trail describing a
+  // subscription that no longer looked like that.
+  const locked = async (db: ScopedDb) => {
     await db.$queryRaw`SELECT 1 FROM "webhook_subscriptions" WHERE "id" = ${id} FOR UPDATE`;
-    const current = await db.webhookSubscription.findFirst({
+    const row = await db.webhookSubscription.findFirst({
       where: { id },
       select: SELECT,
     });
-    await db.outboundWebhookDelivery.deleteMany({
-      where: { subscriptionId: id },
+    if (!row) throw subscriptionNotFound();
+    return toDto(row);
+  };
+  await runScopedOn(base, ctx, async (db) => {
+    const current = await locked(db);
+    if (!current.enabled) return;
+    await db.webhookSubscription.updateMany({
+      where: { id },
+      data: { enabled: false },
     });
-    const res = await db.webhookSubscription.deleteMany({ where: { id } });
-    if (res.count > 0 && current) {
-      await auditMutation(db, ctx, {
-        action: "webhook.delete",
-        target: `webhook:${id}`,
-        before: auditProjection(toDto(current)),
-      });
-    }
-    return res.count;
+    const before = auditProjection(current);
+    await auditMutation(db, ctx, {
+      action: "webhook.update",
+      target: `webhook:${id}`,
+      before,
+      after: { ...before, enabled: false },
+    });
   });
-  if (count === 0)
-    throw new NotFoundError(
-      "webhook subscription not found",
-      "errors.webhookSubscriptionNotFound",
+  const o = { ...DELETE_BATCHES, ...batches };
+  const { done } = await deleteInBatches(
+    base,
+    ctx,
+    `${ctx.tenantId}:webhook.delete`,
+    // Asks whether rows are left after a short batch: a second deletion of the same webhook, running at the
+    // same time, takes rows this one picked.
+    deleteExpiredRechecked(
+      "outbound_webhook_deliveries",
+      Prisma.sql`subscription_id = ${id}`,
+    ),
+    Date.now() + o.passMs,
+    o,
+  );
+  if (!done)
+    throw new AppError(
+      "the webhook is disabled and part of its deliveries is deleted, but there are more than one request can delete: delete it again to continue",
+      409,
+      "errors.webhookDeleteUnfinished",
     );
+  await runScopedOn(base, ctx, async (db) => {
+    const current = await locked(db);
+    // The foreign key cascades to what an event already on its way when it was disabled wrote since.
+    await db.webhookSubscription.deleteMany({ where: { id } });
+    await auditMutation(db, ctx, {
+      action: "webhook.delete",
+      target: `webhook:${id}`,
+      before: auditProjection(current),
+    });
+  });
   // Deleting the last `heartbeat` subscription must cancel the per-tenant emitter.
   if (ctx.tenantId !== null) await syncTenantHeartbeat(ctx.tenantId, base);
 }

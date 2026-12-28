@@ -72,6 +72,9 @@ describe("parseInline", () => {
     "_example.com/_next_",
     "http://localhost/_a_ e https://10.0.0.1/_b_",
     "example.com?_x_=1",
+    "https://example.com/**/*.js e https://example.com/**/*.css",
+    "https://example.com/**promo**/x",
+    "https://example.com/***a***",
     "https://example.com/*.js e https://example.com/*.css",
     "_joao_@example.com é meu e-mail_",
     "_a+b_@example.com é meu e-mail_",
@@ -130,6 +133,72 @@ describe("parseInline", () => {
         ]);
     },
   );
+
+  test("an emphasis closed with no space after it ends the link", () => {
+    const [a, b] = ["https://example.com/a", "https://example.org"];
+    expect(parseInline(`*${a}*,*${b}*`)).toEqual([
+      { text: a, italic: true },
+      { text: "," },
+      { text: b, italic: true },
+    ]);
+    expect(parseInline(`**Site: ${a}**,**${b}**`)).toEqual([
+      { text: `Site: ${a}`, bold: true },
+      { text: "," },
+      { text: b, bold: true },
+    ]);
+    for (const after of ["(novo)", "—ligue", ",depois", ": veja", ". Fim"])
+      expect(parseInline(`_Veja ${a}_${after}`)).toEqual([
+        { text: `Veja ${a}`, italic: true },
+        { text: after },
+      ]);
+    expect(parseInline("*Conhece example.com?*Sim")).toEqual([
+      { text: "Conhece example.com?", italic: true },
+      { text: "Sim" },
+    ]);
+    expect(parseInline("_https://example.com/foto_.jpg_")).toEqual([
+      { text: "https://example.com/foto_.jpg", italic: true },
+    ]);
+  });
+
+  test("each link is read on its own, up to the space after it", () => {
+    const js = "https://example.com/*.js";
+    expect(parseInline("https://example.com/a _b_")).toEqual([
+      { text: "https://example.com/a " },
+      { text: "b", italic: true },
+    ]);
+    expect(parseInline(`*${js} https://example.com/a* ok`)).toEqual([
+      { text: `${js} https://example.com/a`, italic: true },
+      { text: " ok" },
+    ]);
+    expect(parseInline("_Veja https://example.com/__/_a_/ ok_")).toEqual([
+      { text: "Veja https://example.com/__/_a_/ ok", italic: true },
+    ]);
+    expect(parseInline("_https://example.com/_next_/_")).toEqual([
+      { text: "https://example.com/_next_/", italic: true },
+    ]);
+    expect(parseInline("_Veja https://example.com/a_?_b=1 ok_")).toEqual([
+      { text: "Veja https://example.com/a_?_b=1 ok", italic: true },
+    ]);
+    const named = "-_a.pdf https://example.com/a_,/_b_/";
+    expect(parseInline(named)).toEqual([{ text: named }]);
+    expect(parseInline("example.com?_x_")).toEqual([
+      { text: "example.com?" },
+      { text: "x", italic: true },
+    ]);
+  });
+
+  test("an escaped marker is no pair of the one around the link", () => {
+    expect(parseInline("_https://example.com/\\_next_ ok")).toEqual([
+      { text: "https://example.com/_next", italic: true },
+      { text: " ok" },
+    ]);
+    expect(parseInline("_https://example.com/\\_next\\_/_")).toEqual([
+      { text: "https://example.com/_next_/", italic: true },
+    ]);
+    expect(parseInline("*https://example.com/\\*promo\\*/*")).toEqual([
+      { text: "https://example.com/*promo*/", italic: true },
+    ]);
+  });
 
   test("a word that only resembles one is formatted as before", () => {
     expect(parseInline("_fim_.Depois")).toEqual([
@@ -324,6 +393,41 @@ describe("a field's value in a text block", () => {
   ])("prints as it was given in the middle of a text: %s", (value) => {
     expect(printed("Obs: {{x}} fim", { x: value })).toBe(`Obs: ${value} fim`);
     expect(styled("Obs: {{x}} fim", { x: value })).toEqual([]);
+  });
+
+  test.each([
+    ["{{x}}.example.com/_promo_", "loja"],
+    ["loja.{{x}}/_promo_", "example.com"],
+    ["example.{{x}}/_promo_", "com"],
+    ["{{x}}/_promo_/", "https://example.com"],
+    ["{{x}}_promo_", "https://example.com"],
+    ["{{x}}/_promo_/", "www.example.com"],
+    ["example.com:{{x}}/_promo_", "8080"],
+    ["_vendas_@{{x}}", "example.com"],
+    ["_vendas_@{{x}}.com", "example"],
+  ])("a field may be part of the address: %s", (text, x) => {
+    expect(parseTemplateMarkdown(`${text} ok`, { x })).toEqual([
+      { kind: "paragraph", spans: plain(`${text.replace("{{x}}", x)} ok`) },
+    ]);
+  });
+
+  test.each(["Ana", "v.ab1"])(
+    "a field that is no address takes emphasis after a slash: %s",
+    (x) => {
+      expect(parseTemplateMarkdown("{{x}}/_obs_", { x })).toEqual([
+        {
+          kind: "paragraph",
+          spans: [{ text: `${x}/` }, { text: "obs", italic: true }],
+        },
+      ]);
+    },
+  );
+
+  test("an address alone on its line is read as the whole text", () => {
+    const x = "https://example.com/a\\_b";
+    expect(parseTemplateMarkdown("{{x}}", { x })).toEqual([
+      { kind: "paragraph", spans: plain("https://example.com/a_b") },
+    ]);
   });
 
   test("a file name, an address and a link made of a field keep their markers", () => {

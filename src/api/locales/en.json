@@ -624,6 +624,7 @@
     "voiceInboxChatwootUnreachable": "The binding was saved, but Chatwoot could not be reached. Saving any calls agent again retries it.",
     "voiceInboxNotConnector": "Only a WhatsApp inbox on the fazer.ai connector takes calls.",
     "voiceInboxNotWhatsapp": "Only a WhatsApp inbox takes calls.",
+    "webhookDeleteUnfinished": "This webhook no longer receives events, but it still has deliveries to delete. Delete it again to continue.",
     "webhookDeliveryContentCleared": "The retention period of this subscription already cleared the content of this delivery, so it can no longer be sent again.",
     "webhookDeliveryNotDead": "Only a dead delivery can be requeued; this one is {{status}}",
     "webhookDeliveryNotFound": "Webhook delivery not found",

@@ -70,10 +70,7 @@ export function parseInboxConnectionChange(
 }
 
 export type InboxConnectionOutcome =
-  | "emitted"
-  | "applied"
-  | "stale"
-  | "unknown_inbox";
+  "emitted" | "applied" | "stale" | "unknown_inbox";
 
 // Stores the change when it is newer than what the inbox holds and announces the edge it makes: into
 // `open` is `channel.connected`, out of `open` is `channel.disconnected`, and a move between two other

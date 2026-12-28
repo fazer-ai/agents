@@ -13,10 +13,7 @@ export interface FallbackStandDownReads {
 }
 
 export type FallbackStandDownVerdict =
-  | "go-on"
-  | "superseded"
-  | "stale"
-  | "taken-over-unread";
+  "go-on" | "superseded" | "stale" | "taken-over-unread";
 
 export function fallbackStandDown(
   r: FallbackStandDownReads,

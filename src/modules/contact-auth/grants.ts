@@ -212,8 +212,7 @@ export function contactAuthPolicyHash(
 // its grants stop matching. Unreadable is a result, not a stamp: any constant for "the read failed"
 // would repeat across blips and hide a rotation, so on that check grants are neither read nor written.
 export type CredentialStamp =
-  | { ok: true; stamp: string | null }
-  | { ok: false };
+  { ok: true; stamp: string | null } | { ok: false };
 
 export async function readCredentialStamp(
   base: PrismaClient,

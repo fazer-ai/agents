@@ -33,8 +33,7 @@ export interface PollDeps {
 }
 
 export type PollOutcome =
-  | { status: "polled" }
-  | { status: "failed"; error: string };
+  { status: "polled" } | { status: "failed"; error: string };
 
 const SOURCES = USAGE_SOURCES;
 

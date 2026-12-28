@@ -28,8 +28,7 @@ export class DocumentRenderError extends AppError {
 
 export type RenderThreadRequest = DocumentRenderInput;
 export type RenderThreadReply =
-  | { ok: true; pdf: Uint8Array }
-  | { ok: false; message: string };
+  { ok: true; pdf: Uint8Array } | { ok: false; message: string };
 
 let renderThread: { workerUrl: string; timeoutMs: number } = {
   workerUrl: WORKER_URL,

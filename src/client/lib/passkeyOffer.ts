@@ -61,9 +61,7 @@ export function isCurrentPasskeyChange(event: Event): boolean {
 }
 
 export type PasskeyOfferOutcome =
-  | { kind: "none" }
-  | { kind: "upgraded" }
-  | { kind: "card"; expiresAt: Date };
+  { kind: "none" } | { kind: "upgraded" } | { kind: "card"; expiresAt: Date };
 
 const NONE: PasskeyOfferOutcome = { kind: "none" };
 

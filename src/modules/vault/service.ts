@@ -165,9 +165,7 @@ export async function tryResolveVaultSecret<T = unknown>(
 // query on purpose: a second read can see a moved database, and state and value must come from the
 // same read.
 export type VaultRefResolution<T> =
-  | { state: "filled"; value: T }
-  | { state: "pending" }
-  | { state: "not_found" };
+  { state: "filled"; value: T } | { state: "pending" } | { state: "not_found" };
 
 export async function resolveVaultRefState<T = unknown>(
   db: ScopedDb,
@@ -216,11 +214,7 @@ export async function vaultRefStates(
 // in the errand: `unreadable` is an old column holding text that names no entry, `missing` a deleted
 // credential, `pending` one never filled.
 export type SigningState =
-  | "none"
-  | "signed"
-  | "unreadable"
-  | "missing"
-  | "pending";
+  "none" | "signed" | "unreadable" | "missing" | "pending";
 
 // The rule the workers run, read off the row plus a batch of vault states. It lives here, with
 // `resolveSigningSecret`, because it IS that function's question asked without decrypting anything,

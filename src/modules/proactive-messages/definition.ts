@@ -102,8 +102,7 @@ export interface ProactiveActionBehavior {
 }
 
 export type ProactiveOptionBehavior =
-  | { type: "agent" }
-  | ProactiveActionBehavior;
+  { type: "agent" } | ProactiveActionBehavior;
 
 // One option per template button, by the button's position in the template.
 export interface ProactiveOption {

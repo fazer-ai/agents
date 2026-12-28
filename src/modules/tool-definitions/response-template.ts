@@ -127,8 +127,7 @@ function resolveTemplatePath(scope: unknown, path: string): unknown {
 }
 
 export type TemplateSegment =
-  | { kind: "text"; text: string }
-  | { kind: "each"; path: string; body: string };
+  { kind: "text"; text: string } | { kind: "each"; path: string; body: string };
 
 export interface ParsedTemplate {
   segments: TemplateSegment[];

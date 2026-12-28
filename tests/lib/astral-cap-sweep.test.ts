@@ -382,12 +382,7 @@ describe("no tail cap ever starts on half a character", () => {
 //   parse-only    the cut result is handed to a parser and never used as text
 //   the-cut       `clipText` itself
 type NotACap =
-  | "array"
-  | "index"
-  | "ascii"
-  | "fixed-format"
-  | "parse-only"
-  | "the-cut";
+  "array" | "index" | "ascii" | "fixed-format" | "parse-only" | "the-cut";
 
 // Every remaining text-cap-shaped `.slice(…)` in `src/`, with its judgement. The table above cannot
 // prove the ABSENCE of a cap it forgot, and a regex cannot tell a string cut from an array bound, so

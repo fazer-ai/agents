@@ -51,10 +51,7 @@ export const PROVIDERS_HONORING_BASE_URL = [
 // the parameter makes the client retry for a minute. A row wrongly on "prose" costs nothing; one in the
 // wrong dialect pays a refusal on every screen.
 export type VerdictAskMode =
-  | "prose"
-  | "json-schema"
-  | "output-format"
-  | "openapi";
+  "prose" | "json-schema" | "output-format" | "openapi";
 
 const VERDICT_ASK_MODE: Record<
   (typeof MODEL_PROVIDERS)[number],

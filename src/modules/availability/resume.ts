@@ -11,7 +11,12 @@ import {
   parseSchedule,
   type Schedule,
 } from "@/modules/business-hours/hours";
-import { dedupeKeyStartsWith, upsertJobRow } from "@/modules/scheduler/service";
+import {
+  dedupeKeyStartsWith,
+  OWES_TEAM,
+  OWES_TEAM_ERROR,
+  upsertJobRow,
+} from "@/modules/scheduler/service";
 
 // The answer a closed schedule still owes (`outOfHoursAction: "answer_at_opening"`): the message
 // silenced out of hours arms one RESUME_AT_OPENING row per conversation for the next opening, and
@@ -114,6 +119,31 @@ export interface ResumePayload {
   notOwed: number[];
   // The run opens the conversation for the team instead of answering it.
   openForTeam: boolean;
+  // Set once the tries ran out: what is left is handing the conversation to the team.
+  owed: OwedToTeam | null;
+}
+
+export interface OwedToTeam {
+  since: Date;
+  error: string | null;
+  // The failure note already went out, so another try only opens the conversation.
+  told: boolean;
+  // A try spent the failure note's window without the note going out.
+  noteLost: boolean;
+}
+
+function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
+  const at = payload[OWES_TEAM];
+  if (typeof at !== "string") return null;
+  const since = new Date(at);
+  if (Number.isNaN(since.getTime())) return null;
+  const error = payload[OWES_TEAM_ERROR];
+  return {
+    since,
+    error: typeof error === "string" && error !== "" ? error : null,
+    told: payload.teamTold === true,
+    noteLost: payload.teamNoteLost === true,
+  };
 }
 
 export function readResumePayload(
@@ -136,6 +166,7 @@ export function readResumePayload(
         lastSilencedId: lastSilencedOf(payload),
         notOwed: notOwedOf(payload),
         openForTeam: payload.openForTeam === true,
+        owed: owedToTeamOf(payload),
       };
 }
 
@@ -360,7 +391,8 @@ export async function retimeResumesOfAgents(
       );
       return rows.flatMap((row) => {
         const p = readResumePayload(row.payload as Prisma.JsonObject);
-        if (!p || !hoursOf.has(p.agentId)) return [];
+        // A row that owes the team the conversation waits for no opening.
+        if (!p || p.owed !== null || !hoursOf.has(p.agentId)) return [];
         const runAt = resumeRunAt(
           hoursOf.get(p.agentId) ?? null,
           now,

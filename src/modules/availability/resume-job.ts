@@ -46,7 +46,11 @@ import {
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
-import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import {
+  announceFailedTurn,
+  claimFailureNotice,
+  noteText,
+} from "@/modules/conversations/failure-note";
 import { heldConversationsKey } from "@/modules/conversations/held";
 import { settleHolder } from "@/modules/conversations/held-release";
 import {
@@ -58,11 +62,13 @@ import {
   foreignReplyBoundary,
   readSelectionState,
 } from "@/modules/debounce/watermark";
+import { emitDeadLetter } from "@/modules/flowlog/dead-letter";
 import {
   PROACTIVE_SEND_ID_PREFIX,
   PROACTIVE_TAP_SEND_ID_PREFIX,
 } from "@/modules/proactive-messages/definition";
 import { fixedActionTaps } from "@/modules/proactive-messages/tap";
+import { JOB_DEATH_LEVEL } from "@/modules/scheduler/lanes";
 import {
   type ClaimedJob,
   jobRetired,
@@ -73,6 +79,7 @@ import {
   announceJobDeath,
   type JobContext,
   type JobResult,
+  jobLossLine,
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
@@ -118,6 +125,23 @@ export const RESUME_WINDOW_OPENED_NOTE = `${NOT_ANSWERED} A janela de 24 horas d
 const CLAIM_SETTLE_MS = 5 * 60_000;
 
 const DONE: JobResult = { outcome: "done" };
+
+// A row out of tries keeps trying to hand the conversation to the team: a quarter of the time already
+// waited apart, so a short outage ends within minutes and a long one costs a read every so often. The
+// shortest wait outlasts the mirror's status claim a refused hand-over leaves (STATUS_CLAIM_TTL_MS).
+const HAND_OVER_MIN_MS = 60_000;
+const HAND_OVER_MAX_MS = 15 * 60_000;
+// Friday evening to Monday morning.
+export const HAND_OVER_LIMIT_MS = 72 * 3_600_000;
+
+export function nextHandOverAt(since: Date, now: Date): Date | null {
+  const waited = now.getTime() - since.getTime();
+  if (waited >= HAND_OVER_LIMIT_MS) return null;
+  return new Date(
+    now.getTime() +
+      Math.min(HAND_OVER_MAX_MS, Math.max(HAND_OVER_MIN_MS, waited / 4)),
+  );
+}
 
 // The turn did not run, or ran and was withdrawn, for something that passes: whoever holds the
 // conversation finishes, and the next run finds either an answer or the same tail.
@@ -211,11 +235,64 @@ function loadState(
   });
 }
 
+// A row that owes the team the conversation reschedules itself instead of failing, so its tries are
+// bounded by time and one outage is one alert, the one its death wrote.
 export async function resumeAtOpeningHandler(
   job: ClaimedJob,
   base: PrismaClient = basePrisma,
   deps: RuntimeDeps = {},
   run?: JobContext,
+): Promise<JobResult> {
+  const owed = readResumePayload(job.payload)?.owed ?? null;
+  const learned: Record<string, unknown> = {};
+  try {
+    return await runResume(job, base, deps, run, learned);
+  } catch (err) {
+    if (owed === null) throw err;
+    const now = deps.now?.() ?? new Date();
+    const runAt = nextHandOverAt(owed.since, now);
+    logger.warn(
+      { err, jobId: String(job.id), runAt },
+      "resume: the conversation did not reach the team",
+    );
+    if (runAt !== null)
+      return { outcome: "reschedule", runAt, payloadPatch: learned };
+    if (!(await jobRetired(job, base))) announceNeverHandedOver(job, err, base);
+    return DONE;
+  }
+}
+
+function announceNeverHandedOver(
+  job: ClaimedJob,
+  err: unknown,
+  base: PrismaClient,
+): void {
+  const cause = err instanceof Error ? err.message : String(err);
+  emitDeadLetter({
+    tenantId: job.tenantId,
+    unit: "job",
+    level: JOB_DEATH_LEVEL.RESUME_AT_OPENING,
+    error: jobLossLine(
+      "RESUME_AT_OPENING",
+      "died",
+      `gave up handing the conversation to the team after ${HAND_OVER_LIMIT_MS / 3_600_000} hours: ${cause}`,
+    ),
+    detail: {
+      kind: "RESUME_AT_OPENING",
+      jobId: String(job.id),
+      ...(job.dedupeKey ? { dedupeKey: job.dedupeKey } : {}),
+    },
+    base,
+  });
+}
+
+async function runResume(
+  job: ClaimedJob,
+  base: PrismaClient,
+  deps: RuntimeDeps,
+  run: JobContext | undefined,
+  // What a try that throws leaves on the row for the next one.
+  learned: Record<string, unknown>,
 ): Promise<JobResult> {
   const payload = readResumePayload(job.payload);
   const parsed = payload ? parseThreadId(payload.threadId) : null;
@@ -226,8 +303,14 @@ export async function resumeAtOpeningHandler(
     );
     return DONE;
   }
-  const { threadId, sinceMessageId, lastSilencedId, notOwed, openForTeam } =
-    payload;
+  const {
+    threadId,
+    sinceMessageId,
+    lastSilencedId,
+    notOwed,
+    openForTeam,
+    owed,
+  } = payload;
   const { tenantId, instanceId, conversationId } = parsed;
   const standDown = (why: string): JobResult => {
     logger.info(
@@ -270,8 +353,10 @@ export async function resumeAtOpeningHandler(
   if (changed !== null && !openForTeam) return standDown(changed);
 
   const now = deps.now?.() ?? new Date();
+  // The team can take a conversation whatever the hour.
   if (
     !openForTeam &&
+    owed === null &&
     hours &&
     hours.windows.length > 0 &&
     !isOpenAt(hours, now)
@@ -306,6 +391,7 @@ export async function resumeAtOpeningHandler(
     instanceId,
     conversationId,
     ourAgentBotId,
+    waitForClaim: owed !== null,
     base,
   });
   if (ownedLive === "gone") return standDown("the conversation was deleted");
@@ -433,11 +519,13 @@ export async function resumeAtOpeningHandler(
       ),
     };
   };
-  const page = await readBurstPage(client, conversationId, {
-    armedLast: null,
-    after: sinceMessageId - 1,
-    reactionArmed: true,
-  });
+  const readTail = () =>
+    readBurstPage(client, conversationId, {
+      armedLast: null,
+      after: sinceMessageId - 1,
+      reactionArmed: true,
+    });
+  const page = await readTail();
   const tail = await splitTail(page);
   // Opens the conversation for the team, on Chatwoot's word that it is still the bot's. A refusal means
   // somebody has it already. A failure fails the run: its retries open it, and past them the hand-over
@@ -452,6 +540,7 @@ export async function resumeAtOpeningHandler(
         instanceId,
         conversationId,
         ourAgentBotId,
+        waitForClaim: false,
         base,
       });
     const outcome = await openForHumanQueue({
@@ -476,6 +565,36 @@ export async function resumeAtOpeningHandler(
     await note();
     return DONE;
   };
+  // Chatwoot answers and only refuses the opening: one note tells the team, and the tries go on, since a
+  // pending conversation is in nobody's queue.
+  const tellItIsStuck = async (): Promise<void> => {
+    if (owed === null || owed.told) return;
+    if (!(await stillWanted({ strict: true }))) return;
+    const claimed = await claimFailureNotice({
+      tenantId,
+      instanceId,
+      chatwootConversationId: conversationId,
+      ...(owed.noteLost ? { cooldownMs: 0 } : {}),
+      base,
+    });
+    if (!claimed) return;
+    try {
+      await client.sendPrivateNote(
+        conversationId,
+        noteText(
+          owed.error ?? "the conversation could not be opened for the team",
+          false,
+        ),
+      );
+      learned.teamTold = true;
+    } catch (err) {
+      learned.teamNoteLost = true;
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "resume: the note about a conversation that does not open was refused",
+      );
+    }
+  };
   // Any message opens the conversation, one with nothing in it for a model to answer included.
   if (openForTeam) {
     if (tail.settled) return standDown("somebody already answered");
@@ -486,18 +605,76 @@ export async function resumeAtOpeningHandler(
       return standDown(changed);
     }
     // The contact gate was asked when the message arrived, with its text, which this run does not have.
-    return openForTheTeam(() => noteForTeam("opened-for-team"));
+    try {
+      return await openForTheTeam(() => noteForTeam("opened-for-team"));
+    } catch (err) {
+      await tellItIsStuck();
+      throw err;
+    }
   }
   const newest = Math.max(
     sinceMessageId,
     ...tail.byNobodyElse.map((m) => m.id),
   );
+  // Hands the conversation to the team with the note any failed turn leaves, or throws for the next try.
+  const handToTeam = async (): Promise<JobResult> => {
+    const waiting = (t: typeof tail) =>
+      t.byNobodyElse.map((m) => m.id).join(",");
+    const handedOver = await announceFailedTurn({
+      tenantId,
+      instanceId,
+      chatwootConversationId: conversationId,
+      assess: async () => {
+        if (await jobRetired(job, base))
+          return { path: "direct", fence: "superseded" };
+        // Hours may have gone by since the message: an answer, or a newer message with a turn of its
+        // own, takes the conversation back from here.
+        const moved =
+          owed !== null &&
+          waiting(await splitTail(await readTail())) !== waiting(tail);
+        return { path: "direct", fence: moved ? "superseded" : "clear" };
+      },
+      aboutMessageId: newest,
+      error:
+        owed?.error ??
+        conv.lastError ??
+        "the reply was interrupted before it was sent",
+      ...(owed?.told
+        ? { cooldownMs: HAND_OVER_LIMIT_MS * 2 }
+        : owed?.noteLost
+          ? { cooldownMs: 0 }
+          : {}),
+      base,
+      deps: { makeClient: deps.makeClient },
+    });
+    if (handedOver === "posted") learned.teamTold = true;
+    if (handedOver === "failed") {
+      if (!owed?.told) learned.teamNoteLost = true;
+      throw new Error("the unanswered conversation could not be handed over");
+    }
+    // Posted says the note left, and coalesced that an earlier one covers it, neither that the
+    // conversation left the bot: when it is still the bot's the hand-over did not happen, and only
+    // another attempt gives it to the team.
+    // Chatwoot's own word, since the mirror says open for as long as the refused hand-over's claim.
+    if (
+      (handedOver === "posted" || handedOver === "coalesced") &&
+      (await stillWanted({ strict: true })) &&
+      (await chatwootSaysOurs(client, conversationId, ourAgentBotId))
+    )
+      throw new Error("the unanswered conversation is still the bot's");
+    // Another turn holds the contact's thread: whether this conversation is still owed is asked again
+    // once it ends.
+    if (handedOver === "not-lost" && (await stillWanted({ strict: false })))
+      return comeBack("the hand-over found a turn running", { unsent: true });
+    return DONE;
+  };
   if (tail.owed.length === 0) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
     // leaves a claim nobody gives back: no later turn may answer them, so the conversation goes to the
     // team. Only an error newer than the claim, or a reply missing from the thread, tells it from an
     // answer.
-    const retried = job.attempts > 0 || job.payload.unsent === true;
+    const retried =
+      job.attempts > 0 || job.payload.unsent === true || owed !== null;
     const unsent =
       !retried || tail.byNobodyElse.length === 0
         ? "no"
@@ -518,41 +695,11 @@ export async function resumeAtOpeningHandler(
         payloadPatch: { unsent: true },
       };
     if (unsent === "yes") {
-      const handedOver = await announceFailedTurn({
-        tenantId,
-        instanceId,
-        chatwootConversationId: conversationId,
-        assess: async () => ({
-          path: "direct",
-          fence: (await jobRetired(job, base)) ? "superseded" : "clear",
-        }),
-        aboutMessageId: newest,
-        error: conv.lastError ?? "the reply was interrupted before it was sent",
-        base,
-        deps: { makeClient: deps.makeClient },
-      });
-      if (handedOver === "failed")
-        throw new Error("the unanswered conversation could not be handed over");
-      // Posted says the note left, and coalesced that an earlier one covers it, neither that the
-      // conversation left the bot: when it is still the bot's the hand-over did not happen, and only
-      // another attempt gives it to the team.
-      // Chatwoot's own word, since the mirror says open for as long as the refused hand-over's claim.
-      if (
-        (handedOver === "posted" || handedOver === "coalesced") &&
-        (await stillWanted({ strict: true })) &&
-        (await chatwootSaysOurs(client, conversationId, ourAgentBotId))
-      )
-        throw new Error("the unanswered conversation is still the bot's");
-      // Another turn holds the contact's thread: whether this conversation is still owed is asked again
-      // once it ends.
-      if (handedOver === "not-lost" && (await stillWanted({ strict: false })))
-        return comeBack("the hand-over found a turn running", {
-          unsent: true,
-        });
-      return DONE;
+      return handToTeam();
     }
     return standDown("somebody already answered");
   }
+  if (owed !== null) return handToTeam();
 
   // The one thing that tells the team the promised answer did not go out, so a note Chatwoot refuses
   // fails the run: its retries post it, and past them the conversation is handed to the team.
@@ -841,6 +988,9 @@ async function readLiveOwnership(p: {
   instanceId: bigint;
   conversationId: number;
   ourAgentBotId: number | null;
+  // A status write of ours still settling may be the refused hand-over of the try before this one, so
+  // the run comes back once it expired instead of reading it as somebody having the conversation.
+  waitForClaim: boolean;
   base: PrismaClient;
 }): Promise<boolean | "gone"> {
   let raw: unknown;
@@ -860,6 +1010,12 @@ async function readLiveOwnership(p: {
     live,
     base: p.base,
   });
+  if (
+    p.waitForClaim &&
+    done.refusedByStatusClaim &&
+    shouldBotHandle(live, { ourAgentBotId: p.ourAgentBotId })
+  )
+    throw new Error("an earlier hand-over is still settling");
   // The mirror's own word wins only where a status write of ours is still on its way to Chatwoot.
   const holder = done.refusedByStatusClaim && done.state ? done.state : live;
   return shouldBotHandle(holder, { ourAgentBotId: p.ourAgentBotId });

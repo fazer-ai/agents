@@ -278,6 +278,8 @@ const FLOWLOG_READERS: Record<string, number> = {
   // text cannot tell "read and summarised" from "made up".
   "tests/modules/reengage-vision.test.ts": 1,
   "tests/modules/reengage.test.ts": 3,
+  // NOTE: Tenant-wide on purpose: its subject is HOW MANY lines the end of a row's tries wrote.
+  "tests/modules/resume-owed-to-team.test.ts": 1,
   "tests/modules/model-fallback-turn.test.ts": 1,
   // NOTE: The close line of one conversation, read by that conversation.
   "tests/modules/nothing-to-answer.test.ts": 1,

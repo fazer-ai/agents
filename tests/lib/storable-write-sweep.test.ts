@@ -408,7 +408,7 @@ const GUARD_CALLS: Record<string, number> = {
   "src/modules/rag/source.ts": 3,
   // The third reads it back: a run past its deadline takes its row back only while the row still
   // carries the failure that deadline wrote, compared in the form `failJob` stored it.
-  "src/modules/scheduler/service.ts": 3,
+  "src/modules/scheduler/service.ts": 4,
   // A job's failure, before it reaches the log.
   "src/modules/scheduler/worker.ts": 1,
   // The ledger read's error text, before it reaches `poll_error`.

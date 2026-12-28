@@ -1,0 +1,470 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { outOfHoursNote } from "@/modules/availability/away";
+import {
+  openForTeamDedupeKey,
+  resumeDedupeKey,
+  retimeResumesOfAgents,
+} from "@/modules/availability/resume";
+import {
+  HAND_OVER_LIMIT_MS,
+  nextHandOverAt,
+  registerResumeAtOpeningHandler,
+} from "@/modules/availability/resume-job";
+import { FAILURE_NOTICE_COOLDOWN_MS } from "@/modules/conversations/failure-note";
+import {
+  type ClaimedJob,
+  claimDueByKeyPrefix,
+  reapStaleJobs,
+  retireJobsByDedupeKey,
+} from "@/modules/scheduler/service";
+import { announceReaped, runClaimed } from "@/modules/scheduler/worker";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { flowLogRows } from "@/tests/utils/flowlog";
+import { outboundUrl } from "@/tests/utils/outbound";
+import {
+  dropReengageWorld,
+  type ReengageWorld,
+  seedReengageConversation,
+  seedReengageWorld,
+} from "../utils/reengage";
+
+// A Chatwoot that stays down past the job's tries, driven through the real claim, worker and
+// dead-letter, with only the network faked.
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const KIND = "RESUME_AT_OPENING" as const;
+const MIN = 60_000;
+
+describe("nextHandOverAt", () => {
+  const since = new Date("2026-12-28T00:00:00Z");
+  const waitAfter = (ms: number) => {
+    const now = new Date(since.getTime() + ms);
+    const at = nextHandOverAt(since, now);
+    return at === null ? null : (at.getTime() - now.getTime()) / MIN;
+  };
+  test("grows with the outage between a minute and fifteen, then stops", () => {
+    expect(waitAfter(0)).toBe(1);
+    expect(waitAfter(20 * MIN)).toBe(5);
+    expect(waitAfter(10 * 60 * MIN)).toBe(15);
+    expect(waitAfter(HAND_OVER_LIMIT_MS - 1)).toBe(15);
+    expect(waitAfter(HAND_OVER_LIMIT_MS)).toBeNull();
+  });
+});
+
+describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
+  let world: ReengageWorld;
+  let seq = 0;
+  const real = globalThis.fetch;
+  // One Chatwoot, one conversation at a time.
+  let cw = {
+    down: false,
+    refuseToggle: false,
+    refuseNotes: false,
+    status: "pending",
+    assignee: null as { id: number; type: string } | null,
+    messages: [] as object[],
+    notes: [] as string[],
+    calls: 0,
+  };
+  const customer = (id: number) => ({
+    id,
+    content: "vocês entregam?",
+    message_type: 0,
+    private: false,
+    created_at: Math.floor(Date.now() / 1000) - 3600,
+  });
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  beforeAll(async () => {
+    world = await seedReengageWorld(suDb, `owed-team-${process.pid}`);
+    await suDb.chatwootDeployment.update({
+      where: { tenantId: world.tenantId },
+      data: { baseUrl: outboundUrl("").replace(/\/$/, "") },
+    });
+    registerResumeAtOpeningHandler();
+  });
+  beforeEach(() => {
+    seq += 1;
+    cw = {
+      down: false,
+      refuseToggle: false,
+      refuseNotes: false,
+      status: "pending",
+      assignee: null,
+      messages: [customer(10)],
+      notes: [],
+      calls: 0,
+    };
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      cw.calls += 1;
+      if (cw.down) return json({}, 503);
+      if (url.includes("/toggle_status")) {
+        if (cw.refuseToggle) return json({}, 500);
+        cw.status = "open";
+        return json({});
+      }
+      if (url.includes("/messages") && method === "POST") {
+        if (cw.refuseNotes) return json({}, 500);
+        cw.notes.push(JSON.parse(String(init?.body)).content);
+        return json({ id: 9000 + cw.notes.length });
+      }
+      if (url.includes("/messages")) return json({ payload: cw.messages });
+      return json({
+        id: 1,
+        status: cw.status,
+        inbox_id: 7,
+        updated_at: Date.now() / 1000,
+        last_activity_at: Math.floor(Date.now() / 1000),
+        meta: {
+          assignee: cw.assignee ? { id: cw.assignee.id, name: "Ana" } : null,
+          assignee_type: cw.assignee?.type ?? null,
+        },
+      });
+    }) as typeof fetch;
+  });
+  afterEach(async () => {
+    globalThis.fetch = real;
+    await suDb.schedulerJob.deleteMany({ where: { tenantId: world.tenantId } });
+  });
+  afterAll(async () => {
+    if (world) await dropReengageWorld(suDb, world.tenantId);
+    await suDb.$disconnect();
+    await appDb.$disconnect();
+  });
+
+  type Which = "open" | "resume";
+  async function owed(which: Which, payload: object = {}, job: object = {}) {
+    const convId = 7000 + seq;
+    const id = await seedReengageConversation(suDb, world, convId, {});
+    await suDb.conversation.update({
+      where: { id },
+      data: { lastInboundAt: new Date(Date.now() - 3_600_000) },
+    });
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: {
+        enabled: true,
+        settings: {
+          availability: {
+            outOfHoursAction:
+              which === "open" ? "open_for_team" : "answer_at_opening",
+          },
+        },
+      },
+    });
+    const threadId = `${world.tenantId}:${world.instanceId}:${convId}`;
+    const dedupeKey =
+      which === "open"
+        ? openForTeamDedupeKey(threadId)
+        : resumeDedupeKey(threadId);
+    const row = await suDb.schedulerJob.create({
+      data: {
+        tenantId: world.tenantId,
+        kind: KIND,
+        dedupeKey,
+        runAt: new Date(),
+        payload: {
+          threadId,
+          agentId: String(world.agentId),
+          sinceMessageId: 10,
+          ...(which === "open" ? { openForTeam: true } : {}),
+          ...payload,
+        },
+        ...job,
+      },
+    });
+    return { id, rowId: row.id, dedupeKey };
+  }
+  type Owed = Awaited<ReturnType<typeof owed>>;
+  const since = (msAgo: number) => ({
+    owesTeam: new Date(Date.now() - msAgo).toISOString(),
+    owesTeamError: "Chatwoot API 503",
+  });
+  const rowOf = (o: Owed) =>
+    suDb.schedulerJob.findUniqueOrThrow({ where: { id: o.rowId } });
+  const deaths = () =>
+    // flowlog-scope: tenant-wide, the subject is how many lines the end of the tries wrote.
+    flowLogRows(suDb, {
+      where: { tenantId: world.tenantId, stage: "dead_letter" },
+      select: { errorMessage: true },
+    });
+
+  // Runs the row as if its wait, and the status claim of the try before, had gone by.
+  async function next(o: Owed): Promise<ClaimedJob | undefined> {
+    await suDb.schedulerJob.updateMany({
+      where: { id: o.rowId, status: "PENDING" },
+      data: { runAt: new Date(0) },
+    });
+    await suDb.conversation.updateMany({
+      where: { id: o.id, statusClaimUntil: { not: null } },
+      data: { statusClaimUntil: new Date(0) },
+    });
+    const [job] = await claimDueByKeyPrefix(
+      KIND,
+      o.dedupeKey,
+      1,
+      appDb,
+      world.tenantId,
+    );
+    if (job) await runClaimed(job, appDb);
+    return job;
+  }
+
+  for (const which of ["open", "resume"] as const)
+    test(`${which}: an outage longer than the tries still ends with the team having it`, async () => {
+      const o = await owed(which);
+      cw.down = true;
+      const before = (await deaths()).length;
+      for (let i = 0; i < 5; i++) await next(o);
+      const marked = await rowOf(o);
+      expect(marked.status).toBe("PENDING");
+      expect(marked.attempts).toBe(0);
+      expect(marked.payload).toMatchObject({
+        owesTeam: expect.any(String),
+        owesTeamError: expect.stringContaining("503"),
+      });
+      for (let i = 0; i < 8; i++) await next(o);
+      const waiting = await rowOf(o);
+      expect(waiting.status).toBe("PENDING");
+      expect(waiting.runAt.getTime()).toBeGreaterThan(Date.now() + MIN / 2);
+      // While nothing answers, a try is one read, and neither the mirror nor the note's window is spent.
+      cw.calls = 0;
+      await next(o);
+      expect(cw.calls).toBe(1);
+      const conv = await suDb.conversation.findUniqueOrThrow({
+        where: { id: o.id },
+      });
+      expect(conv.status).toBe("pending");
+      expect(conv.failureNoticeSentAt).toBeNull();
+
+      cw.down = false;
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      if (which === "open")
+        expect(cw.notes[0]).toBe(outOfHoursNote("opened-for-team"));
+      else expect(cw.notes[0]).toContain("503");
+      expect((await rowOf(o)).status).toBe("DONE");
+      expect((await deaths()).length).toBe(before + 1);
+    });
+
+  test("a claim that never finished, at its last try, goes on the same way", async () => {
+    const o = await owed(
+      "open",
+      {},
+      { status: "CLAIMED", attempts: 4, claimedAt: new Date(0) },
+    );
+    await announceReaped(
+      await reapStaleJobs(MIN, appDb, new Date(), world.tenantId),
+      appDb,
+    );
+    const row = await rowOf(o);
+    expect(row.status).toBe("PENDING");
+    expect(row.payload).toMatchObject({ owesTeam: expect.any(String) });
+    await next(o);
+    expect(cw.status).toBe("open");
+  });
+
+  test("a row already marked that runs out of tries again dies", async () => {
+    const o = await owed("open", since(MIN), {
+      status: "CLAIMED",
+      attempts: 4,
+      claimedAt: new Date(0),
+    });
+    await reapStaleJobs(MIN, appDb, new Date(), world.tenantId);
+    expect((await rowOf(o)).status).toBe("DEAD");
+  });
+
+  for (const which of ["open", "resume"] as const)
+    test(`${which}: only the opening refused, the team gets one note and the opening goes on`, async () => {
+      const o = await owed(which, since(MIN));
+      cw.refuseToggle = true;
+      await next(o);
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain("Alguém da equipe precisa assumir.");
+      // Past the window that coalesces notes, still one.
+      await suDb.conversation.update({
+        where: { id: o.id },
+        data: {
+          failureNoticeSentAt: new Date(
+            Date.now() - FAILURE_NOTICE_COOLDOWN_MS * 2,
+          ),
+        },
+      });
+      await next(o);
+      expect(cw.notes).toHaveLength(1);
+      expect((await rowOf(o)).status).toBe("PENDING");
+      cw.refuseToggle = false;
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  for (const which of ["open", "resume"] as const)
+    test(`${which}: a refused note does not spend the note of the next try`, async () => {
+      const o = await owed(which, since(MIN));
+      cw.refuseToggle = true;
+      cw.refuseNotes = true;
+      await next(o);
+      expect(cw.notes).toEqual([]);
+      cw.refuseNotes = false;
+      await next(o);
+      expect(cw.notes).toHaveLength(1);
+    });
+
+  test("the status claim a refused hand-over left is waited out, not read as somebody having it", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: {
+        status: "open",
+        statusClaimFrom: "pending",
+        statusClaimUntil: new Date(Date.now() + 30_000),
+      },
+    });
+    const [job] = await claimDueByKeyPrefix(
+      KIND,
+      o.dedupeKey,
+      1,
+      appDb,
+      world.tenantId,
+    );
+    await runClaimed(job as ClaimedJob, appDb);
+    expect((await rowOf(o)).status).toBe("PENDING");
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  for (const which of ["open", "resume"] as const) {
+    test(`${which}: a person who took it, or answered, ends the tries`, async () => {
+      for (const taken of [
+        () => {
+          cw.assignee = { id: 3, type: "User" };
+        },
+        () => {
+          cw.assignee = null;
+          cw.status = "resolved";
+        },
+        () => {
+          cw.status = "pending";
+          cw.messages.push({
+            id: 11,
+            content: "Entregamos sim.",
+            message_type: 1,
+            private: false,
+            sender: { id: 3, type: "user" },
+          });
+        },
+      ]) {
+        const o = await owed(which, since(MIN));
+        taken();
+        const was = cw.status;
+        await next(o);
+        expect((await rowOf(o)).status).toBe("DONE");
+        expect(cw.status).toBe(was);
+        expect(cw.notes).toEqual([]);
+        seq += 100;
+      }
+    });
+
+    test(`${which}: a retired row, by /reset, hands nothing over`, async () => {
+      const o = await owed(which, since(MIN));
+      await retireJobsByDedupeKey(world.tenantId, KIND, o.dedupeKey, appDb);
+      expect(await next(o)).toBeUndefined();
+      expect(cw.calls).toBe(0);
+    });
+
+    test(`${which}: past the limit it stops, and says so once`, async () => {
+      const o = await owed(which, since(HAND_OVER_LIMIT_MS + MIN));
+      const before = (await deaths()).length;
+      cw.down = true;
+      await next(o);
+      expect((await rowOf(o)).status).toBe("DONE");
+      const lines = await deaths();
+      expect(lines.length).toBe(before + 1);
+      expect(lines.some((l) => l.errorMessage?.includes("72 hours"))).toBe(
+        true,
+      );
+    });
+  }
+
+  test("an agent switched off stops the hand-over of an answer it owed", async () => {
+    const o = await owed("resume", since(MIN));
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { enabled: false },
+    });
+    await next(o);
+    expect((await rowOf(o)).status).toBe("DONE");
+    expect(cw.calls).toBe(0);
+  });
+
+  test("a customer message that lands during the hand-over keeps the conversation with its turn", async () => {
+    const o = await owed("resume", since(MIN));
+    const faked = globalThis.fetch;
+    // The ownership read is the first; the hand-over's own comes after the thread was read.
+    let reads = 0;
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(i instanceof Request ? i.url : i);
+      if (/\/conversations\/\d+$/.test(url)) {
+        reads += 1;
+        if (reads === 2) cw.messages.push(customer(12));
+      }
+      return faked(i, init);
+    }) as typeof fetch;
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("PENDING");
+  });
+
+  test("an edited schedule does not push the hand-over to the next opening", async () => {
+    const o = await owed("resume", since(MIN));
+    const runAt = new Date(Date.now() + 7 * MIN);
+    await suDb.schedulerJob.update({ where: { id: o.rowId }, data: { runAt } });
+    await retimeResumesOfAgents(world.tenantId, [world.agentId], appDb);
+    expect((await rowOf(o)).runAt).toEqual(runAt);
+  });
+});

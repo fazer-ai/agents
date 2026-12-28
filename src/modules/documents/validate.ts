@@ -74,8 +74,7 @@ export interface ParsedTemplateContent {
 }
 
 export type TemplateParse =
-  | { ok: true; content: ParsedTemplateContent }
-  | Refused;
+  { ok: true; content: ParsedTemplateContent } | Refused;
 
 const BLOCK_TYPES_HINT =
   'blocks are {"type":"header"|"text"|"fields"|"lineItems"|"totals"|"divider", "id":"…"}';
@@ -229,8 +228,7 @@ export interface ParsedAuthoredTemplate {
 }
 
 export type AuthoredTemplateParse =
-  | { ok: true; content: ParsedAuthoredTemplate }
-  | Refused;
+  { ok: true; content: ParsedAuthoredTemplate } | Refused;
 
 // Which halves the CALLER wrote. The strict pass applies to those and only those: a half that came
 // out of storage is the newer build's, and refusing an ordinary save because a column carries a

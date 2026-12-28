@@ -66,10 +66,7 @@ export type ResetPart = keyof typeof RESET_PARTS;
 
 // Why the agent does not answer after a `/reset`, when it does not.
 export type ResetHeldBack =
-  | "disabled"
-  | "disabled-held"
-  | "still-replying"
-  | "taken-over";
+  "disabled" | "disabled-held" | "still-replying" | "taken-over";
 
 interface CommandTexts {
   // `/teste`

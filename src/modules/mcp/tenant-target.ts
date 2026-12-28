@@ -20,8 +20,7 @@ export const tenantSelectorField = z
   );
 
 export type EffectivePrincipal =
-  | { ok: true; eff: VerifiedToken }
-  | { ok: false; error: string };
+  { ok: true; eff: VerifiedToken } | { ok: false; error: string };
 
 // Resolve the effective principal for a per-tenant MCP tool call:
 //   - tenant-scoped token → the principal itself (the `tenant` arg, if any, is ignored);

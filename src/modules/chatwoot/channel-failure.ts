@@ -85,11 +85,7 @@ const ACCOUNT_ERROR_CODES = new Set([
 const RATE_LIMIT_ERROR_CODES = new Set(["4", "80007", "130429", "131056"]);
 
 export type ChannelFailureClass =
-  | "media"
-  | "delivery"
-  | "account"
-  | "rate_limit"
-  | "unknown";
+  "media" | "delivery" | "account" | "rate_limit" | "unknown";
 
 // The delay before a resend: short for a generic refusal, which Meta answers with "try again", and
 // longer for a throughput ceiling, which needs time to pass before the same send can land.
@@ -135,11 +131,7 @@ export function replacedMessageId(sendId: string | null): number | null {
 
 // What `handleChannelFailure` did about a refusal, as its `channel_error` line records it.
 export type ChannelFailureAction =
-  | "text_fallback"
-  | "resend"
-  | "not_resent"
-  | "no_text"
-  | "none";
+  "text_fallback" | "resend" | "not_resent" | "no_text" | "none";
 
 export interface ChannelFailure {
   messageId: number;

@@ -8,8 +8,7 @@ import type { GateCloseDetail } from "@/modules/chatwoot/gate-close";
 // refusing read's verdict because the caller cannot ask again: a second read answers about another
 // moment. Rules in docs/graph.md, "The tool boundary, when the turn was called off".
 export type OwnershipVerdict =
-  | { ours: true }
-  | { ours: false; closed: GateCloseDetail | null };
+  { ours: true } | { ours: false; closed: GateCloseDetail | null };
 
 export interface OwnershipFence {
   ask: () => Promise<boolean>;

@@ -6,10 +6,7 @@ import { serverNow } from "@/client/lib/serverClock";
 // and the conversation view, so the three say the same thing about the same request.
 
 export type ApprovalBadgeVariant =
-  | "warning"
-  | "success"
-  | "error"
-  | "secondary";
+  "warning" | "success" | "error" | "secondary";
 
 export const APPROVAL_STATUS_VARIANT: Record<string, ApprovalBadgeVariant> = {
   PENDING: "warning",

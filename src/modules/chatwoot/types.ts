@@ -12,10 +12,7 @@ import type { AdReferral } from "./ad-referral";
 export type ChatwootStatus = "open" | "pending" | "resolved" | "snoozed";
 export type ChatwootAssigneeType = "User" | "AgentBot" | "Team";
 export type ChatwootMessageType =
-  | "incoming"
-  | "outgoing"
-  | "activity"
-  | "template";
+  "incoming" | "outgoing" | "activity" | "template";
 
 // The Agent Bot events we act on. Others are accepted and ignored.
 export const CHATWOOT_HANDLED_EVENTS = [

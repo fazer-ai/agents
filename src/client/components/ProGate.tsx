@@ -15,10 +15,7 @@ import { UPGRADE_URL } from "@/client/lib/navigation";
 // A feature that is available on the Pro edition only. Extend the union + the description map to
 // gate a new feature; the modal title/CTA are shared.
 export type ProFeature =
-  | "multiTenant"
-  | "branding"
-  | "dashboards"
-  | "clientChannel";
+  "multiTenant" | "branding" | "dashboards" | "clientChannel";
 
 // Per-feature body copy. The modal title and CTA are generic; only the description names the
 // feature. Keys are declared with magic comments so `bun i18n:extract` picks them up despite the

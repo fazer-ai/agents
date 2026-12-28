@@ -94,8 +94,7 @@ export type InboundAuthFailure =
   | "unsupported_strategy";
 
 export type InboundAuthOutcome =
-  | { ok: true }
-  | { ok: false; reason: InboundAuthFailure };
+  { ok: true } | { ok: false; reason: InboundAuthFailure };
 
 const fail = (reason: InboundAuthFailure): InboundAuthOutcome => ({
   ok: false,

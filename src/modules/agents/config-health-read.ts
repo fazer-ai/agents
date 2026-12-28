@@ -102,9 +102,7 @@ export interface AgentConfigHealthIssue {
 // "configHealth" is the whole reading, and it appears only on the write path: there the reading is a
 // courtesy attached to an operation that already succeeded, so it is allowed to be absent.
 export type UncheckedCheck =
-  | "chatwootOutOfOffice"
-  | "guardrailHealth"
-  | "configHealth";
+  "chatwootOutOfOffice" | "guardrailHealth" | "configHealth";
 
 export interface AgentConfigHealth {
   agentId: string;

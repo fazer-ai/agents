@@ -27,8 +27,7 @@ export type AttributeRule =
   | "pattern_timeout";
 
 export type AttributeCheck =
-  | { ok: true; value: string }
-  | { ok: false; rule: AttributeRule };
+  { ok: true; value: string } | { ok: false; rule: AttributeRule };
 
 // Chatwoot's numeric display types. Currency and percent are numbers with a different rendering.
 const NUMERIC = new Set(["number", "currency", "percent"]);

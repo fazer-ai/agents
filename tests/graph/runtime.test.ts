@@ -153,12 +153,7 @@ const REPLY = "Olá! Como posso ajudar?";
 
 // JSON-safe value type for seeding the agent's `settings` (a Prisma Json column).
 type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonValue[]
-  | { [k: string]: JsonValue };
+  string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
 
 function fakeModel() {
   return new FakeListChatModel({ responses: [REPLY] });

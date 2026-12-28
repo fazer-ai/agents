@@ -41,9 +41,7 @@ import { topLevelObjects, type VerdictMode } from "./verdict";
 export const FACTUAL_GROUNDING_KEY = "factual_grounding" as const;
 
 export type GroundingClaimType =
-  | "unsupported"
-  | "contradiction"
-  | "false_absence";
+  "unsupported" | "contradiction" | "false_absence";
 export const GROUNDING_CLAIM_TYPES: readonly GroundingClaimType[] = [
   "unsupported",
   "contradiction",

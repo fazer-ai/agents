@@ -16,9 +16,7 @@ export interface Membership {
 }
 
 export type MembershipResolution =
-  | { tenantId: bigint; role: UserRole }
-  | { rejected: string }
-  | null;
+  { tenantId: bigint; role: UserRole } | { rejected: string } | null;
 
 export function resolveMembership(
   memberships: readonly Membership[],

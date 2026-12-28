@@ -391,11 +391,7 @@ async function resolveVoice(
 // the caller's, and a turn can still be called off or a send fail after this returns. So shadow says
 // `flagged` (corrupted, and not held back), not "sent".
 type CheckOutcome =
-  | "passed"
-  | "regenerated"
-  | "rejected"
-  | "called_off"
-  | "flagged";
+  "passed" | "regenerated" | "rejected" | "called_off" | "flagged";
 
 interface CheckAnswer {
   verdict: TtsCheckVerdict;

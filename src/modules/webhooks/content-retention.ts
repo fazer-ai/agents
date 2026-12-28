@@ -1,6 +1,7 @@
 import { Prisma } from "@/../generated/prisma/client";
 import { ANSWER_WINDOW_HOURS_MAX } from "@/modules/proactive-messages/definition";
 import { publicFailureReason } from "@/modules/proactive-messages/failure-reason";
+import { deleteStep, type SweepPassOf } from "@/modules/retention/sweep-pass";
 
 // The content retention of events (docs/logs.md, "Content retention"): past the period set on the
 // integration that received an event, or on the webhook subscription it was sent to, the sweep
@@ -132,3 +133,30 @@ export async function clearDispatchContent(
     });
   return found.length;
 }
+
+/** The passes of the sweep that clear content, in the order it runs them. */
+export const CONTENT_PASSES: readonly [string, SweepPassOf][] = [
+  [
+    "content of inbound_deliveries",
+    ({ now }) => ({
+      step: deleteStep((rows) => clearInboundContent(rows, now)),
+    }),
+  ],
+  [
+    "content of proactive_dispatches",
+    ({ now }) => ({
+      step: async (db, rows) => {
+        const n = await clearDispatchContent(db, rows, now);
+        return { examined: n, deleted: n };
+      },
+      rowsLeft: dispatchContentLeft(now),
+    }),
+  ],
+  [
+    "content of outbound_webhook_deliveries",
+    ({ now }) => ({
+      step: deleteStep((rows) => clearOutboundContent(rows, now)),
+      rowsLeft: outboundContentLeft(now),
+    }),
+  ],
+];

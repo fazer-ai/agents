@@ -620,11 +620,13 @@ describe.skipIf(!dbUp)("chatwoot delivery ledger retention", () => {
         expect(first.runAt.getTime()).toBeLessThan(
           before + SWEEP_CATCHUP_MS + 5_000,
         );
+      // The pass that finds nothing left in any table is the one that goes back to the daily rhythm.
+      const daily = (r: JobResult) =>
+        r.outcome === "reschedule" &&
+        r.runAt.getTime() > Date.now() + 2 * SWEEP_CATCHUP_MS;
       let last = first;
-      for (let i = 0; i < 20 && (await left()) > 0; i++)
+      for (let i = 0; i < 20 && !daily(last); i++)
         last = (await handler(job, appDb)) as JobResult;
-      // The pass that finds nothing left is the one that goes back to the daily rhythm.
-      last = (await handler(job, appDb)) as JobResult;
       expect(await left()).toBe(0);
       expect(await idsOf(tenantId)).toEqual(["inside"]);
       expect(last.outcome).toBe("reschedule");

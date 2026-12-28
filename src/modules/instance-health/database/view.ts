@@ -31,11 +31,7 @@ export const DATABASE_SIGNALS = [
 // `stale`: the reading behind the value is failing. `firing`: above its threshold for its duration.
 // `muted`: alerting is off for it. `no_data`: never read. `ok`: read, current and within.
 export type DatabaseSignalState =
-  | "ok"
-  | "firing"
-  | "stale"
-  | "muted"
-  | "no_data";
+  "ok" | "firing" | "stale" | "muted" | "no_data";
 
 export interface DatabaseSignalDto extends Omit<InstanceSignalDto, "history"> {
   state: DatabaseSignalState;

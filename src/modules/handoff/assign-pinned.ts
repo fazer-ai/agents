@@ -3,11 +3,7 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { type HandoffConfig, pinnedHandoffTarget } from "./settings";
 
 export type PinnedAssignment =
-  | "agent"
-  | "team"
-  | "routing"
-  | "failed"
-  | "withdrawn";
+  "agent" | "team" | "routing" | "failed" | "withdrawn";
 
 // THE ASSIGNMENT HALF OF A TRANSFER THE RUNTIME MAKES ON ITS OWN, after the status change already
 // took the conversation off the bot: the operator's pinned agent or team, else Chatwoot's routing.

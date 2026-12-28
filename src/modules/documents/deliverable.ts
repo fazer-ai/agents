@@ -10,8 +10,7 @@ export interface DocumentDeliverability {
 }
 
 export type DocumentVerdict =
-  | { ok: true; pdfStorageKey: string }
-  | { ok: false; block: DocumentBlock };
+  { ok: true; pdfStorageKey: string } | { ok: false; block: DocumentBlock };
 
 // Order matters: revoked wins over not-yet-rendered, because a document the team pulled back is a
 // decision and "still rendering" is a state — reporting the state would tell the caller to try

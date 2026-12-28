@@ -188,8 +188,7 @@ export function remapCredRefAt(
 
 // The editor tabs an agent-level credential field can live on, for the import warning's deep link.
 export type CredentialFieldTab =
-  | "general"
-  | (typeof SETTINGS_CREDENTIAL_PATHS)[number]["tab"];
+  "general" | (typeof SETTINGS_CREDENTIAL_PATHS)[number]["tab"];
 
 export interface CredentialRefWrite {
   // Dotted path from the agent row, so a refusal names the field the editor shows rather than the

@@ -556,8 +556,7 @@ export type ConversionFailure = {
 // The marker because libheif's runtime prints its own errors to stdout ahead of the answer.
 export const REPLY_MARKER = "\n<<fazer-ai-media-conversion>>\n";
 export type ConversionHeader =
-  | { ok: true; length: number }
-  | ({ ok: false } & ConversionFailure);
+  { ok: true; length: number } | ({ ok: false } & ConversionFailure);
 
 // The refusal as data, because an Error's class does not survive a process boundary: the caller
 // tells a mismatch (send the original) from a too-large (tell the customer) from a failure by it.

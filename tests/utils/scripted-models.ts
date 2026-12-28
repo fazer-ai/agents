@@ -1013,8 +1013,7 @@ export class SlowReplyModel extends BaseChatModel {
 // property of the request, so the request is what a test has to read). A step is either a tool call
 // or the reply that ends the turn; the last step repeats if the graph asks again.
 export type ScriptStep =
-  | { call: string; args?: Record<string, unknown> }
-  | { reply: string };
+  { call: string; args?: Record<string, unknown> } | { reply: string };
 
 export class ScriptedCaptureModel {
   seen: BaseMessage[][] = [];

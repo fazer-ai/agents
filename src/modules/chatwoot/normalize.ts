@@ -751,11 +751,7 @@ export function phoneReplyMarked(
 // "unsigned" is Chatwoot's own (a greeting, an automation, a survey) or a phone reply whose marks this
 // provider cannot vouch for. Every reader asks here (biome-plugins/one-message-author-reader.grit).
 export type MessageAuthor =
-  | "platform"
-  | "person"
-  | "agent_bot"
-  | "other"
-  | "unsigned";
+  "platform" | "person" | "agent_bot" | "other" | "unsigned";
 
 export function messageAuthor(
   m: {

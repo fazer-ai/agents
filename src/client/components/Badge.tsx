@@ -1,13 +1,7 @@
 import { cn } from "@/client/lib/utils";
 
 type BadgeVariant =
-  | "primary"
-  | "secondary"
-  | "success"
-  | "warning"
-  | "info"
-  | "purple"
-  | "error";
+  "primary" | "secondary" | "success" | "warning" | "info" | "purple" | "error";
 
 // Each tone is its status color over its own soft tint, the pair
 // tests/client/theme-contrast.test.ts measures, so a badge is readable by

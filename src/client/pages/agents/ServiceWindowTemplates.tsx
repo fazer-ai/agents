@@ -772,8 +772,7 @@ export function TemplateChoiceEditor({
 
 // One place a template can be chosen besides the default: a kind, or one reminder offset.
 type Situation =
-  | { kind: ProactiveKind }
-  | { kind: "appointment_reminder"; offset: number };
+  { kind: ProactiveKind } | { kind: "appointment_reminder"; offset: number };
 
 const KIND_ICON: Record<ProactiveKind, LucideIcon> = {
   followup: Hourglass,

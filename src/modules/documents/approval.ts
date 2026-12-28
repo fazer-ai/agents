@@ -45,11 +45,7 @@ import { readRenderContext } from "./templates";
 // only then takes a number, so a rejected or expired request burns none.
 
 export type ApprovalStatus =
-  | "PENDING"
-  | "APPROVED"
-  | "REJECTED"
-  | "EXPIRED"
-  | "CANCELLED";
+  "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED" | "CANCELLED";
 
 // Printed where the number goes on a preview. Text, not a fake number: a reviewer who saw ORC-0042
 // would expect that number on the document approval issues, and the counter may have moved by then.
@@ -82,11 +78,7 @@ export interface ApprovalRequestDto {
 }
 
 export type ApprovalOutcome =
-  | "DELIVERED"
-  | "NOTED"
-  | "NOT_SENT"
-  | "HANDED"
-  | "NO_AGENT";
+  "DELIVERED" | "NOTED" | "NOT_SENT" | "HANDED" | "NO_AGENT";
 
 const SELECT = {
   id: true,

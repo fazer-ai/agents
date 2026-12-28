@@ -351,8 +351,9 @@ const baseAuthController = new Elysia({
   )
   .get(
     "/me",
-    async ({ getAuthUser }) => {
+    async ({ getAuthUser, extendSession }) => {
       const user = await getAuthUser();
+      if (user && !user.isApiKey) await extendSession();
       const providers = config.googleOAuthEnabled
         ? { google: { clientId: config.googleClientId } }
         : {};
@@ -540,7 +541,7 @@ const baseAuthController = new Elysia({
       // NOTE: the new hash revoked every session of this account, this one included. The caller's own
       // cookie is re-signed so whoever made the change stays in. A change is not a sign-in, so the
       // new cookie carries no method and does not stand in for adding a passkey.
-      await setAuthCookie(user, passwordHash);
+      await setAuthCookie(user, passwordHash, { continues: true });
       closeUserSockets(user.id, WS_CLOSE.CREDENTIALS_CHANGED);
       return { success: true };
     },

@@ -28,13 +28,22 @@ The session JWT carries `pwd`, an HMAC of the account's current password hash ke
 - **The caller stays in**: the endpoint re-signs its own cookie under the new hash (not for an API key, which has no cookie), and closes the account's open WebSockets with `4409` (`WS_CLOSE.CREDENTIALS_CHANGED`). The client reconnects on that code, which succeeds for the tab holding the re-issued cookie and fails the upgrade for a revoked one (`docs/realtime.md`).
 - **Deploying this signs every password user out once**, since tokens issued before it carry no fingerprint.
 
+## How long a session lasts
+
+A session ends after 30 days without use, and never later than 180 days after the sign-in, however much it is used. `GET /api/auth/me` extends it (`extendSession` in `src/api/lib/auth.ts`): it writes the cookie again with a later end, only when that moves the end by at least a day or takes it to the 180 days, so a session in daily use gets about one new cookie a day.
+
+- **The extended cookie is the same session**: same `jti`, sign-in method and time, and password fingerprint. Older copies keep working until their own end, and a logout with any of them ends them all.
+- **The 180 days count from the sign-in**, which the token carries as `start`. A password change and an invitation accepted while signed in re-sign the cookie without being a sign-in, so they keep it (`continues` and `proofSessionId` in `setAuthCookie`).
+- **An open page reads the session again** on every way back to it, and once an hour while it stays in view (`src/client/hooks/useSessionReads.ts`), so a console nobody reloads is extended too, and a session ended elsewhere does not look signed in. A page in the background sends `X-Page-Hidden` (`src/shared/page-hidden.ts`) and extends nothing: a forgotten tab does not count as use.
+- **Sessions from before this** (a fixed 7 days) stay signed in and are extended at the next read, counting the 180 days from the token's `iat`. One with no `jti` keeps its own end, since no logout could name its copies.
+
 ## Logging out ends that session
 
-Every session token carries a `jti`, and `POST /api/auth/logout` records it in `ended_sessions` with the token's own expiry before clearing the cookie. `getAuthUser` and `getSessionIdentity` read that row in the same query that reads the user, and refuse a token named there, so a copy of the cookie taken before the logout (another tab, a stolen value, the legacy cookie name) stops working at once, the WebSocket upgrade included.
+Every session token carries a `jti`, and `POST /api/auth/logout` records it in `ended_sessions` before clearing the cookie. `getAuthUser` and `getSessionIdentity` read that row in the same query that reads the user, and refuse a token named there, so a copy of the cookie taken before the logout (another tab, a stolen value, the legacy cookie name) stops working at once, the WebSocket upgrade included.
 
 - **Only that session ends.** Other devices of the same account stay signed in; ending them all is what a password change does (above). The sockets the session already opened are closed with `4401` (`closeSessionSockets`), since a socket checks its session only when it opens.
 - **A re-issued cookie is a new session, and the one it replaces ends** (accepting an invitation, a password change, signing in again): `setAuthCookie` records the browser's previous `jti` as ended (`replaced = true`, which a socket's re-check reads as "reconnect", unlike a logout) and closes its sockets with `4409`, so they reconnect under the new cookie and the browser holds one session at a time. Ending the old one is best effort. When that session was the request's only proof of identity (accepting an invitation while signed in, `proofSessionId`), a logout that ended it first refuses the re-issue with 401; a failure to record is not a refusal there, since the invitation is already consumed.
 - **The account was deleted**: its session can no longer sign in, so the logout succeeds and clears the cookie without recording anything.
-- **The table only holds tokens that could still verify.** Each logout deletes the rows whose expiry has passed, since past it the signature check refuses the token anyway. No job is needed.
+- **The table only holds sessions with a copy that could still verify.** A row is kept 31 days, past the end of any copy extended before the logout, and each logout deletes the rows past that, since the signature check refuses those tokens anyway. No job is needed.
 - **A logout that cannot be recorded answers 503 and keeps the cookie**, so it can be retried instead of looking done while the session lives on. A cookie that does not verify, or no cookie, ends nothing and still answers 200.
 - **Tokens issued before the `jti` existed cannot be named**, so a logout leaves them working until they expire, at most 7 days after the deploy.

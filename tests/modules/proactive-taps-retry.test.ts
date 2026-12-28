@@ -1059,6 +1059,8 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
 
   // Confirmar fails while the customer taps something else, and `moments` say when that happens.
   async function confirmFails(moments: {
+    // The text the first run sent is found in the conversation.
+    landed?: boolean;
     during?: (tapOnce: (button: string) => Promise<unknown>) => Promise<void>;
     onReply?: (tapOnce: (button: string) => Promise<unknown>) => Promise<void>;
     // As the read of the customer's last choice comes back.
@@ -1080,7 +1082,10 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     let confirmCalls = 0;
     const others = {
       now: clock.now,
-      actions: () => conv.actions,
+      actions: () => ({
+        ...conv.actions,
+        findReply: async () => moments.landed === true,
+      }),
       runTool: async () => succeeds(),
     };
     const tapOnce = (button: string) =>
@@ -1194,7 +1199,11 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     await r.tapOnce("Confirmar");
     expect(await r.firstDetail()).not.toContain("chose another option");
     // The agent reads that the steps were taken, beside the record that said the failure gave way.
-    expect((await r.records()).join("\n")).toContain("pendente");
+    const records = await r.records();
+    expect(records.join("\n")).toContain("Etiquetas aplicadas: pendente");
+    expect(
+      records.filter((c) => c.includes("chose another option")),
+    ).toHaveLength(1);
     expect(r.conv.replies).toEqual(["Cancelada", FAILURE]);
     expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
     expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
@@ -1216,7 +1225,8 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
         await tapOnce("Cancelar");
       },
       onChoiceRead: async (tapOnce, nth) => {
-        if (nth === 1) await tapOnce("Confirmar");
+        // The first read is the one before the tool is called.
+        if (nth === 2) await tapOnce("Confirmar");
       },
     });
     expect(r.conv.replies).toEqual(["Cancelada", FAILURE]);
@@ -1232,6 +1242,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
   test("another option tapped as the failure text goes out leaves its steps out, and a return takes them", async () => {
     let once = false;
     const r = await confirmFails({
+      landed: true,
       onReply: async (tapOnce) => {
         if (once) return;
         once = true;
@@ -1245,8 +1256,13 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
       ["Cancelar", "succeeded", false],
     ]);
     await r.tapOnce("Confirmar");
+    expect(r.conv.replies).toEqual(["Cancelada", FAILURE, FAILURE]);
     expect(r.conv.labels.filter((l) => l.includes("pendente"))).toHaveLength(1);
     expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
+    // The resend does not write over the record that tells the steps.
+    expect((await r.records()).join("\n")).toContain(
+      "Etiquetas aplicadas: pendente",
+    );
   });
 
   test("another option still waiting for its call's turn already counts as the choice", async () => {
@@ -1318,7 +1334,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     expect(r.conv.handOffs.filter((t) => t === 22)).toHaveLength(1);
   });
 
-  test("another option tapped before this one, and delivered late, is not the last choice", async () => {
+  test("a tap whose turn or delivery comes after another option was chosen is not run, and a return to it is", async () => {
     const other = { ...actionOption(), index: 1, text: "Cancelar" };
     const d = await seedDispatch({ options: [escapeOption(), other] });
     const conv = fakeConversation();
@@ -1326,10 +1342,11 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     const older = tapOn(d, "Cancelar");
     const answers = [transient(), succeeds()];
     let calls = 0;
+    const olderTool = fakeTool(() => succeeds());
     const deps = {
       now: clock.now,
       actions: () => conv.actions,
-      runTool: async () => succeeds(),
+      runTool: olderTool.runTool,
     };
     await handleProactiveTap({
       tenantId,
@@ -1342,13 +1359,108 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
           return answers.shift() as ActionRun;
         },
         sleep: async (ms: number) => {
-          await handleProactiveTap({ tenantId, ...older, base: appDb, deps });
+          expect(
+            await handleProactiveTap({ tenantId, ...older, base: appDb, deps }),
+          ).toBe("consumed");
           await clock.sleep(ms);
         },
       },
     });
     expect(calls).toBe(2);
+    expect(olderTool.calls).toEqual([]);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+    const row = await suDb.proactiveTap.findFirstOrThrow({
+      where: { chatwootMessageId: older.tap.messageId },
+    });
+    expect(row.outcome).toBe("failed");
+    expect(row.detail).toContain("chose another option");
+    expect(row.finishedAt).not.toBeNull();
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d, "Cancelar"),
+      base: appDb,
+      deps,
+    });
+    expect(olderTool.calls).toHaveLength(1);
     expect(conv.state.replies).toEqual([SUCCESS, SUCCESS]);
+  });
+
+  test("another option chosen while this one waits for its first turn: the action is not run", async () => {
+    resetActionCallsForTest(1);
+    try {
+      const other = {
+        index: 1,
+        text: "Falar com alguém",
+        behavior: { type: "agent" },
+      };
+      const d = await seedDispatch({
+        options: [escapeOption(), other as never],
+      });
+      const conv = fakeConversation();
+      const tool = fakeTool(() => succeeds());
+      const deps = { now: () => NOW, actions: () => conv.actions, ...tool };
+      const release = await takeActionCall();
+      const waiting = queuedTap({ tenantId, ...tapOn(d), base: appDb, deps });
+      const lastChoice = async () =>
+        (
+          await suDb.proactiveDispatch.findUniqueOrThrow({
+            where: { id: d.dispatchId },
+          })
+        ).lastTapOption;
+      while ((await lastChoice()) !== "Confirmar") await Bun.sleep(10);
+      expect(
+        await handleProactiveTap({
+          tenantId,
+          ...tapOn(d, "Falar com alguém"),
+          base: appDb,
+          deps,
+        }),
+      ).toBe("agent");
+      release?.();
+      expect(await waiting).toBe("consumed");
+      expect(tool.calls).toEqual([]);
+      expect(conv.state.replies).toEqual([]);
+      expect(conv.state.labels).toEqual([]);
+    } finally {
+      resetActionCallsForTest();
+    }
+  });
+
+  test("a choice handled by a process of an earlier release, which writes only the tap's row, counts", async () => {
+    const other = { ...actionOption(), index: 1, text: "Cancelar" };
+    const d = await seedDispatch({ options: [escapeOption(), other] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+        sleep: async (ms: number) => {
+          await suDb.proactiveTap.create({
+            data: {
+              tenantId,
+              dispatchId: d.dispatchId,
+              chatwootInstanceId: instanceId,
+              chatwootMessageId: tapOn(d).tap.messageId,
+              optionIndex: 1,
+              optionText: "Cancelar",
+              behavior: "action",
+              outcome: "succeeded",
+              runKey: `${d.dispatchId}:Cancelar`,
+            },
+          });
+          await clock.sleep(ms);
+        },
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([]);
+    expect(conv.state.labels).toEqual([]);
   });
 
   test("another option tapped before this one changes nothing", async () => {
@@ -1379,7 +1491,11 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     const d = await seedDispatch({ options: [escapeOption()] });
     const conv = fakeConversation();
     const clock = fakeClock();
-    const tool = fakeTool(() => transient());
+    let failing = true;
+    const tool = fakeTool(() => {
+      failing = true;
+      return transient();
+    });
     let unreadable = 0;
     // The database, but for the read of the last choice on a dispatch.
     const base = {
@@ -1390,7 +1506,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
             real.$transaction((tx) => {
               const dispatches = new Proxy(tx.proactiveDispatch, {
                 get: (t, k) =>
-                  k === "findUnique"
+                  k === "findUnique" && failing
                     ? () => {
                         unreadable += 1;
                         throw new Error("the read failed");
@@ -1407,7 +1523,7 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
         };
       },
     } as unknown as typeof appDb;
-    await handleProactiveTap({
+    const run = {
       tenantId,
       ...tapOn(d),
       base,
@@ -1417,7 +1533,16 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
         actions: () => conv.actions,
         runTool: tool.runTool,
       },
-    });
+    };
+    // Unread before the first call, nothing is recorded and the delivery is tried again.
+    await expect(handleProactiveTap(run)).rejects.toThrow("the read failed");
+    expect(tool.calls).toHaveLength(0);
+    expect(
+      await suDb.proactiveTap.count({ where: { dispatchId: d.dispatchId } }),
+    ).toBe(0);
+    failing = false;
+    unreadable = 0;
+    await handleProactiveTap(run);
     expect(unreadable).toBeGreaterThan(0);
     expect(tool.calls).toHaveLength(1);
     expect(conv.state.replies).toEqual([FAILURE]);

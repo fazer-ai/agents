@@ -365,15 +365,21 @@ async function choseAnother(
   db: ScopedDb,
   p: { dispatchId: bigint; optionText: string },
 ): Promise<boolean> {
-  const last = await db.proactiveDispatch.findUnique({
+  const noted = await db.proactiveDispatch.findUnique({
     where: { id: p.dispatchId },
-    select: { lastTapOption: true },
+    select: { lastTapMessageId: true, lastTapOption: true },
   });
-  return (
-    last !== null &&
-    last.lastTapOption !== null &&
-    optionKey(last.lastTapOption) !== optionKey(p.optionText)
-  );
+  // A process of an earlier release writes the tap's row alone.
+  const row = await db.proactiveTap.findFirst({
+    where: { dispatchId: p.dispatchId },
+    orderBy: { chatwootMessageId: "desc" },
+    select: { chatwootMessageId: true, optionText: true },
+  });
+  const last =
+    row && row.chatwootMessageId > (noted?.lastTapMessageId ?? 0)
+      ? row.optionText
+      : noted?.lastTapOption;
+  return last != null && optionKey(last) !== optionKey(p.optionText);
 }
 
 // Whether every message the receiver recorded after this one, up to the newest the mirror holds, was
@@ -859,7 +865,10 @@ async function answerTap(
   // The button, not its position: a template edited after the send can give the index to another one.
   const runKey = `${dispatch.id}:${optionKey(option.text)}`;
   const claim = newTapClaim();
-  const insert = async (key: string | null): Promise<bigint | null> => {
+  const insert = async (
+    key: string | null,
+    gone = false,
+  ): Promise<bigint | null> => {
     try {
       const row = await scoped((db) =>
         db.proactiveTap.create({
@@ -874,6 +883,10 @@ async function answerTap(
             runKey: key,
             outcome: behavior === "agent" ? "agent" : "running",
             ...(behavior === "agent" ? {} : claim),
+            // Ended from the start: left `running`, a stop here would hand it to a recovery that resends.
+            ...(gone
+              ? { outcome: "failed", detail: NOT_RUN, finishedAt: new Date() }
+              : {}),
           },
           select: { id: true },
         }),
@@ -892,17 +905,27 @@ async function answerTap(
         })
       : () => {};
   try {
+    // The customer already chose another option, while this tap waited for its call's turn or because it
+    // was delivered late: the action is not run. The row goes in without the key, so a tap that comes back
+    // to this option still runs it.
+    const gone =
+      behavior === "action" &&
+      (await scoped((db) =>
+        choseAnother(db, { dispatchId: dispatch.id, optionText: option.text }),
+      ));
     // The row and the claim that lets it run in one write: apart, a stop between them leaves a row that
     // every later delivery of this message takes as answered. Refused with the key, either the option
     // already ran for this dispatch, and the row goes in without it, or this message has its row.
-    const claimed = behavior === "action" ? await insert(runKey) : null;
-    const tapId = claimed ?? (await insert(null));
+    const claimed =
+      behavior === "action" && !gone ? await insert(runKey) : null;
+    const tapId = claimed ?? (await insert(null, gone));
     if (tapId !== null)
       return await runTap(p, target, {
         firstTurn,
         data,
         timezone,
         runKey,
+        gone,
         held: {
           id: tapId,
           claimedAt: claim.claimedAt,
@@ -1000,6 +1023,9 @@ interface TapRun {
   keptText: string | null;
 }
 
+const NOT_RUN =
+  "not run: the customer chose another option of the same message first";
+
 const CUT_SHORT =
   "the process stopped before the action's answer was known; it was not run again";
 
@@ -1015,6 +1041,8 @@ async function runTap(
     runKey: string;
     held: HeldTap;
     cut?: CutRun;
+    // Not to be run: another option was chosen before its first call.
+    gone?: boolean;
   },
 ): Promise<TapVerdict> {
   const base = p.base ?? basePrisma;
@@ -1065,6 +1093,16 @@ async function runTap(
   }
 
   const action = option.behavior;
+  if (t.gone) {
+    await record({
+      kind: "action",
+      toolName: `${action.tool.kind}:${action.tool.id}`,
+      result: "failed",
+      detail: NOT_RUN,
+      replyText: null,
+    });
+    return "consumed";
+  }
   const actions = (p.deps?.actions ?? defaultActions(base))({
     tenantId: p.tenantId,
     agentId: agent.id,
@@ -1625,9 +1663,9 @@ async function repeatTap(p: {
   };
   const seen = await look();
   let first = seen.first;
+  const cameBack = seen.held !== null && first?.gaveWayAt != null;
   if (first?.sensitive) p.markSensitive();
   if (seen.held !== null && first !== null) {
-    const cameBack = first.gaveWayAt !== null;
     let fate: ReplyFate | "landed" | "lost";
     try {
       fate = await p.endCut(seen.held, first);
@@ -1691,6 +1729,8 @@ async function repeatTap(p: {
           : "the first tap kept no answer to send",
     }),
   );
+  // The end of the run taken over already told it as this tap's, with the steps it took.
+  if (cameBack) return;
   await p.record({
     kind: "action",
     toolName: first?.toolName ?? "?",

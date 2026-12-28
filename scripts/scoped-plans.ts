@@ -64,7 +64,7 @@ const ACCEPTED: { table: string; sql: RegExp; why: string }[] = [
   },
   {
     table: "issued_documents",
-    sql: /^\s*SELECT "id" FROM "issued_documents" .*"title" ILIKE/s,
+    sql: /^\s*SELECT "id" FROM "issued_documents"\s.*"title" ILIKE/s,
     why: "The search of issued documents by title or number, which no index holds: 0.22 s, 0.25 s at worst.",
   },
 ];

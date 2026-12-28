@@ -489,6 +489,13 @@
       ],
       "plugins": ["./biome-plugins/no-vault-entry-write-outside-service.grit"]
     },
+    {
+      "includes": [
+        "src/modules/proactive-messages/tap.ts",
+        "tests/lint/.probe-tap-exit-*/**/*.ts"
+      ],
+      "plugins": ["./biome-plugins/tap-acts-through-exit.grit"]
+    },
     // rename.ts owns a custom tool's name: it moves every setting that refers to the tool with it.
     {
       "includes": [

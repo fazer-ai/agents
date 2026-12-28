@@ -324,6 +324,24 @@ describe("what the agent reads about a tap", () => {
     expect(text).toContain("Não consegui confirmar.");
   });
 
+  test("an action that was not run says so, and never that it ran", () => {
+    for (const [why, reason] of [
+      ["replaced", "outra opção"],
+      ["withdrawn", "reiniciada"],
+    ] as const) {
+      const text = renderTapRecord({
+        ...base,
+        outcome: { kind: "not_run", why },
+      });
+      expect(text).toContain("NÃO foi executada");
+      expect(text).toContain(reason);
+      expect(text).toContain('Opção tocada: "Confirmar"');
+      expect(text).not.toContain("sistema da empresa executou");
+      expect(text).not.toContain("Ação executada");
+      expect(text).not.toContain("falhou");
+    }
+  });
+
   test("an option left to the agent: no automatic action, with the data", () => {
     const text = renderTapRecord({ ...base, outcome: { kind: "agent" } });
     expect(text).toContain("Nenhuma ação automática foi executada");

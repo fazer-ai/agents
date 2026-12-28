@@ -395,9 +395,10 @@ function failed(toolName: string, err: unknown, sensitive: boolean): ActionRun {
 // fails in a way a later call may not, more within the option's retry, with the same arguments. The
 // pause before each starts at `ACTION_RETRY_FIRST_PAUSE_MS` and doubles, stretched to a `Retry-After`;
 // a call that would start past the window ends the retries instead. Answers the last call's run and
-// how many calls there were. `call` never throws (the tap's own wrapper sees to it).
+// how many calls there were, or no run when the first was refused. `call` never throws (the tap's own wrapper sees to it).
 export async function runActionWithRetry(p: {
-  call: () => Promise<ActionRun>;
+  // Null when the call was refused before it was made: the retries end with what there is.
+  call: () => Promise<ActionRun | null>;
   retry: ActionRetry;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
@@ -406,14 +407,14 @@ export async function runActionWithRetry(p: {
   // Waits for the call's turn among every tap's (./action-limit.ts), for each call after the first. False:
   // the process began to stop meanwhile.
   turn?: () => Promise<boolean>;
-  // False once the tap was withdrawn or replaced during a pause (a `/reset`, the agent switched off,
-  // another option chosen): no call for it.
-  stands?: () => Promise<boolean>;
-}): Promise<{ run: ActionRun; attempts: number }> {
+}): Promise<{ run: ActionRun | null; attempts: number }> {
   let deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
   let pause = ACTION_RETRY_FIRST_PAUSE_MS;
+  let last: ActionRun | null = null;
   for (let attempts = 1; ; attempts++) {
     const run = await p.call();
+    if (run === null) return { run: last, attempts: attempts - 1 };
+    last = run;
     if (
       run.ok ||
       !run.transient ||
@@ -433,7 +434,6 @@ export async function runActionWithRetry(p: {
     const asked = p.now().getTime();
     if (p.turn && !(await p.turn())) return { run, attempts };
     deadline += p.now().getTime() - asked;
-    if (p.stands && !(await p.stands())) return { run, attempts };
     pause *= 2;
   }
 }

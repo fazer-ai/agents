@@ -960,7 +960,32 @@ async function runTrafficTickUnlabeled(
 }
 
 // The passes over held conversations with a slot of the drain RIGHT NOW. Per process, as observeRunning.
-const heldRunning = new Set<bigint>();
+const heldRunning = new Map<bigint, HeldSlot>();
+
+interface HeldSlot {
+  kind: ClaimedJob["kind"];
+  // By `performance.now()`, which a change of the machine's clock does not move.
+  since: number;
+  until: number;
+}
+
+// Read by each pass instead of armed as a timer of its own: a timer that never fires would keep the slot
+// until the process restarts, and the drain's interval asks again.
+function freeOverdueHeldSlots(): void {
+  const now = performance.now();
+  for (const [id, slot] of heldRunning) {
+    if (now < slot.until) continue;
+    heldRunning.delete(id);
+    logger.warn(
+      {
+        kind: slot.kind,
+        jobId: String(id),
+        heldMs: Math.round(now - slot.since),
+      },
+      "scheduler: a pass over held conversations has not ended long after its deadline, and its slot was freed",
+    );
+  }
+}
 
 // How long past its deadline a pass may keep its slot. Its turn is ended there, and starts no model call
 // and no tool: what it may still wait for is a call of either already running, each with its own bound.
@@ -986,13 +1011,14 @@ export interface HeldTickOptions {
 // waiting, and holding those permits would stop the follow-ups. Their model calls queue on the model
 // semaphore like any reply, so a run past its deadline keeps its slot, and its place in the tenant's
 // share, until its handler returns: the call it may still hold is one the slots count. For HELD_LATE_MS
-// at most, so none is lost for good. It takes back its own stale claims: the shared tick reaps only
+// at most, and until the next pass. It takes back its own stale claims: the shared tick reaps only
 // between its batches, so a pass whose process died would wait for every follow-up that hangs.
 export function runHeldTick(
   base: PrismaClient,
   opts: HeldTickOptions,
 ): Promise<{ claimed: number; settled: Promise<void> }> {
   return runWithWorkLabel("scheduler:held", async () => {
+    freeOverdueHeldSlots();
     const free = opts.slots - heldRunning.size;
     if (free <= 0) return { claimed: 0, settled: Promise.resolve() };
     const jobs = await claimDueHeldJobs(
@@ -1001,29 +1027,21 @@ export function runHeldTick(
       base,
       new Date(),
       opts.tenantId,
-      [...heldRunning],
+      [...heldRunning.keys()],
     );
-    for (const job of jobs) heldRunning.add(job.id);
     const deadlineMs = jobDeadlineMs(opts.staleMs);
     const slotMs = deadlineMs + (opts.lateMs ?? HELD_LATE_MS);
     const holdSlot = (job: ClaimedJob) => {
-      let held = true;
-      const giveBack = () => {
-        if (!held) return;
-        held = false;
-        clearTimeout(timer);
+      const since = performance.now();
+      const slot = { kind: job.kind, since, until: since + slotMs };
+      heldRunning.set(job.id, slot);
+      return () => {
+        // This run's outcome can still be being written when its row is claimed again: the slot under
+        // the id is then the later run's.
+        if (heldRunning.get(job.id) !== slot) return;
         heldRunning.delete(job.id);
         opts.onFreed?.();
       };
-      const timer = setTimeout(() => {
-        logger.warn(
-          { kind: job.kind, jobId: String(job.id), heldMs: slotMs },
-          "scheduler: a pass over held conversations has not ended long after its deadline, and its slot was freed",
-        );
-        giveBack();
-      }, slotMs);
-      timer.unref?.();
-      return giveBack;
     };
     // allSettled: runClaimed never re-throws, but a stray throw must not strand a slot.
     const settled = Promise.allSettled(

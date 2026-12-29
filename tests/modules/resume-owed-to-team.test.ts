@@ -39,6 +39,7 @@ import {
 import {
   announceFailedTurn,
   FAILURE_NOTICE_COOLDOWN_MS,
+  oweLostTurn,
 } from "@/modules/conversations/failure-note";
 import {
   armHeldConversations,
@@ -57,6 +58,7 @@ import { announceReaped, runClaimed } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { flowLogRows } from "@/tests/utils/flowlog";
 import { outboundUrl } from "@/tests/utils/outbound";
+import { until } from "@/tests/utils/poll";
 import {
   dropReengageWorld,
   type ReengageWorld,
@@ -1802,6 +1804,122 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     await next(lost);
     expect(cw.status).toBe("open");
     expect(cw.notes).toHaveLength(1);
+  });
+
+  // A tap whose action the process died in: the recovery that would have ended it gave up.
+  test("a lost tap on a fixed action's button reaches the team", async () => {
+    const lost = await lose("a recovery that died");
+    const convId = Number(lost.dedupeKey.split(":").at(-1));
+    const { tenantId } = world;
+    const unique = `${process.pid}-${seq}`;
+    const integration = await suDb.integrationInstance.create({
+      data: { tenantId, catalogType: "GENERIC", name: `erp-${unique}` },
+    });
+    const definition = await suDb.proactiveMessageDefinition.create({
+      data: {
+        tenantId,
+        agentId: world.agentId,
+        key: `lembrete-${unique}`,
+        name: "Lembrete",
+        template: {},
+        options: [],
+      },
+    });
+    const delivery = await suDb.inboundDelivery.create({
+      data: {
+        tenantId,
+        integrationInstanceId: integration.id,
+        dedupeKey: `tap-${unique}`,
+        payload: {},
+      },
+    });
+    const dispatch = await suDb.proactiveDispatch.create({
+      data: {
+        tenantId,
+        integrationInstanceId: integration.id,
+        definitionId: definition.id,
+        definitionKey: definition.key,
+        eventId: `ev-${unique}`,
+        inboundDeliveryId: delivery.id,
+        status: "sent",
+        chatwootInstanceId: world.instanceId,
+        chatwootConversationId: convId,
+        chatwootMessageId: 9,
+        conversationId: lost.id,
+      },
+    });
+    await suDb.proactiveTap.create({
+      data: {
+        tenantId,
+        dispatchId: dispatch.id,
+        chatwootInstanceId: world.instanceId,
+        chatwootMessageId: 10,
+        optionIndex: 0,
+        optionText: "Confirmar",
+        behavior: "action",
+        outcome: "running",
+      },
+    });
+    cw.down = false;
+    cw.messages = [
+      {
+        ...customer(10),
+        content: "Confirmar",
+        content_attributes: {
+          in_reply_to: 9,
+          button_reply: { type: "button_reply", id: "0", title: "Confirmar" },
+        },
+      },
+    ];
+    await next(lost);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a failure that waits for the doubt's row to be written reads it", async () => {
+    const o = await doubt(["lost"]);
+    const threadId = o.dedupeKey.slice(o.dedupeKey.indexOf(":") + 1);
+    await suDb.schedulerJob.deleteMany({ where: { id: o.rowId } });
+    let written = () => {};
+    const holding = new Promise<void>((resolve) => {
+      written = resolve;
+    });
+    let held = () => {};
+    const locked = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const doubting = suDb.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`resume-arm:${threadId}`})::bigint)`;
+      held();
+      await holding;
+      const { id: _, ...row } = o.armed as NonNullable<typeof o.armed>;
+      await tx.schedulerJob.create({
+        data: { ...row, payload: row.payload as object },
+      });
+    });
+    await locked;
+    const failing = oweLostTurn({
+      tenantId: world.tenantId,
+      instanceId: world.instanceId,
+      chatwootConversationId: Number(threadId.split(":")[2]),
+      messageId: 10,
+      error: new Error("boom"),
+      base: appDb,
+    });
+    // The failure stands behind the doubt's lock.
+    await until("the failure to wait for the lock", async () => {
+      const [row] = await suDb.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted
+          AND objid::bigint = (hashtext(${`resume-arm:${threadId}`})::bigint & 4294967295)`;
+      return row?.n === 1;
+    });
+    written();
+    await Promise.all([doubting, failing]);
+    const row = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId: world.tenantId, dedupeKey: o.dedupeKey },
+    });
+    expect(row.payload).toEqual(o.armed?.payload ?? null);
   });
 
   for (const [what, over, status] of [

@@ -760,16 +760,17 @@ async function runResume(
     });
     return DONE;
   };
-  // A lost turn whose message has nothing in it for a model: the question before it is not in the tail, so
-  // only an answer since ends it, as the hand-over with Chatwoot up reads no content either.
-  const blank =
+  // The tail leaves out a blank message, whose burst had a question before it, and a tap a fixed action
+  // took, whose run may have died. The row says the turn was lost, so only an answer since ends it, as the
+  // hand-over with Chatwoot up asks nothing of the message.
+  const leftOut =
     lost &&
     !tail.settled &&
-    pendingIncoming(page, sinceMessageId - 1).length === 0 &&
+    tail.byNobodyElse.length === 0 &&
     !page.some(
       (m) => m.id > sinceMessageId && answersCustomer(m, inbox.provider),
     );
-  if (tail.owed.length === 0 && !blank) {
+  if (tail.owed.length === 0 && !leftOut) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
     // leaves a claim nobody gives back: no later turn may answer them, so the conversation goes to the
     // team. Only an error newer than the claim, or a reply missing from the thread, tells it from an

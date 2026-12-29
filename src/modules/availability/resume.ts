@@ -143,6 +143,8 @@ export async function armLostTurn(params: {
   await retryWhileTransactionNeverStarted(
     () =>
       runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) => {
+        // The row is read and then written: two failures of one conversation take turns.
+        await withEntityLock(db, `resume-arm:${threadId}`, async () => {});
         const conv = await db.conversation.findUnique({
           where: {
             tenantId_chatwootInstanceId_chatwootConversationId: {

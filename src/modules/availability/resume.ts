@@ -119,6 +119,17 @@ export async function settleOpenForTeam(params: {
 // Past the mirror's status claim that the refused hand-over leaves.
 const LOST_TURN_RETRY_DELAY_MS = 60_000;
 
+// A reply whose send Chatwoot neither confirmed nor denied, by the ids its messages carry (`replySendId`).
+export interface ReplyInDoubt {
+  // Of every message of it that was tried.
+  keys: string[];
+  // Each entry is the messages that make it whole when all of them are there: the voice note, or the
+  // text sent in its place.
+  parts: string[][];
+  // Part of it was confirmed.
+  partial: boolean;
+}
+
 // Arms the hand-over that did not happen (`announceFailedTurn`), with the agent the inbox has now. A
 // conversation the mirror never learned has no agent to ask about and arms nothing. Throws when it cannot.
 export async function armLostTurn(params: {
@@ -133,8 +144,7 @@ export async function armLostTurn(params: {
   // The failure note already left, and Chatwoot was asked to open the conversation.
   told: boolean;
   opening: boolean;
-  // A reply was written and Chatwoot neither confirmed nor denied its send: the keys of its messages.
-  replyKeys?: string[];
+  reply?: ReplyInDoubt;
   now?: Date;
   base?: PrismaClient;
 }): Promise<void> {
@@ -175,8 +185,8 @@ export async function armLostTurn(params: {
             : null;
         // A reply in doubt over this message or a newer one already answers for it, by its key.
         if (
-          !params.replyKeys &&
-          Array.isArray(live?.replyKeys) &&
+          !params.reply &&
+          live?.reply &&
           (lastSilencedOf(live) ?? 0) >= newest
         )
           return;
@@ -197,7 +207,7 @@ export async function armLostTurn(params: {
             [OWES_TEAM_ERROR]: params.error,
             ...(told ? { teamTold: true } : {}),
             ...(params.opening ? { teamOpening: true } : {}),
-            ...(params.replyKeys ? { replyKeys: params.replyKeys } : {}),
+            ...(params.reply ? { reply: { ...params.reply } } : {}),
           },
           rearm: "new-work",
         });
@@ -259,8 +269,8 @@ export interface OwedToTeam {
   told: boolean;
   // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
   opening: boolean;
-  // The reply whose send is in doubt (`replySendId`). In the conversation, nothing is owed.
-  replyKeys: string[] | null;
+  // The reply whose send is in doubt. Whole in the conversation, nothing is owed.
+  reply: ReplyInDoubt | null;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -274,9 +284,7 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     error: typeof error === "string" && error !== "" ? error : null,
     told: payload.teamTold === true,
     opening: payload.teamOpening === true,
-    replyKeys: Array.isArray(payload.replyKeys)
-      ? payload.replyKeys.map(String)
-      : null,
+    reply: payload.reply ? (payload.reply as ReplyInDoubt) : null,
   };
 }
 

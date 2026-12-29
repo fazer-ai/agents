@@ -125,7 +125,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     refuseNotes: false,
     // What happens to each public message, in order: it lands, it is refused, or it lands and the answer
     // is lost. Chatwoot is down from the first that is not answered.
-    sends: [] as ("lands" | "refused" | "lost")[],
+    // Turned down is Chatwoot up and refusing that message.
+    sends: [] as ("lands" | "refused" | "lost" | "turned down")[],
     // The send id of each public message this app tried, whatever became of it.
     tried: [] as string[],
     status: "pending",
@@ -224,6 +225,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           : JSON.parse(String(init?.body));
         const fate = body.private ? undefined : cw.sends.shift();
         if (fate) {
+          if (fate === "turned down") return json({}, 422);
           const id = 20 + cw.messages.length;
           if (fate !== "refused") cw.messages.push(ours(id, body));
           if (fate === "lands") return json({ id });
@@ -2161,8 +2163,9 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
   test("a reply written late, between the first read and the opening, opens nothing", async () => {
     const o = await doubt(["refused"]);
     await tenMinutesOn(o);
-    const key = (o.armed?.payload as { replyKeys: string[] } | undefined)
-      ?.replyKeys[0];
+    const sendId = (
+      o.armed?.payload as { reply: { parts: string[][] } } | undefined
+    )?.reply.parts[0]?.[0];
     const faked = globalThis.fetch;
     let reads = 0;
     globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
@@ -2174,7 +2177,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       if (read && ++reads === 2)
         cw.messages.push(
           ours(30, {
-            content_attributes: { fazer_ai_send_id: `reply:${key}:a` },
+            content_attributes: { fazer_ai_send_id: sendId },
           }),
         );
       return answer;
@@ -2223,17 +2226,106 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect((await rowOf(o)).status).toBe("DONE");
   });
 
-  test("one part landed and the next did not: an answer, as with Chatwoot up", async () => {
-    const o = await doubt(
-      ["lands", "refused"],
-      "Entregamos sim, todos os dias da semana.\n\nQual é o seu bairro, por favor?",
-      { split: { enabled: true, minDelayMs: 0, maxDelayMs: 0 } },
-    );
-    expect(cw.messages).toHaveLength(2);
-    expect(o.armed).toBeNull();
+  const TWO_PARTS =
+    "Entregamos sim, todos os dias da semana.\n\nQual é o seu bairro, por favor?";
+  const inParts = { split: { enabled: true, minDelayMs: 0, maxDelayMs: 0 } };
+  const said = () =>
+    (cw.messages as { message_type: number; content: string }[])
+      .filter((m) => m.message_type !== 0)
+      .map((m) => m.content);
+  const INCOMPLETE = "A resposta do agente chegou incompleta.";
+  // Told once that half of a reply is missing, and nothing more said to the customer.
+  async function expectIncomplete(o: Owed) {
+    const before = said();
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+    expect(cw.notes[0]).toContain(INCOMPLETE);
+    expect(cw.notes[0]).toContain("Ela foi aberta para a equipe assumir.");
+    expect(cw.notes[0]).not.toContain("não conseguiu responder");
+    expect(said()).toEqual(before);
+    expect((await rowOf(o)).status).toBe("DONE");
+  }
+  async function expectAnswered(o: Awaited<ReturnType<typeof doubt>>) {
+    expect(o.armed?.status).toBe("PENDING");
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  }
+
+  for (const [sends, first] of [
+    [["lands", "refused"], "confirmed"],
+    [["lost", "refused"], "with its answer lost"],
+  ] as const)
+    test(`the first part landed, ${first}, and the next did not: the team is told the reply is incomplete`, async () => {
+      const o = await doubt([...sends], TWO_PARTS, inParts);
+      expect(said()).toHaveLength(1);
+      await expectIncomplete(o);
+    });
+
+  test("every part landed, the last with its answer lost: the conversation stays with the agent", async () => {
+    const o = await doubt(["lands", "lost"], TWO_PARTS, inParts);
+    expect(said()).toHaveLength(2);
+    await expectAnswered(o);
   });
 
-  test("a voice note that landed with its answer lost is the reply, though the text after it did not", async () => {
+  test("the missing part written late, before the opening, completes the reply", async () => {
+    const o = await doubt(["lands", "refused"], TWO_PARTS, inParts);
+    // Under the id it was tried with.
+    cw.messages.push(
+      ours(30, { content_attributes: { fazer_ai_send_id: cw.tried.at(-1) } }),
+    );
+    await expectAnswered(o);
+  });
+
+  test("a part Chatwoot turned down while it was up stays with the agent, as before", async () => {
+    const o = await doubt(["lands", "turned down"], TWO_PARTS, inParts);
+    expect(said()).toHaveLength(1);
+    expect(o.armed).toBeNull();
+    expect(cw.notes).toEqual([]);
+  });
+
+  test("a Chatwoot that stores no send id does not prove that the parts are all there", async () => {
+    const o = await doubt(["lands", "refused"], TWO_PARTS, inParts);
+    for (const m of cw.messages)
+      delete (m as { content_attributes?: object }).content_attributes;
+    await expectIncomplete(o);
+  });
+
+  test("half a reply does not answer the message even when nothing in it is for a model", async () => {
+    const o = await doubt(["lands", "refused"], TWO_PARTS, inParts);
+    Object.assign(cw.messages[0] ?? {}, { content: "" });
+    await expectIncomplete(o);
+  });
+
+  test("the customer wrote again after half a reply and the agent answered: nothing is opened", async () => {
+    const o = await doubt(["lands", "refused"], TWO_PARTS, inParts);
+    await tenMinutesOn(o);
+    cw.messages.push(
+      {
+        ...customer(31),
+        created_at: Math.floor(Date.now() / 1000),
+      },
+      ours(32, { content_attributes: { fazer_ai_send_id: "reply:nova:a" } }),
+    );
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId: world.tenantId,
+        conversationId: o.id,
+        messageId: 31,
+        reason: "CLAIMED",
+      },
+    });
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
+  // A turn that answers in audio, through the contact's preference.
+  async function spoken(sends: (typeof cw)["sends"], reply: string) {
     const key = await suDb.vaultEntry.findFirstOrThrow({
       where: { tenantId: world.tenantId },
       select: { id: true },
@@ -2250,8 +2342,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       update: { voiceReply: true },
     });
     const o = await doubt(
-      ["lost"],
-      "Entregamos sim.",
+      sends,
+      reply,
       {
         split: { enabled: false },
         tts: {
@@ -2269,21 +2361,32 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       where: contact,
       data: { voiceReply: null },
     });
-    expect((cw.messages.at(-1) as { content: string }).content).toBe("voz");
+    expect(said()).toEqual(["voz"]);
+    return o;
+  }
+
+  test("a voice note that landed with its answer lost is the reply, though the text after it did not", async () => {
+    const o = await spoken(["lost"], "Entregamos sim.");
     // Two replies to whoever reads the keys: a refused voice note is superseded by the text sent after it.
     const keys = new Set(cw.tried.map(replyKeyOf));
     expect(keys.size).toBe(2);
     expect(
       new Set(
-        (o.armed?.payload as { replyKeys: string[] } | undefined)?.replyKeys,
+        (o.armed?.payload as { reply: { keys: string[] } } | undefined)?.reply
+          .keys,
       ),
     ).toEqual(keys as Set<string>);
-    expect(o.armed?.status).toBe("PENDING");
-    await tenMinutesOn(o);
-    await next(o);
-    expect(cw.status).toBe("pending");
-    expect(cw.notes).toEqual([]);
+    await expectAnswered(o);
   });
+
+  for (const audio of ["lands", "lost"] as const)
+    test(`a voice note that ${audio === "lands" ? "landed" : "landed with its answer lost"}, whose link in writing did not: incomplete`, async () => {
+      const o = await spoken(
+        audio === "lands" ? ["lands", "refused"] : ["lost"],
+        "Claro, o cardápio completo com todos os preços está em https://exemplo.com.br/cardapio e a entrega é grátis no seu bairro.",
+      );
+      await expectIncomplete(o);
+    });
 
   test("the turn that failed after the doubt does not take the reply's key away", async () => {
     const o = await doubt(["lost"]);

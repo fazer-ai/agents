@@ -16,6 +16,7 @@ import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import { withLateSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
+import type { ReplyInDoubt } from "@/modules/availability/resume";
 import {
   overlayMediaAnnotations,
   stashMediaAnnotation,
@@ -2009,7 +2010,7 @@ async function runScopedTurnBody(
     const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
     const newReplyKey = (): string => {
       const key = crypto.randomUUID();
-      replyKeys.push(key);
+      sentReply.keys.push(key);
       return key;
     };
     // A URL or an e-mail address is never said: it follows the voice note in writing, or the
@@ -2058,6 +2059,8 @@ async function runScopedTurnBody(
           // One reply: the voice note and the text that follows it share the key. A text sent in its place
           // has its own, or the resend of a refused voice note would not see that text.
           const replyKey = newReplyKey();
+          const audioSendId = replySendId(replyKey);
+          if (spoken.written.length === 0) sentReply.parts.push([audioSendId]);
           const sent = await client.sendAudioMessage(
             conversationId,
             tts.audio,
@@ -2071,7 +2074,7 @@ async function runScopedTurnBody(
               // NOTE: The operator's words keep Chatwoot's Liquid in that text.
               ...(modelText ? {} : { byOperator: true }),
               ...(inReplyTo != null ? { inReplyTo } : {}),
-              sendId: replySendId(replyKey),
+              sendId: audioSendId,
             },
           );
           // Upstream Chatwoot drops `attachments_metadata` and `content` cannot carry a caption
@@ -2113,6 +2116,7 @@ async function runScopedTurnBody(
             modelText,
             replyKey,
           );
+          if (items.wholeWith) sentReply.parts.push(items.wholeWith);
           return { ...items, delivered: 1 + items.delivered };
         }
       } catch (e) {
@@ -2173,6 +2177,7 @@ async function runScopedTurnBody(
       inReplyTo,
     );
     if (balloons.heldBack) return "superseded";
+    if (balloons.wholeWith) sentReply.parts.push(balloons.wholeWith);
     logger.info(
       "chatwoot agent replied: conv=%s thread=%s len=%d balloons=%d partial=%s",
       String(conversationId),
@@ -2191,8 +2196,8 @@ async function runScopedTurnBody(
   let sentAttachment = false;
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
-  // The keys of what this turn handed to Chatwoot, by which a send in doubt is found later.
-  const replyKeys: string[] = [];
+  // What this turn handed to Chatwoot, by which a send in doubt is settled later.
+  const sentReply: ReplyInDoubt = { keys: [], parts: [], partial: false };
   // The reply is text an earlier message of this turn carried; it rides on the closing line
   // only if it reached the customer.
   let replyRecovered = false;
@@ -3666,6 +3671,8 @@ async function runScopedTurnBody(
         return settled(postedOnFiles);
       }
       deliveredBalloons = delivered.delivered;
+      // Part of it landed and the rest is not known: an answer to every reader but the row that asks later.
+      sendUnconfirmed ||= delivered.unproven;
       // An attendance the customer did not fully receive (text or files) does not close, while
       // the outcome still settles the burst, since a re-run would send the delivered part twice.
       const posted = postedOutcomeFor({
@@ -3790,18 +3797,17 @@ async function runScopedTurnBody(
       const asked =
         params.claimReply?.messageIds ??
         (params.messageId == null ? [] : [params.messageId]);
-      if (
-        answer === "unconfirmed" &&
-        flow.source === "inbox" &&
-        asked.length > 0
-      )
+      if (sendUnconfirmed && flow.source === "inbox" && asked.length > 0)
         await oweLostTurn({
           tenantId,
           instanceId,
           chatwootConversationId: conversationId,
           messageId: Math.min(...asked),
           newestMessageId: Math.max(...asked),
-          replyKeys,
+          reply: {
+            ...sentReply,
+            partial: deliveredBalloons !== null || sentAttachment,
+          },
           error: new Error(
             "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",
           ),

@@ -12,7 +12,7 @@ import {
 import { turnOwnsThread } from "@/graph/thread-claim";
 import { sanitizeErrorMessage } from "@/lib/redact";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { armLostTurn } from "@/modules/availability/resume";
+import { armLostTurn, type ReplyInDoubt } from "@/modules/availability/resume";
 import {
   claimOpenForHumanQueue,
   conversationOwnershipNow,
@@ -329,11 +329,15 @@ export async function turnRunning(p: {
 // Markdown, which Chatwoot renders in a private note. The first line is what an operator scanning
 // the conversation reads, so it says what happened; the second says what was done about it, which
 // is the part that tells them whether anyone has the conversation yet.
-export function noteText(reason: string, opened: boolean): string {
+export function noteText(
+  reason: string,
+  opened: boolean,
+  what = "O agente não conseguiu responder esta conversa.",
+): string {
   // The reason is an error message: a backtick in it would close the code span early.
   const quoted = reason.replace(/`/g, "'").replace(/\s+/g, " ").trim();
   return [
-    "**⚠️ O agente não conseguiu responder esta conversa.**",
+    `**⚠️ ${what}**`,
     opened
       ? "Ela foi aberta para a equipe assumir."
       : "Alguém da equipe precisa assumir.",
@@ -406,7 +410,7 @@ export async function oweLostTurn(
     newestMessageId?: number;
     told?: boolean;
     opening?: boolean;
-    replyKeys?: string[];
+    reply?: ReplyInDoubt;
   },
 ): Promise<void> {
   try {
@@ -424,7 +428,7 @@ export async function oweLostTurn(
       error: sanitizeErrorMessage(p.error),
       told: p.told ?? false,
       opening: p.opening ?? false,
-      replyKeys: p.replyKeys,
+      reply: p.reply,
       base: p.base,
     });
   } catch (err) {

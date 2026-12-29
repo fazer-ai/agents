@@ -579,12 +579,18 @@ async function runResume(
       after: sinceMessageId - 1,
       reactionArmed: true,
     });
-  // The reply whose send was in doubt, or a part of it: a part is an answer, as with Chatwoot up. One the
-  // channel refused is here too, and its resend is the channel's (../chatwoot/channel-failure.ts).
+  // The reply whose send was in doubt, whole. A message the channel refused is here too, and its resend is
+  // the channel's (../chatwoot/channel-failure.ts).
+  const reply = owed?.reply ?? null;
   const landed = (rows: ChatwootMessageRow[]) =>
-    rows.some((m) => owed?.replyKeys?.includes(replyKeyOf(m.sendId) ?? ""));
+    reply?.parts.some((ids) =>
+      ids.every((id) => rows.some((m) => m.sendId === id)),
+    ) === true;
+  const ofTheReply = (m: ChatwootMessageRow) =>
+    reply?.keys.includes(replyKeyOf(m.sendId) ?? "") === true;
   const page = await readTail();
   if (landed(page)) return standDown("the reply in doubt had landed");
+  const incomplete = reply !== null && (reply.partial || page.some(ofTheReply));
   const tail = await splitTail(page);
   // The late tries reach past the opening, so the customer may have written to an agent that is answering:
   // that turn comes first, since opening the conversation would drop its reply.
@@ -663,10 +669,16 @@ async function runResume(
     try {
       await client.sendPrivateNote(
         conversationId,
-        noteText(
-          due.error ?? "the conversation could not be opened for the team",
-          opened,
-        ),
+        incomplete
+          ? noteText(
+              "o Chatwoot saiu do ar durante o envio, e parte da resposta não está na conversa",
+              opened,
+              "A resposta do agente chegou incompleta.",
+            )
+          : noteText(
+              due.error ?? "the conversation could not be opened for the team",
+              opened,
+            ),
       );
       learned.teamTold = true;
       return true;
@@ -771,6 +783,7 @@ async function runResume(
       (m) =>
         m.id > sinceMessageId &&
         answersCustomer(m, inbox.provider) &&
+        !ofTheReply(m) &&
         // Named as something else, a slow tool's word among them.
         (!m.sendId || replyKeyOf(m.sendId) !== null),
     );
@@ -789,7 +802,10 @@ async function runResume(
             conversationDbId: conv.id,
             messageIds: tail.byNobodyElse.map((m) => m.id),
             errorAt: conv.lastErrorAt,
-            doubt: owed?.replyKeys ? owed.since : null,
+            doubt: reply ? (owed?.since ?? null) : null,
+            // Messages with no name say that a reply is there, not that every part of it is.
+            unnamedAnswers:
+              !incomplete && reply?.parts.some((p) => p.length === 1) === true,
             page,
             whatsappProvider: inbox.provider,
             now,
@@ -996,6 +1012,7 @@ async function claimWithoutReply(p: {
   // Since when the row has a send in doubt. The doubt records an error too, which proves nothing, and
   // over that turn's claim a message named after another send is not the reply.
   doubt: Date | null;
+  unnamedAnswers: boolean;
   page: readonly ChatwootMessageRow[];
   whatsappProvider: string | null;
   now: Date;
@@ -1020,7 +1037,7 @@ async function claimWithoutReply(p: {
   const replied = p.page.some(
     (m) =>
       answersCustomer(m, p.whatsappProvider) &&
-      !(inDoubt && m.sendId) &&
+      !(inDoubt && (m.sendId || !p.unnamedAnswers)) &&
       (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
   );
   if (replied) return "no";

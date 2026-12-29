@@ -2,9 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { Client } from "pg";
 import { dbProbeFailed } from "@/tests/db-gate";
 
-// The dashboard's two kept-days tables are gone from the migrated database. The file that drops them runs
-// statement by statement, as Prisma sends it, on a PROBE database, which holds the tables it names with
-// the one foreign key they had.
+// The dashboard's two kept-days tables are gone from the migrated database. The file that drops them
+// is one statement, and runs on a PROBE database, which holds the tables it names with the one foreign
+// key they had.
 
 const MIGRATION =
   "prisma/migrations/20261229220000_drop_kept_days/migration.sql";
@@ -25,14 +25,9 @@ if (suUrl) {
 }
 const suDb = su as Client;
 
-// Split at each `;` outside a `$$` body.
-async function statements(): Promise<string[]> {
-  const text = (await Bun.file(MIGRATION).text()).replace(/--.*$/gm, "");
-  return text
-    .split(/;(?=(?:[^$]*\$\$[^$]*\$\$)*[^$]*$)/)
-    .map((s) => s.trim())
-    .filter((s) => s !== "");
-}
+const migrate = async (c: Client) => {
+  await c.query(await Bun.file(MIGRATION).text());
+};
 
 async function keptDays(c: Client): Promise<string[]> {
   const { rows } = await c.query<{ v: string }>(
@@ -98,22 +93,11 @@ describe.skipIf(!dbUp)("migration: the kept days' tables", () => {
       expect(await keptDays(c)).toContain("dashboard_days");
       expect(await keptDays(c)).toContain("dashboard_dirty");
       for (let run = 0; run < 2; run++) {
-        for (const s of await statements()) await c.query(s);
+        await migrate(c);
         expect(await keptDays(c)).toEqual([]);
       }
       expect((await c.query("SELECT id FROM tenants")).rowCount).toBe(2);
     });
-  });
-
-  test("stopped after any of its transactions, it finishes when run again from the top", async () => {
-    const all = await statements();
-    const commits = all.flatMap((s, i) => (s === "COMMIT" ? [i] : []));
-    expect(commits).toHaveLength(2);
-    for (const end of commits)
-      await onProbe(async (c) => {
-        for (const s of [...all.slice(0, end + 1), ...all]) await c.query(s);
-        expect(await keptDays(c)).toEqual([]);
-      });
   });
 
   // The earlier release serves while this runs, and the cascade reaches `dashboard_days` with `tenants`
@@ -127,9 +111,7 @@ describe.skipIf(!dbUp)("migration: the kept days' tables", () => {
         );
         await deleting.query("BEGIN");
         await deleting.query("UPDATE tenants SET name = 'gone' WHERE id = 1");
-        const migration = (async () => {
-          for (const s of await statements()) await c.query(s);
-        })();
+        const migration = migrate(c);
         // Handled below; without this a rejection before that await fails the run on its own.
         migration.catch(() => {});
         await untilWaiting(rows[0]?.pid as number);
@@ -146,52 +128,39 @@ describe.skipIf(!dbUp)("migration: the kept days' tables", () => {
     });
   });
 
-  // While the migration waits for `tenants`, whoever asks for it next waits behind the migration.
-  test("behind a long transaction it lets the others through, and finishes once that ends", async () => {
-    await onProbe(async (c) => {
-      const holding = await connect();
-      const serving = await connect();
-      try {
-        const { rows } = await c.query<{ pid: number }>(
-          "SELECT pg_backend_pid() AS pid",
-        );
-        await holding.query("BEGIN");
-        await holding.query("SELECT 1 FROM tenants");
-        await serving.query("SET statement_timeout = '3s'");
-        let done = false;
-        const migration = (async () => {
-          for (const s of await statements()) await c.query(s);
-          done = true;
-        })();
-        migration.catch(() => {});
-        for (let i = 0; i < 2; i++) {
-          await untilWaiting(rows[0]?.pid as number);
-          await serving.query("UPDATE tenants SET name = 'c' WHERE id = 2");
-        }
-        expect(done).toBe(false);
-        await holding.query("COMMIT");
-        await migration;
-        expect(await keptDays(c)).toEqual([]);
-      } finally {
-        await holding.end();
-        await serving.end();
-      }
-    });
-  });
-
-  test("`tenants` is locked only for the drop that needs it", async () => {
-    await onProbe(async (c) => {
-      const locked: boolean[] = [];
-      for (const s of await statements()) {
-        if (s === "COMMIT") {
-          const { rowCount } = await c.query(
-            "SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND relation = 'tenants'::regclass",
+  // Whoever asks for a table the migration waits for waits behind the migration.
+  test.each(["tenants", "dashboard_dirty", "dashboard_days"])(
+    "with %s read by a long transaction it lets the others through, and finishes once that ends",
+    async (table) => {
+      await onProbe(async (c) => {
+        const holding = await connect();
+        const serving = await connect();
+        try {
+          const { rows } = await c.query<{ pid: number }>(
+            "SELECT pg_backend_pid() AS pid",
           );
-          locked.push(Boolean(rowCount));
+          await holding.query("BEGIN");
+          await holding.query(`SELECT 1 FROM ${table}`);
+          await serving.query("SET statement_timeout = '3s'");
+          let done = false;
+          const migration = migrate(c).then(() => {
+            done = true;
+          });
+          migration.catch(() => {});
+          for (let i = 0; i < 2; i++) {
+            await untilWaiting(rows[0]?.pid as number);
+            await serving.query("UPDATE tenants SET name = 'c' WHERE id = 2");
+            await serving.query(`SELECT pg_total_relation_size('${table}')`);
+          }
+          expect(done).toBe(false);
+          await holding.query("COMMIT");
+          await migration;
+          expect(await keptDays(c)).toEqual([]);
+        } finally {
+          await holding.end();
+          await serving.end();
         }
-        await c.query(s);
-      }
-      expect(locked).toEqual([false, true]);
-    });
-  });
+      });
+    },
+  );
 });

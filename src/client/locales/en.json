@@ -2948,7 +2948,7 @@
       "kbReusedDocsSkipped_one": "Knowledge base \"{{name}}\" already existed and was reused; its {{count}} bundled document was not imported.",
       "kbReusedDocsSkipped_other": "Knowledge base \"{{name}}\" already existed and was reused; its {{count}} bundled documents were not imported.",
       "knowledgeBaseNameUnusable": "Knowledge base \"{{name}}\" has a name this platform cannot store, so it was not imported. The rest of the agent was.",
-      "knowledgeSourceExcluded": "It left out these articles, by id: {{excluded}}.",
+      "knowledgeSourceExcluded": "The original source left out these articles, by id: {{excluded}}.",
       "knowledgeSourceNotConnected": "Knowledge base \"{{name}}\" was imported without its help center source, so it does not sync articles. The original was {{url}} (portal \"{{slug}}\", language {{locale}}, every {{intervalMinutes}} minutes). Set the source on the base if that help center belongs to this workspace.",
       "knowledgeSourceUnusable": "Knowledge base \"{{name}}\" was imported without its help center source, which this platform cannot store. Set the source again on the base.",
       "mcpGrantNotFound": "MCP server \"{{name}}\" was not found, so its grant was skipped.",

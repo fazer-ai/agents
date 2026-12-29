@@ -3742,6 +3742,8 @@ describe.skipIf(!dbUp)("agent export/import with KB documents", () => {
 // bundle came from. Its documents keep their article ids, because without them setting the source at
 // the destination would read every one as curated and create a second copy of each article.
 describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
+  // Long enough that a shortened list would drop ids and cut one in half.
+  const LEFT_OUT = Array.from({ length: 60 }, (_, i) => 1001 + i);
   let srcTenant = 0n;
   let dstTenant = 0n;
   let srcAgentId = 0n;
@@ -3827,7 +3829,7 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
       baseUrl: "https://ajuda.x.com.br",
       slug: "ajuda",
       locale: "pt-BR",
-      excludeIds: [7],
+      excludeIds: LEFT_OUT,
     });
   });
 
@@ -3864,7 +3866,7 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
       baseUrl: "https://ajuda.x.com.br",
       slug: "ajuda",
       locale: "pt-BR",
-      excludeIds: [7],
+      excludeIds: LEFT_OUT,
       intervalMinutes: 30,
     });
     const { warnings } = await importAgent(ctxOf(dstTenant), exp, appDb);
@@ -3879,7 +3881,7 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
           slug: "ajuda",
           locale: "pt-BR",
           intervalMinutes: 30,
-          excluded: "7",
+          excluded: LEFT_OUT.join(", "),
         },
         target: { kind: "knowledge", name: "PortalKB" },
       },

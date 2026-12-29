@@ -3527,7 +3527,7 @@ async function createMissingComponents(
             locale: portal.locale,
             intervalMinutes,
             ...(portal.excludeIds.length > 0
-              ? { excluded: clipText(portal.excludeIds.join(", "), 200) }
+              ? { excluded: portal.excludeIds.join(", ") }
               : {}),
           },
           target: { kind: "knowledge", name: kb.name },

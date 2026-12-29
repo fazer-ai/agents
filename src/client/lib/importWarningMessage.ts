@@ -164,7 +164,7 @@ export function importWarningMessage(
       if (!p.excluded) return message;
       return `${message} ${t(
         "editor.importWarning.knowledgeSourceExcluded",
-        "It left out these articles, by id: {{excluded}}.",
+        "The original source left out these articles, by id: {{excluded}}.",
         p,
       )}`;
     }

@@ -3048,7 +3048,7 @@
       "kbReusedDocsSkipped_many": "A base de conhecimento \"{{name}}\" já existia e foi reaproveitada; {{count}} documentos do pacote não foram importados.",
       "kbReusedDocsSkipped_other": "A base de conhecimento \"{{name}}\" já existia e foi reaproveitada; {{count}} documentos do pacote não foram importados.",
       "knowledgeBaseNameUnusable": "A base de conhecimento \"{{name}}\" tem um nome que a plataforma não consegue armazenar, então ela não foi importada. O resto do agente foi.",
-      "knowledgeSourceExcluded": "Ela deixava de fora estes artigos, pelo id: {{excluded}}.",
+      "knowledgeSourceExcluded": "A fonte original deixava estes artigos de fora, pelo id: {{excluded}}.",
       "knowledgeSourceNotConnected": "A base de conhecimento \"{{name}}\" foi importada sem a fonte da central de ajuda, então ela não sincroniza artigos. A fonte original era {{url}} (portal \"{{slug}}\", idioma {{locale}}, a cada {{intervalMinutes}} minutos). Se essa central de ajuda for sua, configure a fonte na base.",
       "knowledgeSourceUnusable": "A base de conhecimento \"{{name}}\" foi importada sem a fonte da central de ajuda, que a plataforma não consegue armazenar. Configure a fonte de novo na base.",
       "mcpGrantNotFound": "O servidor MCP \"{{name}}\" não foi encontrado, então a concessão foi ignorada.",

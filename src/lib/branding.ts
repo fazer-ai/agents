@@ -134,3 +134,8 @@ export function pickMarkAsset(
 // them in place makes the browser fetch the default too), so it writes them here on the way out
 // and `applyFavicon` reads them back.
 export const BRANDING_DEFAULT_FAVICONS_KEY = "__brandingDefaultFavicons";
+
+// The `rel` the server gives the bundled icon links when it writes the operator's in their place: no
+// browser or crawler reads it as an icon, and `applyFavicon` finds in it what a cleared favicon
+// restores.
+export const BRANDING_SET_ASIDE_REL = "brand-default";

@@ -4,9 +4,12 @@ import { staticPlugin } from "@elysiajs/static";
 import Elysia, { NotFoundError, ValidationError } from "elysia";
 import { helmet } from "elysia-helmet";
 import api from "@/api";
-import { getGlobalBranding } from "@/api/features/branding/branding.service";
+import { getDocumentBranding } from "@/api/features/branding/branding.service";
 import { refusedForSession } from "@/api/lib/auth";
-import { readIdentity } from "@/api/lib/branded-document";
+import {
+  boundedBrandingRead,
+  injectBranding,
+} from "@/api/lib/branded-document";
 import { cspDirectives } from "@/api/lib/csp";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import { getLocaleFromHeader, translateWithLocale } from "@/api/lib/i18n";
@@ -44,34 +47,22 @@ import {
   protectedResourceMetadata,
 } from "@/modules/mcp/oauth/metadata";
 
-// SPA catch-all for BrowserRouter. Dev hands Elysia the HTMLBundle from public/index.html so
-// Bun's bundler resolves the <script> reference and HMR keeps working on deep routes; prod
-// serves the pre-built dist/index.html via Bun.file. Without this, refreshes on /settings,
-// /admin, etc. would 404 because only `/` is registered by staticPlugin. The production
-// handler also sets the document's cache policy, answers 404 for a missing file (see
-// api/lib/static-cache.ts) and writes the operator's identity into it: a link preview reads
-// this HTML and never runs the JavaScript that applies the branding in a browser.
-const indexHandler =
+// SPA catch-all for BrowserRouter. Dev hands Elysia the HTMLBundle from public/index.html, so Bun's
+// bundler resolves the <script> reference and HMR keeps working on deep routes; prod serves the
+// pre-built document through productionIndexHandler (docs/routing.md).
+const PRODUCTION_ROOT = config.env === "production" ? "dist" : null;
+const devIndex =
   config.env === "production"
-    ? productionIndexHandler("dist/index.html", () =>
-        readIdentity(config.publicUrl, () => getGlobalBranding()),
-      )
+    ? null
     : (await import("@/public/index.html")).default;
 
 // The build dist/ holds, named on every response (api/lib/served-build.ts). Dev serves no build.
 const servedBuild =
   config.env === "production" ? await readServedBuild("dist/build.json") : null;
 
-// Elysia's own `/*`. In dev the document goes out through Bun's native routes (below), so this one
-// answers only what the carve-outs hand back: a missing asset gets the production 404.
-const spaCatchAll =
-  config.env === "production"
-    ? indexHandler
-    : developmentIndexHandler(indexHandler);
-
 // Since Elysia 1.4.30 an HTMLBundle reaches Bun's native router only on a route with no hook
 // (createNativeStaticHandler checks the pipeline before isHTMLBundle), and every route here inherits
-// helmet and the locale hooks, so `.get("/*", indexHandler)` in dev answers "{}" for every SPA
+// helmet and the locale hooks, so `.get("/*", devIndex)` in dev answers "{}" for every SPA
 // path. Dev registers the bundle straight on Bun's routes table instead, GET only, with a
 // carve-out for each entry of public/ (favicons, /assets/*), for /api and for the OAuth discovery
 // documents, so those still reach Elysia. Served natively, the dev document carries no helmet
@@ -91,7 +82,7 @@ const devSpaRoutes: Record<string, false | unknown> =
             ]),
         ),
         "/.well-known/*": false,
-        "/*": { GET: indexHandler },
+        "/*": { GET: devIndex },
       };
 
 // A factory so a test that needs its own route gets its own real app: Elysia compiles its router on
@@ -102,9 +93,22 @@ const devSpaRoutes: Record<string, false | unknown> =
 // export keeps `App` the Elysia type rather than a promise.
 export async function buildApp({
   build = servedBuild,
+  documentRoot = PRODUCTION_ROOT,
 }: {
   build?: ServedBuild | null;
+  documentRoot?: string | null;
 } = {}) {
+  // Elysia's own `/*`. In dev the document goes out through Bun's native routes (above), so this one
+  // answers only what the carve-outs hand back: a missing asset gets the production 404.
+  const readBranding = boundedBrandingRead(() => getDocumentBranding());
+  const spaCatchAll = documentRoot
+    ? productionIndexHandler(`${documentRoot}/index.html`, async (html) => {
+        const branding = await readBranding();
+        return branding
+          ? injectBranding(html, branding, config.publicUrl)
+          : html;
+      })
+    : developmentIndexHandler(devIndex);
   const app = new Elysia({
     // NOTE: without these carve-outs Bun's native routes table serves the SPA HTMLBundle for /api/*
     // before Elysia's fetch handler runs; the bare /api entry covers requests without a trailing
@@ -241,9 +245,14 @@ export async function buildApp({
     })
     .use(
       await staticPlugin({
-        assets: config.env === "production" ? "dist" : "public",
+        assets: documentRoot ?? "public",
         prefix: "/",
         alwaysStatic: true,
+        // NOTE: the document is the catch-all's in production, `/` and `/index.html` included. The
+        // plugin would register both and answer them without the operator's identity.
+        ...(documentRoot && {
+          ignorePatterns: [".DS_Store", ".git", ".env", /^\/index\.html$/],
+        }),
         // NOTE: `bunFullstack` defaults to false; without it dev serves `public/index.html` raw and
         // its `<script src="../src/client/frontend.tsx">` reference cannot resolve.
         bunFullstack: config.env === "development",

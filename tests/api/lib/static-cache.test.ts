@@ -164,65 +164,6 @@ describe("productionIndexHandler", async () => {
   );
 });
 
-// The document a link preview reads. The identity is written on the server because a preview
-// crawler never runs the JavaScript that applies the branding in a browser.
-describe("productionIndexHandler with an identity", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "static-cache-branded-"));
-  const documentPath = join(dir, "index.html");
-  await Bun.write(
-    documentPath,
-    "<!doctype html><html><head><title>fazer.ai agents</title></head><body></body></html>",
-  );
-  afterAll(() => rm(dir, { recursive: true, force: true }));
-
-  const identity = {
-    brandName: "Glowryia Agents",
-    faviconUrl: "https://agents.example.com/favicon.png",
-    imageUrl: "https://agents.example.com/mark.png",
-    siteUrl: "https://agents.example.com",
-  };
-
-  const app = new Elysia().onAfterHandle(applyStaticCacheControl).get(
-    "/*",
-    productionIndexHandler(documentPath, async () => identity),
-  );
-  const get = (path: string) =>
-    app.handle(new Request(`http://localhost${path}`));
-
-  test("the served document carries the operator's name", async () => {
-    const res = await get("/accept-invite?token=x");
-    const html = await res.text();
-    expect(html).toContain("<title>Glowryia Agents</title>");
-    expect(html).not.toContain("<title>fazer.ai agents</title>");
-    expect(html).toContain('property="og:image"');
-    expect(res.headers.get("cache-control")).toBe("no-cache");
-  });
-
-  test("an identity that cannot be read leaves the document as the build wrote it", async () => {
-    const failing = new Elysia().onAfterHandle(applyStaticCacheControl).get(
-      "/*",
-      productionIndexHandler(documentPath, async () => {
-        throw new Error("the branding row is unreachable");
-      }),
-    );
-    // Happy-dom's Response reads a Bun.file body back as "[object Blob]", so Elysia builds
-    // Bun's own Response for this request.
-    const happyDomResponse = globalThis.Response;
-    globalThis.Response = (
-      globalThis as unknown as { BunResponse: typeof Response }
-    ).BunResponse;
-    try {
-      const res = await failing.handle(
-        new Request("http://localhost/accept-invite?token=x"),
-      );
-      expect(res.status).toBe(200);
-      expect(await res.text()).toContain("<title>fazer.ai agents</title>");
-    } finally {
-      globalThis.Response = happyDomResponse;
-    }
-  });
-});
-
 // In dev the browser's document comes from Bun's native routes, so Elysia's `/*` sees only what the
 // carve-outs hand back. Run through the app's own after-handle, because that hook is what stamped a
 // missing asset with a day of cache before.

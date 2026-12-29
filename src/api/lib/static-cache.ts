@@ -1,11 +1,6 @@
 // Cache policy for what the SPA catch-all and staticPlugin serve. The rules and why each one is
 // load-bearing: docs/routing.md, "Cache policy of the document and the assets".
 
-import {
-  type DocumentIdentity,
-  injectBranding,
-} from "@/api/lib/branded-document";
-
 // Bun's bundler names every build output `<name>-<hash>.<ext>`, so a hashed name never changes
 // content and can be cached for good. Everything else under the static root can change between
 // deploys without its name changing.
@@ -72,6 +67,7 @@ export function applyStaticCacheControl({
 
 type CatchAllContext = {
   path: string;
+  request: Request;
   set: { status?: number | string; headers: Record<string, string | number> };
 };
 
@@ -82,35 +78,33 @@ function missingAsset(set: CatchAllContext["set"]): string {
   return "Not Found";
 }
 
-// The production SPA catch-all. staticPlugin registers only the files that exist, so every other
-// GET lands here: a deep route gets the shell, revalidated on every load so a deploy is picked up,
-// and a missing file gets a 404 nothing may store, instead of HTML under a `.js` URL.
-//
-// The shell carries the operator's identity (its title, its icon, the OpenGraph tags a link preview
-// reads), because a preview crawler reads this document and never runs the JavaScript that would
-// have applied the branding in a browser. A read that fails leaves the document as the build wrote
-// it, because a document without the name is better than a document that failed to answer at all.
+// Whether the browser already holds this document. Weak comparison (RFC 9110 §13.1.2): a proxy that
+// compresses the body on the way out marks the tag it forwards as weak.
+function isHeld(request: Request, etag: string): boolean {
+  const held = request.headers.get("if-none-match");
+  if (!held) return false;
+  return held.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag);
+}
+
+// The production SPA catch-all, `/` included. staticPlugin registers the files that exist except the
+// document, so every other GET lands here: an SPA route gets the shell, revalidated on every load so a
+// deploy is picked up, and a missing file gets a 404 nothing may store, instead of HTML under a `.js`
+// URL. The ETag is of the document as served, so a change to what `transform` writes is a new one.
 export function productionIndexHandler(
   documentPath: string,
-  readIdentity?: () => Promise<DocumentIdentity | null>,
+  transform: (html: string) => string | Promise<string> = (html) => html,
 ) {
-  return async ({ path, set }: CatchAllContext) => {
+  return async ({ path, request, set }: CatchAllContext) => {
     if (isStaticAssetPath(path)) return missingAsset(set);
+    const html = await transform(await Bun.file(documentPath).text());
+    const etag = `"${Bun.hash(html).toString(36)}"`;
     set.headers["cache-control"] = DOCUMENT_CACHE_CONTROL;
-    if (!readIdentity) return Bun.file(documentPath);
-    // A read that fails must not take the console down over a cosmetic detail: the document
-    // answers as the build wrote it, which is a page without the operator's name.
-    let identity: DocumentIdentity | null = null;
-    try {
-      identity = await readIdentity();
-    } catch {
-      identity = null;
+    if (isHeld(request, etag)) {
+      return new Response(null, { status: 304, headers: { etag } });
     }
-    if (!identity) return Bun.file(documentPath);
-    const html = await Bun.file(documentPath).text();
-    return new Response(injectBranding(html, identity), {
-      headers: { "content-type": "text/html;charset=utf-8" },
-    });
+    set.headers.etag = etag;
+    set.headers["content-type"] = "text/html;charset=utf-8";
+    return html;
   };
 }
 
@@ -118,6 +112,6 @@ export function productionIndexHandler(
 // `/*` route, so what reaches this one is a carved-out path no file matched, like a missing
 // `/assets/` file, which gets the production 404 instead of the bundle serialized as a 200.
 export function developmentIndexHandler<T>(document: T) {
-  return ({ path, set }: CatchAllContext): string | T =>
+  return ({ path, set }: Omit<CatchAllContext, "request">): string | T =>
     isStaticAssetPath(path) ? missingAsset(set) : document;
 }

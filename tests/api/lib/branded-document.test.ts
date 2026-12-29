@@ -1,31 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import type { GlobalBrandingDto } from "@/api/features/branding/branding.service";
+import type { DocumentBranding } from "@/api/features/branding/branding.service";
 import {
-  type DocumentIdentity,
-  documentIdentity,
+  boundedBrandingRead,
   escapeHtml,
   injectBranding,
 } from "@/api/lib/branded-document";
 
-const branding = (
-  over: Partial<GlobalBrandingDto> = {},
-): GlobalBrandingDto => ({
+// What the served document carries is asserted through the real app, in
+// tests/api/branded-document-app.test.ts.
+
+const branding = (over: Partial<DocumentBranding> = {}): DocumentBranding => ({
   brandName: "Glowryia Agents",
-  colorMode: "ADVANCED",
-  brandColor: "#8B5CF6",
-  tokensLight: {},
-  tokensDark: {},
-  logo: { dark: true, light: true },
-  favicon: { dark: true, light: true },
-  mark: { dark: true, light: true },
-  siteUrl: "https://cockpit.example.com/",
-  supportEmail: null,
-  hideGithubLink: true,
   version: "42",
+  favicon: { light: null, dark: null },
+  mark: { light: null, dark: null },
   ...over,
 });
-
-const ORIGIN = "https://agents.example.com";
 
 describe("escapeHtml", () => {
   test("neutralizes the characters that would break out of an attribute", () => {
@@ -33,120 +23,76 @@ describe("escapeHtml", () => {
   });
 });
 
-describe("documentIdentity", () => {
-  test("reads the operator's name and the assets a preview shows", () => {
-    const identity = documentIdentity(branding(), ORIGIN);
-    expect(identity.brandName).toBe("Glowryia Agents");
-    expect(identity.faviconUrl).toBe(
-      `${ORIGIN}/api/v1/branding/asset/favicon/light?v=42`,
+describe("injectBranding", () => {
+  test("a public URL with a trailing slash does not double it", () => {
+    const doc = injectBranding(
+      "<title>x</title>",
+      branding({ mark: { light: "image/png", dark: null } }),
+      "https://agents.example.com/",
     );
-    expect(identity.imageUrl).toBe(
-      `${ORIGIN}/api/v1/branding/asset/mark/light?v=42`,
+    expect(doc).toContain(
+      'content="https://agents.example.com/api/v1/branding/asset/mark/light?v=42"',
     );
-  });
-
-  test("the product's own name is the fallback, and the product's own icon is none", () => {
-    const identity = documentIdentity(
-      branding({
-        brandName: null,
-        favicon: { dark: false, light: false },
-        mark: { dark: false, light: false },
-      }),
-      ORIGIN,
-    );
-    expect(identity.brandName).toBe("fazer.ai agents");
-    expect(identity.faviconUrl).toBeNull();
-    expect(identity.imageUrl).toBeNull();
-  });
-
-  test("a blank name counts as none", () => {
-    expect(
-      documentIdentity(branding({ brandName: "   " }), ORIGIN).brandName,
-    ).toBe("fazer.ai agents");
   });
 });
 
-describe("injectBranding", () => {
-  const identity: DocumentIdentity = {
-    brandName: "Glowryia Agents",
-    faviconUrl: `${ORIGIN}/api/v1/branding/asset/favicon/light?v=42`,
-    imageUrl: `${ORIGIN}/api/v1/branding/asset/mark/light?v=42`,
-    siteUrl: ORIGIN,
-  };
-
-  const document = [
-    "<!doctype html>",
-    "<html><head>",
-    '<meta charset="UTF-8" />',
-    '<link rel="icon" href="./favicon-light.png" media="(prefers-color-scheme: light)" />',
-    "<title>fazer.ai agents</title>",
-    "<script>var a = 1;</script>",
-    '</head><body><div id="root"></div></body></html>',
-  ].join("\n");
-
-  test("the title carries the operator's name, not the product's", () => {
-    const out = injectBranding(document, identity);
-    expect(out).toContain("<title>Glowryia Agents</title>");
-    expect(out).not.toContain("<title>fazer.ai agents</title>");
-  });
-
-  test("the bundled icon is replaced, not joined by a second one", () => {
-    const out = injectBranding(document, identity);
-    expect(out).not.toContain("favicon-light.png");
-    expect(out.match(/rel="icon"/g)?.length).toBe(1);
-  });
-
-  test("the OpenGraph tags a preview reads are present", () => {
-    const out = injectBranding(document, identity);
-    expect(out).toContain(
-      '<meta property="og:site_name" content="Glowryia Agents" />',
+describe("boundedBrandingRead", () => {
+  test("reads again once a read settled, so a change shows on the next request", async () => {
+    const names = ["A", "B"];
+    const read = boundedBrandingRead(async () =>
+      branding({ brandName: names.shift() ?? null }),
     );
-    expect(out).toContain(
-      '<meta property="og:title" content="Glowryia Agents" />',
-    );
-    expect(out).toContain(`<meta property="og:url" content="${ORIGIN}" />`);
-    expect(out).toContain(
-      `<meta property="og:image" content="${identity.imageUrl}" />`,
-    );
+    expect((await read())?.brandName).toBe("A");
+    expect((await read())?.brandName).toBe("B");
   });
 
-  test("the inline scripts are untouched, so the CSP hashes still match", () => {
-    const out = injectBranding(document, identity);
-    expect(out).toContain("<script>var a = 1;</script>");
-    const scripts = [
-      ...out.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi),
-    ]
-      .map((m) => m[1] ?? "")
-      .filter((c) => c.trim());
-    const original = [
-      ...document.matchAll(
-        /<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi,
-      ),
-    ]
-      .map((m) => m[1] ?? "")
-      .filter((c) => c.trim());
-    expect(scripts).toEqual(original);
-  });
-
-  test("an install without assets still gets its name on the document", () => {
-    const out = injectBranding(document, {
-      ...identity,
-      faviconUrl: null,
-      imageUrl: null,
-    });
-    expect(out).toContain("<title>Glowryia Agents</title>");
-    expect(out).not.toContain("og:image");
-    expect(out).not.toContain('rel="icon"');
-  });
-
-  test("a name carrying markup is escaped, so it cannot break the document", () => {
-    const out = injectBranding(document, {
-      ...identity,
-      brandName: 'Glowryia "Agents" <script>',
-    });
-    expect(out).toContain(
-      "<title>Glowryia &quot;Agents&quot; &lt;script&gt;</title>",
+  test("a read that never settles is replaced once after a minute, and never by a third", async () => {
+    let clock = 0;
+    const settle: ((b: DocumentBranding | null) => void)[] = [];
+    const read = boundedBrandingRead(
+      () => new Promise((resolve) => settle.push(resolve)),
+      () => clock,
     );
-    expect(out).not.toContain("<script>Agents");
+    const first = read();
+    clock = 59_000;
+    expect(await read()).toBeNull();
+    expect(settle).toHaveLength(1);
+
+    clock = 61_000;
+    const second = read();
+    expect(settle).toHaveLength(2);
+    clock = 200_000;
+    expect(await read()).toBeNull();
+    expect(settle).toHaveLength(2);
+
+    // The one given up on settling late frees its place without discarding the newer one.
+    settle[0]?.(null);
+    expect(await first).toBeNull();
+    clock = 200_001;
+    const third = read();
+    expect(settle).toHaveLength(3);
+    settle[1]?.(null);
+    await second;
+    settle[2]?.(branding({ brandName: "back" }));
+    expect((await third)?.brandName).toBe("back");
+  });
+
+  test("a read given up on that settles late leaves the newer one shared", async () => {
+    let clock = 0;
+    const settle: ((b: DocumentBranding | null) => void)[] = [];
+    const read = boundedBrandingRead(
+      () => new Promise((resolve) => settle.push(resolve)),
+      () => clock,
+    );
+    const first = read();
+    clock = 61_000;
+    const second = read();
+    settle[0]?.(null);
+    await first;
+    const joined = read();
+    expect(settle).toHaveLength(2);
+    settle[1]?.(branding({ brandName: "back" }));
+    expect((await second)?.brandName).toBe("back");
+    expect((await joined)?.brandName).toBe("back");
   });
 });

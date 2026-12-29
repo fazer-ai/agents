@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { injectBranding } from "@/api/lib/branded-document";
 import { applyFavicon } from "@/client/lib/favicon";
 import {
   BRANDING_CACHE_KEY,
@@ -17,8 +18,8 @@ const INDEX_HTML = await Bun.file(
   new URL("../../public/index.html", import.meta.url),
 ).text();
 
-function parseIndex(): Document {
-  return new DOMParser().parseFromString(INDEX_HTML, "text/html");
+function parseIndex(html: string = INDEX_HTML): Document {
+  return new DOMParser().parseFromString(html, "text/html");
 }
 
 function iconLinks(): { href: string | null; media: string | null }[] {
@@ -33,14 +34,10 @@ function iconLinks(): { href: string | null; media: string | null }[] {
 // Reproduce what the parser does to `document`: put the declared icon links in the head, then run
 // each inline <head> script in document order. `new Function` evaluates in global scope, which is
 // where happy-dom put `document`, `localStorage` and `matchMedia`.
-function parseHead(): void {
-  const parsed = parseIndex();
-  for (const l of Array.from(
-    document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'),
-  )) {
-    l.remove();
-  }
-  for (const l of parsed.querySelectorAll('link[rel~="icon"]')) {
+function parseHead(html?: string): void {
+  const parsed = parseIndex(html);
+  for (const l of Array.from(document.querySelectorAll("link"))) l.remove();
+  for (const l of parsed.querySelectorAll("link")) {
     document.head.appendChild(l.cloneNode(true));
   }
   for (const script of parsed.querySelectorAll("head script:not([src])")) {
@@ -196,6 +193,37 @@ describe("the tab icon on the first paint", () => {
     applyFavicon(null);
     expect(iconLinks()).toEqual(DECLARED);
   });
+
+  // The server writes the operator's icons over the bundled ones (src/api/lib/branded-document.ts), so
+  // the declared links are no longer the defaults, with or without the inline script having run.
+  test.each([true, false])(
+    "clearing the favicon of a document the server branded restores the bundled icons (cached: %p)",
+    (cached) => {
+      const favicon = { light: "image/png", dark: null };
+      const served = injectBranding(
+        INDEX_HTML,
+        {
+          brandName: "A",
+          version: "v7",
+          favicon,
+          mark: { light: null, dark: null },
+        },
+        "https://agents.example.com",
+      );
+      if (cached) {
+        localStorage.setItem(
+          BRANDING_CACHE_KEY,
+          JSON.stringify({ ...CACHED, favicon: { dark: false, light: true } }),
+        );
+      }
+      parseHead(served);
+      expect(iconLinks()).toHaveLength(1);
+      applyFavicon(brandingAssetUrl("favicon", "light", "v7"));
+      applyFavicon(brandingAssetUrl("favicon", "light", "v8"));
+      applyFavicon(null);
+      expect(iconLinks()).toEqual(DECLARED);
+    },
+  );
 
   test("a cold cache leaves the declared links alone", () => {
     parseHead();

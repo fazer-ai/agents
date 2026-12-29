@@ -1,4 +1,7 @@
-import { BRANDING_DEFAULT_FAVICONS_KEY } from "@/lib/branding";
+import {
+  BRANDING_DEFAULT_FAVICONS_KEY,
+  BRANDING_SET_ASIDE_REL,
+} from "@/lib/branding";
 
 // The page's icon links. `public/index.html` declares two (the bundled defaults, by
 // `prefers-color-scheme`); a configured favicon replaces them with one link following the app theme.
@@ -18,20 +21,24 @@ function stash(): IconLink[] | undefined {
   ] as IconLink[] | undefined;
 }
 
-function currentLinks(): IconLink[] {
+function linksWithRel(rel: string): IconLink[] {
   return Array.from(
-    document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'),
+    document.querySelectorAll<HTMLLinkElement>(`link[rel~="${rel}"]`),
   ).map((l) => ({
     href: l.getAttribute("href") ?? "",
     media: l.getAttribute("media"),
   }));
 }
 
-// The declared defaults, remembering them on the first call if the inline script did not.
+// The declared defaults, remembering them on the first call if the inline script did not. When the
+// server wrote the operator's icons into the document, the icon links are those and the defaults are
+// the ones it set aside, which stay in the document and win over whatever was remembered.
 function declaredDefaults(): IconLink[] {
+  const setAside = linksWithRel(BRANDING_SET_ASIDE_REL);
+  if (setAside.length > 0) return setAside;
   const remembered = stash();
   if (remembered) return remembered;
-  const declared = currentLinks();
+  const declared = linksWithRel("icon");
   (globalThis as Record<string, unknown>)[BRANDING_DEFAULT_FAVICONS_KEY] =
     declared;
   return declared;

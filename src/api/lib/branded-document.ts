@@ -1,25 +1,13 @@
-// The document served for an SPA route carries the operator's own identity: its title, its icon
-// and the OpenGraph tags a link preview reads. Without this, every shared link shows the
-// product's name — the brand the operator replaced.
-//
-// The branding reaches the BROWSER through JavaScript (the inline <head> script and
-// BrandingContext), which a link-preview crawler never runs: it reads the served HTML and
-// nothing else. So the same identity is written into the document HERE, on the server. Only the
-// title, the icon link and the <meta> tags are touched: the CSP hashes still match.
+import type { DocumentBranding } from "@/api/features/branding/branding.service";
+import {
+  BRANDING_SET_ASIDE_REL,
+  brandingAssetUrl,
+  resolveBrandName,
+} from "@/lib/branding";
 
-import type { GlobalBrandingDto } from "@/api/features/branding/branding.service";
-import { DEFAULT_BRAND_NAME } from "@/lib/branding";
-
-export interface DocumentIdentity {
-  // The white-label display name, or the product's own when none is configured.
-  brandName: string;
-  // Absolute URL of the icon a preview shows, or null when the install has none uploaded.
-  faviconUrl: string | null;
-  // Absolute URL of the image a preview shows, or null.
-  imageUrl: string | null;
-  // The address the document is served from, for og:url.
-  siteUrl: string;
-}
+// The operator's identity written into the served document, for the readers that never run the bundle
+// (a link-preview crawler). What goes in, and what an install without a brand gets: docs/routing.md,
+// "The document carries the operator's identity".
 
 const ESCAPE: Record<string, string> = {
   "&": "&amp;",
@@ -32,121 +20,130 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"]/g, (ch) => ESCAPE[ch] ?? ch);
 }
 
-// The asset URLs are absolute and carry the branding's cache-busting version, so a preview that
-// cached one is answered with the next one the moment the identity changes.
-function assetUrl(
-  origin: string,
-  kind: "favicon" | "mark",
-  present: { dark: boolean; light: boolean },
-  version: string,
-): string | null {
-  if (!present.light && !present.dark) return null;
-  return `${origin}/api/v1/branding/asset/${kind}/light?v=${version}`;
-}
+// The formats a link preview and a phone's home screen draw. An operator may upload an SVG, ICO or
+// WebP, which a browser tab takes and these do not.
+const PREVIEW_TYPES = new Set(["image/png", "image/jpeg"]);
 
-export function documentIdentity(
-  branding: GlobalBrandingDto,
-  origin: string,
-): DocumentIdentity {
-  return {
-    brandName: branding.brandName?.trim() || DEFAULT_BRAND_NAME,
-    faviconUrl: assetUrl(origin, "favicon", branding.favicon, branding.version),
-    imageUrl: assetUrl(origin, "mark", branding.mark, branding.version),
-    siteUrl: origin,
+type Kind = "favicon" | "mark";
+type Variant = "light" | "dark";
+
+// The `<head>` markup for this branding, or null when there is nothing of the operator's to show.
+function brandedHead(
+  branding: DocumentBranding,
+  publicUrl: string,
+): { tags: string; hasIcon: boolean } | null {
+  const url = (kind: Kind, variant: Variant) =>
+    escapeHtml(
+      `${publicUrl.replace(/\/$/, "")}${brandingAssetUrl(kind, variant, branding.version)}`,
+    );
+  const previewable = (kind: Kind) => {
+    const variant = (["light", "dark"] as const).find((v) =>
+      PREVIEW_TYPES.has(branding[kind][v] ?? ""),
+    );
+    return variant ? url(kind, variant) : null;
   };
-}
 
-// The tags that replace what the document declares. The bundled <link rel="icon"> goes with them:
-// it points at the PRODUCT's icon, which is exactly what the preview would show.
-export function brandedHeadTags(identity: DocumentIdentity): string {
-  const parts = [`<title>${escapeHtml(identity.brandName)}</title>`];
-  if (identity.faviconUrl) {
-    parts.push(
-      `<link rel="icon" type="image/png" href="${escapeHtml(identity.faviconUrl)}" />`,
-      `<link rel="apple-touch-icon" href="${escapeHtml(identity.faviconUrl)}" />`,
+  const { light, dark } = branding.favicon;
+  const hasIcon = Boolean(light || dark);
+  const image = previewable("mark") ?? previewable("favicon");
+  if (!branding.brandName?.trim() && !hasIcon && !image) return null;
+
+  const name = escapeHtml(resolveBrandName(branding));
+  const tags = [`<title>${name}</title>`];
+  for (const variant of ["light", "dark"] as const) {
+    const type = branding.favicon[variant];
+    if (!type) continue;
+    const media =
+      light && dark ? ` media="(prefers-color-scheme: ${variant})"` : "";
+    tags.push(
+      `<link rel="icon" type="${type}" href="${url("favicon", variant)}"${media} />`,
     );
   }
-  parts.push(
-    `<meta property="og:site_name" content="${escapeHtml(identity.brandName)}" />`,
-    `<meta property="og:title" content="${escapeHtml(identity.brandName)}" />`,
+  const touchIcon = previewable("favicon");
+  if (touchIcon)
+    tags.push(`<link rel="apple-touch-icon" href="${touchIcon}" />`);
+  tags.push(
+    `<meta property="og:site_name" content="${name}" />`,
+    `<meta property="og:title" content="${name}" />`,
     `<meta property="og:type" content="website" />`,
-    `<meta property="og:url" content="${escapeHtml(identity.siteUrl)}" />`,
     `<meta name="twitter:card" content="summary" />`,
-    `<meta name="twitter:title" content="${escapeHtml(identity.brandName)}" />`,
+    `<meta name="twitter:title" content="${name}" />`,
   );
-  if (identity.imageUrl) {
-    parts.push(
-      `<meta property="og:image" content="${escapeHtml(identity.imageUrl)}" />`,
-      `<meta name="twitter:image" content="${escapeHtml(identity.imageUrl)}" />`,
+  if (image) {
+    tags.push(
+      `<meta property="og:image" content="${image}" />`,
+      `<meta name="twitter:image" content="${image}" />`,
     );
   }
-  return parts.join("\n  ");
+  return { tags: tags.join("\n  "), hasIcon };
 }
 
-// The document with the operator's identity written into its head. The <title> and the bundled
-// <link rel="icon"> are REPLACED (not appended to): two titles and two icons leave the crawler
-// picking one, and the product's is the one that leaks.
-//
-// The injection happens on the <head> only: the body holds the mount point the bundle takes over,
-// and the scripts that fill it are left exactly as the build wrote them.
+// The tags take the place of the built `<title>`. A replacer function, because a name may carry `$&`
+// and a replacement string would expand it.
 export function injectBranding(
   html: string,
-  identity: DocumentIdentity,
+  branding: DocumentBranding,
+  publicUrl: string,
 ): string {
-  const tags = brandedHeadTags(identity);
-  let out = html.replace(/\s*<title>[\s\S]*?<\/title>/, "");
-  out = out.replace(/\s*<link rel="icon"[^>]*\/?>/g, "");
-  out = out.replace("<head>", `<head>\n  ${tags}`);
-  return out;
+  const head = brandedHead(branding, publicUrl);
+  if (!head) return html;
+  const shell = head.hasIcon
+    ? html.replaceAll(
+        '<link rel="icon"',
+        `<link rel="${BRANDING_SET_ASIDE_REL}"`,
+      )
+    : html;
+  return shell.replace(/<title>[^<]*<\/title>/, () => head.tags);
 }
 
-// The identity is read once and held for a short while, because the document is served on EVERY
-// request and the branding row is a single row nobody changes often. The hold is bounded by the
-// branding's own version: a change to the identity carries a new version, which is not the one the
-// held document was built from, so the next request rebuilds it.
-const IDENTITY_TTL_MS = 60_000;
+const WAIT_MS = 500;
+// Past this a read that never settled is given up on, and one more may start beside it.
+const STUCK_MS = 60_000;
+const MAX_UNSETTLED = 2;
 
-interface HeldIdentity {
-  identity: DocumentIdentity;
-  version: string;
-  at: number;
-}
+// Reads the branding for a document, or null when it did not come in time. Requests share the read in
+// flight and its deadline, so a database that stopped answering holds MAX_UNSETTLED connections at
+// most, however many pages are asked for, and delays only the requests of the first WAIT_MS.
+export function boundedBrandingRead(
+  read: () => Promise<DocumentBranding | null>,
+  now: () => number = () => performance.now(),
+): () => Promise<DocumentBranding | null> {
+  let current: {
+    startedAt: number;
+    result: Promise<DocumentBranding | null>;
+  } | null = null;
+  let unsettled = 0;
 
-let held: HeldIdentity | null = null;
+  const start = () => {
+    unsettled++;
+    const started = {
+      startedAt: now(),
+      result: read()
+        .catch(() => null)
+        .finally(() => {
+          unsettled--;
+          if (current === started) current = null;
+        }),
+    };
+    return started;
+  };
 
-export function forgetHeldIdentity(): void {
-  held = null;
-}
-
-export function holdIdentity(
-  identity: DocumentIdentity,
-  version: string,
-  at: number = Date.now(),
-): void {
-  held = { identity, version, at };
-}
-
-// The identity to write into a document, or null when the branding could not be read: a document
-// without the operator's name is better than a document that failed to answer at all.
-export async function readIdentity(
-  origin: string,
-  read: () => Promise<GlobalBrandingDto>,
-): Promise<DocumentIdentity | null> {
-  let branding: GlobalBrandingDto;
-  try {
-    branding = await read();
-  } catch {
-    return null;
-  }
-  const now = Date.now();
-  if (
-    held &&
-    held.version === branding.version &&
-    now - held.at < IDENTITY_TTL_MS
-  ) {
-    return held.identity;
-  }
-  const identity = documentIdentity(branding, origin);
-  holdIdentity(identity, branding.version, now);
-  return identity;
+  return async () => {
+    if (
+      !current ||
+      (now() - current.startedAt > STUCK_MS && unsettled < MAX_UNSETTLED)
+    ) {
+      current = start();
+    }
+    const left = current.startedAt + WAIT_MS - now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<null>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, left), null);
+    });
+    try {
+      return await Promise.race([current.result, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }

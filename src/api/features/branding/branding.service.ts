@@ -204,13 +204,7 @@ function assetType(filename: string | null): string | null {
   return TYPE_BY_EXT[filename.slice(filename.lastIndexOf(".") + 1)] ?? null;
 }
 
-export async function getDocumentBranding(
-  base: PrismaClient = prisma,
-): Promise<DocumentBranding | null> {
-  const row = await base.appBranding.findUnique({
-    where: { id: SINGLETON_ID },
-  });
-  if (!row) return null;
+export function toDocumentBranding(row: BrandingRow): DocumentBranding {
   const { brandName, version } = toDto(row);
   return {
     brandName,
@@ -224,6 +218,15 @@ export async function getDocumentBranding(
       dark: assetType(row.markDarkKey),
     },
   };
+}
+
+export async function getDocumentBranding(
+  base: PrismaClient = prisma,
+): Promise<DocumentBranding | null> {
+  const row = await base.appBranding.findUnique({
+    where: { id: SINGLETON_ID },
+  });
+  return row ? toDocumentBranding(row) : null;
 }
 
 // Everything `updateBrandingColors` decides about its INPUT — the color mode, the brand color, the

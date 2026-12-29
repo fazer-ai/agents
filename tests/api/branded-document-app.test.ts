@@ -9,6 +9,8 @@ import {
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getDocumentBranding } from "@/api/features/branding/branding.service";
+import { heldBranding } from "@/api/lib/branded-document";
 import { extractInlineScriptHashes } from "@/api/lib/csp";
 import { buildApp } from "@/app";
 import config from "@/config";
@@ -52,7 +54,12 @@ const SHELL = await Bun.file(
 await Bun.write(join(root, "index.html"), SHELL);
 await Bun.write(join(root, "assets/logo.png"), "png");
 
-const app = await buildApp({ documentRoot: root });
+// Each test starts as a process that has read nothing yet.
+let held = heldBranding(() => getDocumentBranding());
+const app = await buildApp({
+  documentRoot: root,
+  branding: { current: () => held.current() },
+});
 const ASSET = `${config.publicUrl}/api/v1/branding/asset`;
 
 // Elysia answers with the globals, and happy-dom's Response and Headers lose a file body and a 304's
@@ -64,6 +71,7 @@ const native = globalThis as unknown as {
 const happyDom = { Response: globalThis.Response, Headers: globalThis.Headers };
 beforeEach(() => {
   findUnique = async () => null;
+  held = heldBranding(() => getDocumentBranding());
   globalThis.Response = native.BunResponse;
   globalThis.Headers = native.BunHeaders;
 });
@@ -234,7 +242,7 @@ describe("revalidating the document", () => {
 });
 
 describe("a database that does not serve the brand", () => {
-  test("a failed read answers the built document", async () => {
+  test("with nothing read yet, a failed read answers the built document", async () => {
     findUnique = async () => {
       throw new Error("unreachable");
     };
@@ -243,7 +251,7 @@ describe("a database that does not serve the brand", () => {
     expect(titles(await html())).toEqual(["Aurora"]);
   });
 
-  test("a silent one answers the built document within the bound, on one read, and its late failure is nobody's", async () => {
+  test("with nothing read yet, a silent one answers the built document within the bound, on one read, and its late failure is nobody's", async () => {
     let reads = 0;
     let fail: (err: Error) => void = () => {};
     findUnique = () => {
@@ -274,4 +282,30 @@ describe("a database that does not serve the brand", () => {
     brand({ brandName: "Aurora" });
     expect(titles(await html())).toEqual(["Aurora"]);
   }, 8_000);
+
+  test("after a read, a failed one answers the document of the last, under its ETag", async () => {
+    brand({ brandName: "Aurora" });
+    const branded = await get("/");
+    const etag = branded.headers.get("etag") ?? "";
+    findUnique = async () => {
+      throw new Error("unreachable");
+    };
+    const kept = await get("/");
+    expect(titles(await kept.text())).toEqual(["Aurora"]);
+    expect(kept.headers.get("etag")).toBe(etag);
+    expect((await get("/", { "if-none-match": etag })).status).toBe(304);
+  });
+
+  test("a brand that was cleared does not come back with a failure", async () => {
+    brand({ brandName: "Aurora" });
+    const etag = (await get("/")).headers.get("etag") ?? "";
+    brand({});
+    expect(await html()).toBe(SHELL);
+    findUnique = async () => {
+      throw new Error("unreachable");
+    };
+    const res = await get("/", { "if-none-match": etag });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(SHELL);
+  });
 });

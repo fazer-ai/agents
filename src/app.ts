@@ -4,12 +4,9 @@ import { staticPlugin } from "@elysiajs/static";
 import Elysia, { NotFoundError, ValidationError } from "elysia";
 import { helmet } from "elysia-helmet";
 import api from "@/api";
-import { getDocumentBranding } from "@/api/features/branding/branding.service";
+import { documentBranding } from "@/api/features/branding/document-branding";
 import { refusedForSession } from "@/api/lib/auth";
-import {
-  boundedBrandingRead,
-  injectBranding,
-} from "@/api/lib/branded-document";
+import { injectBranding } from "@/api/lib/branded-document";
 import { cspDirectives } from "@/api/lib/csp";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import { getLocaleFromHeader, translateWithLocale } from "@/api/lib/i18n";
@@ -94,16 +91,17 @@ const devSpaRoutes: Record<string, false | unknown> =
 export async function buildApp({
   build = servedBuild,
   documentRoot = PRODUCTION_ROOT,
+  branding = documentBranding,
 }: {
   build?: ServedBuild | null;
   documentRoot?: string | null;
+  branding?: Pick<typeof documentBranding, "current">;
 } = {}) {
-  const readBranding = boundedBrandingRead(() => getDocumentBranding());
   const documentHandler = documentRoot
     ? productionIndexHandler(`${documentRoot}/index.html`, async (html) => {
-        const branding = await readBranding();
-        return branding
-          ? injectBranding(html, branding, config.publicUrl)
+        const identity = await branding.current();
+        return identity
+          ? injectBranding(html, identity, config.publicUrl)
           : html;
       })
     : null;

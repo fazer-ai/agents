@@ -1,4 +1,5 @@
 import { initSetupState } from "@/api/features/auth/setup.service";
+import { documentBranding } from "@/api/features/branding/document-branding";
 import { setPublisher } from "@/api/features/realtime/realtime.service";
 import logger, { configForBootLog } from "@/api/lib/logger";
 import ackPrisma from "@/api/lib/prisma-ack";
@@ -121,6 +122,10 @@ for (const { line, checked } of await assertConnectionBudget()) {
   if (checked) logger.info("Connection budget %s", line);
   else logger.warn("Connection budget %s (DB unavailable?); continuing", line);
 }
+
+// The first read of the branding, so a database that stalls right after the boot finds one to serve.
+// Not awaited: it never rejects, and the boot does not depend on it.
+if (config.env === "production") void documentBranding.current();
 
 // Before the port is bound, so no turn assembles a custom tool still under a native name
 // (src/modules/tool-definitions/reserve-native-names.ts). Each tenant is marked per name, so a boot

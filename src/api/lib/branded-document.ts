@@ -100,50 +100,91 @@ const WAIT_MS = 500;
 // Past this a read that never settled is given up on, and one more may start beside it.
 const STUCK_MS = 60_000;
 const MAX_UNSETTLED = 2;
+const WARN_EVERY_MS = 60_000;
 
-// Reads the branding for a document, or null when it did not come in time. Requests share the read in
-// flight and its deadline, so a database that stopped answering holds MAX_UNSETTLED connections at
-// most, however many pages are asked for, and delays only the requests of the first WAIT_MS.
-export function boundedBrandingRead(
-  read: () => Promise<DocumentBranding | null>,
-  now: () => number = () => performance.now(),
-): () => Promise<DocumentBranding | null> {
-  let current: {
-    startedAt: number;
-    result: Promise<DocumentBranding | null>;
-  } | null = null;
+type Identity = DocumentBranding | null;
+
+// The identity the documents are served with: read again on each request, and the last one that
+// arrived when that read fails or is late. `null` is an identity too, an install with nothing
+// configured, and what a process that has read nothing yet answers.
+//
+// Requests share the read in flight and its deadline, so a database that stopped answering holds
+// MAX_UNSETTLED connections at most, however many pages are asked for, and delays only the requests
+// of the first WAIT_MS.
+export function heldBranding(
+  read: () => Promise<Identity>,
+  {
+    now = () => performance.now(),
+    warn = () => {},
+  }: {
+    now?: () => number;
+    warn?: (reason: "failed" | "late", error?: unknown) => void;
+  } = {},
+) {
+  let last: { identity: Identity; order: number } | null = null;
+  let order = 0;
+  let inFlight: { startedAt: number; settled: Promise<void> } | null = null;
   let unsettled = 0;
+  let warnedAt = Number.NEGATIVE_INFINITY;
 
+  const warnOnce = (reason: "failed" | "late", error?: unknown) => {
+    if (now() - warnedAt < WARN_EVERY_MS) return;
+    warnedAt = now();
+    warn(reason, error);
+  };
+
+  // Reads are ordered by when they STARTED: one that settles after a newer one, or that started
+  // before a write, carries what the identity was.
   const start = () => {
     unsettled++;
+    const startedAs = ++order;
     const started = {
       startedAt: now(),
-      result: read()
-        .catch(() => null)
+      settled: read()
+        .then(
+          (identity) => {
+            if (!last || startedAs > last.order)
+              last = { identity, order: startedAs };
+          },
+          (error) => warnOnce("failed", error),
+        )
         .finally(() => {
           unsettled--;
-          if (current === started) current = null;
+          if (inFlight === started) inFlight = null;
         }),
     };
     return started;
   };
 
-  return async () => {
-    if (
-      !current ||
-      (now() - current.startedAt > STUCK_MS && unsettled < MAX_UNSETTLED)
-    ) {
-      current = start();
-    }
-    const left = current.startedAt + WAIT_MS - now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<null>((resolve) => {
-      timer = setTimeout(resolve, Math.max(0, left), null);
-    });
-    try {
-      return await Promise.race([current.result, expired]);
-    } finally {
+  return {
+    async current(): Promise<Identity> {
+      if (
+        !inFlight ||
+        (now() - inFlight.startedAt > STUCK_MS && unsettled < MAX_UNSETTLED)
+      ) {
+        inFlight = start();
+      }
+      const left = inFlight.startedAt + WAIT_MS - now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expired = new Promise<void>((resolve) => {
+        timer = setTimeout(
+          () => {
+            warnOnce("late");
+            resolve();
+          },
+          Math.max(0, left),
+        );
+      });
+      await Promise.race([inFlight.settled, expired]);
       clearTimeout(timer);
-    }
+      return last?.identity ?? null;
+    },
+
+    // What a branding write of this process left, once committed. Two writes can be reported in the
+    // other order than they committed in, so between those the version decides.
+    written(identity: DocumentBranding): void {
+      if (Number(last?.identity?.version) > Number(identity.version)) return;
+      last = { identity, order: ++order };
+    },
   };
 }

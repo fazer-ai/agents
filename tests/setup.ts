@@ -54,6 +54,24 @@ afterEach(() => {
   if (fetchAtTestStart) globalThis.fetch = fetchAtTestStart;
 });
 
+// AN MCP CLIENT OUTLIVES THE TEST THAT OPENED IT. src/graph/tools/mcp.ts caches them for the process, and
+// one whose fixture server died asks for its stream again through `globalThis.fetch`, every second for as
+// long as a fake answers it 200. Those requests landed as `calls[0]` of whichever file was running a fake
+// by then. Closed after every test and reached through the global symbol, for the reason given below.
+const MCP_CLIENTS = Symbol.for("fazerai.mcp.clients");
+afterEach(async () => {
+  const clients = (
+    globalThis as unknown as Record<
+      symbol,
+      Map<string, { close: () => Promise<void> }> | undefined
+    >
+  )[MCP_CLIENTS];
+  if (!clients?.size) return;
+  const open = [...clients.values()];
+  clients.clear();
+  await Promise.allSettled(open.map((client) => client.close()));
+});
+
 // Split pacing (src/modules/split/service.ts, `PACING_SLEEP_FOR_TEST`) yields a tick instead of waiting
 // 800ms or more between balloons. Set through the global symbol so this preload does not import the
 // module graph that later files `mock.module`. A test about the pacing passes its own `sleep`.

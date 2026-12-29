@@ -25,8 +25,11 @@ if (suUrl) {
 }
 const suDb = su as Client;
 
-const migrate = async (c: Client) => {
-  await c.query(await Bun.file(MIGRATION).text());
+const GIVES_UP = "interval '45 seconds'";
+const migrate = async (c: Client, givesUp = GIVES_UP) => {
+  const sql = await Bun.file(MIGRATION).text();
+  expect(sql.split(GIVES_UP)).toHaveLength(2);
+  await c.query(sql.replace(GIVES_UP, () => givesUp));
 };
 
 async function keptDays(c: Client): Promise<string[]> {
@@ -59,6 +62,10 @@ async function onProbe(run: (c: Client) => Promise<void>): Promise<void> {
     await c.query(
       "CREATE TABLE dashboard_dirty (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL)",
     );
+    for (const table of ["llm_usage", "execution_logs"])
+      await c.query(
+        `CREATE TABLE ${table} (tenant_id bigint NOT NULL REFERENCES tenants (id) ON DELETE CASCADE)`,
+      );
     await run(c);
   } finally {
     await c.end();
@@ -149,7 +156,8 @@ describe.skipIf(!dbUp)("migration: the kept days' tables", () => {
           migration.catch(() => {});
           for (let i = 0; i < 2; i++) {
             await untilWaiting(rows[0]?.pid as number);
-            await serving.query("UPDATE tenants SET name = 'c' WHERE id = 2");
+            await serving.query("INSERT INTO llm_usage VALUES (2)");
+            await serving.query("INSERT INTO execution_logs VALUES (2)");
             await serving.query(`SELECT pg_total_relation_size('${table}')`);
           }
           expect(done).toBe(false);
@@ -163,4 +171,31 @@ describe.skipIf(!dbUp)("migration: the kept days' tables", () => {
       });
     },
   );
+
+  test("behind a transaction that does not end it leaves both, says so, and drops them when run later", async () => {
+    await onProbe(async (c) => {
+      const holding = await connect();
+      const warnings: string[] = [];
+      c.on("notice", (n) => {
+        if (n.severity === "WARNING") warnings.push(n.message ?? "");
+      });
+      try {
+        const before = await keptDays(c);
+        await holding.query("BEGIN");
+        await holding.query("SELECT 1 FROM tenants");
+        await migrate(c, "interval '1 second'");
+        expect(await keptDays(c)).toEqual(before);
+        expect(warnings).toEqual([
+          expect.stringContaining(
+            "dashboard_dirty and dashboard_days were not dropped",
+          ),
+        ]);
+        await holding.query("COMMIT");
+        await migrate(c);
+        expect(await keptDays(c)).toEqual([]);
+      } finally {
+        await holding.end();
+      }
+    });
+  });
 });

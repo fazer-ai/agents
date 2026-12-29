@@ -7,9 +7,14 @@
 --
 -- The earlier release serves meanwhile, and whoever asks for a table this waits for waits behind it. An
 -- insert with a workspace gives up at 4.75 s, and a model call or a log line is lost. So each wait lasts
--- 250 ms at most, and after one that ran out everything is let go for a second. It does not give up on
--- its own: a migration that fails keeps the next boot from starting.
+-- 250 ms at most, and after one that ran out everything is let go for a second.
+--
+-- After 45 s it leaves both tables and succeeds. The new release boots only once this ends, and a
+-- container stopped for a boot that takes too long leaves the migration unfinished, which keeps every
+-- later boot from starting. Two empty tables that nothing uses cost nothing.
 DO $$
+DECLARE
+  give_up timestamptz := clock_timestamp() + interval '45 seconds';
 BEGIN
   LOOP
     BEGIN
@@ -18,6 +23,10 @@ BEGIN
       DROP TABLE IF EXISTS "dashboard_dirty", "dashboard_days";
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
+      IF clock_timestamp() >= give_up THEN
+        RAISE WARNING 'dashboard_dirty and dashboard_days were not dropped: a transaction kept "tenants" or one of them locked for 45 s. They are empty and unused.';
+        EXIT;
+      END IF;
       PERFORM pg_sleep(1);
     END;
   END LOOP;

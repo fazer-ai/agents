@@ -369,7 +369,7 @@ export function OccurrenceThemes({
                         relatively. */}
                     {th.lastSeenAt && (
                       <p className="text-text-muted text-xs">
-                        {th.firstSeenAt === th.lastSeenAt
+                        {when(th.firstSeenAt) === when(th.lastSeenAt)
                           ? t("occurrences.themeSeenAt", "Seen at {{when}}.", {
                               when: when(th.lastSeenAt),
                             })

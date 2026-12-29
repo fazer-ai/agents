@@ -89,7 +89,8 @@ function isHeld(request: Request, etag: string): boolean {
 // The production SPA catch-all, `/` included. staticPlugin registers the files that exist except the
 // document, so every other GET lands here: an SPA route gets the shell, revalidated on every load so a
 // deploy is picked up, and a missing file gets a 404 nothing may store, instead of HTML under a `.js`
-// URL. The ETag is of the document as served, so a change to what `transform` writes is a new one.
+// URL. The ETag is of the document as served and of the CSP it goes out with: a 304 leaves the browser on
+// the page it holds, and it must not outlive the policy.
 export function productionIndexHandler(
   documentPath: string,
   transform: (html: string) => string | Promise<string> = (html) => html,
@@ -97,7 +98,8 @@ export function productionIndexHandler(
   return async ({ path, request, set }: CatchAllContext) => {
     if (isStaticAssetPath(path)) return missingAsset(set);
     const html = await transform(await Bun.file(documentPath).text());
-    const etag = `"${Bun.hash(html).toString(36)}"`;
+    const csp = set.headers["Content-Security-Policy"] ?? "";
+    const etag = `"${Bun.hash(`${csp}\n${html}`).toString(36)}"`;
     set.headers["cache-control"] = DOCUMENT_CACHE_CONTROL;
     if (isHeld(request, etag)) {
       return new Response(null, { status: 304, headers: { etag } });

@@ -201,3 +201,17 @@ describe("product links follow the current branding", () => {
     expect(shown()).toBe("true");
   });
 });
+
+// The server writes the operator's name into the document (src/api/lib/branded-document.ts), so with
+// nothing cached the title on screen is already the right one.
+describe("the title of a document the server branded", () => {
+  test("stands until a branding answer arrives, and follows it from then on", async () => {
+    serveLater();
+    document.title = "Aurora";
+    mount();
+    await settledFlush();
+    expect(document.title).toBe("Aurora");
+    await answerMount(Response.json({ ...config(false), brandName: "Boreal" }));
+    expect(document.title).toBe("Boreal");
+  });
+});

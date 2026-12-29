@@ -98,17 +98,18 @@ export async function buildApp({
   build?: ServedBuild | null;
   documentRoot?: string | null;
 } = {}) {
-  // Elysia's own `/*`. In dev the document goes out through Bun's native routes (above), so this one
-  // answers only what the carve-outs hand back: a missing asset gets the production 404.
   const readBranding = boundedBrandingRead(() => getDocumentBranding());
-  const spaCatchAll = documentRoot
+  const documentHandler = documentRoot
     ? productionIndexHandler(`${documentRoot}/index.html`, async (html) => {
         const branding = await readBranding();
         return branding
           ? injectBranding(html, branding, config.publicUrl)
           : html;
       })
-    : developmentIndexHandler(devIndex);
+    : null;
+  // Elysia's own `/*`. In dev the document goes out through Bun's native routes (above), so this one
+  // answers only what the carve-outs hand back: a missing asset gets the production 404.
+  const spaCatchAll = documentHandler ?? developmentIndexHandler(devIndex);
   const app = new Elysia({
     // NOTE: without these carve-outs Bun's native routes table serves the SPA HTMLBundle for /api/*
     // before Elysia's fetch handler runs; the bare /api entry covers requests without a trailing

@@ -174,10 +174,11 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 
   const brandName = resolveBrandName(config);
 
-  // The document title follows the brand name (the default is the product's own brand).
+  // The document title follows the brand name (the default is the product's own brand). Until a
+  // branding is known the title stays as served: the server already wrote the operator's name there.
   useLayoutEffect(() => {
-    if (typeof document !== "undefined") document.title = brandName;
-  }, [brandName]);
+    if (config && typeof document !== "undefined") document.title = brandName;
+  }, [config, brandName]);
 
   // Layout effects (run before paint) so the seeded config is applied on the first frame — no
   // flash of the default accent for a returning visitor.

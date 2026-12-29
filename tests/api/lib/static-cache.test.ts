@@ -164,6 +164,32 @@ describe("productionIndexHandler", async () => {
   );
 });
 
+// A 304 makes the browser keep the page it holds, so a tag that ignored the policy would let one
+// written under an older policy stand after a restart or a request that changed it.
+test("the document's tag changes with the policy it was served under", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "static-cache-csp-"));
+  const documentPath = join(dir, "index.html");
+  await Bun.write(documentPath, "<!doctype html><title>shell</title>");
+  try {
+    const tag = async (csp: string) => {
+      const set = {
+        headers: { "Content-Security-Policy": csp } as Record<string, string>,
+      };
+      const request = new Request("http://localhost/");
+      await productionIndexHandler(documentPath)({ path: "/", request, set });
+      return set.headers.etag;
+    };
+    expect(await tag("frame-ancestors 'self'")).toBe(
+      await tag("frame-ancestors 'self'"),
+    );
+    expect(await tag("frame-ancestors 'self'")).not.toBe(
+      await tag("frame-ancestors 'none'"),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 // In dev the browser's document comes from Bun's native routes, so Elysia's `/*` sees only what the
 // carve-outs hand back. Run through the app's own after-handle, because that hook is what stamped a
 // missing asset with a day of cache before.

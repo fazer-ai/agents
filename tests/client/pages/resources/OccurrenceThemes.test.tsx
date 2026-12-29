@@ -310,8 +310,8 @@ describe("OccurrenceThemes", () => {
   });
 
   test("a theme names its reference only when it says more than the title, and says when it was last seen", async () => {
-    const minutesAgo = (m: number) =>
-      new Date(Date.now() - m * 60_000).toISOString();
+    const now = Date.now();
+    const minutesAgo = (m: number) => new Date(now - m * 60_000).toISOString();
     installFetchStub(
       async () => json({}, 404),
       () => ({
@@ -349,6 +349,27 @@ describe("OccurrenceThemes", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pagamento com cart/ }));
     fireEvent.click(screen.getByRole("button", { name: /Cobrança duplicada/ }));
     expect(await screen.findByText(/^Seen from .+ to .+\.$/)).toBeTruthy();
+  });
+
+  test("two sightings in one minute read as one time, not as a range that repeats it", async () => {
+    installFetchStub(
+      async () => json({}, 404),
+      () => ({
+        themes: [
+          {
+            ...theme("1", "Pix"),
+            firstSeenAt: "2026-10-19T12:39:05.000Z",
+            lastSeenAt: "2026-10-19T12:39:40.000Z",
+          },
+        ],
+        total: 1,
+      }),
+    );
+    render(<OccurrenceThemes monitorId="7" />);
+    fireEvent.click(await screen.findByText("Pix"));
+    expect((await screen.findByText(/^Seen /)).textContent).toMatch(
+      /^Seen at .+\.$/,
+    );
   });
 
   test("a held theme is drawn muted in its place, with the rule it no longer meets and since when", async () => {

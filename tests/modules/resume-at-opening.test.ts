@@ -206,6 +206,8 @@ class FakeChatwoot {
     assigneeId: null as number | null,
   };
   down = false;
+  // What the customer sees, and the hand-over, in order.
+  log: string[] = [];
   sent: string[] = [];
   notes: string[] = [];
   toggled: string[] = [];
@@ -237,6 +239,7 @@ class FakeChatwoot {
       sendMessage: async (_c: number, content: string) => {
         if (this.failSends) throw new Error("send refused");
         this.sent.push(content);
+        this.log.push("send");
         return { id: 9000 + this.sent.length };
       },
       sendPrivateNote: async (_c: number, content: string) => {
@@ -247,10 +250,18 @@ class FakeChatwoot {
       toggleStatus: async (_c: number, status: string) => {
         if (this.failToggles) throw new Error("toggle refused");
         this.toggled.push(status);
+        this.log.push(status);
         this.live = { ...this.live, status };
         return {};
       },
-      toggleTyping: async () => ({}),
+      toggleTyping: async (_c: number, on: boolean) => {
+        if (on) this.log.push("typing");
+        return {};
+      },
+      markRead: async (_c: number, ids: number[]) => {
+        this.log.push(`read ${ids.join(",")}`);
+        return {};
+      },
       getAccountLocale: async () => "pt_BR",
     }) as unknown as ChatwootClient;
 }
@@ -1580,6 +1591,76 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
   };
   const openForTeam = (over: Parameters<typeof setAgent>[0] = {}) =>
     setAgent({ ...OPENS, ...over });
+
+  describe("the read receipt", () => {
+    beforeEach(() => setChannel("Channel::Whatsapp", "baileys"));
+    afterEach(() => setChannel(null, null));
+    const setChannel = async (
+      channelType: string | null,
+      provider: string | null,
+    ) => {
+      await suDb.inbox.update({
+        where: { id: world.inboxDbId },
+        data: { channelType, provider },
+      });
+    };
+    const marking = (mode: string | undefined, outOfHoursAction: string) =>
+      setAgent({
+        settings: {
+          split: { enabled: true },
+          availability: { outOfHoursAction },
+          ...(mode ? { readReceipt: { mode } } : {}),
+        },
+      });
+
+    test.each([
+      [undefined, "baileys", ["model", "read 40,41", "typing", "send"]],
+      ["on_read", "baileys", ["model", "read 40,41", "typing", "send"]],
+      ["on_typing", "baileys", ["model", "read 40,41", "typing", "send"]],
+      ["never", "baileys", ["model", "typing", "send"]],
+      ["never", "whatsapp_cloud", ["model", "send"]],
+    ])(
+      "mode %p on %s: nothing is marked while closed, and the answer at the opening marks what it answers",
+      async (mode, provider, expected) => {
+        await setChannel("Channel::Whatsapp", provider);
+        await setHours(closedNow());
+        await marking(mode, "answer_at_opening");
+        const night = await silenced([customer(8, "antes")]);
+        night.cw.messages.push(customer(40, "olá"), customer(41, "oi?"));
+        await deliver(night, 40, "message_created", "Channel::Whatsapp");
+        await deliver(night, 41, "message_created", "Channel::Whatsapp");
+        expect(night.cw.log).toEqual([]);
+
+        await setHours([]);
+        const model = new ReadingModel();
+        const generate = model._generate.bind(model);
+        model._generate = (messages) => {
+          night.cw.log.push("model");
+          return generate(messages);
+        };
+        await open(night, await claimed(night, { since: 40 }), {
+          makeModel: () => model,
+          sleep: async () => {},
+        });
+        const { log } = night.cw;
+        // By default the receipt is started ahead of the model and not awaited, so either comes first.
+        const start =
+          mode === "on_typing" ? log.slice(0, 2) : log.slice(0, 2).sort();
+        expect([...start, ...log.slice(2)]).toEqual(expected);
+      },
+    );
+
+    test.each([undefined, "on_typing", "never"])(
+      "mode %p: handing the conversation to the team marks nothing",
+      async (mode) => {
+        await setHours(closedNow());
+        await marking(mode, "open_for_team");
+        const night = await silenced([customer(8, "antes")]);
+        await deliver(night, 80, "message_created", "Channel::Whatsapp");
+        expect(night.cw.log).toEqual(["open"]);
+      },
+    );
+  });
 
   test("opening for the team: on arrival, with the note, and nothing is owed at the opening", async () => {
     await setHours(closedNow());

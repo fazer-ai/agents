@@ -902,7 +902,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       ],
     });
     let deliveries = 0;
-    const deliver = async (wire: Wire) => {
+    const deliver = async (wire: Wire, base = appDb) => {
       const n = normalizeChatwootEvent(wire);
       if (!n) throw new Error("the event was not read");
       deliveries += 1;
@@ -921,7 +921,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         deliveryRowId: row.id,
         agentBotId: 9,
         normalized: n,
-        base: appDb,
+        base,
       });
     };
     // What happens in Chatwoot, as the webhooks it leaves.
@@ -1055,6 +1055,105 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           expect(cw.notes).toHaveLength(1);
           expect((await rowOf(row)).status).toBe("DONE");
         });
+
+    // The old row's run is stopped at each of its requests, and meanwhile the newer message opens the
+    // conversation and the team gives it back. `died`: Chatwoot is down for the rest of the run, which
+    // reschedules itself at its end.
+    async function overtaken(at: number, late: boolean, died: boolean) {
+      const { row } = await born("open", {});
+      if (late) await outOfTries(row);
+      const faked = globalThis.fetch;
+      let requests = 0;
+      let on = "";
+      globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+        requests += 1;
+        if (requests === at) {
+          globalThis.fetch = faked;
+          on = `${init?.method ?? "GET"} ${String(i instanceof Request ? i.url : i)}`;
+          await deliver(message(11, false));
+          expect(cw.status).toBe("open");
+          await BACK["in Chatwoot"]?.(row);
+          cw.down = died;
+        }
+        return faked(i, init);
+      }) as typeof fetch;
+      await next(row);
+      globalThis.fetch = faked;
+      cw.down = false;
+      return { row, on };
+    }
+    for (const late of [false, true])
+      for (const died of [false, true])
+        test(`overtaken while it runs${late ? ", with the tries run out" : ""}${died ? ", and failing at the end" : ""}: the row stays ended, and does not open what was given back`, async () => {
+          let at = 1;
+          for (; ; at++) {
+            seq += 1;
+            cw = { ...cw, status: "pending", assignee: null, notes: [] };
+            const { row, on } = await overtaken(at, late, died);
+            expect((await rowOf(row)).status).toBe("DONE");
+            for (let i = 0; i < 3; i++) await next(row);
+            expect(cw.notes).toHaveLength(1);
+            // The one window left: the opening was already on its way to Chatwoot. Opened once more.
+            if (on.includes("toggle_status")) {
+              expect(cw.status).toBe(died ? "pending" : "open");
+              break;
+            }
+            expect(on).not.toBe("");
+            expect(cw.status).toBe("pending");
+          }
+          expect(at).toBeGreaterThan(4);
+        });
+
+    test("the older row could not be ended after the opening: the opening stands, once, and the row still delivers", async () => {
+      const { row } = await born("open", {});
+      let refused = 0;
+      const broken = appDb.$extends({
+        query: {
+          $executeRaw({ args, query }) {
+            if (
+              String((args as { sql?: string }).sql).includes("sinceMessageId")
+            ) {
+              refused += 1;
+              throw new Error("the database went away");
+            }
+            return query(args);
+          },
+        },
+      }) as unknown as typeof appDb;
+      const faked = globalThis.fetch;
+      let toggles = 0;
+      globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+        if (String(i instanceof Request ? i.url : i).includes("toggle_status"))
+          toggles += 1;
+        return faked(i, init);
+      }) as typeof fetch;
+      await deliver(message(11, false), broken);
+      expect(refused).toBe(1);
+      expect(toggles).toBe(1);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toEqual([outOfHoursNote("opened-for-team")]);
+      expect((await rowOf(row)).status).toBe("PENDING");
+      await BACK["in Chatwoot"]?.(row);
+      await next(row);
+      expect(toggles).toBe(2);
+      expect(cw.status).toBe("open");
+      expect((await rowOf(row)).status).toBe("DONE");
+    });
+
+    test("an answer out of tries, given back in Chatwoot with nobody having answered: the team gets it, with the note", async () => {
+      const { row } = await born("resume", {});
+      await setOf({ businessHoursId: null });
+      await outOfTries(row);
+      const before = cw.notes.length;
+      for (const w of EVENTS["opened and given back"]?.(11) ?? [])
+        await deliver(w);
+      expect(cw.status).toBe("pending");
+      await next(row);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(before + 1);
+      expect(cw.notes.at(-1)).toContain("503");
+      expect((await rowOf(row)).status).toBe("DONE");
+    });
 
     test("opened on a newer message, with Chatwoot's answer lost, and given back: opened once more", async () => {
       const { row } = await born("open", {});

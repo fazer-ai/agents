@@ -606,10 +606,10 @@ async function runResume(
       gate: "out-of-hours",
       conversationId,
       stillOurs: async () => {
-        if (!(await stillWanted({ strict: true })) || (await live()) !== true)
-          return false;
+        if ((await live()) !== true) return false;
         ahead = owed !== null && (await turnAhead());
-        return !ahead;
+        // Last, since those reads take their time: a newer message may have opened it meanwhile.
+        return !ahead && (await stillWanted({ strict: true }));
       },
       client: async () => client,
     });

@@ -67,6 +67,7 @@ export function applyStaticCacheControl({
 
 type CatchAllContext = {
   path: string;
+  request: Request;
   set: { status?: number | string; headers: Record<string, string | number> };
 };
 
@@ -77,14 +78,35 @@ function missingAsset(set: CatchAllContext["set"]): string {
   return "Not Found";
 }
 
-// The production SPA catch-all. staticPlugin registers only the files that exist, so every other
-// GET lands here: a deep route gets the shell, revalidated on every load so a deploy is picked up,
-// and a missing file gets a 404 nothing may store, instead of HTML under a `.js` URL.
-export function productionIndexHandler(documentPath: string) {
-  return ({ path, set }: CatchAllContext) => {
+// Whether the browser already holds this document. Weak comparison (RFC 9110 §13.1.2): a proxy that
+// compresses the body on the way out marks the tag it forwards as weak.
+function isHeld(request: Request, etag: string): boolean {
+  const held = request.headers.get("if-none-match");
+  if (!held) return false;
+  return held.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag);
+}
+
+// The production SPA catch-all, `/` included. staticPlugin registers the files that exist except the
+// document, so every other GET lands here: an SPA route gets the shell, revalidated on every load so a
+// deploy is picked up, and a missing file gets a 404 nothing may store, instead of HTML under a `.js`
+// URL. The ETag is of the document as served and of the CSP it goes out with: a 304 leaves the browser on
+// the page it holds, and it must not outlive the policy.
+export function productionIndexHandler(
+  documentPath: string,
+  transform: (html: string) => string | Promise<string> = (html) => html,
+) {
+  return async ({ path, request, set }: CatchAllContext) => {
     if (isStaticAssetPath(path)) return missingAsset(set);
+    const html = await transform(await Bun.file(documentPath).text());
+    const csp = set.headers["Content-Security-Policy"] ?? "";
+    const etag = `"${Bun.hash(`${csp}\n${html}`).toString(36)}"`;
     set.headers["cache-control"] = DOCUMENT_CACHE_CONTROL;
-    return Bun.file(documentPath);
+    if (isHeld(request, etag)) {
+      return new Response(null, { status: 304, headers: { etag } });
+    }
+    set.headers.etag = etag;
+    set.headers["content-type"] = "text/html;charset=utf-8";
+    return html;
   };
 }
 
@@ -92,6 +114,6 @@ export function productionIndexHandler(documentPath: string) {
 // `/*` route, so what reaches this one is a carved-out path no file matched, like a missing
 // `/assets/` file, which gets the production 404 instead of the bundle serialized as a 200.
 export function developmentIndexHandler<T>(document: T) {
-  return ({ path, set }: CatchAllContext): string | T =>
+  return ({ path, set }: Omit<CatchAllContext, "request">): string | T =>
     isStaticAssetPath(path) ? missingAsset(set) : document;
 }

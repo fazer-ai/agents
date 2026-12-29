@@ -190,6 +190,45 @@ export async function getGlobalBranding(
   return row ? toDto(row) : DEFAULT_DTO;
 }
 
+// What the served document needs of the identity (src/api/lib/branded-document.ts): unlike the public
+// DTO, it carries each icon's stored media type, since a link preview draws only some of them.
+export interface DocumentBranding {
+  brandName: string | null;
+  version: string;
+  favicon: Record<AssetVariant, string | null>;
+  mark: Record<AssetVariant, string | null>;
+}
+
+function assetType(filename: string | null): string | null {
+  if (!filename) return null;
+  return TYPE_BY_EXT[filename.slice(filename.lastIndexOf(".") + 1)] ?? null;
+}
+
+export function toDocumentBranding(row: BrandingRow): DocumentBranding {
+  const { brandName, version } = toDto(row);
+  return {
+    brandName,
+    version,
+    favicon: {
+      light: assetType(row.faviconLightKey),
+      dark: assetType(row.faviconDarkKey),
+    },
+    mark: {
+      light: assetType(row.markLightKey),
+      dark: assetType(row.markDarkKey),
+    },
+  };
+}
+
+export async function getDocumentBranding(
+  base: PrismaClient = prisma,
+): Promise<DocumentBranding | null> {
+  const row = await base.appBranding.findUnique({
+    where: { id: SINGLETON_ID },
+  });
+  return row ? toDocumentBranding(row) : null;
+}
+
 // Everything `updateBrandingColors` decides about its INPUT — the color mode, the brand color, the
 // two token maps, the footer links, and "did you name anything at all" — before any database is
 // involved. It lives HERE rather than beside the mutation because the Free derivation swaps
@@ -318,8 +357,7 @@ export async function readBrandingAsset(
   if (!row) return null;
   const filename = row[keyColumn(kind, variant)] as string | null;
   if (!filename) return null;
-  const ext = filename.slice(filename.lastIndexOf(".") + 1);
-  const contentType = TYPE_BY_EXT[ext];
+  const contentType = assetType(filename);
   if (!contentType) return null;
   const file = Bun.file(assetPath(filename));
   if (!(await file.exists())) return null;

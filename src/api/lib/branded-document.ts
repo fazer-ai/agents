@@ -32,15 +32,15 @@ function brandedHead(
   branding: DocumentBranding,
   publicUrl: string,
 ): { tags: string; hasIcon: boolean } | null {
-  const url = (kind: Kind, variant: Variant) =>
-    escapeHtml(
-      `${publicUrl.replace(/\/$/, "")}${brandingAssetUrl(kind, variant, branding.version)}`,
-    );
+  // Root-relative, the address the page itself was opened at: the CSP takes images from there, and
+  // an install may be opened at an address other than PUBLIC_URL.
+  const path = (kind: Kind, variant: Variant) =>
+    escapeHtml(brandingAssetUrl(kind, variant, branding.version));
   const previewable = (kind: Kind) => {
     const variant = (["light", "dark"] as const).find((v) =>
       PREVIEW_TYPES.has(branding[kind][v] ?? ""),
     );
-    return variant ? url(kind, variant) : null;
+    return variant ? path(kind, variant) : null;
   };
 
   const { light, dark } = branding.favicon;
@@ -56,7 +56,7 @@ function brandedHead(
     const media =
       light && dark ? ` media="(prefers-color-scheme: ${variant})"` : "";
     tags.push(
-      `<link rel="icon" type="${type}" href="${url("favicon", variant)}"${media} />`,
+      `<link rel="icon" type="${type}" href="${path("favicon", variant)}"${media} />`,
     );
   }
   const touchIcon = previewable("favicon");
@@ -70,9 +70,11 @@ function brandedHead(
     `<meta name="twitter:title" content="${name}" />`,
   );
   if (image) {
+    // A crawler takes only an absolute address here.
+    const absolute = `${escapeHtml(publicUrl.replace(/\/$/, ""))}${image}`;
     tags.push(
-      `<meta property="og:image" content="${image}" />`,
-      `<meta name="twitter:image" content="${image}" />`,
+      `<meta property="og:image" content="${absolute}" />`,
+      `<meta name="twitter:image" content="${absolute}" />`,
     );
   }
   return { tags: tags.join("\n  "), hasIcon };

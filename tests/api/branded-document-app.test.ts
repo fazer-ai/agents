@@ -60,7 +60,7 @@ const app = await buildApp({
   documentRoot: root,
   branding: { current: () => held.current() },
 });
-const ASSET = `${config.publicUrl}/api/v1/branding/asset`;
+const ASSET = "/api/v1/branding/asset";
 
 // Elysia answers with the globals, and happy-dom's Response and Headers lose a file body and a 304's
 // own headers.
@@ -195,6 +195,30 @@ describe("the icons", () => {
   });
 });
 
+describe("a page opened at an address other than PUBLIC_URL", () => {
+  test("loads its icons from that address, which the CSP allows, and previews from PUBLIC_URL", async () => {
+    brand({ faviconLightKey: "a.png", faviconDarkKey: "b.png" });
+    const origin = "http://agents.internal:9000";
+    expect(new URL(config.publicUrl).origin).not.toBe(origin);
+    const doc = await (
+      await app.handle(new Request(`${origin}/agents/12`))
+    ).text();
+    const hrefs = [
+      ...doc.matchAll(
+        /<link rel="(?:icon|apple-touch-icon)"[^>]* href="([^"]+)"/g,
+      ),
+    ].map((m) => new URL(m[1] ?? "", `${origin}/agents/12`).href);
+    expect(hrefs).toEqual([
+      `${origin}${ASSET}/favicon/light?v=42`,
+      `${origin}${ASSET}/favicon/dark?v=42`,
+      `${origin}${ASSET}/favicon/light?v=42`,
+    ]);
+    expect(meta(doc, "og:image")).toBe(
+      `${config.publicUrl}${ASSET}/favicon/light?v=42`,
+    );
+  });
+});
+
 describe("the preview image", () => {
   test.each<[string, Row, string | undefined]>([
     [
@@ -216,7 +240,7 @@ describe("the preview image", () => {
   ])("%s", async (_name, row, path) => {
     brand(row);
     const doc = await html();
-    const url = path && `${ASSET}/${path}?v=42`;
+    const url = path && `${config.publicUrl}${ASSET}/${path}?v=42`;
     expect(meta(doc, "og:image")).toBe(url);
     expect(meta(doc, "twitter:image")).toBe(url);
   });

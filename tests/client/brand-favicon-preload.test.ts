@@ -217,8 +217,13 @@ describe("the tab icon on the first paint", () => {
         );
       }
       parseHead(served);
-      expect(iconLinks()).toHaveLength(1);
+      // The address the bundle writes too, so mounting does not fetch the icon again.
+      const own = [
+        { href: brandingAssetUrl("favicon", "light", "v7"), media: null },
+      ];
+      expect(iconLinks()).toEqual(own);
       applyFavicon(brandingAssetUrl("favicon", "light", "v7"));
+      expect(iconLinks()).toEqual(own);
       applyFavicon(brandingAssetUrl("favicon", "light", "v8"));
       applyFavicon(null);
       expect(iconLinks()).toEqual(DECLARED);

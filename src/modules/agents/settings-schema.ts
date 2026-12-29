@@ -98,6 +98,7 @@ import {
   OTHER_INBOXES_LIMITS,
   OTHER_INBOXES_MAX_INBOXES,
 } from "@/modules/other-inboxes/settings";
+import { READ_RECEIPT_MODES } from "@/modules/read-receipt/settings";
 import { PROACTIVE_KINDS } from "@/modules/service-window/kinds";
 import {
   SIGNATURE_FREQUENCIES,
@@ -422,6 +423,13 @@ const split = z.looseObject({
   minDelayMs: ranged(SPLIT_RANGES.minDelayMs).optional(),
   maxDelayMs: ranged(SPLIT_RANGES.maxDelayMs).optional(),
   maxChunks: ranged(SPLIT_RANGES.maxChunks).optional(),
+});
+
+const readReceipt = z.looseObject({
+  mode: z
+    .enum(READ_RECEIPT_MODES)
+    .optional()
+    .describe("when WhatsApp messages turn read; default on_read"),
 });
 
 const signature = z.looseObject({
@@ -1813,6 +1821,7 @@ export const BEHAVIOR_PATCH_SHAPE = {
   calls: calls.optional(),
   vision: vision.optional(),
   split: split.optional(),
+  readReceipt: readReceipt.optional(),
   signature: signature.optional(),
   serviceWindow: serviceWindow.optional(),
   grounding: grounding.optional(),

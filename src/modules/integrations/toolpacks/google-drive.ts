@@ -315,6 +315,7 @@ function buildSendFileTool(
 
       // 3) Deliver to the customer via the live conversation (bot token, multipart).
       try {
+        await ctx.chatwoot.beforeSend?.();
         await ctx.chatwoot.client.sendFileAttachment(
           ctx.chatwoot.conversationId,
           dl.bytes,

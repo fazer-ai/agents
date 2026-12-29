@@ -362,6 +362,41 @@ describe("google drive toolpack — send file", () => {
     expect(pulled).toBeLessThanOrEqual(1);
   });
 
+  test("what has to come before the file is awaited, and a file that is not sent asks for nothing", async () => {
+    const order: string[] = [];
+    const run = async (status: number) => {
+      const { impl } = routerFetch((url) =>
+        url.includes("alt=media") && status !== 200
+          ? new Response("", { status })
+          : driveHandler(
+              { name: "manual.pdf", mimeType: "application/pdf", size: "5" },
+              5,
+            )(url),
+      );
+      const { chatwoot } = fakeChatwoot();
+      const tool = sendTool(
+        baseCtx({
+          fetchImpl: impl,
+          chatwoot: {
+            ...chatwoot,
+            client: {
+              sendFileAttachment: async () => order.push("file"),
+            } as unknown as ChatwootClient,
+            beforeSend: async () => {
+              await Promise.resolve();
+              order.push("before");
+            },
+          },
+        }),
+      );
+      await tool?.invoke({ fileId: "f1" });
+    };
+    await run(200);
+    expect(order).toEqual(["before", "file"]);
+    await run(500);
+    expect(order).toEqual(["before", "file"]);
+  });
+
   test("a file over the cap is refused, even when the server understates its size", async () => {
     // This asserts the refusal; that the read stops at the cap is asserted on the reader itself,
     // in tests/lib/outbound.test.ts, where the producer can be watched.

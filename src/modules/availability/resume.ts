@@ -159,26 +159,29 @@ export async function armLostTurn(params: {
         if (!agentId) return;
         const dedupeKey = lostTurnDedupeKey(threadId);
         const newest = params.newestMessageId ?? params.messageId;
-        if (!params.replyKeys) {
-          // A reply in doubt over this message or a newer one already answers for it, by its key.
-          const row = await db.schedulerJob.findUnique({
-            where: {
-              tenantId_kind_dedupeKey: {
-                tenantId,
-                kind: "RESUME_AT_OPENING",
-                dedupeKey,
-              },
+        const row = await db.schedulerJob.findUnique({
+          where: {
+            tenantId_kind_dedupeKey: {
+              tenantId,
+              kind: "RESUME_AT_OPENING",
+              dedupeKey,
             },
-            select: { status: true, payload: true },
-          });
-          if (
-            row &&
-            (row.status === "PENDING" || row.status === "CLAIMED") &&
-            Array.isArray((row.payload as Record<string, unknown>).replyKeys) &&
-            (lastSilencedOf(row.payload) ?? 0) >= newest
-          )
-            return;
-        }
+          },
+          select: { status: true, payload: true },
+        });
+        const live =
+          row?.status === "PENDING" || row?.status === "CLAIMED"
+            ? (row.payload as Record<string, unknown>)
+            : null;
+        // A reply in doubt over this message or a newer one already answers for it, by its key.
+        if (
+          !params.replyKeys &&
+          Array.isArray(live?.replyKeys) &&
+          (lastSilencedOf(live) ?? 0) >= newest
+        )
+          return;
+        // The team was told once for as long as the conversation is not opened.
+        const told = params.told || live?.teamTold === true;
         await upsertJobRow(db, {
           tenantId,
           kind: "RESUME_AT_OPENING",
@@ -192,7 +195,7 @@ export async function armLostTurn(params: {
             lastSilencedId: newest,
             [OWES_TEAM]: now.toISOString(),
             [OWES_TEAM_ERROR]: params.error,
-            ...(params.told ? { teamTold: true } : {}),
+            ...(told ? { teamTold: true } : {}),
             ...(params.opening ? { teamOpening: true } : {}),
             ...(params.replyKeys ? { replyKeys: params.replyKeys } : {}),
           },

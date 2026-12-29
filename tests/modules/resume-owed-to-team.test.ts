@@ -1926,6 +1926,16 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     ["the agent's reply", {}, "pending"],
     ["a person's reply", { sender: { id: 3, type: "user" } }, "pending"],
     ["a private note", { private: true }, "open"],
+    [
+      "a slow tool's word",
+      { content_attributes: { fazer_ai_send_id: "engine:a" } },
+      "open",
+    ],
+    [
+      "a named reply",
+      { content_attributes: { fazer_ai_send_id: "reply:k:a" } },
+      "pending",
+    ],
   ] as const)
     test(`a blank message followed by ${what} is ${status === "open" ? "still owed" : "answered"}`, async () => {
       const lost = await lose("a debounced burst");
@@ -2419,6 +2429,24 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
   test("only the opening refused: the note is not repeated and the opening goes on", async () => {
     cw.refuseToggle = true;
     const lost = await announce(await owed("resume"), "clear");
+    expect(cw.notes).toHaveLength(1);
+    cw.refuseToggle = false;
+    if (!lost) throw new Error("nothing was armed");
+    await next(lost);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a second failure while the opening is refused does not repeat the note", async () => {
+    cw.refuseToggle = true;
+    const o = await owed("resume");
+    const lost = await announce(o, "clear");
+    // The customer writes again past the claim the refused opening left on the mirror.
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: { status: "pending", statusClaimUntil: null },
+    });
+    await announce(o, "clear");
     expect(cw.notes).toHaveLength(1);
     cw.refuseToggle = false;
     if (!lost) throw new Error("nothing was armed");

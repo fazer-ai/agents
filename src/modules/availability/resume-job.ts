@@ -768,7 +768,11 @@ async function runResume(
     !tail.settled &&
     tail.byNobodyElse.length === 0 &&
     !page.some(
-      (m) => m.id > sinceMessageId && answersCustomer(m, inbox.provider),
+      (m) =>
+        m.id > sinceMessageId &&
+        answersCustomer(m, inbox.provider) &&
+        // Named as something else, a slow tool's word among them.
+        (!m.sendId || replyKeyOf(m.sendId) !== null),
     );
   if (tail.owed.length === 0 && !leftOut) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,

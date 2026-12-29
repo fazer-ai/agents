@@ -1,0 +1,129 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  AIMessage,
+  type BaseMessage,
+  HumanMessage,
+  ToolMessage,
+} from "@langchain/core/messages";
+import { toGeminiHistory } from "@/graph/gemini-history";
+import { createChatModel } from "@/graph/models";
+
+const original = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = original;
+});
+
+type Part = Record<string, unknown>;
+
+// The `contents` Gemini is sent for a history, read off the request itself.
+async function sentParts(
+  history: BaseMessage[],
+  { stream = false }: { stream?: boolean } = {},
+): Promise<Part[][]> {
+  let body: { contents: { parts: Part[] }[] } | undefined;
+  const reply = {
+    candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }],
+  };
+  globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+    body = JSON.parse(String(init?.body));
+    return stream
+      ? new Response(`data: ${JSON.stringify(reply)}\r\n\r\n`, {
+          headers: { "content-type": "text/event-stream" },
+        })
+      : Response.json(reply);
+  }) as unknown as typeof fetch;
+  const model = createChatModel({
+    provider: "google",
+    model: "gemini-2.5-flash",
+    apiKey: "test",
+    maxRetries: 0,
+  });
+  if (stream) for await (const _ of await model.stream(history));
+  else await model.invoke(history);
+  return (body?.contents ?? []).map((c) => c.parts);
+}
+
+const claudeTurn = () =>
+  new AIMessage({
+    id: "a1",
+    content: [
+      { type: "thinking", thinking: "Look it up.", signature: "claude-sig" },
+      { type: "text", text: "Checking." },
+      { type: "tool_use", id: "t1", name: "get_order", input: { id: 7 } },
+    ],
+    tool_calls: [{ id: "t1", name: "get_order", args: { id: 7 } }],
+    response_metadata: { model_provider: "anthropic" },
+  });
+
+const afterClaude = () => [
+  new HumanMessage("Where is my order?"),
+  claudeTurn(),
+  new ToolMessage({ content: "shipped", tool_call_id: "t1" }),
+  new AIMessage({
+    content: [
+      { type: "thinking", thinking: "Done.", signature: "claude-sig-2" },
+      { type: "text", text: "It shipped." },
+    ],
+    response_metadata: { model_provider: "anthropic" },
+  }),
+  new HumanMessage("Thanks. When?"),
+];
+
+describe("a thread with turns another provider wrote, sent to Gemini", () => {
+  for (const stream of [false, true]) {
+    test(`a Claude turn goes as its text and one call (stream: ${stream})`, async () => {
+      const parts = await sentParts(afterClaude(), { stream });
+      expect(parts[1]).toEqual([
+        { text: "Checking." },
+        { functionCall: { name: "get_order", args: { id: 7 } } },
+      ]);
+      expect(parts[3]).toEqual([{ text: "It shipped." }]);
+      expect(JSON.stringify(parts)).not.toContain("claude-sig");
+    });
+  }
+
+  test("a block the adapter does not know no longer fails the call", async () => {
+    const parts = await sentParts([
+      new HumanMessage("Hi"),
+      new AIMessage({
+        content: [
+          { type: "redacted_thinking", data: "x" },
+          { type: "text", text: "Hello." },
+        ],
+        response_metadata: { model_provider: "anthropic" },
+      }),
+      new HumanMessage("Bye"),
+    ]);
+    expect(parts[1]).toEqual([{ text: "Hello." }]);
+  });
+
+  test("Gemini's own turn keeps its thinking and its signature", async () => {
+    const own = {
+      content: [
+        { type: "thinking", thinking: "Hm.", signature: "gemini-sig" },
+        { type: "text", text: "Hello." },
+      ],
+    };
+    const kept = [
+      { text: "Hm.", thought: true, thoughtSignature: "gemini-sig" },
+      { text: "Hello." },
+    ];
+    // A streamed reply names its provider; one that was not streamed does not.
+    for (const response_metadata of [{ model_provider: "google-genai" }, {}]) {
+      const parts = await sentParts([
+        new HumanMessage("Hi"),
+        new AIMessage({ ...own, response_metadata }),
+        new HumanMessage("Bye"),
+      ]);
+      expect(parts[1]).toEqual(kept);
+    }
+  });
+
+  test("the thread's messages are not changed", () => {
+    const history = afterClaude();
+    const sent = toGeminiHistory(history);
+    expect(history[1]?.content).toEqual(claudeTurn().content);
+    expect(sent[0]).toBe(history[0] as BaseMessage);
+    expect(sent[1]?.id).toBe("a1");
+  });
+});

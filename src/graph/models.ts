@@ -1,4 +1,5 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import type { BaseMessage } from "@langchain/core/messages";
 import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
@@ -7,6 +8,7 @@ import { AppError } from "@/lib/errors";
 import { ChatAnthropicCacheSplit } from "./anthropic-cache-split";
 import { progressNotesFetch } from "./anthropic-progress-notes";
 import { thinkingBindingFetch } from "./anthropic-thinking-binding";
+import { toGeminiHistory } from "./gemini-history";
 import { toGeminiTools } from "./gemini-tools";
 import type { ModelConfig } from "./model-config";
 import {
@@ -307,6 +309,17 @@ export function createChatModel(cfg: ResolvedModelConfig): BaseChatModel {
           toGeminiTools(tools) as Parameters<BindTools>[0],
           kwargs,
         )) as BindTools;
+      // A thread can hold turns another provider wrote: the agent's model was switched, or a
+      // fallback answered (./gemini-history). Every request, streamed or not, is built here.
+      const adapter = gemini as unknown as {
+        _buildGenerateContentRequest: (
+          messages: BaseMessage[],
+          options: unknown,
+        ) => unknown;
+      };
+      const build = adapter._buildGenerateContentRequest.bind(gemini);
+      adapter._buildGenerateContentRequest = (messages, options) =>
+        build(toGeminiHistory(messages), options);
       return gemini;
     }
     case "deepseek":

@@ -117,6 +117,12 @@ The field is not sent to every Anthropic model because it requires `adaptive` th
 
 A turn whose replies report dropped blocks writes an `ok` event on the `generate` stage with `thinkingDropped: <count>`, and nothing about the blocks themselves.
 
+## Turns another provider wrote (Google)
+
+A thread keeps each assistant turn in the shape its provider returned, so after an agent's model is switched, or after a fallback answered, Gemini is handed turns it did not write. `@langchain/google-genai` converts their content blocks one by one: a Claude `thinking` block is sent with Anthropic's signature, and a `tool_use` block becomes a second `functionCall` beside the one built from `tool_calls`. Gemini refuses the request with a 400, which is not a failure the fallback covers, and every later turn of the conversation fails the same way.
+
+`src/graph/gemini-history.ts` reduces a turn whose `response_metadata.model_provider` names another provider to its text and `tool_calls` when the request is built. Gemini's own turns keep their blocks and thought signatures; the adapter leaves the provider out of a reply it did not stream, so a turn that names none is left alone. The stored thread does not change, and an agent switched back to Claude still has its signed blocks.
+
 ## Text the model hides before a tool call (Anthropic)
 
 On claude-sonnet-5-5, claude-opus-5-5 and the Fable/Mythos 5 models, text of more than a sentence or two written before a tool call comes back as a progress-update `thinking` block, and under the API's default `display: "omitted"` that block is empty. The model is replayed the whole note, so it believes the customer read it. Measured live (issue #1788) on a sales prompt that asks for the summary with the link and then `set_labels`: 20 of 20 turns wrote the answer before the last `set_labels`, the customer got none of it, and the turn closed with "Te enviei o conteúdo e o link" (the issue's case closed with a bare `—`). claude-haiku-5-5 and claude-sonnet-5 return that text as `text` (measured), so it is posted or recovered like any other.

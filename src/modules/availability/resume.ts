@@ -127,6 +127,8 @@ export async function armLostTurn(params: {
   instanceId: bigint;
   conversationId: number;
   messageId: number;
+  // The newest message of the lost turn, when it took more than one.
+  newestMessageId?: number;
   error: string;
   // The failure note already left, and Chatwoot was asked to open the conversation.
   told: boolean;
@@ -153,15 +155,40 @@ export async function armLostTurn(params: {
         });
         const agentId = conv?.inbox?.agentId;
         if (!agentId) return;
+        const dedupeKey = lostTurnDedupeKey(threadId);
+        const newest = params.newestMessageId ?? params.messageId;
+        if (!params.replyKey) {
+          // A reply in doubt over this message or a newer one already answers for it, by its key.
+          const row = await db.schedulerJob.findUnique({
+            where: {
+              tenantId_kind_dedupeKey: {
+                tenantId,
+                kind: "RESUME_AT_OPENING",
+                dedupeKey,
+              },
+            },
+            select: { status: true, payload: true },
+          });
+          if (
+            row &&
+            (row.status === "PENDING" || row.status === "CLAIMED") &&
+            typeof (row.payload as Record<string, unknown>).replyKey ===
+              "string" &&
+            (lastSilencedOf(row.payload) ?? 0) >= newest
+          )
+            return;
+        }
         await upsertJobRow(db, {
           tenantId,
           kind: "RESUME_AT_OPENING",
-          dedupeKey: lostTurnDedupeKey(threadId),
+          dedupeKey,
           runAt: new Date(now.getTime() + LOST_TURN_RETRY_DELAY_MS),
           payload: {
             threadId,
             agentId: String(agentId),
             sinceMessageId: params.messageId,
+            // A later turn that chose silence over a newer message settles this one too.
+            lastSilencedId: newest,
             [OWES_TEAM]: now.toISOString(),
             [OWES_TEAM_ERROR]: params.error,
             ...(params.told ? { teamTold: true } : {}),

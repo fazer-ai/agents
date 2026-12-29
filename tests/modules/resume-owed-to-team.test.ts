@@ -2047,6 +2047,97 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.notes).toEqual([]);
   });
 
+  test("the turn that failed after the doubt does not take the reply's key away", async () => {
+    const o = await doubt(["lost"]);
+    cw.down = true;
+    for (const aboutMessageId of [10, 9])
+      await announceFailedTurn({
+        tenantId: world.tenantId,
+        instanceId: world.instanceId,
+        chatwootConversationId: Number(o.dedupeKey.split(":").at(-1)),
+        assess: async () => ({ path: "direct", fence: "unknown" }),
+        aboutMessageId,
+        error: new Error("boom"),
+        base: appDb,
+      });
+    cw.down = false;
+    expect((await rowOf(o)).payload).toEqual(o.armed?.payload ?? null);
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
+  test("a newer turn lost after the doubt is owed on its own", async () => {
+    const o = await doubt(["lost"]);
+    cw.down = true;
+    cw.messages.push(customer(31));
+    await announceFailedTurn({
+      tenantId: world.tenantId,
+      instanceId: world.instanceId,
+      chatwootConversationId: Number(o.dedupeKey.split(":").at(-1)),
+      assess: async () => ({ path: "direct", fence: "unknown" }),
+      aboutMessageId: 31,
+      error: new Error("boom"),
+      base: appDb,
+    });
+    cw.down = false;
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  for (const how of LOST)
+    test(`${how}: a later turn that chose silence keeps the conversation with the agent`, async () => {
+      const lost = await lose(how);
+      cw.down = false;
+      cw.messages.push(customer(12));
+      await suDb.messageReplyClaim.createMany({
+        data: [10, 12].map((messageId) => ({
+          tenantId: world.tenantId,
+          conversationId: lost.id,
+          messageId,
+          reason: "DISPENSED" as const,
+        })),
+      });
+      await next(lost);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect((await rowOf(lost)).status).toBe("DONE");
+    });
+
+  test("a turn lost in the day opens the conversation without asking the contact gate, as with Chatwoot up", async () => {
+    const lost = await lose("a debounced burst");
+    cw.down = false;
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: {
+        settings: {
+          contactAuth: {
+            enabled: true,
+            mode: "always",
+            handoffEnabled: false,
+            url: outboundUrl("/check"),
+          },
+        },
+      },
+    });
+    const faked = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(i instanceof Request ? i.url : i).endsWith("/check"))
+        return faked(i, init);
+      asked += 1;
+      return json({ authorized: false });
+    }) as typeof fetch;
+    await next(lost);
+    globalThis.fetch = faked;
+    expect(asked).toBe(0);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+    expect(cw.notes[0]).toContain("Ela foi aberta para a equipe assumir.");
+  });
+
   test("the customer wrote again and the agent answered: the conversation stays with it", async () => {
     const o = await doubt(["refused"]);
     await tenMinutesOn(o);

@@ -98,7 +98,12 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { postOutOfHoursNotice } from "./notice";
-import { type OwedToTeam, readResumePayload, resumeRunAt } from "./resume";
+import {
+  lostTurnDedupeKey,
+  type OwedToTeam,
+  readResumePayload,
+  resumeRunAt,
+} from "./resume";
 import { servesContact } from "./serves";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
@@ -718,8 +723,10 @@ async function runResume(
       return standDown(changed);
     }
     if (!openedBefore) {
-      // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent.
+      // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent. Not
+      // asked over a lost turn, whose hand-over asks no gate with Chatwoot up either.
       if (
+        job.dedupeKey !== lostTurnDedupeKey(threadId) &&
         !readContactAuthConfig(agent.settings).handoffEnabled &&
         (await serves()) === "refused"
       ) {

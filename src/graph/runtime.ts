@@ -3782,13 +3782,20 @@ async function runScopedTurnBody(
       // Every reply of a conversation comes through here, so this is where a doubt leaves the row that
       // settles it: read once Chatwoot is back, the reply is there or the team has the conversation. Before
       // the caller marks the delivery, which then is nobody else's to recover.
-      const asked = params.claimReply?.messageIds[0] ?? params.messageId;
-      if (answer === "unconfirmed" && flow.source === "inbox" && asked != null)
+      const asked =
+        params.claimReply?.messageIds ??
+        (params.messageId == null ? [] : [params.messageId]);
+      if (
+        answer === "unconfirmed" &&
+        flow.source === "inbox" &&
+        asked.length > 0
+      )
         await oweLostTurn({
           tenantId,
           instanceId,
           chatwootConversationId: conversationId,
-          messageId: asked,
+          messageId: Math.min(...asked),
+          newestMessageId: Math.max(...asked),
           replyKey: lastReplyKey,
           error: new Error(
             "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",

@@ -406,6 +406,7 @@ export async function oweLostTurn(
     "tenantId" | "instanceId" | "chatwootConversationId" | "error" | "base"
   > & {
     messageId: number;
+    newestMessageId?: number;
     told?: boolean;
     opening?: boolean;
     replyKey?: string;
@@ -422,6 +423,7 @@ export async function oweLostTurn(
       instanceId: p.instanceId,
       conversationId: p.chatwootConversationId,
       messageId: p.messageId,
+      newestMessageId: p.newestMessageId,
       error: sanitizeErrorMessage(p.error),
       told: p.told ?? false,
       opening: p.opening ?? false,

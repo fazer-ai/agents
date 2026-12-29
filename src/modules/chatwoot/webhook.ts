@@ -69,9 +69,11 @@ import {
   armOpenForTeam,
   armResumeAtOpening,
   excludeFromResume,
+  lostTurnDedupeKey,
   openForTeamDedupeKey,
   owedDedupeKeys,
   resumeDedupeKey,
+  settleOpenForTeam,
 } from "@/modules/availability/resume";
 import { keptFromTheTeam } from "@/modules/availability/serves";
 import {
@@ -3496,6 +3498,17 @@ async function maybeConsumeCommandOrGate(params: {
       });
       if (outcome === "refused") return null;
       if (outcome === "opened") {
+        await settleOpenForTeam({
+          tenantId,
+          threadId,
+          openedOnMessageId: messageId,
+          base,
+        }).catch((err: unknown) => {
+          logger.warn(
+            { err, conversationId: String(conversationId) },
+            "chatwoot: the retry of an older message was not ended; it may open the conversation once more",
+          );
+        });
         await refreshFromLive("the out-of-hours note", null);
         return "opened-for-team";
       }
@@ -4023,6 +4036,19 @@ async function maybeConsumeCommandOrGate(params: {
           tenantId,
           "RESUME_AT_OPENING",
           openForTeamDedupeKey(
+            chatwootThreadId(tenantId, instanceId, conversationId),
+          ),
+          base,
+        ),
+    );
+    await step(
+      "cancel hand-over of a lost turn",
+      "entrega de conversa para a equipe",
+      () =>
+        retireJobsByDedupeKey(
+          tenantId,
+          "RESUME_AT_OPENING",
+          lostTurnDedupeKey(
             chatwootThreadId(tenantId, instanceId, conversationId),
           ),
           base,

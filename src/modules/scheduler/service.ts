@@ -1553,6 +1553,22 @@ export const QUEUED_BEHIND = "queuedNoteIds";
 export const TURN_ENDED = "noteTurnEnded";
 const TURN_ENDED_PATCH = JSON.stringify({ [TURN_ENDED]: true });
 
+// The same for a RESUME_AT_OPENING row: out of tries, it still owes the team the conversation, so its
+// first death marks it with when and why and it goes on to hand the conversation over
+// (../availability/resume-job.ts). A row already marked dies, so this never loops.
+export const OWES_TEAM = "owesTeam";
+export const OWES_TEAM_ERROR = "owesTeamError";
+const OWES_TEAM_SQL = Prisma.sql`(kind = 'RESUME_AT_OPENING' AND NOT jsonb_exists(payload, ${OWES_TEAM}))`;
+const HANDS_ON_SQL = Prisma.sql`(jsonb_exists(payload, ${QUEUED_BEHIND}) OR ${OWES_TEAM_SQL})`;
+
+function handedOnPayloadSql(now: Date, error: string): Prisma.Sql {
+  const owes = JSON.stringify({
+    [OWES_TEAM]: now.toISOString(),
+    [OWES_TEAM_ERROR]: error,
+  });
+  return Prisma.sql`payload || CASE WHEN ${OWES_TEAM_SQL} THEN ${owes}::jsonb ELSE ${TURN_ENDED_PATCH}::jsonb END`;
+}
+
 // Failure: attempts++, retry with backoff until the cap, then DEAD (at once when `final`: a failure
 // no retry can change, see `failsUntilAccountFixed`). The error goes through
 // `sanitizeErrorMessage`: a character Postgres refuses would fail the whole transition and leave the
@@ -1589,9 +1605,9 @@ export async function failJob(
       (db) =>
         db.$queryRaw<{ status: string }[]>`
         UPDATE scheduler_jobs
-           SET status = CASE WHEN NOT jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
-               attempts = CASE WHEN jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 0 ELSE ${next}::int END,
-               payload = CASE WHEN jsonb_exists(payload, ${QUEUED_BEHIND}) THEN payload || ${TURN_ENDED_PATCH}::jsonb ELSE payload END,
+           SET status = CASE WHEN ${HANDS_ON_SQL} THEN 'PENDING'::"SchedulerJobStatus" ELSE 'DEAD'::"SchedulerJobStatus" END,
+               attempts = CASE WHEN ${HANDS_ON_SQL} THEN 0 ELSE ${next}::int END,
+               payload = CASE WHEN ${HANDS_ON_SQL} THEN ${handedOnPayloadSql(now, sanitizeErrorMessage(error))} ELSE payload END,
                last_error = ${sanitizeErrorMessage(error)},
                updated_at = now()
          WHERE id = ${id} AND tenant_id = ${tenantId} AND status = 'CLAIMED' AND claim_seq = ${claimSeq}
@@ -1673,6 +1689,7 @@ export function reapSql(
   cutoff: Date,
   tenantId?: TenantFence,
   kind?: SchedulerJobKind,
+  now: Date = new Date(),
 ): Prisma.Sql {
   const tenantClause =
     tenantId == null
@@ -1683,12 +1700,12 @@ export function reapSql(
   const kindClause =
     kind != null ? Prisma.sql`AND kind = ${kind}` : Prisma.empty;
   const dies = Prisma.sql`attempts + 1 >= ${MAX_ATTEMPTS} AND NOT (kind::text = ANY(${NEVER_DEAD_KINDS}))`;
-  const handsOn = Prisma.sql`${dies} AND jsonb_exists(payload, ${QUEUED_BEHIND})`;
+  const handsOn = Prisma.sql`${dies} AND ${HANDS_ON_SQL}`;
   return Prisma.sql`
       UPDATE scheduler_jobs
-      SET status = CASE WHEN ${dies} AND NOT jsonb_exists(payload, ${QUEUED_BEHIND}) THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
+      SET status = CASE WHEN ${dies} AND NOT ${HANDS_ON_SQL} THEN 'DEAD'::"SchedulerJobStatus" ELSE 'PENDING'::"SchedulerJobStatus" END,
           attempts = CASE WHEN ${handsOn} THEN 0 ELSE attempts + 1 END,
-          payload = CASE WHEN ${handsOn} THEN payload || ${TURN_ENDED_PATCH}::jsonb ELSE payload END,
+          payload = CASE WHEN ${handsOn} THEN ${handedOnPayloadSql(now, REAPED_DEATH_ERROR)} ELSE payload END,
           claimed_at = NULL,
           updated_at = now()
       WHERE status = 'CLAIMED' AND claimed_at < ${cutoff} ${tenantClause} ${kindClause}
@@ -1722,7 +1739,7 @@ export async function reapStaleJobs(
         claim_seq: number;
         status: "PENDING" | "DEAD";
       }>
-    >(reapSql(cutoff, tenantId, kind));
+    >(reapSql(cutoff, tenantId, kind, now));
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,

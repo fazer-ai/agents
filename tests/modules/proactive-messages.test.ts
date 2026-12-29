@@ -153,6 +153,8 @@ function fakeChatwoot() {
       nextChatwootId = v;
     },
     contacts: new Map<string, number>(),
+    // The contacts a dispatch created, by phone, with the name it gave them.
+    createdNames: new Map<string, string | null | undefined>(),
     pairings: new Map<string, number>(),
     conversations: [] as FakeConversation[],
     sent: [] as Array<{
@@ -247,13 +249,18 @@ function fakeChatwoot() {
     ) => post(conversationId, { content, sendId: opts.sendId }),
     findContactIdByPhone: async (phone: string) =>
       state.contacts.get(phone) ?? null,
-    createContactInInbox: async (p: { inboxId: number; phone: string }) => {
+    createContactInInbox: async (p: {
+      inboxId: number;
+      phone: string;
+      name?: string | null;
+    }) => {
       await state.beforeCreate?.(p.phone);
       // As Chatwoot refuses a phone another contact of the account holds.
       if (state.contacts.has(p.phone))
         throw new ChatwootApiError(422, "POST /contacts");
       const id = state.nextId++;
       state.contacts.set(p.phone, id);
+      state.createdNames.set(p.phone, p.name);
       return id;
     },
     setConversationCustomAttributes: async (
@@ -1239,7 +1246,11 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     cw = fakeChatwoot();
     const r = await fire(event("ev-new"));
     expect(r.outcome).toBe("queued");
-    expect(cw.state.contacts.get("+5521999990001")).toBeDefined();
+    // Named with its phone, `+` included, which Chatwoot replaces with the WhatsApp profile name on the
+    // first reply. Never with the `nome` of the data, which may be of another person.
+    expect([...cw.state.createdNames]).toEqual([
+      ["+5521999990001", "+5521999990001"],
+    ]);
     expect(cw.state.conversations).toHaveLength(1);
     const [sent] = cw.state.sent;
     expect(sent?.conversationId).toBe(cw.state.conversations[0]?.id);

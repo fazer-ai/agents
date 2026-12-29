@@ -189,6 +189,10 @@ def split_ssh_opts(opts, _nt=None):
     return shlex.split(opts)
 
 
+def docker(args):
+    return "sudo -n -- docker" if args.sudo else "docker"
+
+
 def run_ssh(dest, ssh_opts, remote_cmd, timeout):
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", *split_ssh_opts(ssh_opts), dest, remote_cmd]
     try:
@@ -208,7 +212,7 @@ def cmd_provision(args):
         fail("--email must be an email address")
     b64_email = base64.b64encode((args.email or "").encode("utf-8")).decode("ascii")
     ruby = RUBY_PROVISION.replace("__B64_EMAIL__", b64_email)
-    target = f"docker exec -i {args.container} bundle exec rails runner -"
+    target = f"{docker(args)} exec -i {args.container} bundle exec rails runner -"
     proc = run_ssh(args.ssh, args.ssh_opts, b64_pipe(ruby, target), args.timeout)
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     match = re.search(r"RESULT_JSON:(\{.*\})", combined)
@@ -262,7 +266,7 @@ def cmd_provision(args):
 def cmd_refresh_subscription(args):
     if not CONTAINER_RE.match(args.container):
         fail(f"invalid --container {args.container!r} (expected [A-Za-z0-9_.-]+)")
-    target = f"docker exec -i {args.container} bundle exec rails runner -"
+    target = f"{docker(args)} exec -i {args.container} bundle exec rails runner -"
     proc = run_ssh(args.ssh, args.ssh_opts, b64_pipe(RUBY_REFRESH, target), args.timeout)
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     match = re.search(r"RESULT_JSON:(\{.*\})", combined)
@@ -283,7 +287,7 @@ def cmd_refresh_subscription(args):
 def cmd_installation_id(args):
     if not CONTAINER_RE.match(args.container):
         fail(f"invalid --container {args.container!r} (expected [A-Za-z0-9_.-]+)")
-    target = f"docker exec -i {args.container} bundle exec rails runner -"
+    target = f"{docker(args)} exec -i {args.container} bundle exec rails runner -"
     proc = run_ssh(args.ssh, args.ssh_opts, b64_pipe(RUBY_INSTALLATION_ID, target), args.timeout)
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     match = re.search(r"RESULT_JSON:(\{.*\})", combined)
@@ -309,7 +313,7 @@ def cmd_enable_kanban(args):
     if acc_id and not acc_id.isdigit():
         fail(f"--account-id must be an integer, got {acc_id!r}")
     ruby = RUBY_ENABLE_KANBAN.replace("__ACCOUNT_ID__", acc_id)
-    target = f"docker exec -i {args.container} bundle exec rails runner -"
+    target = f"{docker(args)} exec -i {args.container} bundle exec rails runner -"
     proc = run_ssh(args.ssh, args.ssh_opts, b64_pipe(ruby, target), args.timeout)
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     match = re.search(r"RESULT_JSON:(\{.*\})", combined)
@@ -348,6 +352,7 @@ def build_parser():
     ssh.add_argument("--ssh", required=True, metavar="USER@HOST", help="SSH destination, e.g. root@1.2.3.4")
     ssh.add_argument("--container", required=True, help="Chatwoot rails container (from docker ps)")
     ssh.add_argument("--ssh-opts", default="", help="extra ssh options, e.g. '-i ~/.ssh/key -p 2222'")
+    ssh.add_argument("--sudo", action="store_true", help="the ssh user is not root: run docker through `sudo -n`, as stack.py does")
     ssh.add_argument("--timeout", type=int, default=180)
 
     prov = sub.add_parser("provision", parents=[ssh], help="read the single admin the user created + return its API token (auto-resolves without --email)")

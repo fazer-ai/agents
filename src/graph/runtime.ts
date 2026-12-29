@@ -16,6 +16,7 @@ import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import { withLateSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
+import type { ReplyInDoubt } from "@/modules/availability/resume";
 import {
   overlayMediaAnnotations,
   stashMediaAnnotation,
@@ -53,6 +54,7 @@ import {
   TurnErrors,
 } from "@/modules/conversation-notes/turn-errors";
 import { recordConversationError } from "@/modules/conversations/error";
+import { oweLostTurn } from "@/modules/conversations/failure-note";
 import { CUT_TURN_NOTE, passCutTurnOn } from "@/modules/conversations/held";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
@@ -68,6 +70,7 @@ import {
   type ReplyClaimLoss,
   type ReplyClaimPeek,
   type ReplyInitiator,
+  readAlsoAnswerable,
   readSelectionState,
   selectOpenMessages,
 } from "@/modules/debounce/watermark";
@@ -109,6 +112,7 @@ import {
   withOtherInboxesContext,
 } from "@/modules/other-inboxes/context";
 import { fixedActionTaps } from "@/modules/proactive-messages/tap";
+import { quietTyping } from "@/modules/read-receipt/typing";
 import { signatureFor } from "@/modules/signature/service";
 import { deliverReply, type ReplyDelivery } from "@/modules/split/service";
 import type { transcribeInboundAudio } from "@/modules/stt/service";
@@ -373,6 +377,8 @@ export interface RuntimeDeps {
   normalizeSpeech?: (text: string) => Promise<string>;
   // Injectable sleep for the split/typing pacing (tests pass a no-op); real setTimeout otherwise.
   sleep?: (ms: number) => Promise<void>;
+  // Injectable cap on the reply's wait for its read receipt (`READ_BEFORE_REPLY_MS` in production).
+  readBeforeReplyMs?: number;
   // Injectable clock (tests); `new Date()` otherwise. The proactive path reads it only for the 24h
   // service window, which tests assert on both sides of a model call: real time cannot cross that
   // boundary reliably.
@@ -505,6 +511,8 @@ export interface RunLoadedTurnParams {
     // Who asked, forwarded to the claim, which decides from it whether a deliberate silence may be
     // overturned (`ReplyInitiator`).
     initiatedBy: ReplyInitiator;
+    // The claim is this turn's, one statement before its first send. It is never given back.
+    onWon?: () => void;
     // Why the claim was lost. The outcome word cannot carry it: every loss stands down the same way,
     // but a partial conflict leaves messages nobody claimed and nothing scheduled for them.
     onLost?: (reason: "claimed" | "handled" | "dispensed" | "partial") => void;
@@ -936,6 +944,8 @@ export async function runLoadedTurn(
   // supersede gate: turns that then say nothing (guardrail, empty reply, revoked document) must
   // leave the column untouched. Two racing turns still meet in one atomic CAS.
   let decided: boolean | null = null;
+  // The older messages a won claim wrote; null while no claim was won.
+  let alsoClaimed: number[] | null = null;
   const claimBeforeSend = async (): Promise<boolean> => {
     if (decided !== null) return decided;
     const claim = await claimReplyBurst({
@@ -948,6 +958,8 @@ export async function runLoadedTurn(
       alsoAnswers: alsoAnswers(),
       base,
     });
+    if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
+    if (claim.won) target.onWon?.();
     if (claim.won && claim.alsoClaimed)
       target.onAlsoClaimed?.(claim.alsoClaimed);
     if (!claim.won) {
@@ -978,11 +990,23 @@ export async function runLoadedTurn(
       alsoAnswers: alsoAnswers(),
       base,
     });
+    if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
+    if (claim.won) target.onWon?.();
     if (claim.won && claim.alsoClaimed)
       target.onAlsoClaimed?.(claim.alsoClaimed);
     transferDecided = claim.won;
     return transferDecided;
   };
+  // The older messages this reply answers besides its burst: the ones the claim wrote, or before it is
+  // asked the ones it would write.
+  const alsoAnswered = async (): Promise<number[]> =>
+    alsoClaimed ??
+    (await readAlsoAnswerable({
+      tenantId: params.tenantId,
+      conversationDbId: target.conversationDbId,
+      messageIds: alsoAnswers(),
+      base,
+    }));
   // Read-only: what the claim above would answer now.
   const peek = (): Promise<ReplyClaimPeek> =>
     peekReplyClaim({
@@ -1043,6 +1067,7 @@ export async function runLoadedTurn(
     claimForTransfer,
     claimAlreadyLost,
     claimLostBeforeInvoke,
+    alsoAnswered,
     ...(target.coversHistoryInputs ? { noteHistoryRead } : {}),
   });
 }
@@ -1058,6 +1083,7 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
     opts?: { report?: boolean },
   ) => Promise<boolean>;
   noteHistoryRead?: (history: readonly BaseMessage[]) => void;
+  alsoAnswered?: () => Promise<number[]>;
 };
 
 // Whether a read receipt on this channel can reach anything. Unknown counts as WhatsApp: the
@@ -1067,6 +1093,9 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
 function channelCanReadReceipt(channelType: string | null): boolean {
   return channelType === null || channelType === "Channel::Whatsapp";
 }
+
+// How long a reply waits for the read receipt that has to reach Chatwoot before it.
+const READ_BEFORE_REPLY_MS = 3_000;
 
 // Builds the client, tools and graph from an already-loaded AgentConfig, invokes the thread,
 // re-checks the live assignee, consults `shouldPost`, then posts via the bot token.
@@ -1146,8 +1175,10 @@ async function runScopedTurnBody(
       return false;
     }
     const won = await askClaim();
-    if (won) sendClaimed = true;
-    return won;
+    if (!won) return false;
+    sendClaimed = true;
+    await readBeforeReply();
+    return true;
   };
   // The claim for the closing line of a transfer this turn completed, asked only once it landed.
   // Once the conversation is a person's no later turn speaks for the burst, so a claim lost to the
@@ -1155,7 +1186,9 @@ async function runScopedTurnBody(
   // it. Another turn's claim still refuses it. See docs/graph.md, "The reply claim".
   const claimTransferLine = async (): Promise<boolean> => {
     if (await claimBeforeSend()) return true;
-    return (await params.claimForTransfer?.()) ?? false;
+    if (!(await params.claimForTransfer?.())) return false;
+    await readBeforeReply();
+    return true;
   };
   // Applied before anything reads the config, so the model, the output guardrail and the
   // audited row all see the same prompt.
@@ -1217,11 +1250,14 @@ async function runScopedTurnBody(
   // The bot token is the persona's, so replies are attributed to its Agent Bot. Wrapped so the
   // turn knows which messages it created, whoever sent them.
   const recorded = recordSends(
-    await loadChatwootClient(tenantId, instanceId, {
-      base,
-      makeClient: params.deps?.makeClient,
-      botToken: loaded.agentBotToken ?? undefined,
-    }),
+    quietTyping(
+      await loadChatwootClient(tenantId, instanceId, {
+        base,
+        makeClient: params.deps?.makeClient,
+        botToken: loaded.agentBotToken ?? undefined,
+      }),
+      loaded,
+    ),
   );
   const client = recorded.client;
 
@@ -1293,6 +1329,7 @@ async function runScopedTurnBody(
   // "The read receipt".
   const acknowledgeRead = async (): Promise<void> => {
     if (
+      loaded.readReceiptMode !== "on_read" ||
       params.conversationId <= 0 ||
       !channelCanReadReceipt(loaded.channelType) ||
       (await writeCalledOff()) ||
@@ -1307,6 +1344,45 @@ async function runScopedTurnBody(
     } catch {
       // NOTE: Swallowed on purpose: see above.
     }
+  };
+
+  // The `on_typing` receipt: awaited (up to a cap) right before the first thing the customer sees of the
+  // reply, once per turn, so a turn that says nothing marks nothing. A won claim calls it, which covers
+  // every send; split balloons claim after their typing pause, so `deliverText` calls it before the
+  // indicator. Who owns the conversation is not asked: a transfer's closing line leaves after it moved.
+  // One promise for every caller: the tools of one step run at once, and each waits for the same receipt.
+  let receipt: Promise<void> | null = null;
+  const readBeforeReply = async (): Promise<void> => {
+    if (
+      loaded.readReceiptMode !== "on_typing" ||
+      params.conversationId <= 0 ||
+      !channelCanReadReceipt(loaded.channelType)
+    ) {
+      return;
+    }
+    receipt ??= sendReceipt();
+    await receipt;
+  };
+  const sendReceipt = async (): Promise<void> => {
+    const read = async (): Promise<void> => {
+      // The burst is marked even when the older messages it also answers cannot be read.
+      const older = (await params.alsoAnswered?.().catch(() => [])) ?? [];
+      await client.markRead(params.conversationId, [
+        ...new Set([...older, ...params.readMessageIds]),
+      ]);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      // NOTE: Best-effort, like `acknowledgeRead`.
+      read().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(
+          resolve,
+          params.deps?.readBeforeReplyMs ?? READ_BEFORE_REPLY_MS,
+        );
+      }),
+    ]);
+    clearTimeout(timer);
   };
 
   // The gates before a post (the fences are the asks at the sends). `writeCalledOff` goes
@@ -1394,6 +1470,9 @@ async function runScopedTurnBody(
         checkpointer: params.deps?.checkpointer,
         // NOTE: The slow-tool ack's send is a wait after the graph's ask at the tool boundary.
         stillWanted: stillWantedFence,
+        ...(loaded.readReceiptMode === "on_typing"
+          ? { beforeCustomerSend: readBeforeReply }
+          : {}),
         messageId: params.messageId,
         imageDeps: params.deps?.imageDeps,
         documentsStorageDir: params.deps?.documentsStorageDir,
@@ -1933,6 +2012,11 @@ async function runScopedTurnBody(
     // note included (the fork quotes an attachment as it quotes text). Never on the operator's words
     // standing in for the reply: those answer something else.
     const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
+    const newReplyKey = (): string => {
+      const key = crypto.randomUUID();
+      sentReply.keys.push(key);
+      return key;
+    };
     // A URL or an e-mail address is never said: it follows the voice note in writing, or the
     // whole reply goes as text when only its introduction would be said, or when it is built to be
     // read (too long, a list, a run of prices).
@@ -1976,8 +2060,11 @@ async function runScopedTurnBody(
         if (await writeCalledOff()) return "stale";
         if (tts) {
           if (!(await claim())) return "superseded";
-          // One reply: the voice note and the text that follows it share the key.
-          const replyKey = crypto.randomUUID();
+          // One reply: the voice note and the text that follows it share the key. A text sent in its place
+          // has its own, or the resend of a refused voice note would not see that text.
+          const replyKey = newReplyKey();
+          const audioSendId = replySendId(replyKey);
+          if (spoken.written.length === 0) sentReply.parts.push([audioSendId]);
           const sent = await client.sendAudioMessage(
             conversationId,
             tts.audio,
@@ -1991,7 +2078,7 @@ async function runScopedTurnBody(
               // NOTE: The operator's words keep Chatwoot's Liquid in that text.
               ...(modelText ? {} : { byOperator: true }),
               ...(inReplyTo != null ? { inReplyTo } : {}),
-              sendId: replySendId(replyKey),
+              sendId: audioSendId,
             },
           );
           // Upstream Chatwoot drops `attachments_metadata` and `content` cannot carry a caption
@@ -2033,6 +2120,7 @@ async function runScopedTurnBody(
             modelText,
             replyKey,
           );
+          if (items.wholeWith) sentReply.parts.push(items.wholeWith);
           return { ...items, delivered: 1 + items.delivered };
         }
       } catch (e) {
@@ -2069,6 +2157,10 @@ async function runScopedTurnBody(
     if (await writeCalledOff()) return "stale";
     if ((!gatedAfterPause || claimLostBeforePause) && !(await claim()))
       return "superseded";
+    if (gatedAfterPause) await readBeforeReply();
+    // NOTE: The receipt is a round trip between the ask above and the reply, so it is asked again.
+    if (loaded.readReceiptMode === "on_typing" && (await writeCalledOff()))
+      return "stale";
     const balloons = await deliverReply(
       client,
       conversationId,
@@ -2084,11 +2176,12 @@ async function runScopedTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
-      crypto.randomUUID(),
+      newReplyKey(),
       gatedAfterPause ? claimAfterPause : null,
       inReplyTo,
     );
     if (balloons.heldBack) return "superseded";
+    if (balloons.wholeWith) sentReply.parts.push(balloons.wholeWith);
     logger.info(
       "chatwoot agent replied: conv=%s thread=%s len=%d balloons=%d partial=%s",
       String(conversationId),
@@ -2107,6 +2200,8 @@ async function runScopedTurnBody(
   let sentAttachment = false;
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
+  // What this turn handed to Chatwoot, by which a send in doubt is settled later.
+  const sentReply: ReplyInDoubt = { keys: [], parts: [], partial: false };
   // The reply is text an earlier message of this turn carried; it rides on the closing line
   // only if it reached the customer.
   let replyRecovered = false;
@@ -2758,7 +2853,9 @@ async function runScopedTurnBody(
         }
         if (inReply === null) return "blocked";
         if (!(await claimTransferLine())) return "superseded";
-        await client.sendMessage(conversationId, inReply);
+        await client.sendMessage(conversationId, inReply, {
+          sendId: replySendId(crypto.randomUUID()),
+        });
         deliveredBalloons = 1;
         return "posted";
       }
@@ -2768,7 +2865,9 @@ async function runScopedTurnBody(
         const blocked = await postBlocked();
         if (blocked) return blocked;
         if (!(await claimBeforeSend())) return "superseded";
-        await client.sendMessage(conversationId, inReply);
+        await client.sendMessage(conversationId, inReply, {
+          sendId: replySendId(crypto.randomUUID()),
+        });
         deliveredBalloons = 1;
         return "posted";
       }
@@ -3580,6 +3679,8 @@ async function runScopedTurnBody(
         return settled(postedOnFiles);
       }
       deliveredBalloons = delivered.delivered;
+      // Part of it landed and the rest is not known: an answer to every reader but the row that asks later.
+      sendUnconfirmed ||= delivered.unproven;
       // An attendance the customer did not fully receive (text or files) does not close, while
       // the outcome still settles the burst, since a re-run would send the delivered part twice.
       const posted = postedOutcomeFor({
@@ -3698,6 +3799,28 @@ async function runScopedTurnBody(
         answeredOutsideTheReply: turnState.answeredOutsideTheReply,
         sendUnconfirmed,
       });
+      // Every reply of a conversation comes through here, so this is where a doubt leaves the row that
+      // settles it: read once Chatwoot is back, the reply is there or the team has the conversation. Before
+      // the caller marks the delivery, which then is nobody else's to recover.
+      const asked =
+        params.claimReply?.messageIds ??
+        (params.messageId == null ? [] : [params.messageId]);
+      if (sendUnconfirmed && flow.source === "inbox" && asked.length > 0)
+        await oweLostTurn({
+          tenantId,
+          instanceId,
+          chatwootConversationId: conversationId,
+          messageId: Math.min(...asked),
+          newestMessageId: Math.max(...asked),
+          reply: {
+            ...sentReply,
+            partial: answer === "delivered",
+          },
+          error: new Error(
+            "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",
+          ),
+          base,
+        });
       if (answer !== null)
         await Promise.resolve(params.onAnswerDelivery?.(answer)).catch((err) =>
           logger.warn(

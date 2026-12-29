@@ -62,7 +62,7 @@ O **domínio raiz (`<seu-dominio>`) é escolha do usuário**: liste os domínios
 - `agents.<seu-dominio>`: fazer.ai agents
 - `chatwoot.<seu-dominio>`: Chatwoot (Pro ou OSS)
 - `langfuse.<seu-dominio>`: Langfuse (recomendado)
-- **painel do orquestrador** (se houver e você quiser um domínio limpo): `coolify.` (Tier A) / `portainer.` (Tier B); outro painel usa o próprio; no compose genérico (Tier C) pode não haver painel.
+- **painel** (só quando já há um, e você quiser um domínio limpo): `coolify.` (Tier A) / `portainer.` (Tier B). No Tier C não há painel, então são só os três acima.
 
 Tools do `hostinger-dns`: `dns_records_list` (inspecionar), `dns_records_update` (setar). **Confirme a resolução antes de prosseguir** (o ACME (Traefik do Coolify, Caddy do Portainer, ou o proxy do tier) só emite o certificado quando o A-record resolve; sem isso os serviços sobem mas ficam 503/sem TLS). Não confie num `dig` único: faça **poll do DNS em loop** até o registro apontar pro IP, para cada subdomínio que você criou:
 ```sh

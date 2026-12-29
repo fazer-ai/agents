@@ -142,6 +142,7 @@ export function makeConfig(
     fullDetailRetentionDays: null,
     toolsUsedNote: "off",
     turnErrors: "off",
+    readReceiptMode: "on_read",
     ...over,
   } as AgentConfig;
 }

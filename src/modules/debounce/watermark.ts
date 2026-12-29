@@ -556,6 +556,38 @@ export async function readClaimedMessageIds(params: {
   return new Set(rows.map((r) => r.messageId));
 }
 
+// Which of `messageIds` a reply claimed now would also answer: the ones `claimReplyBurst` would write
+// for `alsoAnswers`, read without writing. For what has to name them before the claim is asked.
+export async function readAlsoAnswerable(params: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  messageIds: readonly number[];
+  base?: PrismaClient;
+}): Promise<number[]> {
+  if (params.messageIds.length === 0) return [];
+  const rows = await runScopedOn(
+    params.base ?? basePrisma,
+    sysCtx(params.tenantId),
+    (db) => db.$queryRaw<Array<{ id: number }>>`
+      SELECT DISTINCT m AS "id"
+        FROM "conversations" c, unnest(${[...params.messageIds]}::int[]) AS m
+       WHERE c."id" = ${params.conversationDbId}
+         AND m > COALESCE(c."reply_claim_floor_message_id",
+                          GREATEST(c."last_handled_message_id",
+                                   c."last_replied_message_id", 0))
+         AND NOT EXISTS (
+               SELECT 1 FROM "message_reply_claims" r
+                WHERE r."conversation_id" = c."id" AND r."message_id" = m)
+         AND NOT EXISTS (
+               SELECT 1 FROM "reply_dispensals" d
+                WHERE d."conversation_id" = c."id"
+                  AND m <= d."to_message_id"
+                  AND (d."from_message_id" IS NULL OR m > d."from_message_id"))
+       ORDER BY 1`,
+  );
+  return rows.map((r) => r.id);
+}
+
 // What the rows say above the per-message floor, plus the floor and the `/reset` fence from the same
 // row. Above the floor every decision writes a row (a claim or a dispensal), so a message there is
 // open unless one says otherwise; below it the scalars decide. `resetAt` rides along because `/reset`

@@ -650,6 +650,9 @@ export interface ToolCtx {
   // fence that reads "the conversation is no longer where the run found it" as a withdrawal (an
   // observation of a resolved conversation) does not count that change against it.
   stillWanted?: StillWanted;
+  // Awaited right before a reaction, the one thing a native tool puts on the customer's phone mid-turn.
+  // Absent when there is nothing to do first. See docs/graph.md, "The read receipt".
+  beforeCustomerSend?: () => Promise<void>;
   // This conversation's kanban card context (board + current step + available steps + card snapshot),
   // resolved at turn prep when kanban_move_card is granted. Lets kanban_move_card take a STEP NAME (the
   // model can't know ids), surface the funnel state, and set_custom_attribute target the task. Absent ⇒
@@ -3373,10 +3376,17 @@ function reactToMessageTool(ctx: ToolCtx) {
             "The customer's last message is a reaction (emoji), and you can't react to a reaction. Do not react now.",
           );
         }
-        // NOTE: ASKED AGAIN, after the lookup that found the message to react to. A reaction is on the
+        // ASKED AGAIN, after the lookup that found the message to react to. A reaction is on the
         // customer's phone, so this is the same question every customer-facing send asks before it
         // goes out — and the lookup above is a wait after the graph's ask at dispatch.
-        if (ctx.stillWanted && !(await ctx.stillWanted())) {
+        const calledOff = async () =>
+          ctx.stillWanted !== undefined && !(await ctx.stillWanted());
+        let off = await calledOff();
+        if (!off && ctx.beforeCustomerSend) {
+          await ctx.beforeCustomerSend();
+          off = await calledOff();
+        }
+        if (off) {
           ctx.onNoEffect?.("react_to_message");
           return didNothing(
             "Could not add the reaction (the run was called off while this write waited).",

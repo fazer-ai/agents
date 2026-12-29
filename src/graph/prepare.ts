@@ -175,6 +175,10 @@ import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
 import { proactiveDataReader } from "@/modules/proactive-messages/tool-data";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
 import {
+  type ReadReceiptMode,
+  readReadReceiptConfig,
+} from "@/modules/read-receipt/settings";
+import {
   readServiceWindowConfig,
   type ServiceWindowConfig,
 } from "@/modules/service-window/service";
@@ -532,6 +536,8 @@ export interface AgentConfig {
   // Where a turn that hit an error and still ended says so in the conversation
   // (agent.settings.conversationNotes.errors; "off" by default).
   turnErrors: ConversationNoteFormat;
+  // When this agent marks the customer's WhatsApp messages as read (agent.settings.readReceipt.mode).
+  readReceiptMode: ReadReceiptMode;
 }
 
 export interface LoadAgentArgs {
@@ -1294,6 +1300,7 @@ export async function loadAgentConfig(
     modelFallbackCredentialBaseUrl,
     contactVoiceReply: conv?.contact?.voiceReply ?? null,
     splitConfig: readSplitConfig(effSettings),
+    readReceiptMode: readReadReceiptConfig(effSettings).mode,
     signatureConfig: readSignatureConfig(effSettings),
     serviceWindowConfig: readServiceWindowConfig(effSettings),
     handoffConfig: readHandoffConfig(effSettings),
@@ -1431,6 +1438,10 @@ export interface ToolsetCtx {
   // that send, before the typing indicator and before the tool runs; absent, both proceed.
   // `afterOwnTransfer`: a structural mirror of `StillWanted` in tools/native.ts.
   stillWanted?: (asked?: { afterOwnTransfer?: boolean }) => Promise<boolean>;
+  // Awaited right before a message a tool sends the customer mid-turn (the slow-tool ack, a Drive
+  // file, a reaction).
+  // Absent when there is nothing to do first. See docs/graph.md, "The read receipt".
+  beforeCustomerSend?: () => Promise<void>;
   // Called by a handler that refused WITHOUT writing, with that tool's own name (effect-free.ts).
   // Threaded to every source that has such an exit, so the caller counting committed effects hears
   // about all of them — and can apply to each report the same test it applied at dispatch.
@@ -1622,6 +1633,7 @@ export interface ToolBuildDeps {
       onBasisRefused?: BasisRefusalReporter;
       vocabUnavailable?: boolean;
       expiresOn?: AbortSignal;
+      beforeCustomerSend?: () => Promise<void>;
       stillWanted?: (asked?: {
         afterOwnTransfer?: boolean;
       }) => Promise<boolean>;
@@ -1765,6 +1777,11 @@ export async function buildToolset(
     ctx.conversationId > 0 && !ctx.client.muted && !ctx.onCall
       ? async (message: string): Promise<boolean> => {
           try {
+            if (ctx.beforeCustomerSend) {
+              await ctx.beforeCustomerSend();
+              // NOTE: that is a wait of its own, so the fence is asked again at the send.
+              if (ctx.stillWanted && !(await ctx.stillWanted())) return false;
+            }
             await ctx.client.sendMessage(ctx.conversationId, message);
             // NOTE: recorded the instant it lands, and before the withdrawal check below: the
             // message is on the customer's phone either way, and the operator's timeline must not
@@ -1881,6 +1898,9 @@ export async function buildToolset(
             client: ctx.client,
             conversationId: ctx.conversationId,
             onSent: answeredCustomer,
+            ...(ctx.beforeCustomerSend
+              ? { beforeSend: ctx.beforeCustomerSend }
+              : {}),
           },
         }
       : {}),
@@ -2192,6 +2212,7 @@ export async function buildToolset(
       // NOTE: The same fence the ack above asks, handed on to set_labels: its write waits for a queue
       // that `/reset` also uses, and that wait is after the graph's ask at the tool boundary.
       stillWanted: ctx.stillWanted,
+      beforeCustomerSend: ctx.beforeCustomerSend,
       onNoEffect: ctx.onNoEffect,
       // NOTE: A caller with its own record of the turn (the observation tick) keeps it. Every other
       // turn gets the write as its own `tool` line, so `outsideAllowed` under `accept` is counted on

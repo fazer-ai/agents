@@ -82,6 +82,7 @@ import {
   releaseProactiveReservation,
   reserveProactiveSend,
 } from "@/modules/proactive-limit/service";
+import { quietTyping } from "@/modules/read-receipt/typing";
 import { emitWindowNote } from "@/modules/service-window/note-alert";
 import {
   type AppointmentFacts,
@@ -1039,11 +1040,14 @@ async function runAgentNudgeBody(
   // proactive message is attributed to this persona's Agent Bot in Chatwoot. Wrapped so the turn
   // knows every message it created, notes included.
   const recorded = recordSends(
-    await loadChatwootClient(tenantId, instanceId, {
-      base,
-      makeClient: params.deps?.makeClient,
-      botToken: cfg.agentBotToken ?? undefined,
-    }),
+    quietTyping(
+      await loadChatwootClient(tenantId, instanceId, {
+        base,
+        makeClient: params.deps?.makeClient,
+        botToken: cfg.agentBotToken ?? undefined,
+      }),
+      cfg,
+    ),
   );
   const client = recorded.client;
   sentIds = recorded.sentIds;

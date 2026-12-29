@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { Logo } from "@/client/components/Logo";
+import { useSessionReads } from "@/client/hooks/useSessionReads";
 import {
   adoptSessionTenant,
   getActiveTenantId,
@@ -80,6 +81,12 @@ interface AuthContextType {
 // Exported so a test can hand a component what /me would have said without the whole provider.
 export const AuthContext = createContext<AuthContextType | null>(null);
 
+// The session is read again on every way back to the tab: an unchanged answer keeps its object, so
+// nothing that follows it runs again.
+function sameIfEqual<T>(current: T, next: T): T {
+  return JSON.stringify(current) === JSON.stringify(next) ? current : next;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [providers, setProviders] = useState<AuthProviders>({});
@@ -142,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (data && !error) {
         // NOTE: applied even when null, so a refresh() that observes a logged-out server clears any stale
         // signed-in client state. The boot path is unaffected (user defaults to null).
-        applyUser(data.user ?? null);
+        applyUser(sameIfEqual(userRef.current, data.user ?? null));
         adoptSessionTenant(data.user ?? null, data.defaultTenantId ?? null);
         const next: AuthProviders = {};
         if (
@@ -156,7 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ) {
           next.google = { clientId: data.providers.google.clientId };
         }
-        setProviders(next);
+        setProviders((current) => sameIfEqual(current, next));
         if (typeof data.setupRequired === "boolean")
           setSetupRequired(data.setupRequired);
         if (typeof data.setupTokenRequired === "boolean")
@@ -173,7 +180,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           typeof data.clientChannelEnabled === "boolean"
         )
           setClientChannelEnabled(data.clientChannelEnabled);
-        if (data.ttsCheck) setTtsCheck(data.ttsCheck);
+        const ttsCheck = data.ttsCheck;
+        if (ttsCheck) setTtsCheck((current) => sameIfEqual(current, ttsCheck));
         return true;
       }
       // Eden types `error` as `null` for /me (the route declares no
@@ -229,6 +237,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener("auth:unauthorized", clearUser);
     return () => window.removeEventListener("auth:unauthorized", clearUser);
   }, [clearUser]);
+
+  useSessionReads(user !== null && !loading, fetchAuthState);
 
   const login = (loggedInUser: User) => {
     // A SUPER_ADMIN (tenantId null) with no active tenant selected yet would let the dashboard

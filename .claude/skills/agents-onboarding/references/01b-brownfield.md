@@ -40,6 +40,8 @@ python3 scripts/remote.py --ssh root@<VPS_IP> --ssh-opts "-i <chave>" --script-f
 
 > **Tier B (Portainer):** quando a plataforma é Portainer, a sondagem é **via API do Portainer** (`GET /api/stacks`, `GET /api/endpoints/{id}/docker/containers/json`), não `coolify-db`. A lógica é a mesma (fingerprint por imagem + matriz da seção 3); use `scripts/portainer-brownfield.py` (já detecta quem ocupa 80/443 → se há ingress, o Caddy bundled conflita, reusar ou ir de `templates/docker-compose.prod.yml` BYO-proxy). Ver [`deploy-b-portainer.md`](deploy-b-portainer.md). **A sondagem da v3 não vem de graça aqui**: o `portainer-brownfield.py` faz fingerprint por imagem e não consulta banco nenhum, então ele não enxerga as três tabelas. Em Portainer, pergunte pela v3 explicitamente e rode a checagem das tabelas à mão, no contêiner de Postgres que a listagem da API mostrar.
 
+Rode também `python3 scripts/stack.py probe --ssh root@<VPS_IP> --ssh-opts "-i <chave>"`: é só leitura e diz quem ocupa 80/443, se há Coolify, se o proxy dele pode ser compartilhado e em que modo o Tier C caberia ali (campo `edge`, ver [1c](01c-pick-tier.md)).
+
 ## 2. Ler os sinais
 
 **Identifique o serviço pela IMAGEM, não pelo nome do projeto** (é um UUID opaco). Fingerprints:
@@ -84,7 +86,7 @@ Greenfield = tudo ausente = instala tudo. O resultado é um inventário por serv
 - **Chatwoot OSS vs Pro:** a imagem revela. `harbor.fazer.ai/chatwoot/fazer-ai/chatwoot-pro` = **Pro** (Kanban + features fazer-ai). `ghcr.io/fazer-ai/chatwoot` (nosso fork OSS), ou o `chatwoot/chatwoot` oficial do Docker Hub num brownfield de terceiro, = **OSS**: o core do agente funciona (Agent Bot é padrão), mas **sem** Kanban/features Pro. Se o usuário quer essas features, sinalize a migração pra Pro.
 - **Chatwoot abaixo da 4.13:** o vínculo (etapa 9) cria o Agent Bot e precisa do `secret` que o Chatwoot devolve na criação, e esse campo só existe a partir da `v4.13.0` (no fork, `v4.13.0-fazer-ai-pro.75`). Numa versão anterior, como a `v4.7.0-fazer-ai.8`, a instalação corre inteira e quebra só no vínculo, com `Chatwoot agent_bot create: missing id/access_token/secret`. Tag abaixo de `v4.13.0` → **incompatível**: sinalize aqui e ofereça atualizar o Chatwoot, com backup do banco antes, antes da etapa 2. Se esse erro aparecer na etapa 9, a causa é esta: atualize e refaça o vínculo.
 - **Langfuse v3 vs v2:** o fazer.ai agents fala com a v3 (arquitetura `clickhouse` + **`minio` obrigatório**, ver `references/05-langfuse.md`). Tag `:2`, ou ausência de `clickhouse`/`minio`, → incompatível/parcial: sinalize.
-- **Coolify:** validado em `4.x`. Versões muito antigas têm API diferente; confirme `:8000/api/health`=200 e cheque a versão pela tag.
+- **Coolify:** validado em `4.x`. Versões muito antigas têm API diferente; confirme `:8000/api/health`=200 e cheque a versão pela tag. Coolify incompatível ou doente **não trava a instalação**: deixe-o como está e siga no Tier C ao lado dele ([1c](01c-pick-tier.md)).
 - **Postgres reusado (fora do Coolify, Tier B/C):** o fazer.ai agents exige **pgvector** (extensão `vector`) e um **superuser** pro bootstrap das 2 roles (ver `references/04-agents-image.md`). Um Postgres compartilhado sem pgvector ou sem acesso superuser → sinalize.
 
 ## 5. Reaproveitar (capturar pro state, sem recriar)

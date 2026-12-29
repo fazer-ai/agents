@@ -326,7 +326,9 @@ export function chatwootProactiveChannel(p: {
 
   // The contacts of a phone, one created in the inbox when there is none. Chatwoot refuses the create with
   // 422 when the phone was taken since the look (the customer's own first message, another inbox's
-  // dispatch, a person), and the contact that took it is the one to use.
+  // dispatch, a person), and the contact that took it is the one to use. The new one is named with its
+  // phone, `+` included, the placeholder Chatwoot replaces with the WhatsApp profile name on the first
+  // reply: a contact with no name stays without one.
   const contactsOf = async (
     client: ChatwootClient,
     inbox: ProactiveInbox,
@@ -340,6 +342,7 @@ export function chatwootProactiveChannel(p: {
         await client.createContactInInbox({
           inboxId: inbox.chatwootInboxId,
           phone,
+          name: phone,
         }),
       ];
     } catch (err) {

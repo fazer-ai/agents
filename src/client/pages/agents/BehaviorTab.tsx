@@ -5,6 +5,7 @@ import {
   BellRing,
   Brain,
   CalendarClock,
+  CheckCheck,
   Eye,
   Gauge,
   Image,
@@ -135,6 +136,10 @@ import {
 } from "@/modules/flowlog/settings";
 import { FOLLOW_UP_MAX_STEPS } from "@/modules/followups/settings";
 import { SNOOZED_FOLLOW_UP_MAX_LABELED_CADENCES } from "@/modules/followups/snoozed-settings";
+import type {
+  ReadReceiptConfig,
+  ReadReceiptMode,
+} from "@/modules/read-receipt/settings";
 import type { TemplateDefinition } from "@/modules/service-window/service";
 import {
   SPOKEN_NOTICE_DEFAULT,
@@ -547,6 +552,8 @@ interface BehaviorTabProps {
   setConversationNotes: React.Dispatch<
     React.SetStateAction<ConversationNotesState>
   >;
+  readReceipt: ReadReceiptConfig;
+  setReadReceipt: React.Dispatch<React.SetStateAction<ReadReceiptConfig>>;
   attributeContext: AttributeContextState;
   setAttributeContext: React.Dispatch<
     React.SetStateAction<AttributeContextState>
@@ -1843,6 +1850,8 @@ export function BehaviorTab({
   setTakeover,
   conversationNotes,
   setConversationNotes,
+  readReceipt,
+  setReadReceipt,
   attributeContext,
   setAttributeContext,
   otherInboxes,
@@ -2268,6 +2277,11 @@ export function BehaviorTab({
       id: "split",
       icon: Scissors,
       label: t("editor.split", "Reply in multiple messages"),
+    },
+    {
+      id: "readReceipt",
+      icon: CheckCheck,
+      label: t("editor.readReceipt", "Read receipts"),
     },
     {
       id: "signature",
@@ -3759,6 +3773,60 @@ export function BehaviorTab({
                 </FormField>
               </div>
             )}
+          </Section>
+
+          <Section
+            id="readReceipt"
+            hidden={watcher}
+            icon={CheckCheck}
+            title={t("editor.readReceipt", "Read receipts")}
+            description={t(
+              "editor.readReceiptHint",
+              "Sets when the customer sees the blue ticks on the messages they sent on WhatsApp.",
+            )}
+          >
+            <FormField
+              label={t("editor.readReceiptMode", "Mark messages as read")}
+              description={
+                {
+                  on_read: t(
+                    "editor.readReceiptOnReadHint",
+                    "The ticks turn blue before the reply, even when the agent ends up not answering.",
+                  ),
+                  on_typing: t(
+                    "editor.readReceiptOnTypingHint",
+                    'The ticks turn blue right before "typing" shows or, without it, right before the first message. If the agent does not answer, the messages stay unread.',
+                  ),
+                  never: t(
+                    "editor.readReceiptNeverHint",
+                    'The agent marks nothing as read. Your team\'s replies in Chatwoot are not affected. On the official WhatsApp API, "typing" also marks messages as read, so it is not shown with this option.',
+                  ),
+                }[readReceipt.mode]
+              }
+            >
+              <Select
+                value={readReceipt.mode}
+                onChange={(e) =>
+                  setReadReceipt({ mode: e.target.value as ReadReceiptMode })
+                }
+              >
+                <option value="on_read">
+                  {t(
+                    "editor.readReceiptOnRead",
+                    "When the agent reads the message (default)",
+                  )}
+                </option>
+                <option value="on_typing">
+                  {t(
+                    "editor.readReceiptOnTyping",
+                    "When the agent starts typing",
+                  )}
+                </option>
+                <option value="never">
+                  {t("editor.readReceiptNever", "Never")}
+                </option>
+              </Select>
+            </FormField>
           </Section>
 
           <Section

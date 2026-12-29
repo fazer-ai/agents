@@ -31,14 +31,33 @@ import {
   metricsTooSlow,
 } from "@/modules/analytics/budget";
 import { verifyApiKey } from "@/modules/api-keys/verify";
+import { PAGE_HIDDEN_HEADER } from "@/shared/page-hidden";
 
 const COOKIE_NAME = "fazerai_auth_token";
 // Compatibility window for the brand rename: sessions minted before it carry the old cookie name.
 // We READ it, then rewrite the same JWT under the new name and drop the old one, so an upgrade logs
 // nobody out and the legacy cookie is gone after one request. Dropped at 2.0.
 const LEGACY_COOKIE_NAME = "secretaria_v4_auth_token";
-const TOKEN_EXPIRY = "7d";
-const COOKIE_MAX_AGE_S = 60 * 60 * 24 * 7; // 7 days, matching TOKEN_EXPIRY
+// How long a session lasts (docs/auth.md): 30 days without use, and never past 180 days from the
+// sign-in, however much it is used. Extending it rewrites the cookie only when that moves its end by
+// at least a day, or takes it to the 180 days.
+const DAY_S = 60 * 60 * 24;
+const SESSION_IDLE_S = 30 * DAY_S;
+const SESSION_MAX_S = 180 * DAY_S;
+const SESSION_EXTEND_STEP_S = DAY_S;
+// The life of a session issued before sessions were extended.
+const FIXED_SESSION_S = 7 * DAY_S;
+
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
+
+function sessionEnd(start: number): number {
+  return Math.min(nowInSeconds() + SESSION_IDLE_S, start + SESSION_MAX_S);
+}
+
+// Past the end of every copy of a session, extended ones included: a copy extended this instant lives
+// SESSION_IDLE_S, and the day on top covers a renewal in flight while the session is being ended.
+const endedSessionKeptUntil = () =>
+  new Date(Date.now() + (SESSION_IDLE_S + DAY_S) * 1000);
 
 export interface JWTPayload {
   userId: string;
@@ -54,7 +73,19 @@ export interface JWTPayload {
   // without a method, which never counts as a recent sign-in.
   auth_method?: SignInMethod;
   auth_time?: number;
+  // When the person signed in, which an extended or re-signed session keeps. Absent on tokens from
+  // before sessions were extended, whose sign-in is their `iat`.
+  start?: number;
+  iat?: number;
   exp?: number;
+}
+
+function sessionStart(payload: JWTPayload): number {
+  return (
+    payload.start ??
+    payload.iat ??
+    (payload.exp ?? nowInSeconds() + FIXED_SESSION_S) - FIXED_SESSION_S
+  );
 }
 
 export type SignInMethod = "password" | "google" | "passkey";
@@ -114,7 +145,7 @@ export async function isSessionLoggedOut(sessionId: string): Promise<boolean> {
 interface NamedSession {
   userId: bigint;
   sessionId: string;
-  expiresAt: Date;
+  start: number;
 }
 
 function namedSession(payload: JWTPayload | false): NamedSession | null {
@@ -126,11 +157,11 @@ function namedSession(payload: JWTPayload | false): NamedSession | null {
   return {
     userId,
     sessionId: payload.jti,
-    expiresAt: new Date(payload.exp * 1000),
+    start: sessionStart(payload),
   };
 }
 
-// Records the session as ended until its token expires, dropping the rows past their expiry. True
+// Records the session as ended until every copy of its token has expired, dropping the rows past their expiry. True
 // when this call inserted the row, false when one was already there. A deleted account (foreign key) has no
 // session left to end, and counts as this call ending it. Throws 503 on any other failure.
 async function recordEnded(
@@ -147,7 +178,7 @@ async function recordEnded(
           {
             jti: session.sessionId,
             userId: session.userId,
-            expiresAt: session.expiresAt,
+            expiresAt: endedSessionKeptUntil(),
             replaced: how.replaced,
           },
         ],
@@ -276,12 +307,12 @@ async function apiKeyAuthUser(
 
 // Single source for the session cookie attributes, so the login path and the legacy-name rewrite
 // below can never drift apart.
-function sessionCookieOptions() {
+function sessionCookieOptions(maxAge: number) {
   return {
     httpOnly: true,
     secure: config.env === "production",
     sameSite: "lax" as const,
-    maxAge: COOKIE_MAX_AGE_S,
+    maxAge,
     path: "/",
   };
 }
@@ -493,7 +524,6 @@ export const authPlugin = new Elysia({ name: "auth" })
     jwt({
       name: "jwt",
       secret: config.jwtSecret,
-      exp: TOKEN_EXPIRY,
     }),
   )
   .derive({ as: "global" }, ({ jwt, cookie, headers, path }) => {
@@ -517,6 +547,13 @@ export const authPlugin = new Elysia({ name: "auth" })
       }
     }
 
+    function writeSessionCookie(token: string, exp: number): void {
+      cookie[COOKIE_NAME]?.set({
+        value: token,
+        ...sessionCookieOptions(exp - nowInSeconds()),
+      });
+    }
+
     return {
       // NOTE: `passwordHash` is the hash the caller authenticated against, not what the row holds by
       // the time the cookie is signed: a login that verified the OLD password while a change landed
@@ -529,7 +566,11 @@ export const authPlugin = new Elysia({ name: "auth" })
       async setAuthCookie(
         user: AuthUser,
         passwordHash: string | null,
-        options: { proofSessionId?: string; method?: SignInMethod } = {},
+        options: {
+          proofSessionId?: string;
+          method?: SignInMethod;
+          continues?: boolean;
+        } = {},
       ) {
         const replaced = await currentSession();
         if (options.proofSessionId !== undefined) {
@@ -561,6 +602,15 @@ export const authPlugin = new Elysia({ name: "auth" })
           );
         }
         const pwd = passwordFingerprint(passwordHash);
+        const now = nowInSeconds();
+        // A password change (`continues`) and an accepted invitation (`proofSessionId`) are not
+        // sign-ins, so the 180 days keep counting from the session this one replaces.
+        const start =
+          (options.continues || options.proofSessionId !== undefined) &&
+          replaced?.userId === user.id
+            ? replaced.start
+            : now;
+        const exp = sessionEnd(start);
         const token = await jwt.sign({
           userId: user.id.toString(),
           email: user.email,
@@ -568,21 +618,46 @@ export const authPlugin = new Elysia({ name: "auth" })
           tenantId: user.tenantId === null ? null : user.tenantId.toString(),
           ...(pwd ? { pwd } : {}),
           jti: randomUUID(),
+          start,
+          exp,
           // NOTE: what the person just proved. Left out, the session is never a recent sign-in,
           // which only ever costs a password prompt when adding a passkey.
           ...(options.method
             ? {
                 auth_method: options.method,
-                auth_time: Math.floor(Date.now() / 1000),
+                auth_time: now,
               }
             : {}),
         });
 
-        cookie[COOKIE_NAME]?.set({ value: token, ...sessionCookieOptions() });
+        writeSessionCookie(token, exp);
         // A fresh login supersedes any pre-rename cookie; drop it so it can't outlive this session.
         cookie[LEGACY_COOKIE_NAME]?.remove();
 
         return token;
+      },
+      // NOTE: gives the session this cookie names a later end, as the same session: same `jti`, so a
+      // logout with any copy ends them all, and the same sign-in and password fingerprint. Called by
+      // GET /auth/me once `getAuthUser` accepted the session. A page in the background never extends it,
+      // and a token with no `jti` keeps its own end, since a logout could not name the copy. Failing
+      // leaves the session with the end it had.
+      async extendSession(): Promise<void> {
+        const token = presentedToken();
+        if (!token || headers[PAGE_HIDDEN_HEADER]) return;
+        try {
+          const payload = (await jwt.verify(token)) as JWTPayload | false;
+          if (payload === false) return;
+          if (!payload.jti || typeof payload.exp !== "number") return;
+          const start = sessionStart(payload);
+          const exp = sessionEnd(start);
+          // The last step, up to the 180 days, is usually under a day, and happens once.
+          const last = exp === start + SESSION_MAX_S && exp > payload.exp;
+          if (exp - payload.exp < SESSION_EXTEND_STEP_S && !last) return;
+          const { iat: _iat, ...claims } = payload;
+          writeSessionCookie(await jwt.sign({ ...claims, start, exp }), exp);
+        } catch (error) {
+          logger.warn({ error }, "Extending the session failed");
+        }
       },
       clearAuthCookie() {
         cookie[COOKIE_NAME]?.remove();
@@ -659,7 +734,8 @@ export const authPlugin = new Elysia({ name: "auth" })
             token = legacy;
             cookie[COOKIE_NAME]?.set({
               value: legacy,
-              ...sessionCookieOptions(),
+              // The cookie outliving its token is harmless: the token's own end is what counts.
+              ...sessionCookieOptions(FIXED_SESSION_S),
             });
             cookie[LEGACY_COOKIE_NAME]?.remove();
           }

@@ -46,6 +46,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { STATUS_CLAIM_TTL_MS } from "@/modules/chatwoot/status-claim";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
 import {
@@ -146,7 +147,9 @@ const DONE: JobResult = { outcome: "done" };
 // waited apart, so a short outage ends within minutes and a long one costs a read every so often. The
 // shortest wait outlasts the mirror's status claim that an earlier try may have left (STATUS_CLAIM_TTL_MS).
 const HAND_OVER_MIN_MS = 60_000;
-const HAND_OVER_MAX_MS = 15 * 60_000;
+// With the second read of a missing reply (REPLY_SETTLE_MS) and the scheduler's ticks, the team has the
+// conversation within 15 minutes of Chatwoot's return.
+const HAND_OVER_MAX_MS = 13 * 60_000;
 // Friday evening to Monday morning.
 export const HAND_OVER_LIMIT_MS = 72 * 3_600_000;
 
@@ -194,6 +197,7 @@ function loadState(
         lastInboundAt: true,
         lastError: true,
         lastErrorAt: true,
+        statusClaimUntil: true,
         inbox: {
           select: {
             id: true,
@@ -482,9 +486,14 @@ async function runResume(
   // Only now that Chatwoot answers: a change undone during an outage leaves the answer owed.
   if (changed !== null && !openForTeam && owed === null)
     return standDown(changed);
+  // A deleted agent left no bot to sign as.
+  const postNote = (text: string) =>
+    bot === null
+      ? client.sendMessageAsAdmin(conversationId, text, { private: true })
+      : client.sendPrivateNote(conversationId, text);
   const noteOnOpened = async (text: string): Promise<boolean> => {
     try {
-      await client.sendPrivateNote(conversationId, text);
+      await postNote(text);
       return true;
     } catch (err) {
       logger.error(
@@ -608,6 +617,7 @@ async function runResume(
           .filter((m) => !m.isReaction)
           .map((m) => m.id),
         hours,
+        claimUntil: conv.statusClaimUntil,
         base,
       })),
     );
@@ -757,12 +767,7 @@ async function runResume(
       const text = incomplete
         ? noteText(why, opened, "A resposta do agente chegou incompleta.")
         : noteText(why, opened);
-      // A deleted agent left no bot to sign as.
-      if (bot === null)
-        await client.sendMessageAsAdmin(conversationId, text, {
-          private: true,
-        });
-      else await client.sendPrivateNote(conversationId, text);
+      await postNote(text);
       learned.teamTold = true;
       return true;
     } catch (err) {
@@ -1188,17 +1193,28 @@ function answersCustomer(
 }
 
 // The messages received after the closed hours that a live turn dispensed without answering. The gate
-// dispenses too, so what it recorded while the schedule was closed does not count.
+// dispenses too, so what it recorded does not count while the schedule was closed, nor while the mirror
+// held a hand-over of ours (`claimOpenForHumanQueue`): if that one failed, no turn ran for the message.
 async function settledSinceOpening(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: number[];
   hours: Schedule | null;
+  claimUntil: Date | null;
   base: PrismaClient;
 }): Promise<number[]> {
   if (p.messageIds.length === 0) return [];
-  const whileOpen = (r: { createdAt: Date }) =>
-    !p.hours || p.hours.windows.length === 0 || isOpenAt(p.hours, r.createdAt);
+  const claimEnd = p.claimUntil?.getTime() ?? null;
+  // The gate writes its record once the message is in memory, after it read the mirror.
+  const underOurClaim = (at: number) =>
+    claimEnd !== null &&
+    at >= claimEnd - STATUS_CLAIM_TTL_MS &&
+    at <= claimEnd + REPLY_SETTLE_MS;
+  const byATurn = (r: { createdAt: Date }) =>
+    !underOurClaim(r.createdAt.getTime()) &&
+    (!p.hours ||
+      p.hours.windows.length === 0 ||
+      isOpenAt(p.hours, r.createdAt));
   return runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
     const rows = await db.messageReplyClaim.findMany({
       where: {
@@ -1215,9 +1231,9 @@ async function settledSinceOpening(p: {
       },
       select: { fromMessageId: true, toMessageId: true, createdAt: true },
     });
-    const open = ranges.filter(whileOpen);
+    const open = ranges.filter(byATurn);
     return [
-      ...rows.filter(whileOpen).map((r) => r.messageId),
+      ...rows.filter(byATurn).map((r) => r.messageId),
       ...p.messageIds.filter((id) =>
         open.some((r) => id <= r.toMessageId && id > (r.fromMessageId ?? 0)),
       ),

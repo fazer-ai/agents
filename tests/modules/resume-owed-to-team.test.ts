@@ -10,6 +10,7 @@ import {
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import config from "@/config";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { runScopedOn } from "@/lib/tenancy";
 import { updateAgent } from "@/modules/agents/service";
@@ -114,11 +115,11 @@ describe("nextHandOverAt", () => {
     const at = nextHandOverAt(since, now);
     return at === null ? null : (at.getTime() - now.getTime()) / MIN;
   };
-  test("grows with the outage between a minute and fifteen, then stops", () => {
+  test("grows with the outage between a minute and thirteen, then stops", () => {
     expect(waitAfter(0)).toBe(1);
     expect(waitAfter(20 * MIN)).toBe(5);
-    expect(waitAfter(10 * 60 * MIN)).toBe(15);
-    expect(waitAfter(HAND_OVER_LIMIT_MS - 1)).toBe(15);
+    expect(waitAfter(10 * 60 * MIN)).toBe(13);
+    expect(waitAfter(HAND_OVER_LIMIT_MS - 1)).toBe(13);
     expect(waitAfter(HAND_OVER_LIMIT_MS)).toBeNull();
   });
 });
@@ -2584,6 +2585,177 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         expect((await rowOf(o)).status).toBe("DONE");
       });
 
+  test("an opening owed by an agent deleted since, with no pass left to look: opened, with the note", async () => {
+    const o = await owed("open");
+    const bots = await suDb.chatwootAgentBot.findMany({
+      where: { agentId: world.agentId },
+    });
+    cw.down = true;
+    for (let i = 0; i < 6; i++) await next(o);
+    await bindTo(null);
+    await suDb.chatwootAgentBot.deleteMany({
+      where: { agentId: world.agentId },
+    });
+    await suDb.schedulerJob.deleteMany({
+      where: { dedupeKey: heldConversationsKey(world.inboxDbId) },
+    });
+    cw.down = false;
+    await next(o);
+    await suDb.chatwootAgentBot.createMany({ data: bots });
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toEqual([outOfHoursNote("opened-for-team")]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  // The customer's next message, as Chatwoot delivers it, and how many times a model was asked.
+  async function writesAgain(o: Owed, id: number): Promise<number> {
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { settings: { debounce: { enabled: false } } },
+    });
+    cw.messages.push({
+      ...customer(id),
+      created_at: Math.floor(Date.now() / 1000),
+    });
+    const conversationId = Number(o.dedupeKey.split(":").at(-1));
+    const normalized = normalizeChatwootEvent({
+      event: "message_created",
+      id,
+      content: "oi?",
+      message_type: "incoming",
+      private: false,
+      created_at: Math.floor(Date.now() / 1000),
+      conversation: {
+        id: conversationId,
+        inbox_id: 7,
+        status: "pending",
+        contact_inbox: { id: 88_000 + conversationId },
+        meta: {
+          assignee_type: null,
+          assignee: null,
+          sender: { id: 700, name: "Cliente" },
+        },
+        channel: "Channel::WebWidget",
+        last_activity_at: Math.floor(Date.now() / 1000) + 1,
+      },
+    });
+    if (!normalized) throw new Error("unreachable");
+    cw.sends = ["lands"];
+    let asked = 0;
+    await recordAndProcessChatwootDelivery({
+      tenantId: world.tenantId,
+      instanceId: world.instanceId,
+      deliveryId: `again-${process.pid}-${conversationId}-${id}`,
+      agentBotId: 9,
+      normalized,
+      base: appDb,
+      deps: {
+        makeModel: () => {
+          asked += 1;
+          return new FakeListChatModel({ responses: ["Entregamos sim."] });
+        },
+        sleep: async () => {},
+      },
+    });
+    return asked;
+  }
+  // The row at its time, with the hand-over that failed `minutes` ago and what the gate wrote since kept
+  // where they stood from each other.
+  async function laterOn(o: Owed, minutes: number) {
+    await suDb.$executeRaw`UPDATE conversations SET status_claim_until = status_claim_until - make_interval(mins => ${minutes}::int) WHERE id = ${o.id}`;
+    await suDb.$executeRaw`UPDATE message_reply_claims SET created_at = created_at - make_interval(mins => ${minutes}::int) WHERE conversation_id = ${o.id}`;
+    await suDb.$executeRaw`UPDATE reply_dispensals SET created_at = created_at - make_interval(mins => ${minutes}::int) WHERE conversation_id = ${o.id}`;
+    await suDb.schedulerJob.update({
+      where: { id: o.rowId },
+      data: { runAt: new Date(0) },
+    });
+    const [job] = await claimDueByKeyPrefix(
+      KIND,
+      o.dedupeKey,
+      1,
+      appDb,
+      world.tenantId,
+    );
+    if (job) await runClaimed(job, appDb);
+  }
+
+  test("the customer wrote again while the mirror held the hand-over that failed: the team has it", async () => {
+    const o = await lose("a debounced burst");
+    cw.down = false;
+    expect(await writesAgain(o, 11)).toBe(0);
+    await laterOn(o, 1);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("the customer wrote again once the hand-over's claim ran out: the agent answers, and nothing is opened", async () => {
+    const o = await lose("a debounced burst");
+    cw.down = false;
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: { statusClaimUntil: new Date(Date.now() - 1000) },
+    });
+    expect(await writesAgain(o, 11)).toBe(1);
+    await laterOn(o, 1);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  // The mirror holds the hand-over for 45 seconds, and the gate records the message once it is in memory.
+  for (const [when, seconds, as, opened] of [
+    ["before the hand-over's claim", -60, "a message", false],
+    ["as it began", -44, "a message", true],
+    ["during it", -20, "a range", true],
+    ["seconds after it", 30, "a message", true],
+    ["well after it", 120, "a message", false],
+  ] as const)
+    test(`a newer message recorded as settled ${when}, as ${as}: ${opened ? "the team has it" : "the agent chose silence"}`, async () => {
+      const o = await lose("a debounced burst");
+      cw.down = false;
+      cw.messages.push(customer(11));
+      const { statusClaimUntil } = await suDb.conversation.findUniqueOrThrow({
+        where: { id: o.id },
+      });
+      const of = {
+        tenantId: world.tenantId,
+        conversationId: o.id,
+        createdAt: new Date(
+          (statusClaimUntil as Date).getTime() + seconds * 1000,
+        ),
+      };
+      if (as === "a range")
+        await suDb.replyDispensal.create({
+          data: { ...of, fromMessageId: 10, toMessageId: 11 },
+        });
+      else
+        await suDb.messageReplyClaim.create({
+          data: { ...of, messageId: 11, reason: "DISPENSED" },
+        });
+      await laterOn(o, 5);
+      expect(cw.status).toBe(opened ? "open" : "pending");
+      expect(cw.notes).toHaveLength(opened ? 1 : 0);
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  test("our own claim on the mirror is not read as an opening when another bot has the conversation", async () => {
+    const o = await owed("resume", { ...since(MIN), teamOpening: true });
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: {
+        status: "open",
+        statusClaimFrom: "pending",
+        statusClaimUntil: new Date(Date.now() + 30_000),
+      },
+    });
+    cw.assignee = { id: 77, type: "AgentBot" };
+    await laterOn(o, 0);
+    expect(cw.notes).toEqual([]);
+    expect(cw.status).toBe("pending");
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
   // The option that opens every message for the team, whose tries ran out with Chatwoot down.
   for (const what of ["switched off", "replaced on the inbox"] as const)
     test(`an opening owed, and an agent ${what} for the rest of the outage: the conversation is opened`, async () => {
@@ -2759,6 +2931,43 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.status).toBe("pending");
     expect(cw.notes).toEqual([]);
     expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("Chatwoot back right after a try of a long outage: the team has the conversation within fifteen minutes", async () => {
+    const o = await doubt(["refused"]);
+    const row = await rowOf(o);
+    await suDb.schedulerJob.update({
+      where: { id: o.rowId },
+      data: {
+        payload: {
+          ...(row.payload as object),
+          owesTeam: since(10 * 60 * MIN).owesTeam,
+        },
+      },
+    });
+    await suDb.$executeRaw`UPDATE message_reply_claims SET created_at = created_at - interval '10 hours' WHERE conversation_id = ${o.id}`;
+    // How long the row waits after each try, plus the scheduler's own tick.
+    let waited = 0;
+    const tryNow = async () => {
+      await next(o);
+      const after = await rowOf(o);
+      if (after.status === "PENDING")
+        waited +=
+          after.runAt.getTime() -
+          Date.now() +
+          config.schedulerWorker.intervalMs;
+    };
+    cw.down = true;
+    await tryNow();
+    cw.down = false;
+    await tryNow();
+    expect(cw.status).toBe("pending");
+    await aMinuteOn(o);
+    await tryNow();
+    expect(cw.status).toBe("open");
+    // Past an hour of outage the pace is at its slowest.
+    expect(waited).toBeGreaterThan(13 * MIN);
+    expect(waited).toBeLessThan(15 * MIN);
   });
 
   test("a second outage starts the minute over", async () => {

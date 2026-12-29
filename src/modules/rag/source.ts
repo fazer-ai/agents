@@ -298,7 +298,7 @@ const syncKey = (knowledgeBaseId: bigint) => `source:${knowledgeBaseId}`;
 // Arms the base's sync for now, INSIDE the caller's transaction: a source that committed without its
 // row would be configured and never synced, with nothing but a restart to notice. The perpetual row
 // re-arms itself from then on, and the boot re-arm (`ensureAllKnowledgeSourceSyncs`) is the net.
-export async function armSourceSync(
+async function armSourceSync(
   db: ScopedDb,
   tenantId: bigint,
   knowledgeBaseId: bigint,

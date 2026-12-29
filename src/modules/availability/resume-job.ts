@@ -13,6 +13,7 @@ import {
 } from "@/graph/nudge-retry";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { sanitizeErrorMessage } from "@/lib/redact";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
@@ -31,6 +32,7 @@ import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import { openForHumanQueue } from "@/modules/chatwoot/human-takeover";
 import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
@@ -44,6 +46,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { STATUS_CLAIM_TTL_MS } from "@/modules/chatwoot/status-claim";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import { recordConversationError } from "@/modules/conversations/error";
 import {
@@ -52,7 +55,7 @@ import {
   noteText,
   turnRunning,
 } from "@/modules/conversations/failure-note";
-import { heldConversationsKey } from "@/modules/conversations/held";
+import { heldConversationsKey, ourBotIds } from "@/modules/conversations/held";
 import { settleHolder } from "@/modules/conversations/held-release";
 import {
   answerAtOpening,
@@ -65,6 +68,7 @@ import {
   readSelectionState,
 } from "@/modules/debounce/watermark";
 import { emitDeadLetter } from "@/modules/flowlog/dead-letter";
+import { replaces, resendDueAt } from "@/modules/followups/undelivered";
 import { assignPinnedTarget } from "@/modules/handoff/assign-pinned";
 import { readHandoffConfig } from "@/modules/handoff/settings";
 import {
@@ -97,7 +101,12 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { postOutOfHoursNotice } from "./notice";
-import { type OwedToTeam, readResumePayload, resumeRunAt } from "./resume";
+import {
+  lostTurnDedupeKey,
+  type OwedToTeam,
+  readResumePayload,
+  resumeRunAt,
+} from "./resume";
 import { servesContact } from "./serves";
 
 // The RESUME_AT_OPENING run: the schedule opened over a conversation it had silenced, and the customer
@@ -128,13 +137,19 @@ export const RESUME_WINDOW_OPENED_NOTE = `${NOT_ANSWERED} A janela de 24 horas d
 // sent: past the slowest delivery of a reply in balloons.
 const CLAIM_SETTLE_MS = 5 * 60_000;
 
+// How long a reply in doubt may still take to show up once Chatwoot answers again, counted from the first
+// read that did not find it.
+const REPLY_SETTLE_MS = 60_000;
+
 const DONE: JobResult = { outcome: "done" };
 
 // A row out of tries keeps trying to hand the conversation to the team: a quarter of the time already
 // waited apart, so a short outage ends within minutes and a long one costs a read every so often. The
 // shortest wait outlasts the mirror's status claim that an earlier try may have left (STATUS_CLAIM_TTL_MS).
 const HAND_OVER_MIN_MS = 60_000;
-const HAND_OVER_MAX_MS = 15 * 60_000;
+// With the second read of a missing reply (REPLY_SETTLE_MS) and the scheduler's ticks, the team has the
+// conversation within 15 minutes of Chatwoot's return.
+const HAND_OVER_MAX_MS = 13 * 60_000;
 // Friday evening to Monday morning.
 export const HAND_OVER_LIMIT_MS = 72 * 3_600_000;
 
@@ -161,6 +176,8 @@ function loadState(
   tenantId: bigint,
   instanceId: bigint,
   conversationId: number,
+  // The agent whose row owes the team the conversation: with none on the inbox, it is owed all the same.
+  owedBy: bigint | null,
 ) {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
@@ -180,6 +197,7 @@ function loadState(
         lastInboundAt: true,
         lastError: true,
         lastErrorAt: true,
+        statusClaimUntil: true,
         inbox: {
           select: {
             id: true,
@@ -201,18 +219,31 @@ function loadState(
         },
       })) > 0;
     // Without an agent the pass opens it, unless the same agent is back first.
-    if (!conv.inbox.agentId)
-      return changing && conv.status === "pending" ? "no-agent-yet" : null;
-    const agent = await db.agent.findUnique({
-      where: { id: conv.inbox.agentId },
-      select: {
-        id: true,
-        enabled: true,
-        mode: true,
-        settings: true,
-        businessHoursId: true,
-      },
-    });
+    if (!conv.inbox.agentId && changing && conv.status === "pending")
+      return "no-agent-yet";
+    const bound = conv.inbox.agentId
+      ? await db.agent.findUnique({
+          where: { id: conv.inbox.agentId },
+          select: {
+            id: true,
+            enabled: true,
+            mode: true,
+            settings: true,
+            businessHoursId: true,
+          },
+        })
+      : null;
+    const agent =
+      bound ??
+      (owedBy === null
+        ? null
+        : {
+            id: owedBy,
+            enabled: false,
+            mode: "production",
+            settings: {},
+            businessHoursId: null,
+          });
     if (!agent) return null;
     const bh =
       agent.businessHoursId === null
@@ -237,6 +268,7 @@ function loadState(
     return {
       conv,
       changing,
+      bots: await ourBotIds(db, instanceId),
       inbox: conv.inbox,
       agent,
       hours: bh ? parseSchedule(bh) : null,
@@ -322,6 +354,7 @@ async function runResume(
     owed,
   } = payload;
   const { tenantId, instanceId, conversationId } = parsed;
+  const lost = job.dedupeKey === lostTurnDedupeKey(threadId);
   const standDown = (why: string): JobResult => {
     logger.info(
       "resume: nothing sent at the opening (conv=%s): %s",
@@ -354,7 +387,14 @@ async function runResume(
     };
   };
 
-  const state = await loadState(base, tenantId, instanceId, conversationId);
+  if (owed !== null) learned.absentSince = null;
+  const state = await loadState(
+    base,
+    tenantId,
+    instanceId,
+    conversationId,
+    owed === null ? null : payload.agentId,
+  );
   if (!state) return standDown("no agent answers this conversation any more");
   const waitForPass = (): JobResult => ({
     outcome: "reschedule",
@@ -363,23 +403,27 @@ async function runResume(
   if (state === "no-agent-yet") return waitForPass();
   const { conv, inbox, agent, hours } = state;
   const changed = changedSince(state, payload.agentId, openForTeam, owed);
+  const agentLeft = agent.id !== payload.agentId || !agent.enabled;
+  const leftOwed = agentLeft && owed !== null;
   // The pass over the change reads this row to know the team is owed the conversation, so the row waits
-  // for it to end.
-  // One that owes the team the conversation also waits while the agent is off: switched on again before
-  // Chatwoot is back, it has the conversation still, and the pass leaves it. Bounded like any late try.
-  if (state.changing && owed !== null && !openForTeam && !agent.enabled)
+  // for it to end. It looks only at what the mirror calls `pending`: a hand-over that failed left this
+  // one `open` there, and then nobody but a row that owes the team is looking at it.
+  const passHasIt =
+    state.changing && (conv.status === "pending" || owed === null);
+  // Switched on again before Chatwoot is back, the agent has the conversation still, and the pass leaves
+  // it: a row that owes the team waits by its own pace, bounded like any late try.
+  if (passHasIt && owed !== null && !openForTeam && !agent.enabled)
     throw new Error("the pass over the switched-off agent has not ended");
   if (
-    state.changing &&
+    passHasIt &&
     (agent.id !== payload.agentId ||
       // Until it opened this one: switched on again before Chatwoot is back, the pass leaves it here.
       (!agent.enabled && conv.status === "pending"))
   )
     return waitForPass();
-  // An agent replaced or switched off leaves its conversations to that pass. Any other change is nobody
-  // else's to tell the team, once the row owes them the conversation.
-  const heldPass = agent.id !== payload.agentId || !agent.enabled;
-  if (changed !== null && !openForTeam && heldPass) return standDown(changed);
+  // Past it, only a row that owes the team has anything left to do for an agent that left.
+  if (changed !== null && !openForTeam && agentLeft && !leftOwed)
+    return standDown(changed);
 
   const now = deps.now?.() ?? new Date();
   // The team can take a conversation whatever the hour.
@@ -405,7 +449,11 @@ async function runResume(
     base,
     makeClient: deps.makeClient,
   });
-  const bot = await loadAgentBot(tenantId, instanceId, agent.id, base);
+  const bot =
+    (await loadAgentBot(tenantId, instanceId, agent.id, base)) ??
+    (leftOwed
+      ? await loadAgentBot(tenantId, instanceId, payload.agentId, base)
+      : null);
   const client = await loadChatwootClient(tenantId, instanceId, {
     base,
     makeClient: deps.makeClient,
@@ -414,20 +462,23 @@ async function runResume(
   // A Chatwoot that does not answer throws, and the job's own retries wait for it: answering on the
   // mirror's word could talk over the person who took the conversation during the night.
   const ourAgentBotId = bot?.chatwootAgentBotId ?? null;
-  const ownedLive = await readLiveOwnership({
+  // Left by its agent, the conversation may still be on the bot that agent had.
+  const ourBots = leftOwed ? state.bots : null;
+  const seenLive = await readLiveOwnership({
     client,
     tenantId,
     instanceId,
     conversationId,
     ourAgentBotId,
+    ourBots,
     waitForClaim: owed !== null,
     base,
   });
-  if (ownedLive === "gone") return standDown("the conversation was deleted");
+  if (seenLive === "gone") return standDown("the conversation was deleted");
+  const ownedLive = seenLive.ours;
   // The pass over a switched-off agent opened it for this message or a newer one, and the team gave it back.
   if (
-    openForTeam &&
-    ownedLive &&
+    (leftOwed || (openForTeam && ownedLive)) &&
     conv.openedForTeamMessageId !== null &&
     conv.openedForTeamMessageId >= sinceMessageId
   )
@@ -435,9 +486,14 @@ async function runResume(
   // Only now that Chatwoot answers: a change undone during an outage leaves the answer owed.
   if (changed !== null && !openForTeam && owed === null)
     return standDown(changed);
+  // A deleted agent left no bot to sign as.
+  const postNote = (text: string) =>
+    bot === null
+      ? client.sendMessageAsAdmin(conversationId, text, { private: true })
+      : client.sendPrivateNote(conversationId, text);
   const noteOnOpened = async (text: string): Promise<boolean> => {
     try {
-      await client.sendPrivateNote(conversationId, text);
+      await postNote(text);
       return true;
     } catch (err) {
       logger.error(
@@ -480,17 +536,15 @@ async function runResume(
     else await post();
     if (refused !== null) throw refused;
   };
+  // Open with no person on it, as an opening of ours leaves it. Chatwoot's own word: the mirror still says
+  // `open` for a hand-over that failed, whoever has the conversation by now.
+  const openWithNobody =
+    !ownedLive && seenLive.status === "open" && !seenLive.byPerson;
   // A late try whose opening landed with its answer lost, or whose note was refused after it.
-  const openedBefore =
-    !ownedLive &&
-    owed !== null &&
-    owed.opening &&
-    !openForTeam &&
-    (await openWithNobody(tenantId, conv.id, base));
+  const openedBefore = openWithNobody && owed?.opening === true && !openForTeam;
   if (!ownedLive && !openedBefore) {
     // An attempt whose answer was lost may have opened it all the same, and the note is still owed.
-    if (openForTeam && (await openWithNobody(tenantId, conv.id, base)))
-      await noteForTeam("opened-for-team");
+    if (openForTeam && openWithNobody) await noteForTeam("opened-for-team");
     return standDown("a person has it, or it was closed");
   }
   const serves = () =>
@@ -516,10 +570,19 @@ async function runResume(
     const written = pendingIncoming(page, sinceMessageId - 1).filter(
       (m) => !m.imported && !notOwed.includes(m.id),
     );
-    const answeredThrough = foreignReplyBoundary(page, {
-      managedBotId: bot?.chatwootAgentBotId ?? null,
-      whatsappProvider: inbox.provider,
-    });
+    // The agent that left signs as another bot, and neither the part of its reply that landed nor a slow
+    // tool's word is somebody else's answer.
+    const answeredThrough = foreignReplyBoundary(
+      leftOwed
+        ? page.filter(
+            (m) => !ofTheReply(m) && answersCustomer(m, inbox.provider),
+          )
+        : page,
+      {
+        managedBotId: bot?.chatwootAgentBotId ?? null,
+        whatsappProvider: inbox.provider,
+      },
+    );
     // A tap a fixed action took ran no turn: it neither answers the night nor waits for an answer.
     const taps = await fixedActionTaps({
       tenantId,
@@ -554,6 +617,7 @@ async function runResume(
           .filter((m) => !m.isReaction)
           .map((m) => m.id),
         hours,
+        claimUntil: conv.statusClaimUntil,
         base,
       })),
     );
@@ -572,15 +636,58 @@ async function runResume(
       after: sinceMessageId - 1,
       reactionArmed: true,
     });
-  const page = await readTail();
+  // A message the channel refused reached nobody, unless its resend did. Only what a row owes the team is
+  // judged so: any other refusal is the channel's own path (../chatwoot/channel-failure.ts).
+  const refused = (m: ChatwootMessageRow) =>
+    m.messageType === "outgoing" && (m.failed === true || !!m.externalError);
+  const lostToChannel = (rows: ChatwootMessageRow[]) =>
+    rows.filter(
+      (m) => refused(m) && !rows.some((r) => !refused(r) && replaces(r, m.id)),
+    );
+  const arrived = (rows: ChatwootMessageRow[]) => {
+    const lost = owed === null ? [] : lostToChannel(rows);
+    return lost.length === 0 ? rows : rows.filter((m) => !lost.includes(m));
+  };
+  // The reply whose send was in doubt, whole.
+  const reply = owed?.reply ?? null;
+  const landed = (rows: ChatwootMessageRow[]) =>
+    reply?.parts.some((ids) =>
+      ids.every((id) => rows.some((m) => m.sendId === id)),
+    ) === true;
+  // A reply of one message can be a row with no name, on a Chatwoot that stores none. Of several, such a
+  // row says that a reply is there, not that every part of it is.
+  const nameless = (rows: ChatwootMessageRow[]) =>
+    reply === null ||
+    (!reply.partial &&
+      !rows.some(ofTheReply) &&
+      reply.parts.some((ids) => ids.length === 1));
+  const ofTheReply = (m: ChatwootMessageRow) =>
+    reply?.keys.includes(replyKeyOf(m.sendId) ?? "") === true;
+  const read = await readTail();
+  const page = arrived(read);
+  if (landed(page)) return standDown("the reply in doubt had landed");
+  const refusedReply = lostToChannel(read).filter(
+    (m) =>
+      m.id > sinceMessageId &&
+      (reply === null
+        ? outboundAuthor(m, inbox.provider) === "agent_bot"
+        : ofTheReply(m) || (m.sendId === null && nameless(read))),
+  );
+  const incomplete = reply !== null && (reply.partial || page.some(ofTheReply));
   const tail = await splitTail(page);
   // The late tries reach past the opening, so the customer may have written to an agent that is answering:
   // that turn comes first, since opening the conversation would drop its reply.
+  const answers = (rows: ChatwootMessageRow[]) =>
+    rows.filter(
+      (m) => m.id > sinceMessageId && answersCustomer(m, inbox.provider),
+    ).length;
   const turnAhead = async (): Promise<boolean> => {
     const waiting = (t: typeof tail) =>
       t.byNobodyElse.map((m) => m.id).join(",");
+    const again = arrived(await readTail());
     return (
-      waiting(await splitTail(await readTail())) !== waiting(tail) ||
+      answers(again) !== answers(page) ||
+      waiting(await splitTail(again)) !== waiting(tail) ||
       (await turnQueued(base, tenantId, threadId)) ||
       (await turnRunning({ tenantId, instanceId, conversationId, base }))
     );
@@ -598,6 +705,7 @@ async function runResume(
         instanceId,
         conversationId,
         ourAgentBotId,
+        ourBots,
         waitForClaim: false,
         base,
       });
@@ -606,15 +714,18 @@ async function runResume(
       gate: "out-of-hours",
       conversationId,
       stillOurs: async () => {
-        if ((await live()) !== true) return false;
+        const now = await live();
+        if (now === "gone" || !now.ours) return false;
         ahead = owed !== null && (await turnAhead());
         // Last, since those reads take their time: a newer message may have opened it meanwhile.
-        return !ahead && (await stillWanted({ strict: true }));
+        const go = !ahead && (await stillWanted({ strict: true }));
+        // Asked from here on, whatever Chatwoot answers.
+        if (go) learned.teamOpening = true;
+        return go;
       },
       client: async () => client,
+      asAdmin: leftOwed && bot === null,
     });
-    if (outcome === "failed" || outcome === "opened")
-      learned.teamOpening = true;
     if (outcome === "failed")
       throw new Error("the conversation could not be opened for the team");
     if (ahead) return comeBack("a newer message is being answered");
@@ -647,13 +758,16 @@ async function runResume(
     });
     if (!claimed) return false;
     try {
-      await client.sendPrivateNote(
-        conversationId,
-        noteText(
-          due.error ?? "the conversation could not be opened for the team",
-          opened,
-        ),
-      );
+      const refusal = refusedReply.map((m) => m.externalError).find((e) => !!e);
+      const why = refusal
+        ? sanitizeErrorMessage(refusal)
+        : incomplete
+          ? "o Chatwoot saiu do ar durante o envio, e parte da resposta não está na conversa"
+          : (due.error ?? "the conversation could not be opened for the team");
+      const text = incomplete
+        ? noteText(why, opened, "A resposta do agente chegou incompleta.")
+        : noteText(why, opened);
+      await postNote(text);
       learned.teamTold = true;
       return true;
     } catch (err) {
@@ -679,7 +793,7 @@ async function runResume(
     if (tail.settled) return standDown("somebody already answered");
     // Set to do something else since the message arrived: nothing is opened, and nothing else owes the
     // message an answer or a word.
-    if (changed !== null) {
+    if (changed !== null && !leftOwed) {
       await noteForTeam("not-opened");
       return standDown(changed);
     }
@@ -703,13 +817,16 @@ async function runResume(
   const handOverOwed = async (due: OwedToTeam): Promise<JobResult> => {
     const untold = "the team was not told of the unanswered conversation";
     // An agent that only watches, or in test mode, opens nothing, and nothing else tells the team.
-    if (changed !== null) {
+    if (changed !== null && !leftOwed) {
       if (!(await tellOfFailure(due, openedBefore))) throw new Error(untold);
       return standDown(changed);
     }
     if (!openedBefore) {
-      // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent.
+      // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent. Not
+      // asked over a lost turn, whose hand-over asks no gate with Chatwoot up either.
       if (
+        !lost &&
+        !leftOwed &&
         !readContactAuthConfig(agent.settings).handoffEnabled &&
         (await serves()) === "refused"
       ) {
@@ -724,6 +841,8 @@ async function runResume(
     }
     // Before the assignment: with a person on it, the next try would leave the conversation alone.
     if (!(await tellOfFailure(due, true))) throw new Error(untold);
+    // The target is the choice of an agent that no longer answers here.
+    if (leftOwed) return DONE;
     await assignPinnedTarget({
       client,
       conversationId,
@@ -744,7 +863,53 @@ async function runResume(
     });
     return DONE;
   };
-  if (tail.owed.length === 0) {
+  // The tail leaves out a blank message, whose burst had a question before it, and a tap a fixed action
+  // took, whose run may have died. The row says the turn was lost, so only an answer since ends it, as the
+  // hand-over with Chatwoot up asks nothing of the message.
+  const leftOut =
+    lost &&
+    !tail.settled &&
+    tail.byNobodyElse.length === 0 &&
+    !page.some(
+      (m) =>
+        m.id > sinceMessageId &&
+        answersCustomer(m, inbox.provider) &&
+        !ofTheReply(m) &&
+        // A file beside a reply in doubt can be that reply's own.
+        (m.sendId === null
+          ? nameless(read)
+          : reply === null || replyKeyOf(m.sendId) !== null),
+    );
+  // Not there yet is not lost: a write Chatwoot took can show up seconds after it answers again, and a
+  // refused message can still have its resend on the way.
+  const notYet = async (): Promise<JobResult | null> => {
+    if (owed === null) return null;
+    const clock = deps.now?.() ?? new Date();
+    const resendAt = await resendDueAt({
+      tenantId,
+      instanceId,
+      refused: refusedReply,
+      now: clock,
+      base,
+    });
+    if (resendAt !== null)
+      return {
+        outcome: "reschedule",
+        runAt: new Date(
+          Math.max(resendAt.getTime(), clock.getTime() + REPLY_SETTLE_MS),
+        ),
+      };
+    const since = owed.absentSince ?? clock;
+    learned.absentSince = since.toISOString();
+    return clock.getTime() - since.getTime() < REPLY_SETTLE_MS
+      ? {
+          outcome: "reschedule",
+          runAt: new Date(clock.getTime() + REPLY_SETTLE_MS),
+          payloadPatch: learned,
+        }
+      : null;
+  };
+  if (tail.owed.length === 0 && !leftOut) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
     // leaves a claim nobody gives back: no later turn may answer them, so the conversation goes to the
     // team. Only an error newer than the claim, or a reply missing from the thread, tells it from an
@@ -759,6 +924,8 @@ async function runResume(
             conversationDbId: conv.id,
             messageIds: tail.byNobodyElse.map((m) => m.id),
             errorAt: conv.lastErrorAt,
+            doubt: reply ? (owed?.since ?? null) : null,
+            nameless: nameless(read),
             page,
             whatsappProvider: inbox.provider,
             now,
@@ -771,8 +938,9 @@ async function runResume(
         payloadPatch: { unsent: true },
       };
     if (unsent === "yes") {
-      if (owed !== null) return handOverOwed(owed);
+      if (owed !== null) return (await notYet()) ?? handOverOwed(owed);
       const handedOver = await announceFailedTurn({
+        retriesItself: true,
         tenantId,
         instanceId,
         chatwootConversationId: conversationId,
@@ -807,7 +975,11 @@ async function runResume(
     }
     return standDown("somebody already answered");
   }
-  if (owed !== null) return handOverOwed(owed);
+  if (owed !== null)
+    return (
+      (reply !== null || refusedReply.length > 0 ? await notYet() : null) ??
+      handOverOwed(owed)
+    );
 
   const mode = proactiveSendMode(
     readServiceWindowConfig(agent.settings),
@@ -961,6 +1133,10 @@ async function claimWithoutReply(p: {
   conversationDbId: bigint;
   messageIds: number[];
   errorAt: Date | null;
+  // Since when the row has a send in doubt. The doubt records an error too, which proves nothing, and
+  // over that turn's claim a message named after another send is not the reply.
+  doubt: Date | null;
+  nameless: boolean;
   page: readonly ChatwootMessageRow[];
   whatsappProvider: string | null;
   now: Date;
@@ -979,37 +1155,66 @@ async function claimWithoutReply(p: {
   );
   if (!claim) return "no";
   const claimedAt = claim.createdAt.getTime();
-  if (p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
+  const inDoubt = p.doubt !== null && claimedAt <= p.doubt.getTime();
+  if (!inDoubt && p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
   const claimedSecond = Math.floor(claimedAt / 1000) * 1000;
-  const replied = p.page.some((m) => {
-    const author = outboundAuthor(m, p.whatsappProvider);
-    return (
-      author !== null &&
-      author !== "platform" &&
-      !m.isReaction &&
-      !m.imported &&
-      !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
-      !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
-      replacedMessageId(m.sendId) === null &&
-      (!m.createdAt || m.createdAt.getTime() >= claimedSecond)
-    );
-  });
+  const replied = p.page.some(
+    (m) =>
+      answersCustomer(m, p.whatsappProvider) &&
+      !(inDoubt && (m.sendId || !p.nameless)) &&
+      (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
+  );
   if (replied) return "no";
   return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";
 }
 
+// Whether a message answers the customer: the one rule for every row of this file. Chatwoot's own messages
+// (a greeting, an automation, a survey) are signed by nobody, while a reply typed on the paired phone
+// reads as a person's (`messageAuthor`). A send named as anything but a reply is a slow tool's word, unless
+// it carries a file.
+function answersCustomer(
+  m: ChatwootMessageRow,
+  whatsappProvider: string | null,
+): boolean {
+  const author = outboundAuthor(m, whatsappProvider);
+  return (
+    author !== null &&
+    author !== "platform" &&
+    author !== "unsigned" &&
+    (!m.sendId ||
+      replyKeyOf(m.sendId) !== null ||
+      m.attachmentTypes.length > 0) &&
+    !m.isReaction &&
+    !m.imported &&
+    !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
+    !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
+    replacedMessageId(m.sendId) === null
+  );
+}
+
 // The messages received after the closed hours that a live turn dispensed without answering. The gate
-// dispenses too, so what it recorded while the schedule was closed does not count.
+// dispenses too, so what it recorded does not count while the schedule was closed, nor while the mirror
+// held a hand-over of ours (`claimOpenForHumanQueue`): if that one failed, no turn ran for the message.
 async function settledSinceOpening(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: number[];
   hours: Schedule | null;
+  claimUntil: Date | null;
   base: PrismaClient;
 }): Promise<number[]> {
   if (p.messageIds.length === 0) return [];
-  const whileOpen = (r: { createdAt: Date }) =>
-    !p.hours || p.hours.windows.length === 0 || isOpenAt(p.hours, r.createdAt);
+  const claimEnd = p.claimUntil?.getTime() ?? null;
+  // The gate writes its record once the message is in memory, after it read the mirror.
+  const underOurClaim = (at: number) =>
+    claimEnd !== null &&
+    at >= claimEnd - STATUS_CLAIM_TTL_MS &&
+    at <= claimEnd + REPLY_SETTLE_MS;
+  const byATurn = (r: { createdAt: Date }) =>
+    !underOurClaim(r.createdAt.getTime()) &&
+    (!p.hours ||
+      p.hours.windows.length === 0 ||
+      isOpenAt(p.hours, r.createdAt));
   return runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
     const rows = await db.messageReplyClaim.findMany({
       where: {
@@ -1026,9 +1231,9 @@ async function settledSinceOpening(p: {
       },
       select: { fromMessageId: true, toMessageId: true, createdAt: true },
     });
-    const open = ranges.filter(whileOpen);
+    const open = ranges.filter(byATurn);
     return [
-      ...rows.filter(whileOpen).map((r) => r.messageId),
+      ...rows.filter(byATurn).map((r) => r.messageId),
       ...p.messageIds.filter((id) =>
         open.some((r) => id <= r.toMessageId && id > (r.fromMessageId ?? 0)),
       ),
@@ -1089,20 +1294,12 @@ function changedSince(
     : "the agent was set to do something else";
 }
 
-// Open with no person assigned, as an opening for the team leaves it.
-async function openWithNobody(
-  tenantId: bigint,
-  conversationDbId: bigint,
-  base: PrismaClient,
-): Promise<boolean> {
-  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.conversation.findUnique({
-      where: { id: conversationDbId },
-      select: { status: true, assigneeType: true },
-    }),
-  );
-  return row?.status === "open" && row.assigneeType !== "User";
-}
+// What Chatwoot said of the conversation, and whether the bot holds it.
+type LiveOwnership = {
+  ours: boolean;
+  status: string | null;
+  byPerson: boolean;
+};
 
 async function readLiveOwnership(p: {
   client: ChatwootClient;
@@ -1110,11 +1307,13 @@ async function readLiveOwnership(p: {
   instanceId: bigint;
   conversationId: number;
   ourAgentBotId: number | null;
+  // Every bot of ours counts, not only the inbox's agent's.
+  ourBots: ReadonlySet<number> | null;
   // A status write of ours still settling may be the refused hand-over of the try before this one, so
   // the run comes back once it expired instead of reading it as somebody having the conversation.
   waitForClaim: boolean;
   base: PrismaClient;
-}): Promise<boolean | "gone"> {
+}): Promise<LiveOwnership | "gone"> {
   let raw: unknown;
   try {
     raw = await p.client.getConversation(p.conversationId);
@@ -1132,15 +1331,30 @@ async function readLiveOwnership(p: {
     live,
     base: p.base,
   });
-  if (
-    p.waitForClaim &&
-    done.refusedByStatusClaim &&
-    shouldBotHandle(live, { ourAgentBotId: p.ourAgentBotId })
-  )
+  const ours = (holder: Parameters<typeof shouldBotHandle>[0]) => {
+    const id = holder.assigneeId ?? null;
+    // With the owing agent deleted there is no bot id to compare with, and the gate counts any bot as ours.
+    if (
+      p.ourBots !== null &&
+      holder.assigneeType === "AgentBot" &&
+      id !== null &&
+      !p.ourBots.has(id)
+    )
+      return false;
+    return shouldBotHandle(holder, {
+      ourAgentBotId:
+        id !== null && p.ourBots?.has(id) === true ? id : p.ourAgentBotId,
+    });
+  };
+  if (p.waitForClaim && done.refusedByStatusClaim && ours(live))
     throw new Error("an earlier hand-over is still settling");
   // The mirror's own word wins only where a status write of ours is still on its way to Chatwoot.
   const holder = done.refusedByStatusClaim && done.state ? done.state : live;
-  return shouldBotHandle(holder, { ourAgentBotId: p.ourAgentBotId });
+  return {
+    ours: ours(holder),
+    status: live.status,
+    byPerson: live.assigneeType === "User",
+  };
 }
 
 // The refusal a live turn over the ceiling owes, said for this one: the operator's sentence, the
@@ -1227,6 +1441,7 @@ export async function announceDeadResume(
   const parsed = payload ? parseThreadId(payload.threadId) : null;
   if (!payload || !parsed || parsed.tenantId !== job.tenantId) return;
   await announceFailedTurn({
+    retriesItself: true,
     tenantId: job.tenantId,
     instanceId: parsed.instanceId,
     chatwootConversationId: parsed.conversationId,

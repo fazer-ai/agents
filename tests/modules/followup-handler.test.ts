@@ -12,7 +12,10 @@ import {
   cancelAppointment,
   hasLiveAppointment,
 } from "@/modules/appointments/reminders";
-import { resumeDedupeKey } from "@/modules/availability/resume";
+import {
+  lostTurnDedupeKey,
+  resumeDedupeKey,
+} from "@/modules/availability/resume";
 import { mediaFallbackDedupeKey } from "@/modules/chatwoot/channel-failure";
 import {
   ChatwootApiError,
@@ -2438,6 +2441,12 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
     expect(again.payload.handoverRetry).toBe(true);
     expect(again.runAt.getTime()).toBeGreaterThan(Date.now() + 40_000);
     expect(await lastFollowUpOf(1718)).toBeNull();
+    // The step comes back by itself, so the hand-over leaves no row of a lost turn.
+    expect(
+      await suDb.schedulerJob.count({
+        where: { tenantId, dedupeKey: { startsWith: lostTurnDedupeKey("") } },
+      }),
+    ).toBe(0);
     // Run while the claim still lives, the retry cannot reconcile past it and waits again.
     const early = await followUpHandler(
       { ...jobFor(1718), payload: again.payload },

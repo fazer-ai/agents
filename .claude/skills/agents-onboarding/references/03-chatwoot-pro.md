@@ -4,13 +4,13 @@
 
 Leia `~/.fazer-ai/onboarding.json` → `chatwootSource`. Se **`existing`** (Chatwoot BYO), **PULE este doc inteiro**: não há Chatwoot a provisionar, `chatwoot.<seu-dominio>` é a instância que **já está no ar** (não a crie nem lhe mexa). Detecte Pro/OSS pela imagem (etapa 1b), vá direto ao **bind (etapa 9)** e trate a **etapa 9b (licenciar)** como opcional (só se for um Pro sem Kanban e o usuário quiser). Todo o resto abaixo é só pra **`new`**.
 
-> **Avise o usuário onde você está** (quando o Chatwoot é `new`): o Chatwoot é o **2º serviço** do deploy (a plataforma de atendimento onde as conversas acontecem; vem depois do painel, antes do fazer.ai agents e do Langfuse). Diga que vai subir o Chatwoot agora e que leva alguns minutos; dê sinal de vida durante a espera longa (imagem baixando) e confirme ao terminar, anunciando o próximo. Ver o princípio de narração em `SKILL.md`.
+> **Avise o usuário onde você está** (quando o Chatwoot é `new`): o Chatwoot é o **2º serviço** do deploy (a plataforma de atendimento onde as conversas acontecem; vem antes do fazer.ai agents e do Langfuse, e é o 1º quando não há painel a instalar). Diga que vai subir o Chatwoot agora e que leva alguns minutos; dê sinal de vida durante a espera longa (imagem baixando) e confirme ao terminar, anunciando o próximo. Ver o princípio de narração em `SKILL.md`.
 
 ## Primeiro (source `new`): leia o marcador e ramifique (Pro vs OSS)
 
 Leia `~/.fazer-ai/onboarding.json` → `chatwootTier`. Eixo **independente** da edição do fazer.ai agents (`edition`, etapa 4). Marcador ausente → fallback pelo hub (`bunx @fazer-ai/agents hub licenses`): licença CHATWOOT disponível → Pro; senão OSS.
 
-- **`community` (OSS)** → imagem **pública** `ghcr.io/fazer-ai/chatwoot:latest` (nosso fork). O WhatsApp (nativo) vem nas duas edições, dentro do `sidekiq`, sem serviço extra. **NÃO** rode `docker login` nem provisione credencial do Harbor (não há licença e o pull do Chatwoot é público). Deploy pelo compose genérico (`templates/chatwoot/`, ver `templates/chatwoot/README.md`); no Coolify, setar `CHATWOOT_IMAGE=ghcr.io/fazer-ai/chatwoot:latest` no `templates/chatwoot/docker-compose.coolify.yml`. **Pule a etapa 9b** (licenciar). O resto deste doc (Harbor + imagem privada) é **só Pro**: o que o Pro adiciona é o **Kanban** (imagem privada).
+- **`community` (OSS)** → imagem **pública** `ghcr.io/fazer-ai/chatwoot:latest` (nosso fork). O WhatsApp (nativo) vem nas duas edições, dentro do `sidekiq`, sem serviço extra. **NÃO** rode `docker login` nem provisione credencial do Harbor (não há licença e o pull do Chatwoot é público). No Tier C o deploy é `stack.py prepare chatwoot` sem `--image`; no Coolify, setar `CHATWOOT_IMAGE=ghcr.io/fazer-ai/chatwoot:latest` no `templates/chatwoot/docker-compose.coolify.yml`. **Pule a etapa 9b** (licenciar). O resto deste doc (Harbor + imagem privada) é **só Pro**: o que o Pro adiciona é o **Kanban** (imagem privada).
 - **`pro`** → siga abaixo (Harbor + Coolify API + `docker login` + etapa 9b).
 
 ## Imagem privada (Harbor): credencial per-user via proxy do CLI
@@ -24,6 +24,8 @@ Este é passo **seu** de execução, não uma pergunta: a edição (Pro/OSS) já
   ```
   Robot **per-user** (a MESMA cred cobre Chatwoot Pro e fazer.ai agents Pro), idempotente; grava o secret em `harbor.secret` (`0600`) e imprime só o `username`; o secret **nunca** sai no output. **Nunca** logar o secret.
 - O compose é o vendorado `templates/chatwoot/docker-compose.coolify.yml` (não precisa extrair do hub).
+
+> **Tier C (sem painel):** do Harbor até o fim do login vale igual. O deploy é `stack.py prepare chatwoot` (Pro: `--image harbor.fazer.ai/chatwoot/fazer-ai/chatwoot-pro:latest`) e `stack.py up chatwoot`, ver [`deploy-c-compose.md`](deploy-c-compose.md). Pule "Deploy via API do Coolify" e "FQDN + 503" e siga em "Admin + token", com `--container fazer-ai-chatwoot-chatwoot-1`.
 
 ## Deploy via API do Coolify
 

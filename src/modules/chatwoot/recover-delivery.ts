@@ -19,6 +19,7 @@ import { isDatabaseUnavailable } from "@/lib/pool-retry";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
   announceFailedTurn,
+  oweLostTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
 import {
@@ -2486,6 +2487,21 @@ export async function announceUnanswered(
         deps: opts.makeClient ? { makeClient: opts.makeClient } : undefined,
       });
     }
+    // The dead-letter hook tries nothing, and leaves the row that will.
+    if (
+      opts.readConversation === false &&
+      outcome === "unanswered" &&
+      row.conversationId !== null &&
+      row.inboundMessageId !== null
+    )
+      await oweLostTurn({
+        tenantId,
+        instanceId: row.chatwootInstanceId,
+        chatwootConversationId: row.conversationId,
+        messageId: row.inboundMessageId,
+        error: new Error(RECOVERY_GAVE_UP),
+        base,
+      });
     await writeFlowEvent(
       {
         tenantId,

@@ -1,6 +1,6 @@
 # 04: Deploy do fazer.ai agents
 
-> **Avise o usuário onde você está:** o fazer.ai agents vem **depois do painel e do Chatwoot**; em seguida só falta o Langfuse. Diga que vai subir o fazer.ai agents agora e que leva alguns minutos; dê sinal de vida durante a espera longa e confirme ao terminar. Ver o princípio de narração (com a contagem que se ajusta ao caso real) em `SKILL.md`.
+> **Avise o usuário onde você está:** o fazer.ai agents vem **depois do Chatwoot** (e do painel, quando há um); em seguida só falta o Langfuse. Diga que vai subir o fazer.ai agents agora e que leva alguns minutos; dê sinal de vida durante a espera longa e confirme ao terminar. Ver o princípio de narração (com a contagem que se ajusta ao caso real) em `SKILL.md`.
 
 ## Edição: Free ou Pro (lê o marcador PRIMEIRO)
 
@@ -10,9 +10,12 @@ Leia `~/.fazer-ai/onboarding.json` → `edition` (`free` | `pro`; ausente = `fre
 - **`pro`** → imagem **privada** no Harbor: `harbor.fazer.ai/agents/fazer-ai/agents-pro:latest`. Provisione a credencial **per-user** pelo **proxy do CLI** (`bunx @fazer-ai/agents hub registry-credential --apply --out harbor.secret`, robot per-user, grava o secret `0600` e imprime só o `username`), logue com `scripts/harbor-login.py login` (secret via `--secret-file harbor.secret`; protege o `$` do robot), e setar `AGENTS_IMAGE` pra esse path. **Nunca** logar o secret.
   - **Reuso (per-user):** se o Chatwoot também for Pro (etapa 3), é o **mesmo** `docker login`, não logar duas vezes.
   - **Tier A (Coolify):** setar a env `AGENTS_IMAGE` no serviço + registrar a Harbor registry credential no Coolify (igual ao Chatwoot Pro).
-  - **Tier B/C (compose):** `export AGENTS_IMAGE=<imagem>` (ou no `.env`) antes do `docker compose up`.
+  - **Tier C (sem painel):** `--image <imagem>` no `stack.py prepare agents`.
+  - **Tier B (Portainer):** `AGENTS_IMAGE` no env da stack.
 
-## Compose
+> **Tier C (sem painel):** o deploy é `stack.py prepare agents` + `stack.py up agents` ([`deploy-c-compose.md`](deploy-c-compose.md)), que já geram as duas roles, os segredos e o domínio. As seções "Compose", "Magic vars" e "FQDN + 503" abaixo são só do Coolify.
+
+## Compose (Coolify)
 
 Use o `templates/docker-compose.coolify.yml` do repo via `scripts/coolify.py create-service` (lê o compose, base64-encoda, POSTa em `/api/v1/services`). Topologia: `agents` (imagem conforme a **edição** acima; o compose default é a Free) + `postgres` (`pgvector/pgvector:pg17`: NÃO postgres puro: o schema precisa de `CREATE EXTENSION vector`). Volume `storage:/app/storage`. Healthcheck `wget -qO- http://localhost:3000/api/health`.
 

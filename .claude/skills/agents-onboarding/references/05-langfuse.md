@@ -2,6 +2,8 @@
 
 > **Avise o usuário onde você está:** o Langfuse é o **último serviço** do deploy (o painel que registra as conversas do agente). Diga que vai subir o Langfuse agora, é o último; ao terminar, confirme que o deploy dos serviços acabou e que agora vem a configuração do agente. Ver o princípio de narração em `SKILL.md`.
 
+> **Tier C (sem painel):** `stack.py prepare langfuse` faz os passos 1 e 2 do seed e grava chaves e login no `--keys-out`; `stack.py up langfuse` sobe ([`deploy-c-compose.md`](deploy-c-compose.md)). A URL não leva `:3000`. Siga do passo 3 (entrega do login) em diante, pulando "FQDN".
+
 ## NÃO use o one-click do Coolify
 
 O template one-click declara os `LANGFUSE_S3_*` mas sobe **sem MinIO e com creds vazias**. Resultado: `POST /api/public/ingestion` dá **HTTP 500** (`Could not load credentials from any providers` → `Failed to upload events to blob storage`) e os traces **somem em silêncio**. Pior: `GET /api/public/projects` lê só o Postgres e retorna 200, então um "test connection" ingênuo **passa** e mascara a ingestion quebrada.

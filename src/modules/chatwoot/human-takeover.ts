@@ -280,6 +280,8 @@ export async function openForHumanQueue(p: {
   // Asked after `stillOurs` answered true, so a fence that read the live status can name it.
   expectedStatus?: () => string;
   client: () => Promise<ChatwootClient>;
+  // With no bot of ours left to open it as.
+  asAdmin?: boolean;
   teamId?: number | null;
   teamUsable?: (id: number) => Promise<boolean>;
 }): Promise<HumanQueueOutcome> {
@@ -297,6 +299,7 @@ export async function openForHumanQueue(p: {
     try {
       await client.toggleStatus(p.conversationId, "open", {
         expectedStatus: p.expectedStatus?.() ?? "pending",
+        ...(p.asAdmin ? { asAdmin: true } : {}),
       });
     } catch (err) {
       if (!(err instanceof ChatwootStatusConflictError)) throw err;

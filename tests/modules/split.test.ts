@@ -1074,7 +1074,12 @@ describe("deliverReply: a balloon that fails mid-reply", () => {
     // Balloon 2 is not in the retry: it may already be there. Balloon 3 was never attempted, so it
     // is owed for certain and still goes.
     expect(rec.sent).toEqual(["Olá!", "Posso ajudar?"]);
-    expect(out).toEqual({ delivered: 2, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 2,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // A READ THAT SUCCEEDS AND SAYS NOTHING is unknown, and the three shapes of "nothing" that a
@@ -1110,7 +1115,12 @@ describe("deliverReply: a balloon that fails mid-reply", () => {
       // Balloon 1 is unaccounted for and stays out. The two that were never attempted still go, as
       // one consolidated send.
       expect(rec.sent).toEqual(["Como vai?\n\nPosso ajudar?"]);
-      expect(out).toEqual({ delivered: 1, failed: true, unproven: true });
+      expect(out).toEqual({
+        delivered: 1,
+        failed: true,
+        unproven: true,
+        wholeWith: [expect.any(String)],
+      });
     },
   );
 
@@ -1133,7 +1143,12 @@ describe("deliverReply: a balloon that fails mid-reply", () => {
     );
     // Never `["Olá!\n\nComo vai?\n\nPosso ajudar?"]`, which is the whole reply a second time.
     expect(rec.sent).toEqual(["Como vai?\n\nPosso ajudar?"]);
-    expect(out).toEqual({ delivered: 1, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 1,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // The failed request burned up to 15s and the read-back is more I/O, so the fence answered before
@@ -1241,7 +1256,12 @@ describe("deliverReply: a balloon that fails mid-reply", () => {
       { ...SPLIT_DEFAULTS, enabled: false },
       noSleep,
     );
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // AN ERROR THAT NEVER LEFT THE PROCESS IS A PROVEN ABSENCE. `ChatwootMissingTokenError` is raised
@@ -1556,7 +1576,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
     // NOTE: nothing could be proved, so the turn is told so: `runLoadedTurn` throws on this pair,
     // which is what writes `lastError` and the private note, instead of reporting success while the
     // customer reads it twice.
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // With no boundary at all (the FIRST send is the one that failed), the id is still readable, so
@@ -1629,7 +1654,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
     // ONE attempt. Read as absence, the ceiling would put the reply back on the wire — which is
     // the duplicate, reached through the exit rather than through the read.
     expect(attempted).toEqual([ONE]);
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // THE CONSOLIDATED RETRY IS A SEND LIKE ANY OTHER, so it can also end unknown — and an unknown
@@ -1645,7 +1675,13 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
       noSleep,
     );
     // Balloon 1 unprovable and left out; the remainder sent and also unprovable.
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      // The balloon that broke, and the one message that took the rest.
+      wholeWith: [expect.any(String), expect.any(String)],
+    });
     expect(s.timesRead("Como vai?")).toBe(1);
   });
 
@@ -1708,7 +1744,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
       );
       // One attempt. Read as the end of the history, this would put the reply back on the wire.
       expect(attempted).toEqual([ONE]);
-      expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+      expect(out).toEqual({
+        delivered: 0,
+        failed: true,
+        unproven: true,
+        wholeWith: [expect.any(String)],
+      });
     },
   );
 
@@ -1755,7 +1796,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
     );
     // Balloon 2 must NOT be in the retry: it may be the row nothing could read.
     expect(sent).toEqual(["Olá!", "Posso ajudar?"]);
-    expect(out).toEqual({ delivered: 2, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 2,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // The other side of that rule, so "degraded" cannot become "every empty page": a WELL-FORMED empty
@@ -1920,7 +1966,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
       { ...SPLIT_DEFAULTS, enabled: true },
       noSleep,
     );
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // A STATUS CHATWOOT ANSWERS WITHOUT WRITING A MESSAGE is a proven absence, like the missing token.
@@ -1983,7 +2034,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
       noSleep,
     );
     expect(reads).toBeGreaterThan(0);
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // A SPENT BUDGET IS UNKNOWN TOO, and this is the exit an overloaded Chatwoot actually takes: the
@@ -2029,7 +2085,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
     }
     expect(page).toBe(1);
     expect(attempted).toEqual([ONE]);
-    expect(out).toEqual({ delivered: 0, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 0,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 
   // THE READ-BACK'S BUDGET IS SHARED ACROSS ITS PAGES, so a conversation that needs three of them
@@ -2091,7 +2152,12 @@ describe("deliverReply: a send that proves itself by name (issue #499)", () => {
     expect(s.timesRead("Posso ajudar?")).toBe(1);
     // Balloon 1 and the consolidated remainder. `failed` because balloon 2 is unaccounted for, and
     // that is what puts the partial badge on the conversation.
-    expect(out).toEqual({ delivered: 2, failed: true, unproven: true });
+    expect(out).toEqual({
+      delivered: 2,
+      failed: true,
+      unproven: true,
+      wholeWith: [expect.any(String)],
+    });
   });
 });
 

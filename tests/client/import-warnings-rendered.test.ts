@@ -39,3 +39,15 @@ test("and that sentence is in both catalogs", () => {
     expect({ locale, missing }).toEqual({ locale, missing: [] });
   }
 });
+
+test("a source that left articles out says which, and one that did not says nothing about it", () => {
+  const code = "knowledgeSourceNotConnected" as const;
+  expect(
+    importWarningMessage({ code, params: { excluded: "7, 12" } }, keyOf),
+  ).toBe(
+    "editor.importWarning.knowledgeSourceNotConnected editor.importWarning.knowledgeSourceExcluded",
+  );
+  expect(importWarningMessage({ code, params: {} }, keyOf)).toBe(
+    "editor.importWarning.knowledgeSourceNotConnected",
+  );
+});

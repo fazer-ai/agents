@@ -191,18 +191,20 @@ describe.skipIf(!dbUp)("the reads and stamps by key prefix", () => {
 
   const RESUME = "RESUME_AT_OPENING" as const;
 
-  test("owed at the opening: both keys, waiting or running", async () => {
+  test("owed a conversation: the three keys, waiting or running", async () => {
     const p = (n: string) => ({ payload: { n } });
     await seed([
       { kind: RESUME, dedupeKey: "resume:a", ...p("waiting") },
       { kind: RESUME, dedupeKey: "resume:b", status: "CLAIMED", ...p("runs") },
       { kind: RESUME, dedupeKey: "open:a", ...p("team") },
+      { kind: RESUME, dedupeKey: "lost:a", ...p("lost") },
       { kind: RESUME, dedupeKey: "resume:c", status: "DONE", ...p("done") },
       { kind: RESUME, dedupeKey: "resume:d", status: "DEAD", ...p("dead") },
       { kind: "FOLLOWUP", dedupeKey: "resume:e", ...p("another kind") },
     ]);
     const rows = await scoped<{ payload: { n: string } }>(owedRowsSql());
     expect(rows.map((r) => r.payload.n).sort()).toEqual([
+      "lost",
       "runs",
       "team",
       "waiting",

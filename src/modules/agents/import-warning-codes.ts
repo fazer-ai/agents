@@ -60,6 +60,7 @@ export const IMPORT_WARNING_CODES = [
   "kbReusedDocsSkipped",
   "handoffDestinationsCleared",
   "knowledgeBaseNameUnusable",
+  "knowledgeSourceNotConnected",
   "knowledgeSourceUnusable",
   "mcpGrantNotFound",
   "mcpInvalidHeaders",

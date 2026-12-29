@@ -6,7 +6,9 @@
 
 A VPS pode já vir com Coolify (brownfield). Nesse caso, reaproveite o existente: **nunca** destrua dados do usuário. O inventário brownfield completo (todos os serviços, com a matriz reusar/instalar/sinalizar) está na etapa 1b (`references/01b-brownfield.md`); aqui é só a parte do Coolify.
 
-### Greenfield: instalar o Coolify se a VPS vier sem ele
+### Instalar o Coolify (só quando o usuário pediu por ele)
+
+Numa VPS sem painel o caminho é o Tier C ([1c](01c-pick-tier.md)), que não instala Coolify.
 
 VPS nova sem Coolify → rode o instalador oficial. **Como você invoca importa mais que o instalador** (é o passo que mais trava): ele puxa Docker + imagens (minutos), lê o próprio stdin e faz job control. Dois anti-padrões fazem ele sair com exit 1/127 fingindo estar "interativo (Y/N)" (e aí um modelo fraco entra num loop de tweaks):
 

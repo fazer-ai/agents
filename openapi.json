@@ -7173,6 +7173,7 @@
               "kbReused",
               "kbReusedDocsSkipped",
               "knowledgeBaseNameUnusable",
+              "knowledgeSourceNotConnected",
               "knowledgeSourceUnusable",
               "mcpGrantNotFound",
               "mcpInvalidHeaders",

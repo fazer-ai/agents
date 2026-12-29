@@ -16,6 +16,7 @@ import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import { withLateSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
+import type { ReplyInDoubt } from "@/modules/availability/resume";
 import {
   overlayMediaAnnotations,
   stashMediaAnnotation,
@@ -53,6 +54,7 @@ import {
   TurnErrors,
 } from "@/modules/conversation-notes/turn-errors";
 import { recordConversationError } from "@/modules/conversations/error";
+import { oweLostTurn } from "@/modules/conversations/failure-note";
 import { CUT_TURN_NOTE, passCutTurnOn } from "@/modules/conversations/held";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
@@ -509,6 +511,8 @@ export interface RunLoadedTurnParams {
     // Who asked, forwarded to the claim, which decides from it whether a deliberate silence may be
     // overturned (`ReplyInitiator`).
     initiatedBy: ReplyInitiator;
+    // The claim is this turn's, one statement before its first send. It is never given back.
+    onWon?: () => void;
     // Why the claim was lost. The outcome word cannot carry it: every loss stands down the same way,
     // but a partial conflict leaves messages nobody claimed and nothing scheduled for them.
     onLost?: (reason: "claimed" | "handled" | "dispensed" | "partial") => void;
@@ -955,6 +959,7 @@ export async function runLoadedTurn(
       base,
     });
     if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
+    if (claim.won) target.onWon?.();
     if (claim.won && claim.alsoClaimed)
       target.onAlsoClaimed?.(claim.alsoClaimed);
     if (!claim.won) {
@@ -986,6 +991,7 @@ export async function runLoadedTurn(
       base,
     });
     if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
+    if (claim.won) target.onWon?.();
     if (claim.won && claim.alsoClaimed)
       target.onAlsoClaimed?.(claim.alsoClaimed);
     transferDecided = claim.won;
@@ -2006,6 +2012,11 @@ async function runScopedTurnBody(
     // note included (the fork quotes an attachment as it quotes text). Never on the operator's words
     // standing in for the reply: those answer something else.
     const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
+    const newReplyKey = (): string => {
+      const key = crypto.randomUUID();
+      sentReply.keys.push(key);
+      return key;
+    };
     // A URL or an e-mail address is never said: it follows the voice note in writing, or the
     // whole reply goes as text when only its introduction would be said, or when it is built to be
     // read (too long, a list, a run of prices).
@@ -2049,8 +2060,11 @@ async function runScopedTurnBody(
         if (await writeCalledOff()) return "stale";
         if (tts) {
           if (!(await claim())) return "superseded";
-          // One reply: the voice note and the text that follows it share the key.
-          const replyKey = crypto.randomUUID();
+          // One reply: the voice note and the text that follows it share the key. A text sent in its place
+          // has its own, or the resend of a refused voice note would not see that text.
+          const replyKey = newReplyKey();
+          const audioSendId = replySendId(replyKey);
+          if (spoken.written.length === 0) sentReply.parts.push([audioSendId]);
           const sent = await client.sendAudioMessage(
             conversationId,
             tts.audio,
@@ -2064,7 +2078,7 @@ async function runScopedTurnBody(
               // NOTE: The operator's words keep Chatwoot's Liquid in that text.
               ...(modelText ? {} : { byOperator: true }),
               ...(inReplyTo != null ? { inReplyTo } : {}),
-              sendId: replySendId(replyKey),
+              sendId: audioSendId,
             },
           );
           // Upstream Chatwoot drops `attachments_metadata` and `content` cannot carry a caption
@@ -2106,6 +2120,7 @@ async function runScopedTurnBody(
             modelText,
             replyKey,
           );
+          if (items.wholeWith) sentReply.parts.push(items.wholeWith);
           return { ...items, delivered: 1 + items.delivered };
         }
       } catch (e) {
@@ -2161,11 +2176,12 @@ async function runScopedTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
-      crypto.randomUUID(),
+      newReplyKey(),
       gatedAfterPause ? claimAfterPause : null,
       inReplyTo,
     );
     if (balloons.heldBack) return "superseded";
+    if (balloons.wholeWith) sentReply.parts.push(balloons.wholeWith);
     logger.info(
       "chatwoot agent replied: conv=%s thread=%s len=%d balloons=%d partial=%s",
       String(conversationId),
@@ -2184,6 +2200,8 @@ async function runScopedTurnBody(
   let sentAttachment = false;
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
+  // What this turn handed to Chatwoot, by which a send in doubt is settled later.
+  const sentReply: ReplyInDoubt = { keys: [], parts: [], partial: false };
   // The reply is text an earlier message of this turn carried; it rides on the closing line
   // only if it reached the customer.
   let replyRecovered = false;
@@ -2835,7 +2853,9 @@ async function runScopedTurnBody(
         }
         if (inReply === null) return "blocked";
         if (!(await claimTransferLine())) return "superseded";
-        await client.sendMessage(conversationId, inReply);
+        await client.sendMessage(conversationId, inReply, {
+          sendId: replySendId(crypto.randomUUID()),
+        });
         deliveredBalloons = 1;
         return "posted";
       }
@@ -2845,7 +2865,9 @@ async function runScopedTurnBody(
         const blocked = await postBlocked();
         if (blocked) return blocked;
         if (!(await claimBeforeSend())) return "superseded";
-        await client.sendMessage(conversationId, inReply);
+        await client.sendMessage(conversationId, inReply, {
+          sendId: replySendId(crypto.randomUUID()),
+        });
         deliveredBalloons = 1;
         return "posted";
       }
@@ -3657,6 +3679,8 @@ async function runScopedTurnBody(
         return settled(postedOnFiles);
       }
       deliveredBalloons = delivered.delivered;
+      // Part of it landed and the rest is not known: an answer to every reader but the row that asks later.
+      sendUnconfirmed ||= delivered.unproven;
       // An attendance the customer did not fully receive (text or files) does not close, while
       // the outcome still settles the burst, since a re-run would send the delivered part twice.
       const posted = postedOutcomeFor({
@@ -3775,6 +3799,28 @@ async function runScopedTurnBody(
         answeredOutsideTheReply: turnState.answeredOutsideTheReply,
         sendUnconfirmed,
       });
+      // Every reply of a conversation comes through here, so this is where a doubt leaves the row that
+      // settles it: read once Chatwoot is back, the reply is there or the team has the conversation. Before
+      // the caller marks the delivery, which then is nobody else's to recover.
+      const asked =
+        params.claimReply?.messageIds ??
+        (params.messageId == null ? [] : [params.messageId]);
+      if (sendUnconfirmed && flow.source === "inbox" && asked.length > 0)
+        await oweLostTurn({
+          tenantId,
+          instanceId,
+          chatwootConversationId: conversationId,
+          messageId: Math.min(...asked),
+          newestMessageId: Math.max(...asked),
+          reply: {
+            ...sentReply,
+            partial: answer === "delivered",
+          },
+          error: new Error(
+            "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",
+          ),
+          base,
+        });
       if (answer !== null)
         await Promise.resolve(params.onAnswerDelivery?.(answer)).catch((err) =>
           logger.warn(

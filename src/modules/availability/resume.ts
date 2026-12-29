@@ -133,8 +133,8 @@ export async function armLostTurn(params: {
   // The failure note already left, and Chatwoot was asked to open the conversation.
   told: boolean;
   opening: boolean;
-  // A reply was written and Chatwoot neither confirmed nor denied its send: the key of its messages.
-  replyKey?: string;
+  // A reply was written and Chatwoot neither confirmed nor denied its send: the keys of its messages.
+  replyKeys?: string[];
   now?: Date;
   base?: PrismaClient;
 }): Promise<void> {
@@ -157,7 +157,7 @@ export async function armLostTurn(params: {
         if (!agentId) return;
         const dedupeKey = lostTurnDedupeKey(threadId);
         const newest = params.newestMessageId ?? params.messageId;
-        if (!params.replyKey) {
+        if (!params.replyKeys) {
           // A reply in doubt over this message or a newer one already answers for it, by its key.
           const row = await db.schedulerJob.findUnique({
             where: {
@@ -172,8 +172,7 @@ export async function armLostTurn(params: {
           if (
             row &&
             (row.status === "PENDING" || row.status === "CLAIMED") &&
-            typeof (row.payload as Record<string, unknown>).replyKey ===
-              "string" &&
+            Array.isArray((row.payload as Record<string, unknown>).replyKeys) &&
             (lastSilencedOf(row.payload) ?? 0) >= newest
           )
             return;
@@ -193,7 +192,7 @@ export async function armLostTurn(params: {
             [OWES_TEAM_ERROR]: params.error,
             ...(params.told ? { teamTold: true } : {}),
             ...(params.opening ? { teamOpening: true } : {}),
-            ...(params.replyKey ? { replyKey: params.replyKey } : {}),
+            ...(params.replyKeys ? { replyKeys: params.replyKeys } : {}),
           },
           rearm: "new-work",
         });
@@ -256,7 +255,7 @@ export interface OwedToTeam {
   // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
   opening: boolean;
   // The reply whose send is in doubt (`replySendId`). In the conversation, nothing is owed.
-  replyKey: string | null;
+  replyKeys: string[] | null;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -270,7 +269,9 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     error: typeof error === "string" && error !== "" ? error : null,
     told: payload.teamTold === true,
     opening: payload.teamOpening === true,
-    replyKey: typeof payload.replyKey === "string" ? payload.replyKey : null,
+    replyKeys: Array.isArray(payload.replyKeys)
+      ? payload.replyKeys.map(String)
+      : null,
   };
 }
 

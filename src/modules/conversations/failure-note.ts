@@ -371,8 +371,6 @@ interface HandOverTry {
   unread: boolean;
   // Chatwoot was asked to open the conversation, and whether it said yes.
   toggle: "opened" | "failed" | null;
-  // No agent answers the conversation, so there is nobody to hand it over from.
-  nobody: boolean;
 }
 
 // One try now, and when Chatwoot did not take it, a row that goes on trying (`armLostTurn`): it reads
@@ -380,13 +378,12 @@ interface HandOverTry {
 export async function announceFailedTurn(
   params: FailedTurn,
 ): Promise<Announced> {
-  const seen: HandOverTry = { unread: false, toggle: null, nobody: false };
+  const seen: HandOverTry = { unread: false, toggle: null };
   const result = await tryHandOver(params, seen);
   const messageId = params.aboutMessageId ?? null;
   if (
     params.retriesItself ||
     messageId === null ||
-    seen.nobody ||
     !(result === "failed" || seen.unread || seen.toggle === "failed")
   )
     return result;
@@ -409,7 +406,7 @@ export async function oweLostTurn(
     newestMessageId?: number;
     told?: boolean;
     opening?: boolean;
-    replyKey?: string;
+    replyKeys?: string[];
   },
 ): Promise<void> {
   try {
@@ -427,7 +424,7 @@ export async function oweLostTurn(
       error: sanitizeErrorMessage(p.error),
       told: p.told ?? false,
       opening: p.opening ?? false,
-      replyKey: p.replyKey,
+      replyKeys: p.replyKeys,
       base: p.base,
     });
   } catch (err) {
@@ -472,7 +469,6 @@ async function tryHandOver(
         "conversations: no persona bot to announce a failed turn as (conv=%s)",
         String(conversationId),
       );
-      seen.nobody = true;
       return "failed";
     }
     if (!isTurnLost(await assess())) return "not-lost";

@@ -328,6 +328,7 @@ async function runResume(
     owed,
   } = payload;
   const { tenantId, instanceId, conversationId } = parsed;
+  const lost = job.dedupeKey === lostTurnDedupeKey(threadId);
   const standDown = (why: string): JobResult => {
     logger.info(
       "resume: nothing sent at the opening (conv=%s): %s",
@@ -581,9 +582,7 @@ async function runResume(
   // The reply whose send was in doubt, or a part of it: a part is an answer, as with Chatwoot up. One the
   // channel refused is here too, and its resend is the channel's (../chatwoot/channel-failure.ts).
   const landed = (rows: ChatwootMessageRow[]) =>
-    owed !== null &&
-    owed.replyKey !== null &&
-    rows.some((m) => replyKeyOf(m.sendId) === owed.replyKey);
+    rows.some((m) => owed?.replyKeys?.includes(replyKeyOf(m.sendId) ?? ""));
   const page = await readTail();
   if (landed(page)) return standDown("the reply in doubt had landed");
   const tail = await splitTail(page);
@@ -726,7 +725,7 @@ async function runResume(
       // An endpoint that does not answer keeps nobody out: what follows is a person, not the agent. Not
       // asked over a lost turn, whose hand-over asks no gate with Chatwoot up either.
       if (
-        job.dedupeKey !== lostTurnDedupeKey(threadId) &&
+        !lost &&
         !readContactAuthConfig(agent.settings).handoffEnabled &&
         (await serves()) === "refused"
       ) {
@@ -761,7 +760,16 @@ async function runResume(
     });
     return DONE;
   };
-  if (tail.owed.length === 0) {
+  // A lost turn whose message has nothing in it for a model: the question before it is not in the tail, so
+  // only an answer since ends it, as the hand-over with Chatwoot up reads no content either.
+  const blank =
+    lost &&
+    !tail.settled &&
+    pendingIncoming(page, sinceMessageId - 1).length === 0 &&
+    !page.some(
+      (m) => m.id > sinceMessageId && answersCustomer(m, inbox.provider),
+    );
+  if (tail.owed.length === 0 && !blank) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
     // leaves a claim nobody gives back: no later turn may answer them, so the conversation goes to the
     // team. Only an error newer than the claim, or a reply missing from the thread, tells it from an
@@ -776,7 +784,7 @@ async function runResume(
             conversationDbId: conv.id,
             messageIds: tail.byNobodyElse.map((m) => m.id),
             errorAt: conv.lastErrorAt,
-            doubt: owed?.replyKey ? owed.since : null,
+            doubt: owed?.replyKeys ? owed.since : null,
             page,
             whatsappProvider: inbox.provider,
             now,
@@ -1004,22 +1012,31 @@ async function claimWithoutReply(p: {
   const inDoubt = p.doubt !== null && claimedAt <= p.doubt.getTime();
   if (!inDoubt && p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
   const claimedSecond = Math.floor(claimedAt / 1000) * 1000;
-  const replied = p.page.some((m) => {
-    const author = outboundAuthor(m, p.whatsappProvider);
-    return (
-      author !== null &&
-      author !== "platform" &&
-      !m.isReaction &&
-      !m.imported &&
+  const replied = p.page.some(
+    (m) =>
+      answersCustomer(m, p.whatsappProvider) &&
       !(inDoubt && m.sendId) &&
-      !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
-      !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
-      replacedMessageId(m.sendId) === null &&
-      (!m.createdAt || m.createdAt.getTime() >= claimedSecond)
-    );
-  });
+      (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
+  );
   if (replied) return "no";
   return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";
+}
+
+// Whether a message can be the reply to what the customer wrote.
+function answersCustomer(
+  m: ChatwootMessageRow,
+  whatsappProvider: string | null,
+): boolean {
+  const author = outboundAuthor(m, whatsappProvider);
+  return (
+    author !== null &&
+    author !== "platform" &&
+    !m.isReaction &&
+    !m.imported &&
+    !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
+    !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
+    replacedMessageId(m.sendId) === null
+  );
 }
 
 // The messages received after the closed hours that a live turn dispensed without answering. The gate

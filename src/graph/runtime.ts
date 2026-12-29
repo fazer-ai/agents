@@ -2007,9 +2007,11 @@ async function runScopedTurnBody(
     // note included (the fork quotes an attachment as it quotes text). Never on the operator's words
     // standing in for the reply: those answer something else.
     const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
-    // One reply: the voice note, the text that follows it and the one that replaces it share the key.
-    const replyKey = crypto.randomUUID();
-    lastReplyKey = replyKey;
+    const newReplyKey = (): string => {
+      const key = crypto.randomUUID();
+      replyKeys.push(key);
+      return key;
+    };
     // A URL or an e-mail address is never said: it follows the voice note in writing, or the
     // whole reply goes as text when only its introduction would be said, or when it is built to be
     // read (too long, a list, a run of prices).
@@ -2053,6 +2055,9 @@ async function runScopedTurnBody(
         if (await writeCalledOff()) return "stale";
         if (tts) {
           if (!(await claim())) return "superseded";
+          // One reply: the voice note and the text that follows it share the key. A text sent in its place
+          // has its own, or the resend of a refused voice note would not see that text.
+          const replyKey = newReplyKey();
           const sent = await client.sendAudioMessage(
             conversationId,
             tts.audio,
@@ -2163,7 +2168,7 @@ async function runScopedTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
-      replyKey,
+      newReplyKey(),
       gatedAfterPause ? claimAfterPause : null,
       inReplyTo,
     );
@@ -2186,8 +2191,8 @@ async function runScopedTurnBody(
   let sentAttachment = false;
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
-  // The key of the last reply handed to Chatwoot, by which a send in doubt is found later.
-  let lastReplyKey: string | undefined;
+  // The keys of what this turn handed to Chatwoot, by which a send in doubt is found later.
+  const replyKeys: string[] = [];
   // The reply is text an earlier message of this turn carried; it rides on the closing line
   // only if it reached the customer.
   let replyRecovered = false;
@@ -3796,7 +3801,7 @@ async function runScopedTurnBody(
           chatwootConversationId: conversationId,
           messageId: Math.min(...asked),
           newestMessageId: Math.max(...asked),
-          replyKey: lastReplyKey,
+          replyKeys,
           error: new Error(
             "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",
           ),

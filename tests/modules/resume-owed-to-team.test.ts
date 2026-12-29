@@ -18,6 +18,7 @@ import {
   armOpenForTeam,
   lostTurnDedupeKey,
   openForTeamDedupeKey,
+  owedResumeAt,
   resumeDedupeKey,
   retimeResumesOfAgents,
   settleOpenForTeam,
@@ -28,6 +29,7 @@ import {
   RESUME_NOT_AUTHORIZED_NOTE,
   registerResumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
+import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { announceUnanswered } from "@/modules/chatwoot/recover-delivery";
 import {
@@ -122,6 +124,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     // What happens to each public message, in order: it lands, it is refused, or it lands and the answer
     // is lost. Chatwoot is down from the first that is not answered.
     sends: [] as ("lands" | "refused" | "lost")[],
+    // The send id of each public message this app tried, whatever became of it.
+    tried: [] as string[],
     status: "pending",
     assignee: null as { id: number; type: string } | null,
     messages: [] as object[],
@@ -168,6 +172,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       loseToggleAnswer: false,
       refuseNotes: false,
       sends: [],
+      tried: [],
       status: "pending",
       assignee: null,
       messages: [customer(10)],
@@ -181,6 +186,14 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       const url = String(input instanceof Request ? input.url : input);
       const method = init?.method ?? "GET";
       cw.calls += 1;
+      if (url.includes("/messages") && method === "POST") {
+        const form = init?.body instanceof FormData ? init.body : null;
+        const body = form ? null : JSON.parse(String(init?.body));
+        const attributes = form
+          ? JSON.parse(String(form.get("content_attributes")))
+          : body.content_attributes;
+        if (!body?.private) cw.tried.push(attributes?.fazer_ai_send_id ?? "");
+      }
       if (cw.down) return json({}, 503);
       if (url.includes("/toggle_status")) {
         if (cw.refuseToggle) return json({}, 500);
@@ -1663,8 +1676,14 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     "a recovery that gave up",
     "a recovery that died",
   ] as const;
+  let nobodyAnswers = false;
   async function lose(how: (typeof LOST)[number]) {
     const night = await owed("resume", {});
+    if (nobodyAnswers)
+      await suDb.inbox.update({
+        where: { id: world.inboxDbId },
+        data: { agentId: null },
+      });
     await suDb.schedulerJob.delete({ where: { id: night.rowId } });
     const threadId = night.dedupeKey.slice(night.dedupeKey.indexOf(":") + 1);
     const conversationId = Number(threadId.split(":")[2]);
@@ -1770,7 +1789,90 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       expect(cw.status).toBe("open");
       expect(cw.notes).toHaveLength(1);
       expect(cw.notes[0]).toContain("Ela foi aberta para a equipe assumir.");
+      // The turn's own error, not the words for a row that knows none.
+      expect(cw.notes[0]).toMatch(/Motivo:\*\* `.+`/);
+      expect(cw.notes[0]).not.toContain("could not be opened for the team");
       expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  test("a burst whose newest message has nothing in it is lost with the question before it", async () => {
+    const lost = await lose("a debounced burst");
+    cw.down = false;
+    cw.messages = [customer(9), { ...customer(10), content: "" }];
+    await next(lost);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  for (const [what, over, status] of [
+    ["the agent's reply", {}, "pending"],
+    ["a person's reply", { sender: { id: 3, type: "user" } }, "pending"],
+    ["a private note", { private: true }, "open"],
+  ] as const)
+    test(`a blank message followed by ${what} is ${status === "open" ? "still owed" : "answered"}`, async () => {
+      const lost = await lose("a debounced burst");
+      cw.down = false;
+      cw.messages = [
+        customer(9),
+        { ...customer(10), content: "" },
+        ours(11, over),
+      ];
+      await next(lost);
+      expect(cw.status).toBe(status);
+      expect(cw.notes).toHaveLength(status === "open" ? 1 : 0);
+    });
+
+  test("a recovery that gave up with Chatwoot up leaves nothing owed", async () => {
+    const night = await owed("resume", {});
+    await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+    const threadId = night.dedupeKey.slice(night.dedupeKey.indexOf(":") + 1);
+    const conversationId = Number(threadId.split(":")[2]);
+    const row = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId: world.tenantId,
+        chatwootInstanceId: world.instanceId,
+        deliveryId: `up-${process.pid}-${conversationId}`,
+        event: "message_created",
+        status: "DEAD",
+        conversationId,
+        inboundMessageId: 10,
+        routeObserved: false,
+      },
+    });
+    await announceUnanswered(world.tenantId, row.id, appDb, {
+      readConversation: true,
+    });
+    expect(cw.status).toBe("open");
+    expect(
+      await suDb.schedulerJob.count({
+        where: {
+          tenantId: world.tenantId,
+          dedupeKey: lostTurnDedupeKey(threadId),
+        },
+      }),
+    ).toBe(0);
+  });
+
+  test("a lost turn's row is one of those the customer waits on", async () => {
+    const lost = await lose("a debounced burst");
+    const threadId = lost.dedupeKey.slice(lost.dedupeKey.indexOf(":") + 1);
+    expect(await owedResumeAt(world.tenantId, threadId, appDb)).toEqual(
+      (await rowOf(lost)).runAt,
+    );
+  });
+
+  for (const how of ["a debounced burst", "a recovery that died"] as const)
+    test(`${how} on an inbox no agent answers arms nothing`, async () => {
+      nobodyAnswers = true;
+      try {
+        expect((await lose(how)).rowId).toBe(0n);
+      } finally {
+        nobodyAnswers = false;
+        await suDb.inbox.update({
+          where: { id: world.inboxDbId },
+          data: { agentId: world.agentId },
+        });
+      }
     });
 
   for (const how of LOST)
@@ -1931,8 +2033,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
   test("a reply written late, between the first read and the opening, opens nothing", async () => {
     const o = await doubt(["refused"]);
     await tenMinutesOn(o);
-    const key = (o.armed?.payload as { replyKey: string } | undefined)
-      ?.replyKey;
+    const key = (o.armed?.payload as { replyKeys: string[] } | undefined)
+      ?.replyKeys[0];
     const faked = globalThis.fetch;
     let reads = 0;
     globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
@@ -2040,6 +2142,14 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       data: { voiceReply: null },
     });
     expect((cw.messages.at(-1) as { content: string }).content).toBe("voz");
+    // Two replies to whoever reads the keys: a refused voice note is superseded by the text sent after it.
+    const keys = new Set(cw.tried.map(replyKeyOf));
+    expect(keys.size).toBe(2);
+    expect(
+      new Set(
+        (o.armed?.payload as { replyKeys: string[] } | undefined)?.replyKeys,
+      ),
+    ).toEqual(keys as Set<string>);
     expect(o.armed?.status).toBe("PENDING");
     await tenMinutesOn(o);
     await next(o);

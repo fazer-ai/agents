@@ -93,7 +93,7 @@ const titles = (doc: string) =>
   [...doc.matchAll(/^\s*<title>([^<]*)<\/title>/gm)].map((m) => m[1]);
 
 describe("which documents carry the brand", () => {
-  test.each(["/", "/index.html", "/login", "/agents/12", "/d/acme/sales"])(
+  test.each(["/", "/index.html", "/login", "/agents/12", "/d/acme/sales/tv"])(
     "%s",
     async (path) => {
       brand({ brandName: "Aurora" });
@@ -117,7 +117,7 @@ describe("which documents carry the brand", () => {
 
   test("no address is claimed for the page: one for every route would merge them", async () => {
     brand({ brandName: "Aurora" });
-    expect(await html("/d/acme/sales")).not.toContain("og:url");
+    expect(await html("/d/acme/sales/tv")).not.toContain("og:url");
   });
 });
 

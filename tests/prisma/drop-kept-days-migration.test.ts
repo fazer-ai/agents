@@ -25,10 +25,11 @@ if (suUrl) {
 }
 const suDb = su as Client;
 
+// Split at each `;` outside a `$$` body.
 async function statements(): Promise<string[]> {
   const text = (await Bun.file(MIGRATION).text()).replace(/--.*$/gm, "");
   return text
-    .split(";")
+    .split(/;(?=(?:[^$]*\$\$[^$]*\$\$)*[^$]*$)/)
     .map((s) => s.trim())
     .filter((s) => s !== "");
 }
@@ -51,6 +52,8 @@ async function connect(): Promise<Client> {
 async function onProbe(run: (c: Client) => Promise<void>): Promise<void> {
   await suDb.query(`DROP DATABASE IF EXISTS ${PROBE_DB} WITH (FORCE)`);
   await suDb.query(`CREATE DATABASE ${PROBE_DB}`);
+  // Below the migration's wait for a lock, so a deadlock is found before that wait ends and hides it.
+  await suDb.query(`ALTER DATABASE ${PROBE_DB} SET deadlock_timeout = '20ms'`);
   const c = await connect();
   try {
     await c.query("CREATE TABLE tenants (id bigint PRIMARY KEY, name text)");
@@ -139,6 +142,39 @@ describe.skipIf(!dbUp)("migration: the kept days' tables", () => {
         ]);
       } finally {
         await deleting.end();
+      }
+    });
+  });
+
+  // While the migration waits for `tenants`, whoever asks for it next waits behind the migration.
+  test("behind a long transaction it lets the others through, and finishes once that ends", async () => {
+    await onProbe(async (c) => {
+      const holding = await connect();
+      const serving = await connect();
+      try {
+        const { rows } = await c.query<{ pid: number }>(
+          "SELECT pg_backend_pid() AS pid",
+        );
+        await holding.query("BEGIN");
+        await holding.query("SELECT 1 FROM tenants");
+        await serving.query("SET statement_timeout = '3s'");
+        let done = false;
+        const migration = (async () => {
+          for (const s of await statements()) await c.query(s);
+          done = true;
+        })();
+        migration.catch(() => {});
+        for (let i = 0; i < 2; i++) {
+          await untilWaiting(rows[0]?.pid as number);
+          await serving.query("UPDATE tenants SET name = 'c' WHERE id = 2");
+        }
+        expect(done).toBe(false);
+        await holding.query("COMMIT");
+        await migration;
+        expect(await keptDays(c)).toEqual([]);
+      } finally {
+        await holding.end();
+        await serving.end();
       }
     });
   });

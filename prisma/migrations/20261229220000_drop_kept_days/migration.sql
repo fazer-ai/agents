@@ -3,12 +3,27 @@
 --
 -- `dashboard_days` references `tenants`, so its drop locks `tenants` too, after its own table. A
 -- workspace being deleted takes the two in the other order, through the cascade, and the two would
--- deadlock: `tenants` is locked first. It is not in the other table's transaction, which does not need it.
+-- deadlock: `tenants` is locked first.
+--
+-- The earlier release serves meanwhile, and every insert with a workspace waits behind a lock this waits
+-- for: past 4.75 s it gives up, and a model call or a log line is lost. So each try waits 250 ms at most
+-- and lets go for a second. It never gives up: a migration that fails keeps the next boot from starting.
 BEGIN;
 DROP TABLE IF EXISTS "dashboard_dirty";
 COMMIT;
 
 BEGIN;
-LOCK TABLE "tenants" IN ACCESS EXCLUSIVE MODE;
-DROP TABLE IF EXISTS "dashboard_days";
+DO $$
+BEGIN
+  LOOP
+    BEGIN
+      SET LOCAL lock_timeout = '250ms';
+      LOCK TABLE "tenants" IN ACCESS EXCLUSIVE MODE;
+      DROP TABLE IF EXISTS "dashboard_days";
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      PERFORM pg_sleep(1);
+    END;
+  END LOOP;
+END $$;
 COMMIT;

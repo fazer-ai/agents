@@ -106,7 +106,7 @@ import {
   assertNoSecretsInCode,
 } from "@/modules/n8n-export/n8n";
 import { knowledgeBaseNameUsable } from "@/modules/rag/service";
-import { armSourceSync, parseSourceInput } from "@/modules/rag/source";
+import { parseSourceInput } from "@/modules/rag/source";
 import { readActedWhen } from "@/modules/tool-definitions/acted-when";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
@@ -352,13 +352,13 @@ const exportedKnowledgeDocumentSchema = z.object({
   fileName: z.string().nullable().optional(),
   mimeType: z.string().nullable().optional(),
   content: z.string(),
-  // A synced document's article, carried so a base that keeps its source at the destination readopts
-  // these documents by id instead of copying each; optional for older bundles.
+  // A synced document's article, carried so a base whose source is set again at the destination
+  // readopts these documents by id instead of copying each; optional for older bundles.
   externalId: z.string().nullable().optional(),
   sourceUrl: z.string().nullable().optional(),
 });
-// A base's help center source, as the operator configured it. Re-validated on import like the write
-// validates it, so a bundle cannot store what the API would refuse.
+// A base's help center source, as the operator configured it. The import never connects it: it goes
+// into a warning, so the operator can set it on the new base when it is theirs.
 const exportedKnowledgeSourceSchema = z.object({
   kind: z.string(),
   baseUrl: z.string(),
@@ -3510,21 +3510,28 @@ async function createMissingComponents(
       });
     }
     if (kb.source) {
-      // The source the base had, held to the write's rules (credentials, slug, locale, interval).
-      // The address is not resolved here: every run asks the SSRF check before every page, and an
-      // import is not where a resolver's answer at this minute should decide what gets stored.
+      // Not connected: the help center belongs to the company the bundle came from, and a sync would
+      // fill the new base with that company's articles. The address goes in the warning, held to the
+      // write's rules first, so a URL that carries a credential is never shown.
       try {
-        const parsed = await parseSourceInput(kb.source, async () => undefined);
-        await db.knowledgeSource.create({
-          data: {
-            tenantId,
-            knowledgeBaseId: createdKb.id,
-            kind: parsed.kind,
-            config: parsed.config as unknown as Prisma.InputJsonValue,
-            intervalMinutes: parsed.intervalMinutes,
+        const { config: portal, intervalMinutes } = await parseSourceInput(
+          kb.source,
+          async () => undefined,
+        );
+        warnings.push({
+          code: "knowledgeSourceNotConnected",
+          params: {
+            name: clipText(kb.name, 60),
+            url: portal.baseUrl,
+            slug: portal.slug,
+            locale: portal.locale,
+            intervalMinutes,
+            ...(portal.excludeIds.length > 0
+              ? { excluded: portal.excludeIds.join(", ") }
+              : {}),
           },
+          target: { kind: "knowledge", name: kb.name },
         });
-        await armSourceSync(db, tenantId, createdKb.id);
       } catch (err) {
         if (!(err instanceof AppError)) throw err;
         warnings.push({

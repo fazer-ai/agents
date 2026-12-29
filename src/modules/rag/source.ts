@@ -298,7 +298,7 @@ const syncKey = (knowledgeBaseId: bigint) => `source:${knowledgeBaseId}`;
 // Arms the base's sync for now, INSIDE the caller's transaction: a source that committed without its
 // row would be configured and never synced, with nothing but a restart to notice. The perpetual row
 // re-arms itself from then on, and the boot re-arm (`ensureAllKnowledgeSourceSyncs`) is the net.
-export async function armSourceSync(
+async function armSourceSync(
   db: ScopedDb,
   tenantId: bigint,
   knowledgeBaseId: bigint,
@@ -308,7 +308,7 @@ export async function armSourceSync(
     kind: "KNOWLEDGE_SOURCE_SYNC",
     dedupeKey: syncKey(knowledgeBaseId),
     runAt: new Date(),
-    // NOTE: an operator's act (a source saved, a sync asked for, an agent imported): the portal may
+    // NOTE: an operator's act (a source saved, a sync asked for): the portal may
     // have changed since the run in flight read it, so that run is superseded.
     rearm: "new-work",
     payload: { knowledgeBaseId: String(knowledgeBaseId) },

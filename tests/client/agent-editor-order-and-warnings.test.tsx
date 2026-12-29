@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import ptBR from "@/client/locales/pt-BR.json";
 import { configIssueMessage } from "@/modules/agents/config-health-message";
 import { renderEditor, stubEditorApi } from "../utils/agent-editor";
@@ -76,5 +76,37 @@ describe("the editor of a text agent", () => {
     expect(
       screen.getAllByText("Select an API key to use this feature.").length,
     ).toBeGreaterThan(0);
+  });
+
+  test("reviewing an import warning dismisses it, unless it carries the values the review asks for", async () => {
+    const target = { kind: "knowledge", name: "Ajuda" };
+    const source = {
+      name: "Ajuda",
+      url: "https://ajuda.example.com",
+      slug: "ajuda",
+      locale: "pt-BR",
+      intervalMinutes: 10,
+    };
+    // The base is in the catalog, so the review opens on this page instead of leaving it.
+    const catalog = {
+      knowledgeBases: [
+        { id: "kb1", name: "Ajuda", unindexedCount: 0, documentCount: 0 },
+      ],
+    };
+    await renderEditor(stubEditorApi({}, { catalog }), "general", undefined, {
+      importWarnings: [
+        { code: "kbReused", params: { name: "Ajuda" }, target },
+        { code: "knowledgeSourceNotConnected", params: source, target },
+      ],
+    });
+    await act(async () => {});
+    const reviews = () => screen.queryAllByText("Review").length;
+    expect(reviews()).toBe(2);
+    for (const button of screen.getAllByText("Review")) {
+      fireEvent.click(button);
+      await act(async () => {});
+    }
+    expect(reviews()).toBe(1);
+    expect(document.body.textContent).toContain("https://ajuda.example.com");
   });
 });

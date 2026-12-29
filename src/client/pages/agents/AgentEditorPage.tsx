@@ -3608,6 +3608,9 @@ function AgentEditor() {
         }
       }
     }
+    // NOTE: This one carries the address the operator types into the form the review opens, and
+    // nothing else on the page has it.
+    if (w.code === "knowledgeSourceNotConnected") return;
     const key = `${w.code}:${JSON.stringify(w.params ?? {})}`;
     setImportWarnings((prev) =>
       prev.filter((x) => `${x.code}:${JSON.stringify(x.params ?? {})}` !== key),

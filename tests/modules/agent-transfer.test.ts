@@ -3738,10 +3738,12 @@ describe.skipIf(!dbUp)("agent export/import with KB documents", () => {
   });
 });
 
-// A base that mirrors a help center portal keeps what makes it a mirror across an export.
-// Without the article ids, setting the source again at the destination would read every imported
-// document as curated and create a second copy of each article.
+// An imported base arrives without its help center source: the address belongs to the company the
+// bundle came from. Its documents keep their article ids, because without them setting the source at
+// the destination would read every one as curated and create a second copy of each article.
 describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
+  // Long enough that a shortened list would drop ids and cut one in half.
+  const LEFT_OUT = Array.from({ length: 60 }, (_, i) => 1001 + i);
   let srcTenant = 0n;
   let dstTenant = 0n;
   let srcAgentId = 0n;
@@ -3827,7 +3829,7 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
       baseUrl: "https://ajuda.x.com.br",
       slug: "ajuda",
       locale: "pt-BR",
-      excludeIds: [7],
+      excludeIds: LEFT_OUT,
     });
   });
 
@@ -3851,7 +3853,7 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
     }
   });
 
-  test("the source and the article ids travel, and the import arms the sync", async () => {
+  test("the base arrives without its source, with a warning naming it, and keeps the article ids", async () => {
     const exp = await exportAgent(ctxOf(srcTenant), srcAgentId, appDb, {
       includeComponents: true,
       includeDocuments: true,
@@ -3864,27 +3866,32 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
       baseUrl: "https://ajuda.x.com.br",
       slug: "ajuda",
       locale: "pt-BR",
-      excludeIds: [7],
+      excludeIds: LEFT_OUT,
       intervalMinutes: 30,
     });
     const { warnings } = await importAgent(ctxOf(dstTenant), exp, appDb);
-    expect(warnings.some((w) => w.code === "knowledgeSourceUnusable")).toBe(
-      false,
-    );
+    expect(
+      warnings.filter((w) => w.code.startsWith("knowledgeSource")),
+    ).toEqual([
+      {
+        code: "knowledgeSourceNotConnected",
+        params: {
+          name: "PortalKB",
+          url: "https://ajuda.x.com.br",
+          slug: "ajuda",
+          locale: "pt-BR",
+          intervalMinutes: 30,
+          excluded: LEFT_OUT.join(", "),
+        },
+        target: { kind: "knowledge", name: "PortalKB" },
+      },
+    ]);
     const kb = await suDb.knowledgeBase.findFirst({
       where: { tenantId: dstTenant, name: "PortalKB" },
       include: { source: true },
     });
-    expect(kb?.source).toMatchObject({
-      kind: "chatwoot_portal",
-      intervalMinutes: 30,
-      config: {
-        baseUrl: "https://ajuda.x.com.br",
-        slug: "ajuda",
-        locale: "pt-BR",
-        excludeIds: [7],
-      },
-    });
+    expect(kb).not.toBeNull();
+    expect(kb?.source).toBeNull();
     const docs = await suDb.knowledgeDocument.findMany({
       where: { knowledgeBaseId: kb?.id },
       orderBy: { title: "asc" },
@@ -3898,13 +3905,22 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
         sourceUrl: "https://ajuda.x.com.br/hc/ajuda/articles/102-prazo",
       },
     ]);
-    const job = await suDb.schedulerJob.findFirst({
-      where: { tenantId: dstTenant, kind: "KNOWLEDGE_SOURCE_SYNC" },
+    expect(
+      await suDb.schedulerJob.count({
+        where: { tenantId: dstTenant, kind: "KNOWLEDGE_SOURCE_SYNC" },
+      }),
+    ).toBe(0);
+  });
+
+  test("a base that had no source imports with no source warning", async () => {
+    const agentId = await agentWithBase("SemFonteKB", null);
+    const exp = await exportAgent(ctxOf(srcTenant), agentId, appDb, {
+      includeComponents: true,
     });
-    expect(job).toMatchObject({
-      status: "PENDING",
-      dedupeKey: `source:${kb?.id}`,
-    });
+    const { warnings } = await importAgent(ctxOf(dstTenant), exp, appDb);
+    expect(
+      warnings.filter((w) => w.code.startsWith("knowledgeSource")),
+    ).toEqual([]);
   });
 
   test("a bundle whose source the write would refuse imports the base without it, with a warning", async () => {
@@ -3931,8 +3947,10 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
     ];
     const { warnings } = await importAgent(ctxOf(dstTenant), exp, appDb);
     expect(
-      warnings.filter((w) => w.code === "knowledgeSourceUnusable"),
-    ).toHaveLength(1);
+      warnings
+        .filter((w) => w.code.startsWith("knowledgeSource"))
+        .map((w) => w.code),
+    ).toEqual(["knowledgeSourceUnusable"]);
     const kb = await suDb.knowledgeBase.findFirst({
       where: { tenantId: dstTenant, name: "PortalKB-2" },
       include: { source: true },

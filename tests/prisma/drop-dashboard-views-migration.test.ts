@@ -34,9 +34,8 @@ async function exists(table: string): Promise<boolean> {
 }
 
 describe.skipIf(!dbUp)("migration: the warm-up pass's table", () => {
-  test("a migrated database has no dashboard_views, and still has the kept days", async () => {
+  test("a migrated database has no dashboard_views", async () => {
     expect(await exists("dashboard_views")).toBe(false);
-    expect(await exists("dashboard_days")).toBe(true);
   });
 
   test("the drop removes a table the earlier migration created, and runs again on nothing", async () => {

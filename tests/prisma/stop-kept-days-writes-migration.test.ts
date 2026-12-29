@@ -2,10 +2,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { Client } from "pg";
 import { dbProbeFailed } from "@/tests/db-gate";
 
-// Nothing fills the dashboard's kept days any more, and the two tables wait, empty, for the release
-// that drops them (docs/dashboard.md). What is left is read from the migrated database. The file itself
-// runs statement by statement, as Prisma sends it, on a PROBE database, since the suite's has nothing
-// left for it to remove.
+// Nothing fills the dashboard's kept days any more; the two tables, which this file empties, go in a
+// later one (drop-kept-days-migration.test.ts). What is left is read from the migrated database. The file
+// itself runs statement by statement, as Prisma sends it, on a PROBE database, since the suite's has
+// nothing left for it to remove.
 
 const MIGRATION =
   "prisma/migrations/20261228100000_stop_kept_days_writes/migration.sql";
@@ -61,17 +61,28 @@ async function statements(): Promise<string[]> {
     .filter((s) => s !== "");
 }
 
-async function left(c: Client) {
-  const one = async (sql: string) =>
-    (await c.query<{ v: string }>(sql)).rows.map((r) => r.v);
+async function values(c: Client, sql: string): Promise<string[]> {
+  return (await c.query<{ v: string }>(sql)).rows.map((r) => r.v);
+}
+
+async function writers(c: Client) {
   return {
-    triggers: await one(
+    triggers: await values(
+      c,
       "SELECT tgrelid::regclass || '.' || tgname AS v FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'dashboard\\_dirty%' ORDER BY 1",
     ),
-    functions: await one(
+    functions: await values(
+      c,
       "SELECT proname::text AS v FROM pg_proc WHERE pronamespace = current_schema()::regnamespace AND prosrc ~ 'dashboard_(dirty|days)' OR proname LIKE 'dashboard\\_dirty%' ORDER BY 1",
     ),
-    rows: await one(
+  };
+}
+
+async function left(c: Client) {
+  return {
+    ...(await writers(c)),
+    rows: await values(
+      c,
       "SELECT 'dirty' AS v FROM dashboard_dirty UNION ALL SELECT 'days' FROM dashboard_days",
     ),
   };
@@ -111,9 +122,8 @@ describe.skipIf(!dbUp)("migration: nothing fills the kept days", () => {
     await suDb.end();
   });
 
-  test("a migrated database keeps both tables, with no trigger or function that names them", async () => {
-    const { triggers, functions } = await left(suDb);
-    expect({ triggers, functions }).toEqual({ triggers: [], functions: [] });
+  test("a migrated database has no trigger or function that names the kept days", async () => {
+    expect(await writers(suDb)).toEqual({ triggers: [], functions: [] });
   });
 
   test("the triggers that feed the handoff facts are still there", async () => {

@@ -173,12 +173,6 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   conversion_events: {
     kept: "the result of an experiment, and what keeps a payment from being announced twice",
   },
-  dashboard_days: {
-    kept: "empty: nothing writes or reads it, and the next release drops it",
-  },
-  dashboard_dirty: {
-    kept: "empty: nothing writes or reads it, and the next release drops it",
-  },
   dashboard_viewer_codes: {
     kept: "nothing deletes from it yet; the limit on codes reads the last day",
   },

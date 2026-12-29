@@ -271,6 +271,8 @@ export interface OwedToTeam {
   opening: boolean;
   // The reply whose send is in doubt. Whole in the conversation, nothing is owed.
   reply: ReplyInDoubt | null;
+  // Since when Chatwoot answers again and the reply is not there. A try that fails starts it over.
+  absentSince: Date | null;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -285,6 +287,10 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     told: payload.teamTold === true,
     opening: payload.teamOpening === true,
     reply: payload.reply ? (payload.reply as ReplyInDoubt) : null,
+    absentSince:
+      typeof payload.absentSince === "string"
+        ? new Date(payload.absentSince)
+        : null,
   };
 }
 

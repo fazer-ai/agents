@@ -30,6 +30,7 @@ import {
   RESUME_NOT_AUTHORIZED_NOTE,
   registerResumeAtOpeningHandler,
 } from "@/modules/availability/resume-job";
+import { mediaFallbackDedupeKey } from "@/modules/chatwoot/channel-failure";
 import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { announceUnanswered } from "@/modules/chatwoot/recover-delivery";
@@ -141,6 +142,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     // The send id of each public message this app tried, whatever became of it.
     tried: [] as string[],
     status: "pending",
+    // When the conversation last moved, for a change made while Chatwoot answered nobody.
+    movedAt: null as Date | null,
     assignee: null as { id: number; type: string } | null,
     messages: [] as object[],
     notes: [] as string[],
@@ -189,6 +192,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       meanwhile: null,
       tried: [],
       status: "pending",
+      movedAt: null,
       assignee: null,
       messages: [customer(10)],
       notes: [],
@@ -256,8 +260,10 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         id: 1,
         status: cw.status,
         inbox_id: 7,
-        updated_at: Date.now() / 1000,
-        last_activity_at: Math.floor(Date.now() / 1000),
+        updated_at: (cw.movedAt?.getTime() ?? Date.now()) / 1000,
+        last_activity_at: Math.floor(
+          (cw.movedAt?.getTime() ?? Date.now()) / 1000,
+        ),
         meta: {
           assignee: cw.assignee ? { id: cw.assignee.id, name: "Ana" } : null,
           assignee_type: cw.assignee?.type ?? null,
@@ -566,7 +572,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     });
   }
 
-  test("an agent switched off stops the hand-over of an answer it owed", async () => {
+  test("an agent switched off, with no pass left to look at the conversation: the row opens it", async () => {
     const o = await owed("resume", since(MIN));
     await suDb.agent.update({
       where: { id: world.agentId },
@@ -574,7 +580,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     });
     await next(o);
     expect((await rowOf(o)).status).toBe("DONE");
-    expect(cw.calls).toBe(0);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
   });
 
   // The switch as the console makes it, which arms the pass over the inbox.
@@ -585,6 +592,12 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       { enabled },
       appDb,
     );
+  // The other tests' conversations, which the pass would look at too.
+  const alone = (o: { id: bigint }) =>
+    suDb.conversation.updateMany({
+      where: { inboxId: world.inboxDbId, id: { not: o.id } },
+      data: { status: "resolved" },
+    });
   const heldPass = async () => {
     const dedupeKey = heldConversationsKey(world.inboxDbId);
     await suDb.schedulerJob.updateMany({
@@ -808,7 +821,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           expect((await rowOf(o)).status).toBe("DONE");
       });
 
-  test("an agent that stays off leaves the conversation to the pass, and the row ends with it", async () => {
+  test("an agent that stays off leaves the conversation to the pass, and the row opens what the pass left", async () => {
     const o = await owed("resume", since(MIN));
     await settledByHours(o);
     cw.down = true;
@@ -824,6 +837,24 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     await next(o);
     expect(cw.status).toBe("pending");
     expect(cw.notes).toEqual([]);
+    await suDb.schedulerJob.updateMany({
+      where: { dedupeKey: heldConversationsKey(world.inboxDbId) },
+      data: { status: "DONE" },
+    });
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("opened by the pass and given back by the team, with the agent still off: the row leaves it", async () => {
+    const o = await owed("resume", since(MIN));
+    await settledByHours(o);
+    await alone(o);
+    await switchAgent(false);
+    await heldPass();
+    expect(cw.status).toBe("open");
+    cw.status = "pending";
     await suDb.schedulerJob.updateMany({
       where: { dedupeKey: heldConversationsKey(world.inboxDbId) },
       data: { status: "DONE" },
@@ -1382,6 +1413,13 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       },
     });
     cw.refuseToggle = true;
+    // Its reply can still show up: a minute between the two reads that say it is not there.
+    await next(o);
+    expect(cw.tried).toEqual([]);
+    expect((await rowOf(o)).runAt.getTime()).toBeGreaterThan(
+      Date.now() + MIN / 2,
+    );
+    await aMinuteOn(o);
     await next(o);
     const conv = await suDb.conversation.findUniqueOrThrow({
       where: { id: o.id },
@@ -2184,8 +2222,14 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     });
     return { id: night.id, rowId: armed?.id ?? 0n, dedupeKey, armed };
   }
+  const replyOf = (o: { armed: { payload: unknown } | null }) =>
+    (o.armed as { payload: { reply: { keys: string[]; parts: string[][] } } })
+      .payload.reply;
+  // As if the read that found no reply had been a minute ago.
+  const aMinuteOn = (o: Owed) =>
+    suDb.$executeRaw`UPDATE scheduler_jobs SET payload = payload || jsonb_build_object('absentSince', now() - interval '2 minutes') WHERE id = ${o.rowId} AND payload->>'absentSince' IS NOT NULL`;
   // As if the outage had lasted ten minutes more.
-  async function tenMinutesOn(o: Owed) {
+  async function tenMinutesOn(o: Owed, readBefore = true) {
     const row = await rowOf(o);
     const payload = row.payload as { owesTeam: string };
     await suDb.schedulerJob.update({
@@ -2196,6 +2240,9 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           owesTeam: new Date(
             Date.parse(payload.owesTeam) - 10 * MIN,
           ).toISOString(),
+          ...(readBefore
+            ? { absentSince: new Date(Date.now() - 2 * MIN).toISOString() }
+            : {}),
         },
       },
     });
@@ -2228,17 +2275,15 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect((await rowOf(o)).status).toBe("DONE");
   });
 
-  for (const failed of [false, true])
-    test(`a reply that landed with its answer lost${failed ? ", which the channel then refused" : ""}: the conversation stays with the agent`, async () => {
-      const o = await doubt(["lost"]);
-      expect(o.armed?.status).toBe("PENDING");
-      if (failed) Object.assign(cw.messages.at(-1) ?? {}, { status: "failed" });
-      await tenMinutesOn(o);
-      await next(o);
-      expect(cw.status).toBe("pending");
-      expect(cw.notes).toEqual([]);
-      expect((await rowOf(o)).status).toBe("DONE");
-    });
+  test("a reply that landed with its answer lost: the conversation stays with the agent", async () => {
+    const o = await doubt(["lost"]);
+    expect(o.armed?.status).toBe("PENDING");
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
 
   test("a reply written late, between the first read and the opening, opens nothing", async () => {
     const o = await doubt(["refused"]);
@@ -2389,6 +2434,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           createdAt: new Date(Date.now() - 10 * MIN),
         },
       });
+      await next(o);
+      await aMinuteOn(o);
       return o;
     },
     "a reply in doubt": async () => {
@@ -2443,6 +2490,292 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       expect(cw.status).toBe(late ? "pending" : "open");
       expect(cw.notes).toHaveLength(late ? 0 : 1);
     });
+
+  // What people did in Chatwoot during the outage, with no webhook told.
+  const TAKEN = {
+    "a person has it": () => {
+      cw.status = "open";
+      cw.assignee = { id: 55, type: "User" };
+    },
+    "it was resolved": () => {
+      cw.status = "resolved";
+    },
+    "somebody opened it": () => {
+      cw.status = "open";
+    },
+  };
+  for (const how of LOST)
+    for (const [what, take] of Object.entries(TAKEN))
+      for (const seen of ["ahead of", "behind"] as const)
+        test(`${how} lost, and ${what} when Chatwoot is back, its version ${seen} the mirror's: no note`, async () => {
+          const o = await lose(how);
+          await next(o);
+          take();
+          cw.movedAt = new Date(
+            Date.now() + (seen === "behind" ? -30 : 30) * MIN,
+          );
+          if (seen === "behind")
+            await suDb.conversation.update({
+              where: { id: o.id },
+              data: {
+                lastEventAt: new Date(),
+                chatwootStatusAt: Date.now(),
+                chatwootAssigneeAt: Date.now(),
+              },
+            });
+          cw.down = false;
+          for (let i = 0; i < 3; i++) await next(o);
+          expect(cw.notes).toEqual([]);
+          expect(cw.status).toBe(
+            what === "it was resolved" ? "resolved" : "open",
+          );
+          expect((await rowOf(o)).status).toBe("DONE");
+        });
+
+  // Told by an operator while Chatwoot is down, and still so when it is back.
+  for (const how of LOST)
+    for (const what of [
+      "switched off",
+      "taken off the inbox",
+      "replaced on the inbox",
+      "deleted",
+    ] as const)
+      test(`${how} lost, and an agent ${what} for the rest of the outage: the conversation is opened`, async () => {
+        const o = await lose(how);
+        const bots = await suDb.chatwootAgentBot.findMany({
+          where: { agentId: world.agentId },
+        });
+        await suDb.conversation.update({
+          where: { id: o.id },
+          data: { lastInboundMessageId: 10 },
+        });
+        await next(o);
+        if (what === "deleted") {
+          // What a delete leaves: no agent and no bot of its own.
+          await bindTo(null);
+          await suDb.chatwootAgentBot.deleteMany({
+            where: { agentId: world.agentId },
+          });
+        } else await CHANGES[what](true);
+        await alone(o);
+        // The pass to its end, each look past its ten minutes, and the row after it.
+        const rounds = async (n: number) => {
+          for (let i = 0; i < n; i++) {
+            await suDb.$executeRaw`UPDATE scheduler_jobs SET payload = payload || jsonb_build_object('answerSince', now() - interval '20 minutes', 'answerUntil', now() - interval '20 minutes') WHERE dedupe_key = ${heldConversationsKey(world.inboxDbId)}`;
+            await suDb.conversation.updateMany({
+              where: { id: o.id, statusClaimUntil: { not: null } },
+              data: { statusClaimUntil: new Date(0) },
+            });
+            await heldPass();
+            await next(o);
+          }
+        };
+        await rounds(4);
+        expect(cw.status).toBe("pending");
+        cw.down = false;
+        await rounds(4);
+        await suDb.chatwootAgentBot.createMany({
+          data: bots,
+          skipDuplicates: true,
+        });
+        expect(cw.status).toBe("open");
+        // The pass opens in silence, and the row says why.
+        expect(cw.notes).toHaveLength(how === "a debounced burst" ? 1 : 0);
+        expect((await rowOf(o)).status).toBe("DONE");
+      });
+
+  // The option that opens every message for the team, whose tries ran out with Chatwoot down.
+  for (const what of ["switched off", "replaced on the inbox"] as const)
+    test(`an opening owed, and an agent ${what} for the rest of the outage: the conversation is opened`, async () => {
+      const o = await owed("open");
+      await settledByHours(o);
+      await alone(o);
+      cw.down = true;
+      for (let i = 0; i < 6; i++) await next(o);
+      await CHANGES[what](true);
+      for (let i = 0; i < 4; i++) {
+        await suDb.$executeRaw`UPDATE scheduler_jobs SET payload = payload || jsonb_build_object('answerSince', now() - interval '20 minutes', 'answerUntil', now() - interval '20 minutes') WHERE dedupe_key = ${heldConversationsKey(world.inboxDbId)}`;
+        await heldPass();
+        await next(o);
+      }
+      expect(cw.status).toBe("pending");
+      cw.down = false;
+      await suDb.conversation.updateMany({
+        where: { id: o.id, statusClaimUntil: { not: null } },
+        data: { statusClaimUntil: new Date(0) },
+      });
+      for (let i = 0; i < 4; i++) {
+        await heldPass();
+        await next(o);
+      }
+      expect(cw.status).toBe("open");
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  for (const [what, take] of Object.entries(TAKEN).slice(0, 2))
+    test(`an opening owed, and ${what} when Chatwoot is back, with the mirror behind: no note`, async () => {
+      const o = await owed("open");
+      cw.down = true;
+      for (let i = 0; i < 6; i++) await next(o);
+      take();
+      cw.movedAt = new Date(Date.now() - 30 * MIN);
+      await suDb.conversation.update({
+        where: { id: o.id },
+        data: {
+          lastEventAt: new Date(),
+          chatwootStatusAt: Date.now(),
+          chatwootAssigneeAt: Date.now(),
+          statusClaimUntil: new Date(0),
+        },
+      });
+      cw.down = false;
+      await next(o);
+      expect(cw.notes).toEqual([]);
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  describe("a reply the channel refused", () => {
+    const refuse = (error = "131026: Message undeliverable") => {
+      const m = cw.messages.at(-1) as {
+        id: number;
+        content_attributes: object;
+      };
+      Object.assign(m, {
+        status: "failed",
+        content_attributes: { ...m.content_attributes, external_error: error },
+      });
+      return m.id;
+    };
+    const resend = (id: number, status: "PENDING" | "DONE") =>
+      suDb.schedulerJob.create({
+        data: {
+          tenantId: world.tenantId,
+          kind: "MEDIA_TEXT_FALLBACK",
+          dedupeKey: mediaFallbackDedupeKey(world.instanceId, id),
+          status,
+          runAt: new Date(Date.now() + MIN),
+          payload: {},
+        },
+      });
+
+    test("for good: the team has it, once", async () => {
+      const o = await doubt(["lost"]);
+      refuse();
+      await tenMinutesOn(o);
+      for (let i = 0; i < 3; i++) await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain("131026");
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+    test("one part of two: the team has it, told the reply is incomplete", async () => {
+      const o = await doubt(["lands", "lost"], TWO_PARTS, inParts);
+      refuse();
+      await tenMinutesOn(o);
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain(INCOMPLETE);
+    });
+
+    for (const lands of [true, false])
+      test(`with its resend on the way, which ${lands ? "lands: answered" : "is refused too: the team has it"}`, async () => {
+        const o = await doubt(["lost"]);
+        const id = refuse("130472: try again");
+        const job = await resend(id, "PENDING");
+        await tenMinutesOn(o);
+        await next(o);
+        await next(o);
+        expect(cw.status).toBe("pending");
+        const row = await rowOf(o);
+        expect(row.status).toBe("PENDING");
+        expect(row.runAt.getTime()).toBeGreaterThan(Date.now() + MIN);
+        await suDb.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "DONE" },
+        });
+        const key = String(replyOf(o).keys[0]);
+        cw.messages.push(
+          ours(40, {
+            content_attributes: {
+              fazer_ai_send_id: `reply:${key}:channel-resend:${id}`,
+              ...(lands ? {} : { external_error: "130472: try again" }),
+            },
+            ...(lands ? {} : { status: "failed" }),
+          }),
+        );
+        await next(o);
+        expect(cw.status).toBe(lands ? "pending" : "open");
+        expect(cw.notes).toHaveLength(lands ? 0 : 1);
+        expect((await rowOf(o)).status).toBe("DONE");
+      });
+
+    test("just now, with its webhook still to come: waits for the resend it arms", async () => {
+      const o = await doubt(["lost"]);
+      refuse("130472: try again");
+      await tenMinutesOn(o);
+      await next(o);
+      expect(cw.status).toBe("pending");
+      expect((await rowOf(o)).status).toBe("PENDING");
+      Object.assign(cw.messages.at(-1) ?? {}, {
+        created_at: Math.floor((Date.now() - 11 * MIN) / 1000),
+      });
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+    });
+
+    test("by a person who wrote meanwhile: nobody was answered", async () => {
+      const o = await lose("a direct turn");
+      cw.down = false;
+      cw.messages.push(
+        ours(30, { sender: { id: 3, type: "user" }, status: "failed" }),
+      );
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+    });
+  });
+
+  test("a reply that shows up ten seconds after Chatwoot is back: the first read waits a minute, and nobody is told", async () => {
+    const o = await doubt(["refused"]);
+    const sendId = replyOf(o).parts[0]?.[0];
+    // The five minutes from the send went by during the outage.
+    await tenMinutesOn(o, false);
+    cw.down = true;
+    await next(o);
+    cw.down = false;
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    const row = await rowOf(o);
+    expect(row.status).toBe("PENDING");
+    expect(row.runAt.getTime()).toBeGreaterThan(Date.now() + 55_000);
+    cw.messages.push(
+      ours(30, { content_attributes: { fazer_ai_send_id: sendId } }),
+    );
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("a second outage starts the minute over", async () => {
+    const o = await doubt(["refused"]);
+    await tenMinutesOn(o, false);
+    await next(o);
+    cw.down = true;
+    await aMinuteOn(o);
+    await next(o);
+    cw.down = false;
+    await next(o);
+    expect(cw.status).toBe("pending");
+    await aMinuteOn(o);
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
 
   // A burst flushed once, as the scheduler runs it.
   async function burst(sends: (typeof cw)["sends"], model: () => unknown) {
@@ -2547,6 +2880,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         where: { id: o.job.id },
         data: { status: "DONE" },
       });
+      await next(o);
+      await aMinuteOn(o);
       await next(o);
       expect(cw.status).toBe("open");
       expect(cw.notes).toHaveLength(1);

@@ -384,6 +384,7 @@ const GUARD_CALLS: Record<string, number> = {
   // The cause of a failed call, the cause of a thrown one, and the turn's outcome line per tool.
   "src/graph/tool-flowlog.ts": 3,
   "src/lib/redact.ts": 1,
+  "src/modules/availability/resume-job.ts": 1,
   "src/modules/conversation-notes/tools-used.ts": 1,
   "src/modules/conversation-notes/turn-errors.ts": 1,
   "src/modules/conversations/error.ts": 1,

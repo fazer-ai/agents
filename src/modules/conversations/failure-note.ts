@@ -373,6 +373,8 @@ type Announced = "posted" | "not-lost" | "coalesced" | "failed";
 interface HandOverTry {
   // The fence could not be read, so whether the turn is lost is not known.
   unread: boolean;
+  // Chatwoot answered this try before it was asked to open the conversation.
+  read: boolean;
   // Chatwoot was asked to open the conversation, and whether it said yes.
   toggle: "opened" | "failed" | null;
 }
@@ -382,7 +384,11 @@ interface HandOverTry {
 export async function announceFailedTurn(
   params: FailedTurn,
 ): Promise<Announced> {
-  const seen: HandOverTry = { unread: false, toggle: null };
+  const seen: HandOverTry = {
+    unread: false,
+    read: false,
+    toggle: null,
+  };
   const result = await tryHandOver(params, seen);
   const messageId = params.aboutMessageId ?? null;
   if (
@@ -395,7 +401,8 @@ export async function announceFailedTurn(
     ...params,
     messageId,
     told: result === "posted",
-    opening: seen.toggle !== null,
+    // With Chatwoot already down before the toggle, an open conversation is somebody else's work.
+    opening: seen.toggle !== null && seen.read,
   });
   return result;
 }
@@ -507,6 +514,7 @@ async function tryHandOver(
           const live = parseLiveConversation(
             await client.getConversation(conversationId).catch(() => null),
           );
+          seen.read = live !== null;
           if (
             live !== null &&
             !shouldBotHandle(

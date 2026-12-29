@@ -3514,7 +3514,7 @@ async function createMissingComponents(
       // fill the new base with that company's articles. The address goes in the warning, held to the
       // write's rules first, so a URL that carries a credential is never shown.
       try {
-        const { config: portal } = await parseSourceInput(
+        const { config: portal, intervalMinutes } = await parseSourceInput(
           kb.source,
           async () => undefined,
         );
@@ -3525,6 +3525,10 @@ async function createMissingComponents(
             url: portal.baseUrl,
             slug: portal.slug,
             locale: portal.locale,
+            intervalMinutes,
+            ...(portal.excludeIds.length > 0
+              ? { excluded: clipText(portal.excludeIds.join(", "), 200) }
+              : {}),
           },
           target: { kind: "knowledge", name: kb.name },
         });

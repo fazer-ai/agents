@@ -3878,6 +3878,8 @@ describe.skipIf(!dbUp)("agent export/import with a knowledge source", () => {
           url: "https://ajuda.x.com.br",
           slug: "ajuda",
           locale: "pt-BR",
+          intervalMinutes: 30,
+          excluded: "7",
         },
         target: { kind: "knowledge", name: "PortalKB" },
       },

@@ -155,12 +155,19 @@ export function importWarningMessage(
         'Tool "{{name}}" has a request URL this platform cannot call, so the tool was not imported. The rest of the agent was.',
         p,
       );
-    case "knowledgeSourceNotConnected":
-      return t(
+    case "knowledgeSourceNotConnected": {
+      const message = t(
         "editor.importWarning.knowledgeSourceNotConnected",
-        'Knowledge base "{{name}}" was imported without its help center source, so it does not sync articles. The original was {{url}} (portal "{{slug}}", language {{locale}}). Set the source on the base if that help center belongs to this workspace.',
+        'Knowledge base "{{name}}" was imported without its help center source, so it does not sync articles. The original was {{url}} (portal "{{slug}}", language {{locale}}, every {{intervalMinutes}} minutes). Set the source on the base if that help center belongs to this workspace.',
         p,
       );
+      if (!p.excluded) return message;
+      return `${message} ${t(
+        "editor.importWarning.knowledgeSourceExcluded",
+        "It left out these articles, by id: {{excluded}}.",
+        p,
+      )}`;
+    }
     case "knowledgeSourceUnusable":
       return t(
         "editor.importWarning.knowledgeSourceUnusable",

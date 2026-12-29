@@ -308,7 +308,7 @@ async function armSourceSync(
     kind: "KNOWLEDGE_SOURCE_SYNC",
     dedupeKey: syncKey(knowledgeBaseId),
     runAt: new Date(),
-    // NOTE: an operator's act (a source saved, a sync asked for, an agent imported): the portal may
+    // NOTE: an operator's act (a source saved, a sync asked for): the portal may
     // have changed since the run in flight read it, so that run is superseded.
     rearm: "new-work",
     payload: { knowledgeBaseId: String(knowledgeBaseId) },

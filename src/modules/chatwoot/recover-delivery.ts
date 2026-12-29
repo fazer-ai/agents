@@ -2499,7 +2499,6 @@ export async function announceUnanswered(
         instanceId: row.chatwootInstanceId,
         chatwootConversationId: row.conversationId,
         messageId: row.inboundMessageId,
-        unlessDeliveryMarked: deliveryRowId,
         error: new Error(RECOVERY_GAVE_UP),
         base,
       });

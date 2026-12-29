@@ -31,6 +31,7 @@ import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import { openForHumanQueue } from "@/modules/chatwoot/human-takeover";
 import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
@@ -49,7 +50,6 @@ import { recordConversationError } from "@/modules/conversations/error";
 import {
   announceFailedTurn,
   claimFailureNotice,
-  deliveryMarked,
   noteText,
   turnRunning,
 } from "@/modules/conversations/failure-note";
@@ -573,15 +573,24 @@ async function runResume(
       after: sinceMessageId - 1,
       reactionArmed: true,
     });
+  // The reply whose send was in doubt, or a part of it: a part is an answer, as with Chatwoot up. One the
+  // channel refused is here too, and its resend is the channel's (../chatwoot/channel-failure.ts).
+  const landed = (rows: ChatwootMessageRow[]) =>
+    owed !== null &&
+    owed.replyKey !== null &&
+    rows.some((m) => replyKeyOf(m.sendId) === owed.replyKey);
   const page = await readTail();
+  if (landed(page)) return standDown("the reply in doubt had landed");
   const tail = await splitTail(page);
   // The late tries reach past the opening, so the customer may have written to an agent that is answering:
   // that turn comes first, since opening the conversation would drop its reply.
   const turnAhead = async (): Promise<boolean> => {
     const waiting = (t: typeof tail) =>
       t.byNobodyElse.map((m) => m.id).join(",");
+    const again = await readTail();
     return (
-      waiting(await splitTail(await readTail())) !== waiting(tail) ||
+      landed(again) ||
+      waiting(await splitTail(again)) !== waiting(tail) ||
       (await turnQueued(base, tenantId, threadId)) ||
       (await turnRunning({ tenantId, instanceId, conversationId, base }))
     );
@@ -702,11 +711,6 @@ async function runResume(
   // leaves. The mirror is not claimed first, as `announceFailedTurn` does: a status refused at every try
   // would announce a change each time that Chatwoot never made.
   const handOverOwed = async (due: OwedToTeam): Promise<JobResult> => {
-    if (
-      due.deliveryRowId !== null &&
-      (await deliveryMarked(tenantId, due.deliveryRowId, base))
-    )
-      return standDown("the reply may have landed");
     const untold = "the team was not told of the unanswered conversation";
     // An agent that only watches, or in test mode, opens nothing, and nothing else tells the team.
     if (changed !== null) {
@@ -765,6 +769,7 @@ async function runResume(
             conversationDbId: conv.id,
             messageIds: tail.byNobodyElse.map((m) => m.id),
             errorAt: conv.lastErrorAt,
+            doubt: owed?.replyKey ? owed.since : null,
             page,
             whatsappProvider: inbox.provider,
             now,
@@ -968,6 +973,9 @@ async function claimWithoutReply(p: {
   conversationDbId: bigint;
   messageIds: number[];
   errorAt: Date | null;
+  // Since when the row has a send in doubt. The doubt records an error too, which proves nothing, and
+  // over that turn's claim a message named after another send is not the reply.
+  doubt: Date | null;
   page: readonly ChatwootMessageRow[];
   whatsappProvider: string | null;
   now: Date;
@@ -986,7 +994,8 @@ async function claimWithoutReply(p: {
   );
   if (!claim) return "no";
   const claimedAt = claim.createdAt.getTime();
-  if (p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
+  const inDoubt = p.doubt !== null && claimedAt <= p.doubt.getTime();
+  if (!inDoubt && p.errorAt && p.errorAt.getTime() >= claimedAt) return "yes";
   const claimedSecond = Math.floor(claimedAt / 1000) * 1000;
   const replied = p.page.some((m) => {
     const author = outboundAuthor(m, p.whatsappProvider);
@@ -995,6 +1004,7 @@ async function claimWithoutReply(p: {
       author !== "platform" &&
       !m.isReaction &&
       !m.imported &&
+      !(inDoubt && m.sendId) &&
       !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&
       !m.sendId?.startsWith(PROACTIVE_TAP_SEND_ID_PREFIX) &&
       replacedMessageId(m.sendId) === null &&

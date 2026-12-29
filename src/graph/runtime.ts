@@ -53,6 +53,7 @@ import {
   TurnErrors,
 } from "@/modules/conversation-notes/turn-errors";
 import { recordConversationError } from "@/modules/conversations/error";
+import { oweLostTurn } from "@/modules/conversations/failure-note";
 import { CUT_TURN_NOTE, passCutTurnOn } from "@/modules/conversations/held";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
@@ -2006,6 +2007,9 @@ async function runScopedTurnBody(
     // note included (the fork quotes an attachment as it quotes text). Never on the operator's words
     // standing in for the reply: those answer something else.
     const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
+    // One reply: the voice note, the text that follows it and the one that replaces it share the key.
+    const replyKey = crypto.randomUUID();
+    lastReplyKey = replyKey;
     // A URL or an e-mail address is never said: it follows the voice note in writing, or the
     // whole reply goes as text when only its introduction would be said, or when it is built to be
     // read (too long, a list, a run of prices).
@@ -2049,8 +2053,6 @@ async function runScopedTurnBody(
         if (await writeCalledOff()) return "stale";
         if (tts) {
           if (!(await claim())) return "superseded";
-          // One reply: the voice note and the text that follows it share the key.
-          const replyKey = crypto.randomUUID();
           const sent = await client.sendAudioMessage(
             conversationId,
             tts.audio,
@@ -2161,7 +2163,7 @@ async function runScopedTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
-      crypto.randomUUID(),
+      replyKey,
       gatedAfterPause ? claimAfterPause : null,
       inReplyTo,
     );
@@ -2184,6 +2186,8 @@ async function runScopedTurnBody(
   let sentAttachment = false;
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
+  // The key of the last reply handed to Chatwoot, by which a send in doubt is found later.
+  let lastReplyKey: string | undefined;
   // The reply is text an earlier message of this turn carried; it rides on the closing line
   // only if it reached the customer.
   let replyRecovered = false;
@@ -3775,6 +3779,22 @@ async function runScopedTurnBody(
         answeredOutsideTheReply: turnState.answeredOutsideTheReply,
         sendUnconfirmed,
       });
+      // Every reply of a conversation comes through here, so this is where a doubt leaves the row that
+      // settles it: read once Chatwoot is back, the reply is there or the team has the conversation. Before
+      // the caller marks the delivery, which then is nobody else's to recover.
+      const asked = params.claimReply?.messageIds[0] ?? params.messageId;
+      if (answer === "unconfirmed" && flow.source === "inbox" && asked != null)
+        await oweLostTurn({
+          tenantId,
+          instanceId,
+          chatwootConversationId: conversationId,
+          messageId: asked,
+          replyKey: lastReplyKey,
+          error: new Error(
+            "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",
+          ),
+          base,
+        });
       if (answer !== null)
         await Promise.resolve(params.onAnswerDelivery?.(answer)).catch((err) =>
           logger.warn(

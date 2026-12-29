@@ -7,6 +7,7 @@ import {
   expect,
   test,
 } from "bun:test";
+import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
@@ -118,6 +119,9 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     refuseToggle: false,
     loseToggleAnswer: false,
     refuseNotes: false,
+    // What happens to each public message, in order: it lands, it is refused, or it lands and the answer
+    // is lost. Chatwoot is down from the first that is not answered.
+    sends: [] as ("lands" | "refused" | "lost")[],
     status: "pending",
     assignee: null as { id: number; type: string } | null,
     messages: [] as object[],
@@ -130,6 +134,16 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     message_type: 0,
     private: false,
     created_at: Math.floor(Date.now() / 1000) - 3600,
+  });
+  // A public message of the agent's bot, as Chatwoot lists it.
+  const ours = (id: number, over: object = {}) => ({
+    id,
+    content: "Entregamos sim.",
+    message_type: 1,
+    private: false,
+    created_at: Math.floor(Date.now() / 1000),
+    sender: { id: 9, type: "agent_bot" },
+    ...over,
   });
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
@@ -153,6 +167,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       refuseToggle: false,
       loseToggleAnswer: false,
       refuseNotes: false,
+      sends: [],
       status: "pending",
       assignee: null,
       messages: [customer(10)],
@@ -183,6 +198,23 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
         return json({ id: 9, bot_type: 0 });
       }
       if (url.includes("/messages") && method === "POST") {
+        const form = init?.body instanceof FormData ? init.body : null;
+        const body = form
+          ? {
+              content: "voz",
+              content_attributes: JSON.parse(
+                String(form.get("content_attributes")),
+              ),
+            }
+          : JSON.parse(String(init?.body));
+        const fate = body.private ? undefined : cw.sends.shift();
+        if (fate) {
+          const id = 20 + cw.messages.length;
+          if (fate !== "refused") cw.messages.push(ours(id, body));
+          if (fate === "lands") return json({ id });
+          cw.down = true;
+          return json({}, 503);
+        }
         if (cw.refuseNotes) return json({}, 500);
         cw.notes.push(JSON.parse(String(init?.body)).content);
         return json({ id: 9000 + cw.notes.length });
@@ -1778,13 +1810,261 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       expect(cw.notes).toHaveLength(1);
     });
 
-  test("a send marked as doubtful since ends the hand-over of its delivery", async () => {
-    const o = await lose("a recovery that gave up");
-    await suDb.chatwootWebhookDelivery.update({
-      where: { id: o.deliveryRowId ?? 0n },
-      data: { sendUnconfirmedAt: new Date() },
+  // A reply that was written and whose send Chatwoot neither confirmed nor denied, by a real turn.
+  async function doubt(
+    sends: (typeof cw)["sends"],
+    reply = "Entregamos sim.",
+    settings: object = {},
+    ttsFetch?: typeof fetch,
+  ) {
+    const night = await owed("resume", {});
+    await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: { settings: { debounce: { enabled: false }, ...settings } },
     });
+    const threadId = night.dedupeKey.slice(night.dedupeKey.indexOf(":") + 1);
+    const conversationId = Number(threadId.split(":")[2]);
+    const normalized = normalizeChatwootEvent({
+      event: "message_created",
+      id: 10,
+      content: "vocês entregam?",
+      message_type: "incoming",
+      private: false,
+      conversation: {
+        id: conversationId,
+        inbox_id: 7,
+        status: "pending",
+        contact_inbox: { id: 88_000 + conversationId },
+        meta: {
+          assignee_type: null,
+          assignee: null,
+          sender: { id: 700, name: "Cliente" },
+        },
+        channel: "Channel::WebWidget",
+        last_activity_at: Math.floor(Date.now() / 1000),
+      },
+    });
+    if (!normalized) throw new Error("unreachable");
+    cw.sends = sends;
+    let models = 0;
+    await recordAndProcessChatwootDelivery({
+      tenantId: world.tenantId,
+      instanceId: world.instanceId,
+      deliveryId: `doubt-${process.pid}-${conversationId}`,
+      agentBotId: 9,
+      normalized,
+      base: appDb,
+      deps: {
+        makeModel: () => {
+          models += 1;
+          return new FakeListChatModel({ responses: [reply] });
+        },
+        sleep: async () => {},
+        ...(ttsFetch ? { ttsFetch } : {}),
+      },
+    });
+    expect(models).toBeGreaterThan(0);
     cw.down = false;
+    const dedupeKey = lostTurnDedupeKey(threadId);
+    const armed = await suDb.schedulerJob.findFirst({
+      where: { tenantId: world.tenantId, dedupeKey },
+    });
+    return { id: night.id, rowId: armed?.id ?? 0n, dedupeKey, armed };
+  }
+  // As if the outage had lasted ten minutes more.
+  async function tenMinutesOn(o: Owed) {
+    const row = await rowOf(o);
+    const payload = row.payload as { owesTeam: string };
+    await suDb.schedulerJob.update({
+      where: { id: o.rowId },
+      data: {
+        payload: {
+          ...payload,
+          owesTeam: new Date(
+            Date.parse(payload.owesTeam) - 10 * MIN,
+          ).toISOString(),
+        },
+      },
+    });
+    await suDb.$executeRaw`UPDATE message_reply_claims SET created_at = created_at - interval '10 minutes' WHERE conversation_id = ${o.id}`;
+  }
+
+  test("a reply Chatwoot never got: the team has the conversation when it is back, and nothing is sent again", async () => {
+    const o = await doubt(["refused"]);
+    expect(o.armed?.status).toBe("PENDING");
+    // A write that commits late has a minute before the first read.
+    expect(o.armed?.runAt.getTime()).toBeGreaterThan(Date.now() + MIN / 2);
+    // Armed before the mark, which keeps every recovery away: a process that dies between the two must
+    // leave the row.
+    const delivery = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+      where: { tenantId: world.tenantId, sendUnconfirmedAt: { not: null } },
+      orderBy: { id: "desc" },
+    });
+    expect(o.armed?.createdAt.getTime()).toBeLessThanOrEqual(
+      delivery.sendUnconfirmedAt?.getTime() ?? 0,
+    );
+    cw.down = true;
+    await next(o);
+    cw.down = false;
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+    expect(cw.notes[0]).toContain("Ela foi aberta para a equipe assumir.");
+    expect(cw.messages).toHaveLength(1);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  for (const failed of [false, true])
+    test(`a reply that landed with its answer lost${failed ? ", which the channel then refused" : ""}: the conversation stays with the agent`, async () => {
+      const o = await doubt(["lost"]);
+      expect(o.armed?.status).toBe("PENDING");
+      if (failed) Object.assign(cw.messages.at(-1) ?? {}, { status: "failed" });
+      await tenMinutesOn(o);
+      await next(o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect((await rowOf(o)).status).toBe("DONE");
+    });
+
+  test("a reply written late, between the first read and the opening, opens nothing", async () => {
+    const o = await doubt(["refused"]);
+    await tenMinutesOn(o);
+    const key = (o.armed?.payload as { replyKey: string } | undefined)
+      ?.replyKey;
+    const faked = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const read =
+        (init?.method ?? "GET") === "GET" &&
+        String(i instanceof Request ? i.url : i).includes("/messages");
+      const answer = await faked(i, init);
+      // The first tail is two reads: the page and its catch-up.
+      if (read && ++reads === 2)
+        cw.messages.push(
+          ours(30, {
+            content_attributes: { fazer_ai_send_id: `reply:${key}:a` },
+          }),
+        );
+      return answer;
+    }) as typeof fetch;
+    await next(o);
+    globalThis.fetch = faked;
+    expect(reads).toBeGreaterThan(2);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  const NOT_THE_REPLY: Record<string, object> = {
+    "a private note": { private: true },
+    "an activity line": { message_type: 2, sender: null },
+    "another turn's reply": {
+      content_attributes: { fazer_ai_send_id: "reply:outra:a" },
+    },
+    "a proactive message": {
+      content_attributes: { fazer_ai_send_id: "proactive:1:a" },
+    },
+    "a slow tool's word": {
+      content_attributes: { fazer_ai_send_id: "engine-1" },
+    },
+  };
+  for (const [what, over] of Object.entries(NOT_THE_REPLY))
+    test(`${what} is not the reply: the team has the conversation`, async () => {
+      const o = await doubt(["refused"]);
+      cw.messages.push(ours(30, over));
+      await tenMinutesOn(o);
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+    });
+
+  test("a Chatwoot that stores no send id: the bot's message after the customer's is the reply", async () => {
+    const o = await doubt(["refused"]);
+    cw.messages.push(ours(30));
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    expect((await rowOf(o)).status).toBe("DONE");
+  });
+
+  test("one part landed and the next did not: an answer, as with Chatwoot up", async () => {
+    const o = await doubt(
+      ["lands", "refused"],
+      "Entregamos sim, todos os dias da semana.\n\nQual é o seu bairro, por favor?",
+      { split: { enabled: true, minDelayMs: 0, maxDelayMs: 0 } },
+    );
+    expect(cw.messages).toHaveLength(2);
+    expect(o.armed).toBeNull();
+  });
+
+  test("a voice note that landed with its answer lost is the reply, though the text after it did not", async () => {
+    const key = await suDb.vaultEntry.findFirstOrThrow({
+      where: { tenantId: world.tenantId },
+      select: { id: true },
+    });
+    // The turns above may have mirrored this contact already.
+    const contact = {
+      tenantId: world.tenantId,
+      chatwootInstanceId: world.instanceId,
+      chatwootContactId: 700,
+    };
+    await suDb.contact.upsert({
+      where: { tenantId_chatwootInstanceId_chatwootContactId: contact },
+      create: { ...contact, voiceReply: true },
+      update: { voiceReply: true },
+    });
+    const o = await doubt(
+      ["lost"],
+      "Entregamos sim.",
+      {
+        split: { enabled: false },
+        tts: {
+          mode: "preference",
+          provider: "openai",
+          credentialRef: `vault:${key.id}`,
+        },
+      },
+      (async () =>
+        new Response(new Uint8Array([1, 2, 3]), {
+          headers: { "content-type": "audio/mpeg" },
+        })) as unknown as typeof fetch,
+    );
+    await suDb.contact.updateMany({
+      where: contact,
+      data: { voiceReply: null },
+    });
+    expect((cw.messages.at(-1) as { content: string }).content).toBe("voz");
+    expect(o.armed?.status).toBe("PENDING");
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
+  test("the customer wrote again and the agent answered: the conversation stays with it", async () => {
+    const o = await doubt(["refused"]);
+    await tenMinutesOn(o);
+    cw.messages.push({
+      ...customer(31),
+      created_at: Math.floor(Date.now() / 1000),
+    });
+    cw.messages.push(
+      ours(32, { content_attributes: { fazer_ai_send_id: "reply:nova:a" } }),
+    );
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId: world.tenantId,
+        conversationId: o.id,
+        messageId: 31,
+        reason: "CLAIMED",
+      },
+    });
     await next(o);
     expect(cw.status).toBe("pending");
     expect(cw.notes).toEqual([]);

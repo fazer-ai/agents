@@ -172,7 +172,7 @@ export async function claimFailureNotice(params: {
 }
 
 // Whether a doubtful send marked the delivery row (`send_unconfirmed_at`).
-export async function deliveryMarked(
+async function deliveryMarked(
   tenantId: bigint,
   rowId: bigint,
   base: PrismaClient,
@@ -403,13 +403,13 @@ export async function announceFailedTurn(
 export async function oweLostTurn(
   p: Pick<
     FailedTurn,
-    | "tenantId"
-    | "instanceId"
-    | "chatwootConversationId"
-    | "unlessDeliveryMarked"
-    | "error"
-    | "base"
-  > & { messageId: number; told?: boolean; opening?: boolean },
+    "tenantId" | "instanceId" | "chatwootConversationId" | "error" | "base"
+  > & {
+    messageId: number;
+    told?: boolean;
+    opening?: boolean;
+    replyKey?: string;
+  },
 ): Promise<void> {
   try {
     await armLostTurn({
@@ -425,7 +425,7 @@ export async function oweLostTurn(
       error: sanitizeErrorMessage(p.error),
       told: p.told ?? false,
       opening: p.opening ?? false,
-      deliveryRowId: p.unlessDeliveryMarked ?? null,
+      replyKey: p.replyKey,
       base: p.base,
     });
   } catch (err) {

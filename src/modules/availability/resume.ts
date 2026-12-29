@@ -131,7 +131,8 @@ export async function armLostTurn(params: {
   // The failure note already left, and Chatwoot was asked to open the conversation.
   told: boolean;
   opening: boolean;
-  deliveryRowId: bigint | null;
+  // A reply was written and Chatwoot neither confirmed nor denied its send: the key of its messages.
+  replyKey?: string;
   now?: Date;
   base?: PrismaClient;
 }): Promise<void> {
@@ -165,9 +166,7 @@ export async function armLostTurn(params: {
             [OWES_TEAM_ERROR]: params.error,
             ...(params.told ? { teamTold: true } : {}),
             ...(params.opening ? { teamOpening: true } : {}),
-            ...(params.deliveryRowId === null
-              ? {}
-              : { deliveryRowId: String(params.deliveryRowId) }),
+            ...(params.replyKey ? { replyKey: params.replyKey } : {}),
           },
           rearm: "new-work",
         });
@@ -229,8 +228,8 @@ export interface OwedToTeam {
   told: boolean;
   // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
   opening: boolean;
-  // The delivery whose turn was lost. A doubtful-send mark on it says the reply may have landed.
-  deliveryRowId: bigint | null;
+  // The reply whose send is in doubt (`replySendId`). In the conversation, nothing is owed.
+  replyKey: string | null;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -244,10 +243,7 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     error: typeof error === "string" && error !== "" ? error : null,
     told: payload.teamTold === true,
     opening: payload.teamOpening === true,
-    deliveryRowId:
-      typeof payload.deliveryRowId === "string"
-        ? parseDbId(payload.deliveryRowId)
-        : null,
+    replyKey: typeof payload.replyKey === "string" ? payload.replyKey : null,
   };
 }
 

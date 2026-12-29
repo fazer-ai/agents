@@ -175,7 +175,7 @@ def run_remote(args, script):
     ssh_cmd = ["ssh"]
     if args.ssh_opts:
         ssh_cmd += shlex.split(args.ssh_opts)
-    ssh_cmd += [args.ssh, "bash", "-s"]
+    ssh_cmd += [args.ssh, *(["sudo", "-n", "--"] if args.sudo else []), "bash", "-s"]
     try:
         proc = subprocess.run(
             ssh_cmd,
@@ -217,6 +217,7 @@ def main():
     p.add_argument("--password-file", help="0600 file holding ONLY the new password (else an interactive TTY prompt)")
     p.add_argument("--cost", type=int, default=12, help="bcrypt cost (default 12, matches Langfuse)")
     p.add_argument("--apply", action="store_true", help="write the UPDATE (default: dry-run, prints the SQL)")
+    p.add_argument("--sudo", action="store_true", help="the ssh user is not root")
     p.add_argument("--timeout", type=int, default=60)
     p.add_argument("--json", action="store_true", help="emit a JSON result instead of human-readable text")
     args = p.parse_args()

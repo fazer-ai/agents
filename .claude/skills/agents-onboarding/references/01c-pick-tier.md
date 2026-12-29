@@ -7,19 +7,19 @@ consomem o *resultado* do deploy, não se importam com *como* ele foi feito.
 
 ## Qual tier
 
-O probe do 1b já revela o orquestrador instalado (fingerprint por imagem). Mapeie:
+O probe do 1b já revela o orquestrador instalado (fingerprint por imagem), e o `scripts/stack.py probe` diz se dá para conviver com ele. Mapeie, na ordem:
 
 | Sinal na VPS (1b) | Tier | Trilha de deploy |
 |---|---|---|
-| **Coolify** saudável (ou usuário quer Coolify) | **A** | etapas 2-5 ([`02-coolify.md`](02-coolify.md) → `03` → `04` → `05`) |
-| **Portainer** (ou usuário quer Portainer) | **B** | [`deploy-b-portainer.md`](deploy-b-portainer.md) |
-| **Tudo o mais**: VM crua, ou um painel sem trilha dedicada (Easypanel, Dokploy, CapRover, …) | **C** | [`deploy-c-compose.md`](deploy-c-compose.md) |
+| **VPS sem painel** | **C**, o padrão | [`deploy-c-compose.md`](deploy-c-compose.md) |
+| **Coolify já instalado**, saudável, e dá para usar a API dele | **A** | [`02-coolify.md`](02-coolify.md) → `03` → `04` → `05` |
+| **Coolify já instalado**, mas quebrado, em versão antiga, sem acesso de admin, ou o usuário não quer mexer nele | **C**, no modo `coolify` | [`deploy-c-compose.md`](deploy-c-compose.md), seção 3 |
+| **Portainer já instalado** | **B** | [`deploy-b-portainer.md`](deploy-b-portainer.md) |
+| **Outro painel ou proxy** (Easypanel, Dokploy, CapRover, nginx, …) | **C**, no modo `host` | [`deploy-c-compose.md`](deploy-c-compose.md), seção 4 |
 
-Coolify ou Portainer presentes e saudáveis ganham (reusar > instalar; o 1b decide por serviço); **qualquer
-outro painel cai no Tier C** (compose genérico, adaptado ao painel com seu conhecimento dele). Nenhum sinal
-claro → **pergunte ao usuário**, não adivinhe.
+**Não instale painel nenhum numa VPS limpa**: Coolify e Portainer só entram quando já estão lá, ou quando o usuário pede pelo nome. Não ofereça a escolha a quem não perguntou.
 
-> A trilha C (compose genérico) é mais nova que A/B; trate-a como primeira run guiada.
+**Com um Coolify saudável, a decisão é sua**, e o usuário só precisa saber qual foi: usar o Coolify deixa os serviços no painel que ele já conhece, e conviver não toca em nada dele. Vá de A quando o Coolify já hospeda serviços do usuário e ele consegue entrar como admin. Na dúvida sobre a saúde do Coolify, vá de C: ele não depende da API nem da fila do painel. Nunca atualize, conserte ou desinstale o Coolify para poder usá-lo.
 
 ## O contrato de deploy (o que a trilha entrega à espinha)
 
@@ -33,8 +33,8 @@ Qualquer que seja o tier, o segmento de deploy termina quando **entrega exatamen
 2. **agents subida com as duas roles de DB** (superuser p/ bootstrap+migrate, runtime **não-superuser**) e o
    env mínimo: `PUBLIC_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`, os dois pares de URL
    (`MIGRATION_DATABASE_URL` = superuser; `DATABASE_URL` + `LANGGRAPH_DATABASE_URL` = runtime),
-   `BRANDING_STORAGE_DIR`/`DOCUMENTS_STORAGE_DIR` no volume persistente, **réplica única**. O
-   `scripts/gen-onboarding-env.ts` gera os secrets + URLs; os composes
+   `BRANDING_STORAGE_DIR`/`DOCUMENTS_STORAGE_DIR` no volume persistente, **réplica única**. No Tier C o
+   `scripts/stack.py prepare` gera os secrets + URLs, no B é o `scripts/gen-onboarding-env.ts`; os composes
    do repo já trazem o resto.
 3. **agents acessível + `/setup` alcançável** em `${PUBLIC_URL}/setup` (o onboarding sobe com `SETUP_TOKEN_REQUIRED=false`, então o `/setup` **não pede token**; ver [`06-setup-and-mcp.md`](06-setup-and-mcp.md)).
 4. **admin token do Chatwoot** obtível (via Rails runner) pro `deployment_connect`/bind da etapa 9.
@@ -52,10 +52,9 @@ Entregou os 5 → vá direto pra **etapa 6** (a mesma pra todos os tiers).
 - **DNS antes do ACME**: o cert só emite com o A-record já resolvendo pro IP da VPS. Crie os A-records
   (etapa 1) e confirme a resolução com o poll `until [ "$(dig +short <sub>.<domínio> @1.1.1.1 | tail -1)" =
   "<VPS_IP>" ]; do sleep 15; done` **antes** de anexar o domínio no painel / subir o Caddy.
-- **Quem ocupa 80/443**: se já há um proxy/ingress (Traefik do painel, nginx, um Caddy), o Caddy
-  *bundled* do `templates/docker-compose.portainer.yml` **conflita**:
-  reuse o proxy existente com `templates/docker-compose.prod.yml` (BYO-proxy).
-  O 1b já sinaliza quem detém as portas.
+- **Quem ocupa 80/443**: se já há um proxy/ingress (Traefik do painel, nginx, um Caddy), nenhum Caddy
+  nosso publica essas portas. No Tier C isso é o `--edge` que o `stack.py probe` indicou; no B, o
+  `templates/docker-compose.prod.yml` (BYO-proxy) no lugar do `docker-compose.portainer.yml`.
 - **Não sobrescreva `command:`** no serviço do fazer.ai agents: o CMD da imagem faz `bootstrap → migrate deploy →
   serve`. Um `command:` próprio quebra o boot.
 - **agents → Chatwoot pela URL pública**: o `deployment_connect` funciona contra a URL **pública** do Chatwoot,

@@ -62,7 +62,7 @@ A [versão Pro](https://app.fazer.ai/#/agents) tem o próprio instalador, libera
 
 Três skills acompanham a operação, desde a instalação ao uso no dia a dia:
 
-- **`agents-onboarding`:** sobe a stack do zero num VPS (Coolify, Portainer ou compose) e valida ponta a ponta.
+- **`agents-onboarding`:** sobe a stack do zero num VPS (Docker Compose por padrão, ou o Coolify ou Portainer que já estiver lá) e valida ponta a ponta.
 - **`agents-operation`:** investiga conversas em produção e ajusta o comportamento do agente, com toda mudança aprovada.
 - **`agents-dev`:** clona o código e conduz o desenvolvimento seguindo os invariantes do projeto.
 
@@ -152,7 +152,7 @@ Três skills acompanham a operação, desde a instalação ao uso no dia a dia:
 - **Cofre** de segredos criptografados.
 - Auth com JWT e Google, setup de primeiro acesso e controle de cadastro.
 - PostgreSQL com **RLS** e role de runtime sem superusuário.
-- Deploy em **Docker**, Coolify, Portainer ou compose.
+- Deploy em **Docker** Compose, com ou sem painel (Coolify, Portainer).
 
 ## Edições
 

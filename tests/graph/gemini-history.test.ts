@@ -75,12 +75,75 @@ describe("a thread with turns another provider wrote, sent to Gemini", () => {
       const parts = await sentParts(afterClaude(), { stream });
       expect(parts[1]).toEqual([
         { text: "Checking." },
-        { functionCall: { name: "get_order", args: { id: 7 } } },
+        {
+          functionCall: { name: "get_order", args: { id: 7 } },
+          thoughtSignature: "skip_thought_signature_validator",
+        },
       ]);
       expect(parts[3]).toEqual([{ text: "It shipped." }]);
       expect(JSON.stringify(parts)).not.toContain("claude-sig");
     });
   }
+
+  // A fallback takes over between the tool result and the answer, where Gemini refuses a call with
+  // no signature. The content is a string on Chat Completions and a list of blocks elsewhere.
+  const parallel = [
+    { id: "c1", name: "get_order", args: { id: 7 } },
+    { id: "c2", name: "get_order", args: { id: 8 } },
+  ];
+  for (const [provider, content] of [
+    ["openai", "Checking."],
+    ["deepseek", ""],
+    ["openai", [{ type: "text", text: "Checking." }]],
+  ] as const) {
+    test(`every call of an unfinished ${provider} turn is signed (content: ${JSON.stringify(content)})`, async () => {
+      const parts = await sentParts([
+        new HumanMessage("Where are my orders?"),
+        new AIMessage({
+          content: content as AIMessage["content"],
+          tool_calls: parallel,
+          response_metadata: { model_provider: provider },
+        }),
+        ...parallel.map(
+          (c) => new ToolMessage({ content: "shipped", tool_call_id: c.id }),
+        ),
+      ]);
+      expect(parts[1]).toEqual([
+        ...(content === "" ? [] : [{ text: "Checking." }]),
+        ...parallel.map(({ name, args }) => ({
+          functionCall: { name, args },
+          thoughtSignature: "skip_thought_signature_validator",
+        })),
+      ]);
+    });
+  }
+
+  test("Gemini's own calls keep the signatures they came with", async () => {
+    // As the adapter stores them: one signature, on the first of the parallel calls.
+    for (const response_metadata of [{ model_provider: "google-genai" }, {}]) {
+      const parts = await sentParts([
+        new HumanMessage("Where are my orders?"),
+        new AIMessage({
+          content: "",
+          tool_calls: parallel,
+          additional_kwargs: {
+            __gemini_function_call_thought_signatures__: { c1: "gemini-sig" },
+          },
+          response_metadata,
+        }),
+        ...parallel.map(
+          (c) => new ToolMessage({ content: "shipped", tool_call_id: c.id }),
+        ),
+      ]);
+      expect(parts[1]).toEqual([
+        {
+          functionCall: { name: "get_order", args: { id: 7 } },
+          thoughtSignature: "gemini-sig",
+        },
+        { functionCall: { name: "get_order", args: { id: 8 } } },
+      ]);
+    }
+  });
 
   test("a block the adapter does not know no longer fails the call", async () => {
     const parts = await sentParts([
@@ -123,6 +186,7 @@ describe("a thread with turns another provider wrote, sent to Gemini", () => {
     const history = afterClaude();
     const sent = toGeminiHistory(history);
     expect(history[1]?.content).toEqual(claudeTurn().content);
+    expect(history[1]?.additional_kwargs).toEqual({});
     expect(sent[0]).toBe(history[0] as BaseMessage);
     expect(sent[1]?.id).toBe("a1");
   });

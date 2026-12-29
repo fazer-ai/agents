@@ -70,7 +70,7 @@ const TURN_ARRIVAL_GRACE_MS = 10 * 60_000;
 
 export type Row = ReturnType<typeof parseChatwootMessages>[number];
 
-function replaces(row: Row, messageId: number): boolean {
+export function replaces(row: Row, messageId: number): boolean {
   return new RegExp(
     `(?:^|:)(?:channel-resend|media-fallback):${messageId}$`,
   ).test(row.sendId ?? "");
@@ -373,52 +373,8 @@ async function readLastReplyDelivery(
       ? { state: "delivered", repliedAt: new Date(sent) }
       : { state: "delivered" };
   }
-  const jobs = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.schedulerJob.findMany({
-      where: {
-        kind: "MEDIA_TEXT_FALLBACK",
-        dedupeKey: {
-          in: missing.map((m) =>
-            mediaFallbackDedupeKey(params.instanceId, m.id),
-          ),
-        },
-      },
-      select: { runAt: true, status: true, dedupeKey: true },
-    }),
-  );
-  const queued = jobs.filter(
-    (j) => j.status === "PENDING" || j.status === "CLAIMED",
-  );
-  if (queued.length > 0) {
-    const latest = queued.reduce(
-      // biome-ignore lint/complexity/useMathMinMax: a Date is kept, where Math.max would return a number
-      (a, j) => (j.runAt > a ? j.runAt : a),
-      now,
-    );
-    return {
-      state: "resend_pending",
-      until: new Date(latest.getTime() + RESEND_SETTLE_MS),
-    };
-  }
-  // No job at all is not a resend that ran: the webhook that arms it may still be on its way.
-  // A refusal that gets one waits a bounded while for it, measured from when the message was sent.
-  const armed = new Set(jobs.map((j) => j.dedupeKey));
-  const awaited = missing
-    .filter(
-      (m) =>
-        !armed.has(mediaFallbackDedupeKey(params.instanceId, m.id)) &&
-        !!m.externalError &&
-        resendExpected(
-          m.externalError,
-          m.sendId ?? null,
-          resendTextKnown(params.tenantId, params.instanceId, m),
-        ) &&
-        m.createdAt != null &&
-        now.getTime() < m.createdAt.getTime() + RESEND_ARM_GRACE_MS,
-    )
-    .map((m) => (m.createdAt as Date).getTime() + RESEND_ARM_GRACE_MS);
-  if (awaited.length > 0)
-    return { state: "resend_pending", until: new Date(Math.max(...awaited)) };
+  const until = await resendDueAt({ ...params, refused: missing, now });
+  if (until !== null) return { state: "resend_pending", until };
   const lost = missing.reduce((a, m) => (m.id > a.id ? m : a));
   // The newest incoming message read, not only the one answered: any after the reply was
   // already assessed above (a blank one, a reaction no turn runs for), and the hand-over's fence
@@ -433,4 +389,55 @@ async function readLastReplyDelivery(
     code: lost.externalError ? channelErrorCode(lost.externalError) : null,
     assessedThrough: assessed > 0 ? assessed : start,
   };
+}
+
+// When the resend of these refused messages will have run, or null when none is coming.
+export async function resendDueAt(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  refused: Row[];
+  now: Date;
+  base: PrismaClient;
+}): Promise<Date | null> {
+  if (p.refused.length === 0) return null;
+  const jobs = await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.schedulerJob.findMany({
+      where: {
+        kind: "MEDIA_TEXT_FALLBACK",
+        dedupeKey: {
+          in: p.refused.map((m) => mediaFallbackDedupeKey(p.instanceId, m.id)),
+        },
+      },
+      select: { runAt: true, status: true, dedupeKey: true },
+    }),
+  );
+  const queued = jobs.filter(
+    (j) => j.status === "PENDING" || j.status === "CLAIMED",
+  );
+  if (queued.length > 0) {
+    const latest = queued.reduce(
+      // biome-ignore lint/complexity/useMathMinMax: a Date is kept, where Math.max would return a number
+      (a, j) => (j.runAt > a ? j.runAt : a),
+      p.now,
+    );
+    return new Date(latest.getTime() + RESEND_SETTLE_MS);
+  }
+  // No job at all is not a resend that ran: the webhook that arms it may still be on its way.
+  // A refusal that gets one waits a bounded while for it, measured from when the message was sent.
+  const armed = new Set(jobs.map((j) => j.dedupeKey));
+  const awaited = p.refused
+    .filter(
+      (m) =>
+        !armed.has(mediaFallbackDedupeKey(p.instanceId, m.id)) &&
+        !!m.externalError &&
+        resendExpected(
+          m.externalError,
+          m.sendId ?? null,
+          resendTextKnown(p.tenantId, p.instanceId, m),
+        ) &&
+        m.createdAt != null &&
+        p.now.getTime() < m.createdAt.getTime() + RESEND_ARM_GRACE_MS,
+    )
+    .map((m) => (m.createdAt as Date).getTime() + RESEND_ARM_GRACE_MS);
+  return awaited.length > 0 ? new Date(Math.max(...awaited)) : null;
 }

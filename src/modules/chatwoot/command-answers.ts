@@ -33,6 +33,10 @@ const RESET_PARTS = {
     en: "opening the conversation for the team",
     es: "apertura de la conversación para el equipo",
   },
+  "entrega de conversa para a equipe": {
+    en: "handing the conversation to the team",
+    es: "entrega de la conversación al equipo",
+  },
   "follow-up de redirecionamento": {
     en: "redirect follow-up",
     es: "seguimiento de redirección",

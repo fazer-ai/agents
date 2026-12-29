@@ -3843,7 +3843,7 @@
       "RAG_INGEST": "Knowledge base indexing",
       "RECONCILE_SWEEP": "Check of conversation states",
       "REDIRECT_FOLLOWUP": "Follow-ups after a channel redirect",
-      "RESUME_AT_OPENING": "Replies to messages received out of hours",
+      "RESUME_AT_OPENING": "Conversations to answer or hand over to the team",
       "SNOOZED_FOLLOWUP": "Follow-ups of snoozed conversations",
       "SPEND_CEILING_POLL": "Spend ceiling check",
       "SUGGESTION_REVIEW": "Knowledge suggestion review",

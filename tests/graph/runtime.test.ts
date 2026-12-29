@@ -6287,6 +6287,63 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     expect(await silenceRetryLine(98858)).toBeNull();
   });
 
+  test("an image that landed with the text after it in doubt is owed to the team as half a reply", async () => {
+    await allowImageHost();
+    await seedConversation(97155, null);
+    // The row is armed with the agent the inbox has.
+    const agent = await suDb.agent.findFirstOrThrow({ where: { tenantId } });
+    const inbox = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 97155,
+        name: "Meia resposta",
+        agentId: agent.id,
+      },
+    });
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: 97155 },
+      data: { inboxId: inbox.id },
+    });
+    const calls: Array<[string, number, string]> = [];
+    const down = async () => {
+      throw new Error("Chatwoot API 503");
+    };
+    const model = new ScriptedSilenceModel([
+      { text: "", calls: [{ name: "send_image", args: { url: IMG_URL } }] },
+      { text: "Esse é o mapa." },
+    ]);
+    const outcome = await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: incoming({ conversationId: 97155 }),
+      base: appDb,
+      deps: {
+        makeModel: () => model as unknown as BaseChatModel,
+        makeClient: async () =>
+          Object.assign(await makeImageClient(calls)(), {
+            sendMessage: down,
+            getMessages: down,
+          }),
+        checkpointer: new MemorySaver(),
+        imageDeps,
+        sleep: async () => {},
+      },
+    });
+    expect(outcome).toBe("posted-partial");
+    expect(calls).toHaveLength(1);
+    const row = await suDb.schedulerJob.findFirstOrThrow({
+      where: {
+        tenantId,
+        dedupeKey: { startsWith: "lost:", endsWith: ":97155" },
+      },
+    });
+    expect(row.payload).toMatchObject({
+      reply: { parts: [[expect.any(String)]], partial: true },
+    });
+  });
+
   // An image caption is the model's text riding as the message content, which Chatwoot
   // renders as Liquid like any other, so it goes escaped (the wire shape is pinned in
   // chatwoot-liquid.test.ts), and so does the reply beside it.

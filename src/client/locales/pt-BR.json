@@ -3977,7 +3977,7 @@
       "RAG_INGEST": "Indexação da base de conhecimento",
       "RECONCILE_SWEEP": "Conferência do estado das conversas",
       "REDIRECT_FOLLOWUP": "Follow-ups depois de um redirecionamento de canal",
-      "RESUME_AT_OPENING": "Respostas a mensagens recebidas fora do horário",
+      "RESUME_AT_OPENING": "Conversas a responder ou entregar para a equipe",
       "SNOOZED_FOLLOWUP": "Follow-ups de conversas adiadas",
       "SPEND_CEILING_POLL": "Conferência do teto de gastos",
       "SUGGESTION_REVIEW": "Revisão de sugestões de conhecimento",

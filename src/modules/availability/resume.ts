@@ -38,9 +38,19 @@ export function openForTeamDedupeKey(threadId: string): string {
   return `open:${threadId}`;
 }
 
-// Both rows: while either is on its way the customer is waiting for us.
+// The row of a turn lost for good whose hand-over Chatwoot did not take, of any turn and at any hour. It
+// is armed already owing the team the conversation (`OWES_TEAM`): no agent answers it.
+export function lostTurnDedupeKey(threadId: string): string {
+  return `lost:${threadId}`;
+}
+
+// Every row: while any is on its way the customer is waiting for us.
 export function owedDedupeKeys(threadId: string): string[] {
-  return [resumeDedupeKey(threadId), openForTeamDedupeKey(threadId)];
+  return [
+    resumeDedupeKey(threadId),
+    openForTeamDedupeKey(threadId),
+    lostTurnDedupeKey(threadId),
+  ];
 }
 
 const OPEN_RETRY_DELAY_MS = 30_000;
@@ -106,6 +116,112 @@ export async function settleOpenForTeam(params: {
   );
 }
 
+// Past the mirror's status claim that the refused hand-over leaves.
+const LOST_TURN_RETRY_DELAY_MS = 60_000;
+
+// A reply whose send Chatwoot neither confirmed nor denied, by the ids its messages carry (`replySendId`).
+export interface ReplyInDoubt {
+  // Of every message of it that was tried.
+  keys: string[];
+  // Each entry is the messages that make it whole when all of them are there: the voice note, or the
+  // text sent in its place.
+  parts: string[][];
+  // Part of it was confirmed.
+  partial: boolean;
+}
+
+// Arms the hand-over that did not happen (`announceFailedTurn`), with the agent the inbox has now. A
+// conversation the mirror never learned has no agent to ask about and arms nothing. Throws when it cannot.
+export async function armLostTurn(params: {
+  tenantId: bigint;
+  threadId: string;
+  instanceId: bigint;
+  conversationId: number;
+  messageId: number;
+  // The newest message of the lost turn, when it took more than one.
+  newestMessageId?: number;
+  error: string;
+  // The failure note already left, and Chatwoot was asked to open the conversation.
+  told: boolean;
+  opening: boolean;
+  reply?: ReplyInDoubt;
+  // For a caller that infers the loss from the claim, which stays for good: a row that already took the
+  // message, ended or not, has settled it, and arming again would open a conversation given back since.
+  once?: boolean;
+  now?: Date;
+  base?: PrismaClient;
+}): Promise<boolean> {
+  const { tenantId, threadId } = params;
+  const now = params.now ?? new Date();
+  return retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) => {
+        // The row is read and then written: two failures of one conversation take turns.
+        await withEntityLock(db, `resume-arm:${threadId}`, async () => {});
+        const conv = await db.conversation.findUnique({
+          where: {
+            tenantId_chatwootInstanceId_chatwootConversationId: {
+              tenantId,
+              chatwootInstanceId: params.instanceId,
+              chatwootConversationId: params.conversationId,
+            },
+          },
+          select: { inbox: { select: { agentId: true } } },
+        });
+        const agentId = conv?.inbox?.agentId;
+        if (!agentId) return false;
+        const dedupeKey = lostTurnDedupeKey(threadId);
+        const newest = params.newestMessageId ?? params.messageId;
+        const row = await db.schedulerJob.findUnique({
+          where: {
+            tenantId_kind_dedupeKey: {
+              tenantId,
+              kind: "RESUME_AT_OPENING",
+              dedupeKey,
+            },
+          },
+          select: { status: true, payload: true },
+        });
+        if (params.once && row && (lastSilencedOf(row.payload) ?? 0) >= newest)
+          return false;
+        const live =
+          row?.status === "PENDING" || row?.status === "CLAIMED"
+            ? (row.payload as Record<string, unknown>)
+            : null;
+        // A reply in doubt over this message or a newer one already answers for it, by its key.
+        if (
+          !params.reply &&
+          live?.reply &&
+          (lastSilencedOf(live) ?? 0) >= newest
+        )
+          return false;
+        // The team was told once for as long as the conversation is not opened.
+        const told = params.told || live?.teamTold === true;
+        await upsertJobRow(db, {
+          tenantId,
+          kind: "RESUME_AT_OPENING",
+          dedupeKey,
+          runAt: new Date(now.getTime() + LOST_TURN_RETRY_DELAY_MS),
+          payload: {
+            threadId,
+            agentId: String(agentId),
+            sinceMessageId: params.messageId,
+            // A later turn that chose silence over a newer message settles this one too.
+            lastSilencedId: newest,
+            [OWES_TEAM]: now.toISOString(),
+            [OWES_TEAM_ERROR]: params.error,
+            ...(told ? { teamTold: true } : {}),
+            ...(params.opening ? { teamOpening: true } : {}),
+            ...(params.reply ? { reply: { ...params.reply } } : {}),
+          },
+          rearm: "new-work",
+        });
+        return true;
+      }),
+    { label: `lost turn arm (thread=${threadId})` },
+  );
+}
+
 // A night's conversations are spread over the first minutes of the opening, so their replies do not
 // all leave together and the customers writing at that moment find the model free.
 export const RESUME_SPREAD_MS = 5 * 60_000;
@@ -159,6 +275,10 @@ export interface OwedToTeam {
   told: boolean;
   // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
   opening: boolean;
+  // The reply whose send is in doubt. Whole in the conversation, nothing is owed.
+  reply: ReplyInDoubt | null;
+  // Since when Chatwoot answers again and the reply is not there. A try that fails starts it over.
+  absentSince: Date | null;
 }
 
 function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
@@ -172,6 +292,11 @@ function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
     error: typeof error === "string" && error !== "" ? error : null,
     told: payload.teamTold === true,
     opening: payload.teamOpening === true,
+    reply: payload.reply ? (payload.reply as ReplyInDoubt) : null,
+    absentSince:
+      typeof payload.absentSince === "string"
+        ? new Date(payload.absentSince)
+        : null,
   };
 }
 
@@ -293,14 +418,15 @@ export async function owedResumeAt(
   return row?.runAt ?? null;
 }
 
-// Both kinds of row still on their way, of the tenant in scope. By key prefix, which reaches an index
+// Every row still on their way, of the tenant in scope. By key prefix, which reaches an index
 // under the tenant policy (`dedupeKeyStartsWith`): by `kind` alone the read walked the tenant's rows.
 export function owedRowsSql(): Prisma.Sql {
   return Prisma.sql`
     SELECT payload
       FROM scheduler_jobs
      WHERE (${dedupeKeyStartsWith(resumeDedupeKey(""))}
-            OR ${dedupeKeyStartsWith(openForTeamDedupeKey(""))})
+            OR ${dedupeKeyStartsWith(openForTeamDedupeKey(""))}
+            OR ${dedupeKeyStartsWith(lostTurnDedupeKey(""))})
        AND kind = 'RESUME_AT_OPENING'
        AND status IN ('PENDING', 'CLAIMED')`;
 }

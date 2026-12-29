@@ -208,6 +208,8 @@ export interface ReplyDelivery {
   // whether the turn may run again: `delivered: 0, failed` without this makes `runLoadedTurn` throw,
   // and the recovery re-runs the whole turn, which is only safe when nothing landed and we know it.
   unproven: boolean;
+  // On an unproven delivery, the send ids that make the reply whole if Chatwoot turns out to hold them all.
+  wholeWith?: string[];
   // The caller's `beforeFirstSend` said no: nothing was sent, and what that means is the caller's to
   // say. Absent on every other delivery.
   heldBack?: true;
@@ -289,6 +291,12 @@ export async function deliverReply(
             )
           : [literal(reply)];
         const landed = { delivered: 1, failed: false, unproven: false };
+        const notLanded = (unproven: boolean): ReplyDelivery => ({
+          delivered: 0,
+          failed: true,
+          unproven,
+          ...(unproven ? { wholeWith: [sendId] } : {}),
+        });
         if (beforeFirstSend && (await calledOff())) {
           return { delivered: 0, failed: false, unproven: false };
         }
@@ -326,7 +334,7 @@ export async function deliverReply(
             if (await calledOff()) {
               return { delivered: 0, failed: false, unproven: false };
             }
-            return { delivered: 0, failed: true, unproven: !verdict.known };
+            return notLanded(!verdict.known);
           }
           // The same one retry the split path gives its remainder: a turn's throw never sends again
           // (docs/split.md), so this is the only second chance the reply gets.
@@ -341,9 +349,7 @@ export async function deliverReply(
           if (await calledOff()) {
             return { delivered: 0, failed: false, unproven: false };
           }
-          if (!settled.known) {
-            return { delivered: 0, failed: true, unproven: true };
-          }
+          if (!settled.known) return notLanded(true);
           try {
             await client.sendMessage(conversationId, single, {
               sendId,
@@ -363,11 +369,7 @@ export async function deliverReply(
             if (await calledOff()) {
               return { delivered: 0, failed: false, unproven: false };
             }
-            return {
-              delivered: 0,
-              failed: true,
-              unproven: !retryVerdict.known,
-            };
+            return notLanded(!retryVerdict.known);
           }
         }
       }
@@ -381,6 +383,7 @@ export async function deliverReply(
       let delivered = 0;
       let failed = false;
       let unproven = false;
+      const unconfirmed: string[] = [];
       let heldBack = false;
       // How far back a read-back has to look, fed only by sends that returned an id. It bounds cost
       // only: identity decides, and null just means paging to the ceiling. A pre-send read to establish
@@ -469,6 +472,7 @@ export async function deliverReply(
             if (!settled.known) {
               failed = true;
               unproven = true;
+              unconfirmed.push(sendId);
             }
             const from = settled.known && settled.id === null ? i : i + 1;
             // Built from the raw balloons and signed once; with `frequency: "all"` joining the signed
@@ -531,6 +535,7 @@ export async function deliverReply(
                 // the caller throw, and after a /reset that would restore `lastError` on a cleared conversation.
               } else if (!(await calledOff())) {
                 failed = true;
+                unconfirmed.push(retrySendId);
                 // NOTE: only a proven absence leaves the report clean enough for the turn to run again.
                 if (!retryVerdict.known) unproven = true;
               }
@@ -543,9 +548,13 @@ export async function deliverReply(
         // conversation and nothing later would clear it.
         await client.toggleTyping(conversationId, false).catch(() => undefined);
       }
-      return heldBack
-        ? { delivered, failed, unproven, heldBack: true }
-        : { delivered, failed, unproven };
+      return {
+        delivered,
+        failed,
+        unproven,
+        ...(unproven ? { wholeWith: unconfirmed } : {}),
+        ...(heldBack ? { heldBack: true } : {}),
+      };
     },
   );
 }

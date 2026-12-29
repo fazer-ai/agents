@@ -7,6 +7,7 @@ import {
   expect,
   test,
 } from "bun:test";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
@@ -76,6 +77,7 @@ import {
 
 import {
   FailingModel,
+  guardrailModel,
   HandoffThenThrowModel,
   ScriptedSilenceModel,
 } from "../utils/scripted-models";
@@ -2737,11 +2739,72 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect((await rowOf(o)).status).toBe("DONE");
   });
 
+  // The agent deleted, the inbox with no other, and the conversation `pending` on a bot when Chatwoot is back.
+  // The deletion keeps the id of its own bot in `retiredBotIds`.
+  for (const which of ["open", "resume", "lost"] as const)
+    for (const [who, when, opened] of [
+      ["the deleted agent's bot", "at the first read", true],
+      ["another vendor's bot", "at the first read", false],
+      ["another vendor's bot", "right before the opening", false],
+    ] as const)
+      test(`${which}: the agent deleted, and ${who} holds the conversation ${when}: ${opened ? "the team has it" : "it is left with that bot"}`, async () => {
+        const o =
+          which === "lost"
+            ? await lose("a debounced burst")
+            : await owed(which, since(MIN));
+        const bots = await suDb.chatwootAgentBot.findMany({
+          where: { agentId: world.agentId },
+        });
+        await suDb.chatwootInstance.update({
+          where: { id: world.instanceId },
+          data: { retiredBotIds: [9] },
+        });
+        await suDb.inbox.update({
+          where: { id: world.inboxDbId },
+          data: { agentId: null },
+        });
+        await suDb.chatwootAgentBot.deleteMany({
+          where: { agentId: world.agentId },
+        });
+        cw.down = false;
+        const holder = { id: opened ? 9 : 77, type: "AgentBot" };
+        if (when === "at the first read") cw.assignee = holder;
+        else {
+          const faked = globalThis.fetch;
+          let reads = 0;
+          globalThis.fetch = (async (
+            i: RequestInfo | URL,
+            init?: RequestInit,
+          ) => {
+            const url = String(i instanceof Request ? i.url : i);
+            if (/\/conversations\/\d+$/.test(url) && ++reads === 2)
+              cw.assignee = holder;
+            return faked(i, init);
+          }) as typeof fetch;
+        }
+        for (let i = 0; i < 3; i++) await next(o);
+        await suDb.chatwootAgentBot.createMany({ data: bots });
+        await suDb.chatwootInstance.update({
+          where: { id: world.instanceId },
+          data: { retiredBotIds: [] },
+        });
+        expect(cw.status).toBe(opened ? "open" : "pending");
+        expect(cw.notes).toHaveLength(opened ? 1 : 0);
+        expect((await rowOf(o)).status).toBe("DONE");
+      });
+
   // The customer's next message, as Chatwoot delivers it, and how many times a model was asked.
-  async function writesAgain(o: Owed, id: number): Promise<number> {
+  async function writesAgain(
+    o: Owed,
+    id: number,
+    settings: object = {},
+    model: BaseChatModel = new FakeListChatModel({
+      responses: ["Entregamos sim."],
+    }),
+  ): Promise<number> {
     await suDb.agent.update({
       where: { id: world.agentId },
-      data: { settings: { debounce: { enabled: false } } },
+      data: { settings: { debounce: { enabled: false }, ...settings } },
     });
     cw.messages.push({
       ...customer(id),
@@ -2782,7 +2845,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       deps: {
         makeModel: () => {
           asked += 1;
-          return new FakeListChatModel({ responses: ["Entregamos sim."] });
+          return model;
         },
         sleep: async () => {},
       },
@@ -2832,6 +2895,61 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.notes).toEqual([]);
     expect((await rowOf(o)).status).toBe("DONE");
   });
+
+  // The input guardrail answers in the agent's place, before the model runs.
+  for (const action of ["template", "handoff"] as const)
+    test(`the customer wrote again and the input guardrail answered (${action}): the row tells the team nothing`, async () => {
+      const o = await lose("a debounced burst");
+      cw.down = false;
+      await suDb.conversation.update({
+        where: { id: o.id },
+        data: { statusClaimUntil: new Date(Date.now() - 1000) },
+      });
+      const { credentialRef } = (
+        await suDb.agent.findUniqueOrThrow({ where: { id: world.agentId } })
+      ).modelConfig as { credentialRef: string };
+      await writesAgain(
+        o,
+        11,
+        {
+          guardrails: {
+            enabled: true,
+            provider: "openai",
+            model: "guard",
+            credentialRef,
+            input: {
+              enabled: true,
+              action,
+              checks: { toxicity: true },
+              templateMessage: "Não posso ajudar com isso.",
+              handoffMessage: "Vou chamar uma pessoa.",
+            },
+            output: { enabled: false },
+          },
+        },
+        guardrailModel(async () => ({
+          content: JSON.stringify({
+            violated: true,
+            categories: ["toxicity"],
+            rationale: "r",
+          }),
+        })),
+      );
+      expect(cw.tried).toHaveLength(1);
+      const before = [...cw.notes];
+      // An earlier try of the row had asked for the opening.
+      const { payload } = await rowOf(o);
+      await suDb.schedulerJob.update({
+        where: { id: o.rowId },
+        data: { payload: { ...(payload as object), teamOpening: true } },
+      });
+      await laterOn(o, 10);
+      await laterOn(o, 10);
+      expect(cw.notes).toEqual(before);
+      expect(cw.status).toBe(action === "handoff" ? "open" : "pending");
+      expect((await rowOf(o)).status).toBe("DONE");
+      expect(replyKeyOf(cw.tried[0])).not.toBeNull();
+    });
 
   // The mirror holds the hand-over for 45 seconds, and the gate records the message once it is in memory.
   for (const [when, seconds, as, opened] of [

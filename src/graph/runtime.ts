@@ -2853,7 +2853,9 @@ async function runScopedTurnBody(
         }
         if (inReply === null) return "blocked";
         if (!(await claimTransferLine())) return "superseded";
-        await client.sendMessage(conversationId, inReply);
+        await client.sendMessage(conversationId, inReply, {
+          sendId: replySendId(crypto.randomUUID()),
+        });
         deliveredBalloons = 1;
         return "posted";
       }
@@ -2863,7 +2865,9 @@ async function runScopedTurnBody(
         const blocked = await postBlocked();
         if (blocked) return blocked;
         if (!(await claimBeforeSend())) return "superseded";
-        await client.sendMessage(conversationId, inReply);
+        await client.sendMessage(conversationId, inReply, {
+          sendId: replySendId(crypto.randomUUID()),
+        });
         deliveredBalloons = 1;
         return "posted";
       }

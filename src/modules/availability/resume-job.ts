@@ -1333,6 +1333,14 @@ async function readLiveOwnership(p: {
   });
   const ours = (holder: Parameters<typeof shouldBotHandle>[0]) => {
     const id = holder.assigneeId ?? null;
+    // With the owing agent deleted there is no bot id to compare with, and the gate counts any bot as ours.
+    if (
+      p.ourBots !== null &&
+      holder.assigneeType === "AgentBot" &&
+      id !== null &&
+      !p.ourBots.has(id)
+    )
+      return false;
     return shouldBotHandle(holder, {
       ourAgentBotId:
         id !== null && p.ourBots?.has(id) === true ? id : p.ourAgentBotId,

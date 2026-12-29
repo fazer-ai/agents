@@ -24,6 +24,7 @@ import {
   settleOpenForTeam,
 } from "@/modules/availability/resume";
 import {
+  announceDeadResume,
   HAND_OVER_LIMIT_MS,
   nextHandOverAt,
   RESUME_NOT_AUTHORIZED_NOTE,
@@ -46,6 +47,7 @@ import {
   heldConversationsKey,
 } from "@/modules/conversations/held";
 import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
+import { reengageConversation } from "@/modules/conversations/reengage";
 import { returnConversationToAgent } from "@/modules/conversations/service";
 import {
   announceDeadDebounceFlush,
@@ -69,7 +71,11 @@ import {
   seedReengageWorld,
 } from "../utils/reengage";
 
-import { FailingModel, ScriptedSilenceModel } from "../utils/scripted-models";
+import {
+  FailingModel,
+  HandoffThenThrowModel,
+  ScriptedSilenceModel,
+} from "../utils/scripted-models";
 
 // A Chatwoot that stays down past the job's tries, driven through the real claim, worker and
 // dead-letter, with only the network faked.
@@ -130,6 +136,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     // is lost. Chatwoot is down from the first that is not answered.
     // Turned down is Chatwoot up and refusing that message.
     sends: [] as ("lands" | "refused" | "lost" | "turned down")[],
+    // What happens on our side while Chatwoot answers a message it turns down.
+    meanwhile: null as (() => Promise<unknown>) | null,
     // The send id of each public message this app tried, whatever became of it.
     tried: [] as string[],
     status: "pending",
@@ -178,6 +186,7 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       loseToggleAnswer: false,
       refuseNotes: false,
       sends: [],
+      meanwhile: null,
       tried: [],
       status: "pending",
       assignee: null,
@@ -228,7 +237,10 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
           : JSON.parse(String(init?.body));
         const fate = body.private ? undefined : cw.sends.shift();
         if (fate) {
-          if (fate === "turned down") return json({}, 422);
+          if (fate === "turned down") {
+            await cw.meanwhile?.();
+            return json({}, 422);
+          }
           const id = 20 + cw.messages.length;
           if (fate !== "refused") cw.messages.push(ours(id, body));
           if (fate === "lands") return json({ id });
@@ -350,6 +362,30 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     if (job) await runClaimed(job, appDb);
     return job;
   }
+
+  // The run comes back by itself, so its hand-over leaves no second row.
+  const lostRows = () =>
+    suDb.schedulerJob.count({
+      where: {
+        tenantId: world.tenantId,
+        dedupeKey: { startsWith: lostTurnDedupeKey("") },
+      },
+    });
+
+  test("the death of an answer's row leaves no second row", async () => {
+    const o = await owed("resume", {}, { status: "DEAD" });
+    cw.refuseToggle = true;
+    const row = await rowOf(o);
+    await announceDeadResume(
+      { ...row, attempts: 5 } as unknown as ClaimedJob,
+      "Chatwoot API 503",
+      appDb,
+    );
+    // The hand-over was tried, and Chatwoot refused it.
+    expect(cw.calls).toBeGreaterThan(0);
+    expect(cw.status).toBe("pending");
+    expect(await lostRows()).toBe(0);
+  });
 
   for (const which of ["open", "resume"] as const)
     test(`${which}: an outage longer than the tries still ends with the team having it`, async () => {
@@ -1351,10 +1387,29 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       where: { id: o.id },
     });
     expect(conv.status).toBe("pending");
+    expect(await lostRows()).toBe(0);
     cw.refuseToggle = false;
     await next(o);
     expect(cw.status).toBe("open");
     expect(cw.notes).toHaveLength(1);
+  });
+
+  test("the same answer, never owed before, is tried again by its own row and leaves no other", async () => {
+    const o = await owed("resume", { unsent: true });
+    await suDb.messageReplyClaim.create({
+      data: {
+        tenantId: world.tenantId,
+        conversationId: o.id,
+        messageId: 10,
+        reason: "CLAIMED",
+        createdAt: new Date(Date.now() - 30 * MIN),
+      },
+    });
+    cw.refuseToggle = true;
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect((await rowOf(o)).status).toBe("PENDING");
+    expect(await lostRows()).toBe(0);
   });
 
   test("a newer message left out of the answer does not keep the conversation from the team", async () => {
@@ -1986,6 +2041,28 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     ).toBe(0);
   });
 
+  test("an observer's delivery that died leaves the team nothing: no reply was owed", async () => {
+    const night = await owed("resume", {});
+    await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+    const conversationId = Number(night.dedupeKey.split(":").at(-1));
+    const row = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId: world.tenantId,
+        chatwootInstanceId: world.instanceId,
+        deliveryId: `observed-${process.pid}-${conversationId}`,
+        event: "message_created",
+        status: "DEAD",
+        conversationId,
+        inboundMessageId: 10,
+        routeObserved: true,
+      },
+    });
+    await announceUnanswered(world.tenantId, row.id, appDb, {
+      readConversation: false,
+    });
+    expect(await lostRows()).toBe(0);
+  });
+
   test("a lost turn's row is one of those the customer waits on", async () => {
     const lost = await lose("a debounced burst");
     const threadId = lost.dedupeKey.slice(lost.dedupeKey.indexOf(":") + 1);
@@ -2261,6 +2338,14 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       ],
       ["a slow tool's word", named("engine:a"), no()],
       [
+        "a message the platform posted for the team",
+        {
+          sender: { id: 3, type: "user" },
+          content_attributes: { fazer_ai_platform_sent: true },
+        },
+        no(),
+      ],
+      [
         "a reaction",
         { content: "👍", content_attributes: { is_reaction: true } },
         no(),
@@ -2470,6 +2555,88 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       expect(cw.tried).toHaveLength(1);
     });
 
+  for (const [what, sends] of [
+    ["refused for certain", ["turned down"]],
+    ["in doubt", ["refused"]],
+  ] as const)
+    test(`a burst of two messages, its answer ${what}, owes both`, async () => {
+      cw.messages.unshift(customer(9));
+      const o = await burst([...sends], says("Entregamos sim."));
+      expect(o.armed?.payload).toMatchObject({
+        sinceMessageId: 9,
+        lastSilencedId: 10,
+      });
+    });
+
+  test("an answer a person asked for, refused, is that person's to see", async () => {
+    const night = await owed("resume", {});
+    await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+    cw.sends = ["turned down"];
+    await reengageConversation(
+      { tenantId: world.tenantId, userId: null, role: "TENANT_ADMIN" },
+      night.id,
+      { makeModel: says("Entregamos sim."), sleep: async () => {} },
+      appDb,
+    ).catch(() => {});
+    expect(cw.tried).toHaveLength(1);
+    expect(await lostRows()).toBe(0);
+  });
+
+  test("a second reply in doubt over the same message takes the first one's place", async () => {
+    const o = await owed("resume", {});
+    const conversationId = Number(o.dedupeKey.split(":").at(-1));
+    const doubtOver = (id: string) =>
+      oweLostTurn({
+        tenantId: world.tenantId,
+        instanceId: world.instanceId,
+        chatwootConversationId: conversationId,
+        messageId: 10,
+        error: new Error("Chatwoot API 503"),
+        reply: { keys: [id], parts: [[id]], partial: false },
+        base: appDb,
+      });
+    await doubtOver("reply:first");
+    await doubtOver("reply:second");
+    const row = await suDb.schedulerJob.findFirstOrThrow({
+      where: {
+        tenantId: world.tenantId,
+        dedupeKey: { startsWith: lostTurnDedupeKey("") },
+      },
+    });
+    expect(row.payload).toMatchObject({ reply: { keys: ["reply:second"] } });
+  });
+
+  test("a lost turn over a message a /reset took away is not handed over", async () => {
+    const o = await owed("resume", { ...since(MIN), lastSilencedId: 10 });
+    await suDb.conversation.update({
+      where: { id: o.id },
+      data: { resetAtMessageId: 10 },
+    });
+    await suDb.schedulerJob.update({
+      where: { id: o.rowId },
+      data: {
+        dedupeKey: lostTurnDedupeKey(o.dedupeKey.slice("resume:".length)),
+      },
+    });
+    await next({
+      ...o,
+      dedupeKey: lostTurnDedupeKey(o.dedupeKey.slice("resume:".length)),
+    });
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+  });
+
+  test("a burst retired by a /reset while Chatwoot refused its answer leaves nothing owed", async () => {
+    cw.meanwhile = () =>
+      suDb.schedulerJob.updateMany({
+        where: { tenantId: world.tenantId, kind: "DEBOUNCE" },
+        data: { claimSeq: { increment: 1 } },
+      });
+    const o = await burst(["turned down"], says("Entregamos sim."));
+    expect(cw.tried).toHaveLength(1);
+    expect(o.armed).toBeNull();
+  });
+
   test("a burst whose tries all fail afterwards tells the team once", async () => {
     const o = await burst(["turned down"], says("Entregamos sim."));
     await suDb.schedulerJob.update({
@@ -2492,6 +2659,21 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(said()).toHaveLength(1);
     expect(o.armed).toBeNull();
   });
+
+  for (const fate of ["lands", "lost"] as const)
+    test(`a burst that failed after a transfer whose line ${fate === "lands" ? "landed owes nothing" : "is in doubt owes that line, by its key"}`, async () => {
+      const o = await burst(
+        [fate],
+        () => new HandoffThenThrowModel("Vou te encaminhar para o time."),
+      );
+      expect(o.first).toBe("threw");
+      expect(cw.tried).toHaveLength(1);
+      if (fate === "lands") return expect(o.armed).toBeNull();
+      const [sent] = cw.tried;
+      expect(o.armed?.payload).toMatchObject({
+        reply: { keys: [sent?.split(":")[1]], parts: [[sent]] },
+      });
+    });
 
   test("a burst whose model failed is left to its own tries", async () => {
     const o = await burst(
@@ -2571,6 +2753,41 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     await expectIncomplete(o);
   });
 
+  for (const [sends, reply, how] of [
+    [["refused"], "Entregamos sim.", "of one message"],
+    [["lost", "refused"], TWO_PARTS, "in parts"],
+  ] as const)
+    test(`a Chatwoot that stores no send id, a reply ${how}, over a blank message: ${how === "in parts" ? "the team has it" : "answered"}`, async () => {
+      const o = await doubt([...sends], reply, inParts);
+      Object.assign(cw.messages[0] ?? {}, { content: "" });
+      for (const m of cw.messages)
+        delete (m as { content_attributes?: object }).content_attributes;
+      if (how === "of one message") cw.messages.push(ours(30));
+      await tenMinutesOn(o);
+      await next(o);
+      expect(cw.status).toBe(how === "in parts" ? "open" : "pending");
+    });
+
+  test("the parts of a reply with no names, over a message a model reads, go to the team too", async () => {
+    const o = await doubt(["lost", "refused"], TWO_PARTS, inParts);
+    for (const m of cw.messages)
+      delete (m as { content_attributes?: object }).content_attributes;
+    await tenMinutesOn(o);
+    await next(o);
+    expect(cw.status).toBe("open");
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a claim younger than five minutes is given its time before the team gets the conversation", async () => {
+    const o = await doubt(["refused"]);
+    await next(o);
+    expect(cw.status).toBe("pending");
+    expect(cw.notes).toEqual([]);
+    const row = await rowOf(o);
+    expect(row.status).toBe("PENDING");
+    expect(row.runAt.getTime()).toBeGreaterThan(Date.now() + 4 * MIN);
+  });
+
   test("half a reply does not answer the message even when nothing in it is for a model", async () => {
     const o = await doubt(["lands", "refused"], TWO_PARTS, inParts);
     Object.assign(cw.messages[0] ?? {}, { content: "" });
@@ -2623,7 +2840,11 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
   });
 
   // A turn that answers in audio, through the contact's preference.
-  async function spoken(sends: (typeof cw)["sends"], reply: string) {
+  async function spoken(
+    sends: (typeof cw)["sends"],
+    reply: string,
+    messages = 1,
+  ) {
     const key = await suDb.vaultEntry.findFirstOrThrow({
       where: { tenantId: world.tenantId },
       select: { id: true },
@@ -2659,7 +2880,8 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       where: contact,
       data: { voiceReply: null },
     });
-    expect(said()).toEqual(["voz"]);
+    expect(said()).toHaveLength(messages);
+    expect(said()[0]).toBe("voz");
     return o;
   }
 
@@ -2685,6 +2907,24 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       );
       await expectIncomplete(o);
     });
+
+  test("a voice note and its link that both landed are the whole reply", async () => {
+    const o = await spoken(
+      ["lands", "lost"],
+      "Claro, o cardápio completo com todos os preços está em https://exemplo.com.br/cardapio e a entrega é grátis no seu bairro.",
+      2,
+    );
+    await expectAnswered(o);
+  });
+
+  test("a nameless message beside a voice note whose link is missing is not the rest of the reply", async () => {
+    const o = await spoken(
+      ["lost"],
+      "Claro, o cardápio completo com todos os preços está em https://exemplo.com.br/cardapio e a entrega é grátis no seu bairro.",
+    );
+    cw.messages.push(ours(30));
+    await expectIncomplete(o);
+  });
 
   test("the turn that failed after the doubt does not take the reply's key away", async () => {
     const o = await doubt(["lost"]);

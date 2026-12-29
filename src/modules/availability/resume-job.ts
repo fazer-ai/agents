@@ -586,6 +586,13 @@ async function runResume(
     reply?.parts.some((ids) =>
       ids.every((id) => rows.some((m) => m.sendId === id)),
     ) === true;
+  // A reply of one message can be a row with no name, on a Chatwoot that stores none. Of several, such a
+  // row says that a reply is there, not that every part of it is.
+  const nameless = (rows: ChatwootMessageRow[]) =>
+    reply === null ||
+    (!reply.partial &&
+      !rows.some(ofTheReply) &&
+      reply.parts.some((ids) => ids.length === 1));
   const ofTheReply = (m: ChatwootMessageRow) =>
     reply?.keys.includes(replyKeyOf(m.sendId) ?? "") === true;
   const page = await readTail();
@@ -594,12 +601,16 @@ async function runResume(
   const tail = await splitTail(page);
   // The late tries reach past the opening, so the customer may have written to an agent that is answering:
   // that turn comes first, since opening the conversation would drop its reply.
+  const answers = (rows: ChatwootMessageRow[]) =>
+    rows.filter(
+      (m) => m.id > sinceMessageId && answersCustomer(m, inbox.provider),
+    ).length;
   const turnAhead = async (): Promise<boolean> => {
     const waiting = (t: typeof tail) =>
       t.byNobodyElse.map((m) => m.id).join(",");
     const again = await readTail();
     return (
-      landed(again) ||
+      answers(again) !== answers(page) ||
       waiting(await splitTail(again)) !== waiting(tail) ||
       (await turnQueued(base, tenantId, threadId)) ||
       (await turnRunning({ tenantId, instanceId, conversationId, base }))
@@ -784,8 +795,10 @@ async function runResume(
         m.id > sinceMessageId &&
         answersCustomer(m, inbox.provider) &&
         !ofTheReply(m) &&
-        // Named as something else, a slow tool's word among them.
-        (!m.sendId || replyKeyOf(m.sendId) !== null),
+        // A file beside a reply in doubt can be that reply's own.
+        (m.sendId === null
+          ? nameless(page)
+          : reply === null || replyKeyOf(m.sendId) !== null),
     );
   if (tail.owed.length === 0 && !leftOut) {
     // A run that claimed the messages and did not send, by a refused send or a process that died,
@@ -803,9 +816,7 @@ async function runResume(
             messageIds: tail.byNobodyElse.map((m) => m.id),
             errorAt: conv.lastErrorAt,
             doubt: reply ? (owed?.since ?? null) : null,
-            // Messages with no name say that a reply is there, not that every part of it is.
-            unnamedAnswers:
-              !incomplete && reply?.parts.some((p) => p.length === 1) === true,
+            nameless: nameless(page),
             page,
             whatsappProvider: inbox.provider,
             now,
@@ -1012,7 +1023,7 @@ async function claimWithoutReply(p: {
   // Since when the row has a send in doubt. The doubt records an error too, which proves nothing, and
   // over that turn's claim a message named after another send is not the reply.
   doubt: Date | null;
-  unnamedAnswers: boolean;
+  nameless: boolean;
   page: readonly ChatwootMessageRow[];
   whatsappProvider: string | null;
   now: Date;
@@ -1037,14 +1048,17 @@ async function claimWithoutReply(p: {
   const replied = p.page.some(
     (m) =>
       answersCustomer(m, p.whatsappProvider) &&
-      !(inDoubt && (m.sendId || !p.unnamedAnswers)) &&
+      !(inDoubt && (m.sendId || !p.nameless)) &&
       (!m.createdAt || m.createdAt.getTime() >= claimedSecond),
   );
   if (replied) return "no";
   return p.now.getTime() - claimedAt < CLAIM_SETTLE_MS ? "too-early" : "yes";
 }
 
-// Whether a message can be the reply to what the customer wrote.
+// Whether a message answers the customer: the one rule for every row of this file. Chatwoot's own messages
+// (a greeting, an automation, a survey) are signed by nobody, while a reply typed on the paired phone
+// reads as a person's (`messageAuthor`). A send named as anything but a reply is a slow tool's word, unless
+// it carries a file.
 function answersCustomer(
   m: ChatwootMessageRow,
   whatsappProvider: string | null,
@@ -1053,6 +1067,10 @@ function answersCustomer(
   return (
     author !== null &&
     author !== "platform" &&
+    author !== "unsigned" &&
+    (!m.sendId ||
+      replyKeyOf(m.sendId) !== null ||
+      m.attachmentTypes.length > 0) &&
     !m.isReaction &&
     !m.imported &&
     !m.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX) &&

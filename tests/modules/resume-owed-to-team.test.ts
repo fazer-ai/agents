@@ -47,7 +47,10 @@ import {
 } from "@/modules/conversations/held";
 import { registerHeldConversationsHandler } from "@/modules/conversations/held-job";
 import { returnConversationToAgent } from "@/modules/conversations/service";
-import { announceDeadDebounceFlush } from "@/modules/debounce/handler";
+import {
+  announceDeadDebounceFlush,
+  flushDebounceJob,
+} from "@/modules/debounce/handler";
 import {
   type ClaimedJob,
   claimDueByKeyPrefix,
@@ -66,7 +69,7 @@ import {
   seedReengageWorld,
 } from "../utils/reengage";
 
-import { FailingModel } from "../utils/scripted-models";
+import { FailingModel, ScriptedSilenceModel } from "../utils/scripted-models";
 
 // A Chatwoot that stays down past the job's tries, driven through the real claim, worker and
 // dead-letter, with only the network faked.
@@ -2226,6 +2229,279 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect((await rowOf(o)).status).toBe("DONE");
   });
 
+  // One row of each kind Chatwoot can list after the customer's message, against the three rows that ask
+  // whether it was answered: a lost message with nothing in it for a model, a claim with no reply, and a
+  // reply in doubt, which only its own id or a nameless message of the bot settles.
+  const named = (id: string) => ({
+    content_attributes: { fazer_ai_send_id: id },
+  });
+  const KINDS: [string, object, { answers: boolean; settlesDoubt: boolean }][] =
+    [
+      ["a private note", { private: true }, no()],
+      ["an activity line", { message_type: 2, sender: null }, no()],
+      ["an automation's message", { sender: null }, no()],
+      [
+        "an automation's message, stamped once it was sent",
+        { sender: null, content_attributes: { external_created_at: 1 } },
+        no(),
+      ],
+      ["a greeting or a survey", { sender: null, message_type: 3 }, no()],
+      [
+        "a reply typed on the paired phone",
+        {
+          sender: null,
+          content_attributes: { external_sender_name: "WhatsApp" },
+        },
+        { answers: true, settlesDoubt: true },
+      ],
+      [
+        "a person's reply",
+        { sender: { id: 3, type: "user" } },
+        { answers: true, settlesDoubt: true },
+      ],
+      ["a slow tool's word", named("engine:a"), no()],
+      [
+        "a reaction",
+        { content: "👍", content_attributes: { is_reaction: true } },
+        no(),
+      ],
+      ["a proactive message", named("proactive:1:a"), no()],
+      [
+        "a reply of the agent's, by name",
+        named("reply:outra:a"),
+        { answers: true, settlesDoubt: false },
+      ],
+      [
+        "a file of the agent's",
+        {
+          ...named("engine:a"),
+          attachments: [
+            { id: 1, file_type: "image", data_url: "https://x/y.png" },
+          ],
+        },
+        { answers: true, settlesDoubt: false },
+      ],
+    ];
+  function no() {
+    return { answers: false, settlesDoubt: false };
+  }
+  const ASKED = {
+    "a blank message lost": async () => {
+      const o = await lose("a debounced burst");
+      cw.down = false;
+      Object.assign(cw.messages[0] ?? {}, { content: "" });
+      return o;
+    },
+    "a claim with no reply": async () => {
+      const o = await lose("a recovery that gave up");
+      cw.down = false;
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId: world.tenantId,
+          conversationId: o.id,
+          messageId: 10,
+          reason: "CLAIMED",
+          createdAt: new Date(Date.now() - 10 * MIN),
+        },
+      });
+      return o;
+    },
+    "a reply in doubt": async () => {
+      const o = await doubt(["refused"]);
+      await tenMinutesOn(o);
+      return o;
+    },
+  };
+  for (const [asked, arrange] of Object.entries(ASKED))
+    for (const [what, over, how] of KINDS) {
+      const ends =
+        asked === "a reply in doubt" ? how.settlesDoubt : how.answers;
+      test(`${asked}, then ${what}: ${ends ? "answered" : "the team has it"}`, async () => {
+        await suDb.inbox.update({
+          where: { id: world.inboxDbId },
+          data: { provider: "baileys" },
+        });
+        const o = await arrange();
+        cw.messages.push(ours(30, over));
+        await next(o);
+        await suDb.inbox.update({
+          where: { id: world.inboxDbId },
+          data: { provider: null },
+        });
+        expect(cw.status).toBe(ends ? "pending" : "open");
+        expect(cw.notes).toHaveLength(ends ? 0 : 1);
+        expect((await rowOf(o)).status).toBe("DONE");
+      });
+    }
+
+  for (const [what, over, late] of [
+    ["a person's reply", { sender: { id: 3, type: "user" } }, true],
+    ["an automation's message", { sender: null }, false],
+  ] as const)
+    test(`${what} written between the first read and the opening of a blank message ${late ? "keeps it with the agent" : "stops nothing"}`, async () => {
+      const o = await ASKED["a blank message lost"]();
+      const faked = globalThis.fetch;
+      let reads = 0;
+      globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+        const read =
+          (init?.method ?? "GET") === "GET" &&
+          String(i instanceof Request ? i.url : i).includes("/messages");
+        const answer = await faked(i, init);
+        if (read && ++reads === 2) cw.messages.push(ours(30, over));
+        return answer;
+      }) as typeof fetch;
+      await next(o);
+      globalThis.fetch = faked;
+      expect(reads).toBeGreaterThan(2);
+      expect(cw.status).toBe(late ? "pending" : "open");
+      await next(o);
+      expect(cw.status).toBe(late ? "pending" : "open");
+      expect(cw.notes).toHaveLength(late ? 0 : 1);
+    });
+
+  // A burst flushed once, as the scheduler runs it.
+  async function burst(sends: (typeof cw)["sends"], model: () => unknown) {
+    const night = await owed("resume", {});
+    await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+    await suDb.agent.update({
+      where: { id: world.agentId },
+      data: {
+        settings: {
+          debounce: { enabled: true },
+          ...inParts,
+          sendImage: { allowedHosts: ["cdn.loja.com.br"] },
+        },
+      },
+    });
+    const threadId = night.dedupeKey.slice(night.dedupeKey.indexOf(":") + 1);
+    const job = await suDb.schedulerJob.create({
+      data: {
+        tenantId: world.tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: `debounce:${threadId}`,
+        runAt: new Date(),
+        status: "CLAIMED",
+        attempts: 1,
+        payload: { threadId, lastMessageId: 10 },
+      },
+    });
+    cw.sends = sends;
+    const flush = () =>
+      flushDebounceJob({
+        job: job as unknown as ClaimedJob,
+        base: appDb,
+        deps: {
+          makeModel: model as never,
+          sleep: async () => {},
+          imageDeps: {
+            fetchImpl: (async () =>
+              new Response(
+                Buffer.from(
+                  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                  "base64",
+                ),
+                { headers: { "content-type": "image/png" } },
+              )) as unknown as typeof fetch,
+            assertSafe: async (u: string) => new URL(u),
+          },
+        },
+      }).then(
+        () => "done",
+        () => "threw",
+      );
+    const first = await flush();
+    const dedupeKey = lostTurnDedupeKey(threadId);
+    const armed = await suDb.schedulerJob.findFirst({
+      where: { tenantId: world.tenantId, dedupeKey },
+    });
+    return {
+      id: night.id,
+      rowId: armed?.id ?? 0n,
+      dedupeKey,
+      armed,
+      first,
+      job,
+      flush,
+    };
+  }
+  const says = (text: string) => () =>
+    new FakeListChatModel({ responses: [text] });
+  const REFUSED: Record<string, () => unknown> = {
+    "a text": says("Entregamos sim."),
+    "only a file": () =>
+      new ScriptedSilenceModel([
+        {
+          text: "",
+          calls: [
+            {
+              name: "send_image",
+              args: { url: "https://cdn.loja.com.br/mapa.png" },
+            },
+          ],
+        },
+        { text: "" },
+      ]),
+  };
+  for (const [what, model] of Object.entries(REFUSED))
+    test(`a burst whose answer, ${what}, was refused reaches the team once, and is not answered again`, async () => {
+      const o = await burst(["turned down"], model);
+      expect(o.first).toBe("threw");
+      expect(cw.tried).toHaveLength(1);
+      expect(o.armed?.status).toBe("PENDING");
+      // The flush still has a try: the row waits for it.
+      await suDb.schedulerJob.update({
+        where: { id: o.job.id },
+        data: { status: "PENDING" },
+      });
+      await next(o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect(await o.flush()).toBe("done");
+      expect(cw.tried).toHaveLength(1);
+      await suDb.schedulerJob.update({
+        where: { id: o.job.id },
+        data: { status: "DONE" },
+      });
+      await next(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain("não conseguiu responder");
+      expect((await rowOf(o)).status).toBe("DONE");
+      expect(cw.tried).toHaveLength(1);
+    });
+
+  test("a burst whose tries all fail afterwards tells the team once", async () => {
+    const o = await burst(["turned down"], says("Entregamos sim."));
+    await suDb.schedulerJob.update({
+      where: { id: o.job.id },
+      data: { status: "DEAD", attempts: 5 },
+    });
+    await announceDeadDebounceFlush(
+      o.job as unknown as ClaimedJob,
+      "Chatwoot API 503",
+      appDb,
+    );
+    expect(cw.status).toBe("open");
+    await next(o);
+    expect(cw.notes).toHaveLength(1);
+  });
+
+  test("a burst with part of its answer delivered and Chatwoot up leaves nothing owed", async () => {
+    const o = await burst(["lands", "turned down"], says(TWO_PARTS));
+    expect(o.first).toBe("done");
+    expect(said()).toHaveLength(1);
+    expect(o.armed).toBeNull();
+  });
+
+  test("a burst whose model failed is left to its own tries", async () => {
+    const o = await burst(
+      [],
+      () => new FailingModel(new Error("model provider returned 503")),
+    );
+    expect(o.first).toBe("threw");
+    expect(o.armed).toBeNull();
+  });
+
   const TWO_PARTS =
     "Entregamos sim, todos os dias da semana.\n\nQual é o seu bairro, por favor?";
   const inParts = { split: { enabled: true, minDelayMs: 0, maxDelayMs: 0 } };
@@ -2298,6 +2574,28 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
   test("half a reply does not answer the message even when nothing in it is for a model", async () => {
     const o = await doubt(["lands", "refused"], TWO_PARTS, inParts);
     Object.assign(cw.messages[0] ?? {}, { content: "" });
+    await expectIncomplete(o);
+  });
+
+  test("the file of a reply whose text is missing does not answer a blank message", async () => {
+    const o = await doubt(["refused"]);
+    const row = await rowOf(o);
+    const payload = row.payload as { reply: object };
+    await suDb.schedulerJob.update({
+      where: { id: o.rowId },
+      data: {
+        payload: { ...payload, reply: { ...payload.reply, partial: true } },
+      },
+    });
+    Object.assign(cw.messages[0] ?? {}, { content: "" });
+    cw.messages.push(
+      ours(30, {
+        ...named("engine:a"),
+        attachments: [
+          { id: 1, file_type: "image", data_url: "https://x/y.png" },
+        ],
+      }),
+    );
     await expectIncomplete(o);
   });
 

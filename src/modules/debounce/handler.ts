@@ -80,7 +80,10 @@ import {
   clearConversationError,
   recordConversationError,
 } from "@/modules/conversations/error";
-import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import {
+  announceFailedTurn,
+  oweLostTurn,
+} from "@/modules/conversations/failure-note";
 import { settleHolder } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
@@ -1204,6 +1207,7 @@ export async function coalesceAndRunTurn(
   let foldedIn = false;
   // Whether an answer reached the customer, reported on the way out of the turn (`settlementOf`).
   let answerDelivery: AnswerDelivery | null = null;
+  let claimed = false;
   // The operator lines of the burst's marks, written once the turn has released its claim.
   let doubtLines: () => Promise<number> = async () => 0;
   // Whether the job's record of the doubt and the burst's marks were written: two writes, so rows held
@@ -1317,9 +1321,29 @@ export async function coalesceAndRunTurn(
       messageIds: inTurn.map((m) => m.id),
       silenceUpTo: pending.findLast((m) => !m.isReaction)?.id ?? null,
       initiatedBy: ctx.initiatedBy,
+      onWon: () => {
+        claimed = true;
+      },
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },
   }).catch(async (e: unknown) => {
+    // The send failed for certain, and the claim keeps every retry of the flush from answering. Only a
+    // doubt left a row of its own by now.
+    if (
+      ctx.job &&
+      claimed &&
+      answerDelivery === null &&
+      (await ctx.stillWanted?.({ strict: false })) !== false
+    )
+      await oweLostTurn({
+        tenantId,
+        instanceId,
+        chatwootConversationId: conversationId,
+        messageId: Math.min(...inTurn.map((m) => m.id)),
+        newestMessageId: Math.max(...inTurn.map((m) => m.id)),
+        error: e,
+        base,
+      });
     if (answerDelivery === "unconfirmed" && !doubtRecorded())
       await recordDoubt();
     // NOTE: a burst whose rows were all closed before the turn has no row to carry the operator's

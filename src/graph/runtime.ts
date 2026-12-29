@@ -511,6 +511,8 @@ export interface RunLoadedTurnParams {
     // Who asked, forwarded to the claim, which decides from it whether a deliberate silence may be
     // overturned (`ReplyInitiator`).
     initiatedBy: ReplyInitiator;
+    // The claim is this turn's, one statement before its first send. It is never given back.
+    onWon?: () => void;
     // Why the claim was lost. The outcome word cannot carry it: every loss stands down the same way,
     // but a partial conflict leaves messages nobody claimed and nothing scheduled for them.
     onLost?: (reason: "claimed" | "handled" | "dispensed" | "partial") => void;
@@ -957,6 +959,7 @@ export async function runLoadedTurn(
       base,
     });
     if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
+    if (claim.won) target.onWon?.();
     if (claim.won && claim.alsoClaimed)
       target.onAlsoClaimed?.(claim.alsoClaimed);
     if (!claim.won) {
@@ -988,6 +991,7 @@ export async function runLoadedTurn(
       base,
     });
     if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
+    if (claim.won) target.onWon?.();
     if (claim.won && claim.alsoClaimed)
       target.onAlsoClaimed?.(claim.alsoClaimed);
     transferDecided = claim.won;

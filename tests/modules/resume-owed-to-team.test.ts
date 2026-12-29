@@ -3479,6 +3479,366 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
       });
     });
 
+  describe("a burst whose process died after claiming the reply", () => {
+    // What the death leaves: the messages claimed, nothing in doubt and no error, and the job back in line.
+    async function died(
+      over: {
+        settings?: object;
+        last?: number;
+        claimed?: number[];
+        reason?: "CLAIMED" | "DISPENSED";
+        minutesAgo?: number;
+        conv?: object;
+      } = {},
+    ) {
+      const night = await owed("resume", {});
+      await suDb.schedulerJob.delete({ where: { id: night.rowId } });
+      await suDb.agent.update({
+        where: { id: world.agentId },
+        data: {
+          settings: { debounce: { enabled: true }, ...over.settings },
+        },
+      });
+      const claimed = over.claimed ?? [10];
+      const claimedAt = new Date(Date.now() - (over.minutesAgo ?? 10) * MIN);
+      await suDb.messageReplyClaim.createMany({
+        data: claimed.map((messageId) => ({
+          tenantId: world.tenantId,
+          conversationId: night.id,
+          messageId,
+          reason: over.reason ?? ("CLAIMED" as const),
+          createdAt: claimedAt,
+        })),
+      });
+      await suDb.conversation.update({
+        where: { id: night.id },
+        data: {
+          lastRepliedMessageId: Math.max(...claimed),
+          lastRepliedAt: claimedAt,
+          ...over.conv,
+        },
+      });
+      const threadId = night.dedupeKey.slice(night.dedupeKey.indexOf(":") + 1);
+      const job = await suDb.schedulerJob.create({
+        data: {
+          tenantId: world.tenantId,
+          kind: "DEBOUNCE",
+          dedupeKey: `debounce:${threadId}`,
+          runAt: new Date(),
+          status: "CLAIMED",
+          attempts: 1,
+          payload: { threadId, lastMessageId: over.last ?? 10 },
+        },
+      });
+      let asked = 0;
+      const dedupeKey = lostTurnDedupeKey(threadId);
+      const o = { id: night.id, rowId: 0n, dedupeKey };
+      const flush = async () => {
+        const result = await flushDebounceJob({
+          job: job as unknown as ClaimedJob,
+          base: appDb,
+          deps: {
+            makeModel: () => {
+              asked += 1;
+              return new FakeListChatModel({ responses: ["Entregamos sim."] });
+            },
+            sleep: async () => {},
+          },
+        });
+        const row = await suDb.schedulerJob.findFirst({
+          where: { tenantId: world.tenantId, dedupeKey },
+        });
+        o.rowId = row?.id ?? 0n;
+        return { result: result as { outcome: string }, row };
+      };
+      const jobEnds = () =>
+        suDb.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "DONE" },
+        });
+      return { o, flush, jobEnds, job, threadId, asked: () => asked };
+    }
+    // The row to its end, each look past the wait before it.
+    const settle = async (o: Owed) => {
+      for (let i = 0; i < 3; i++) {
+        await next(o);
+        await aMinuteOn(o);
+      }
+    };
+    const reachesTeam = async (o: Owed) => {
+      await settle(o);
+      expect(cw.status).toBe("open");
+      expect(cw.notes).toHaveLength(1);
+      expect(cw.notes[0]).toContain("não conseguiu responder");
+      expect(cw.tried).toEqual([]);
+      expect((await rowOf(o)).status).toBe("DONE");
+    };
+    const staysWithAgent = async (o: Owed) => {
+      await settle(o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect((await rowOf(o)).status).toBe("DONE");
+    };
+
+    test("the next flush leaves the row, and the team has it once", async () => {
+      const d = await died();
+      const { result, row } = await d.flush();
+      expect(result.outcome).toBe("done");
+      expect(row?.payload).toMatchObject({
+        sinceMessageId: 10,
+        lastSilencedId: 10,
+      });
+      await d.jobEnds();
+      await reachesTeam(d.o);
+      expect(d.asked()).toBe(0);
+    });
+
+    test("a row an older message left, ended since, does not settle this one", async () => {
+      const d = await died();
+      await suDb.schedulerJob.create({
+        data: {
+          tenantId: world.tenantId,
+          kind: KIND,
+          dedupeKey: d.o.dedupeKey,
+          runAt: new Date(),
+          status: "DONE",
+          payload: {
+            threadId: d.threadId,
+            agentId: String(world.agentId),
+            sinceMessageId: 8,
+            lastSilencedId: 8,
+          },
+        },
+      });
+      const { row } = await d.flush();
+      expect(row?.status).toBe("PENDING");
+      expect(row?.payload).toMatchObject({ sinceMessageId: 10 });
+    });
+
+    test("every message of the burst is owed", async () => {
+      cw.messages.unshift(customer(9));
+      const d = await died({ claimed: [9, 10] });
+      expect((await d.flush()).row?.payload).toMatchObject({
+        sinceMessageId: 9,
+        lastSilencedId: 10,
+      });
+    });
+
+    test("the customer wrote only something blank since: still owed, and nobody judges it as nothing to answer", async () => {
+      cw.messages.push({ ...customer(11), content: "" });
+      const d = await died({ last: 11 });
+      expect((await d.flush()).row?.payload).toMatchObject({
+        sinceMessageId: 10,
+        lastSilencedId: 10,
+      });
+      expect(
+        await suDb.schedulerJob.count({
+          where: { tenantId: world.tenantId, kind: "NOTHING_TO_ANSWER" },
+        }),
+      ).toBe(0);
+      await d.jobEnds();
+      await reachesTeam(d.o);
+    });
+
+    test("the account went over its spend ceiling since: still owed", async () => {
+      const monthStart = new Date(
+        Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
+      );
+      const { settings } = await suDb.tenant.findUniqueOrThrow({
+        where: { id: world.tenantId },
+      });
+      await suDb.tenant.update({
+        where: { id: world.tenantId },
+        data: {
+          settings: { spendCeiling: { enabled: true, monthlyInboxUsd: 10 } },
+        },
+      });
+      await suDb.spendCostSnapshot.create({
+        data: {
+          tenantId: world.tenantId,
+          source: "inbox",
+          monthStart,
+          costUsd: 99,
+          polledAt: new Date(),
+        },
+      });
+      try {
+        const d = await died();
+        expect((await d.flush()).row?.status).toBe("PENDING");
+        await d.jobEnds();
+        await reachesTeam(d.o);
+      } finally {
+        await suDb.spendCostSnapshot.deleteMany({
+          where: { tenantId: world.tenantId },
+        });
+        await suDb.tenant.update({
+          where: { id: world.tenantId },
+          data: { settings: settings as object },
+        });
+      }
+    });
+
+    test("the same job back twice more: one row, one note, also once the team gave it back", async () => {
+      const d = await died();
+      const first = (await d.flush()).row;
+      const again = (await d.flush()).row;
+      expect(again).toEqual(first);
+      await d.jobEnds();
+      await reachesTeam(d.o);
+      cw.status = "pending";
+      await suDb.conversation.update({
+        where: { id: d.o.id },
+        data: { status: "pending", statusClaimUntil: null },
+      });
+      expect((await d.flush()).row?.status).toBe("DONE");
+      expect(await lostRows()).toBe(1);
+      await settle(d.o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toHaveLength(1);
+    });
+
+    for (const [what, reply] of [
+      ["the whole reply left", { fazer_ai_send_id: "reply:k:a" }],
+      ["on a Chatwoot that stores no send id, the reply left", {}],
+    ] as const)
+      test(`${what} just before the death: the conversation stays with the agent`, async () => {
+        cw.messages.push(ours(20, { content_attributes: reply }));
+        const d = await died();
+        await d.flush();
+        await d.jobEnds();
+        await staysWithAgent(d.o);
+      });
+
+    test("part of the reply left and the death took the rest: the conversation stays with the agent", async () => {
+      cw.messages.push(
+        ours(20, { content_attributes: { fazer_ai_send_id: "reply:k:a" } }),
+      );
+      const d = await died({ settings: inParts });
+      await d.flush();
+      await d.jobEnds();
+      await staysWithAgent(d.o);
+    });
+
+    test("the customer wrote again and the agent answered before the row ran: the conversation stays with the agent", async () => {
+      const d = await died();
+      await d.flush();
+      await d.jobEnds();
+      expect(await writesAgain(d.o, 11)).toBe(1);
+      await settle(d.o);
+      expect(cw.status).toBe("pending");
+      expect(cw.notes).toEqual([]);
+      expect(cw.tried).toHaveLength(1);
+      expect((await rowOf(d.o)).status).toBe("DONE");
+    });
+
+    test("only the word of a slow tool had left: the team has it", async () => {
+      cw.messages.push(
+        ours(20, { content_attributes: { fazer_ai_send_id: "engine:a" } }),
+      );
+      const d = await died();
+      await d.flush();
+      await d.jobEnds();
+      await reachesTeam(d.o);
+    });
+
+    test("another turn is still sending: the row waits for it, and its reply ends it", async () => {
+      const d = await died({ minutesAgo: 0 });
+      await d.flush();
+      await d.jobEnds();
+      // Past the first wait with the claim seconds old, and then with that turn still running.
+      await next(d.o);
+      expect((await rowOf(d.o)).status).toBe("PENDING");
+      await suDb.messageReplyClaim.updateMany({
+        where: { conversationId: d.o.id },
+        data: { createdAt: new Date(Date.now() - 20 * MIN) },
+      });
+      markTurnInFlight(d.threadId);
+      try {
+        for (let i = 0; i < 3; i++) {
+          await next(d.o);
+          await aMinuteOn(d.o);
+        }
+        expect(cw.status).toBe("pending");
+        expect(cw.notes).toEqual([]);
+        expect((await rowOf(d.o)).status).toBe("PENDING");
+      } finally {
+        clearTurnInFlight(d.threadId);
+      }
+      cw.messages.push(
+        ours(20, { content_attributes: { fazer_ai_send_id: "reply:k:a" } }),
+      );
+      await staysWithAgent(d.o);
+    });
+
+    test("the run that holds the claim is alive in this process: the next flush waits and leaves no row", async () => {
+      const d = await died({ minutesAgo: 0 });
+      markTurnInFlight(d.threadId);
+      try {
+        const { result, row } = await d.flush();
+        expect(result.outcome).toBe("reschedule");
+        expect(row).toBeNull();
+      } finally {
+        clearTurnInFlight(d.threadId);
+      }
+    });
+
+    test("a message the agent chose not to answer leaves no row", async () => {
+      const d = await died({ reason: "DISPENSED" });
+      expect((await d.flush()).row).toBeNull();
+    });
+
+    test("a claim a finished turn left below the handled mark leaves no row", async () => {
+      const d = await died({ conv: { lastHandledMessageId: 10 } });
+      expect((await d.flush()).row).toBeNull();
+    });
+
+    test("a message newer than the job's own is not this flush's to judge", async () => {
+      cw.messages.push(customer(11));
+      const d = await died({ claimed: [11], reason: "CLAIMED" });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId: world.tenantId,
+          conversationId: d.o.id,
+          messageId: 10,
+          reason: "DISPENSED",
+        },
+      });
+      expect((await d.flush()).row).toBeNull();
+    });
+
+    for (const [what, after] of [
+      ["a /reset since", { resetAtMessageId: 12 }],
+      [
+        "a person holds the conversation",
+        { status: "open", assigneeType: "User", assigneeId: 55 },
+      ],
+    ] as const)
+      test(`${what}: no row`, async () => {
+        const d = await died({ conv: after });
+        expect((await d.flush()).row).toBeNull();
+      });
+
+    test("a /reset that called the job off: no row", async () => {
+      const d = await died();
+      await retireJobsByDedupeKey(
+        world.tenantId,
+        "DEBOUNCE",
+        d.job.dedupeKey,
+        appDb,
+      );
+      expect((await d.flush()).row).toBeNull();
+    });
+
+    for (const what of ["switched off", "set to only watch"] as const)
+      test(`an agent ${what} since: the row opens nothing by itself`, async () => {
+        const d = await died();
+        await CHANGES[what](true);
+        await d.flush().catch(() => null);
+        expect(cw.status).toBe("pending");
+        expect(await lostRows()).toBe(0);
+      });
+  });
+
   describe("whenever the agent marks the messages as read", () => {
     beforeAll(async () => {
       await suDb.inbox.update({
@@ -3715,6 +4075,75 @@ describe.skipIf(!dbUp)("a conversation still owed to the team", () => {
     expect(cw.notes).toEqual([]);
     expect((await rowOf(o)).status).toBe("DONE");
   }
+
+  // Sent by the tool while the model still works, so it is no part of the reply the runtime sends.
+  test("a file a tool sent landed, and the closing text did not: the team is told the reply is incomplete", async () => {
+    const credential = await suDb.vaultEntry.create({
+      data: {
+        tenantId: world.tenantId,
+        name: `drive-${seq}`,
+        kind: "google_oauth",
+        secret: encryptJson({
+          clientId: "c",
+          clientSecret: "s",
+          accessToken: "a",
+          refreshToken: "r",
+          expiresAt: Date.now() + 60 * MIN,
+        }),
+      },
+    });
+    const drive = await suDb.integrationInstance.create({
+      data: {
+        tenantId: world.tenantId,
+        catalogType: "GOOGLE_DRIVE",
+        name: "Drive",
+        credentialRef: `vault:${credential.id}`,
+        config: {},
+      },
+    });
+    const granted = await suDb.agentToolSelection.create({
+      data: {
+        tenantId: world.tenantId,
+        agentId: world.agentId,
+        source: "INTEGRATION",
+        integrationInstanceId: drive.id,
+        enabledTools: ["drive_send_file"],
+        knowledgeBaseIds: [],
+      },
+    });
+    const faked = globalThis.fetch;
+    globalThis.fetch = (async (i: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(i instanceof Request ? i.url : i);
+      if (!url.includes("googleapis.com")) return faked(i, init);
+      return url.includes("alt=media")
+        ? new Response("%PDF-1.4")
+        : json({ name: "tabela.pdf", mimeType: "application/pdf", size: "8" });
+    }) as typeof fetch;
+    try {
+      const o = await burst(
+        ["lands", "refused"],
+        () =>
+          new ScriptedSilenceModel([
+            {
+              text: "",
+              calls: [{ name: "drive_send_file", args: { fileId: "f1" } }],
+            },
+            { text: "Segue a tabela." },
+          ]),
+      );
+      expect(cw.tried).toHaveLength(2);
+      await suDb.schedulerJob.update({
+        where: { id: o.job.id },
+        data: { status: "DONE" },
+      });
+      cw.down = false;
+      await expectIncomplete(o);
+    } finally {
+      await suDb.agentToolSelection.delete({ where: { id: granted.id } });
+      await suDb.integrationInstance.delete({ where: { id: drive.id } });
+      await suDb.vaultEntry.delete({ where: { id: credential.id } });
+    }
+  });
 
   for (const [sends, first] of [
     [["lands", "refused"], "confirmed"],

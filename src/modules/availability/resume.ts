@@ -145,12 +145,15 @@ export async function armLostTurn(params: {
   told: boolean;
   opening: boolean;
   reply?: ReplyInDoubt;
+  // For a caller that infers the loss from the claim, which stays for good: a row that already took the
+  // message, ended or not, has settled it, and arming again would open a conversation given back since.
+  once?: boolean;
   now?: Date;
   base?: PrismaClient;
-}): Promise<void> {
+}): Promise<boolean> {
   const { tenantId, threadId } = params;
   const now = params.now ?? new Date();
-  await retryWhileTransactionNeverStarted(
+  return retryWhileTransactionNeverStarted(
     () =>
       runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) => {
         // The row is read and then written: two failures of one conversation take turns.
@@ -166,7 +169,7 @@ export async function armLostTurn(params: {
           select: { inbox: { select: { agentId: true } } },
         });
         const agentId = conv?.inbox?.agentId;
-        if (!agentId) return;
+        if (!agentId) return false;
         const dedupeKey = lostTurnDedupeKey(threadId);
         const newest = params.newestMessageId ?? params.messageId;
         const row = await db.schedulerJob.findUnique({
@@ -179,6 +182,8 @@ export async function armLostTurn(params: {
           },
           select: { status: true, payload: true },
         });
+        if (params.once && row && (lastSilencedOf(row.payload) ?? 0) >= newest)
+          return false;
         const live =
           row?.status === "PENDING" || row?.status === "CLAIMED"
             ? (row.payload as Record<string, unknown>)
@@ -189,7 +194,7 @@ export async function armLostTurn(params: {
           live?.reply &&
           (lastSilencedOf(live) ?? 0) >= newest
         )
-          return;
+          return false;
         // The team was told once for as long as the conversation is not opened.
         const told = params.told || live?.teamTold === true;
         await upsertJobRow(db, {
@@ -211,6 +216,7 @@ export async function armLostTurn(params: {
           },
           rearm: "new-work",
         });
+        return true;
       }),
     { label: `lost turn arm (thread=${threadId})` },
   );

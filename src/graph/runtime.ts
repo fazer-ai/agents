@@ -3814,7 +3814,7 @@ async function runScopedTurnBody(
           newestMessageId: Math.max(...asked),
           reply: {
             ...sentReply,
-            partial: deliveredBalloons !== null || sentAttachment,
+            partial: answer === "delivered",
           },
           error: new Error(
             "o Chatwoot não confirmou o envio da resposta, e ela não está na conversa",

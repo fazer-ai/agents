@@ -407,7 +407,8 @@ export async function announceFailedTurn(
   return result;
 }
 
-// Arms the row, for a caller that could not even try. Best-effort, like the announcement.
+// Arms the row, for a caller that could not even try, and says whether it did. Best-effort, like the
+// announcement.
 export async function oweLostTurn(
   p: Pick<
     FailedTurn,
@@ -418,10 +419,11 @@ export async function oweLostTurn(
     told?: boolean;
     opening?: boolean;
     reply?: ReplyInDoubt;
+    once?: boolean;
   },
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await armLostTurn({
+    return await armLostTurn({
       tenantId: p.tenantId,
       threadId: chatwootThreadId(
         p.tenantId,
@@ -436,6 +438,7 @@ export async function oweLostTurn(
       told: p.told ?? false,
       opening: p.opening ?? false,
       reply: p.reply,
+      once: p.once,
       base: p.base,
     });
   } catch (err) {
@@ -443,6 +446,7 @@ export async function oweLostTurn(
       { err, conversationId: String(p.chatwootConversationId) },
       "conversations: the hand-over of a lost turn could not be armed again",
     );
+    return false;
   }
 }
 

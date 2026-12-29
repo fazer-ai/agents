@@ -14,6 +14,7 @@ import {
   loadAgentConfig,
   withMessageAge,
 } from "@/graph/prepare";
+import { resetLandedAfter } from "@/graph/reset-episode";
 import {
   type PostVerdict,
   type RunAgentTurnOutcome,
@@ -2408,6 +2409,17 @@ export async function flushDebounceJob(
     reactionArmed: readReactionArmed(job.payload),
     reactionFrom: readReactionFrom(job.payload),
   };
+  const armInterrupted = (page: readonly ChatwootMessageRow[]) =>
+    armInterruptedBurst({
+      job,
+      tenantId,
+      instanceId,
+      conversationId,
+      convDbId: ctx.convDbId,
+      handledUpTo: ctx.watermark,
+      page,
+      base,
+    });
   // Nothing left to answer means nothing to refuse: a retry after an attempt that answered and
   // died before completing must not send a refusal. Only while the scalar speaks for the whole
   // backlog (no per-message floor); otherwise the `over` branch re-selects and stays silent if empty.
@@ -2499,6 +2511,7 @@ export async function flushDebounceJob(
   };
   // And an empty burst (deleted, or nothing answerable) has nothing to refuse either. Asked
   // with the turn's own selection, and only when over the ceiling: the other states select for real.
+  let ceilingPage: ChatwootMessageRow[] = [];
   const ceilingBurst =
     flushCeiling?.state === "over"
       ? await selectAnswerableBurst(
@@ -2512,6 +2525,9 @@ export async function flushDebounceJob(
             settings: ctx.settings,
             label: "debounce flush",
             catchUp: flushCatchUp,
+            onEmptyBurst: (page) => {
+              ceilingPage = page;
+            },
           },
           base,
           deps,
@@ -2522,6 +2538,7 @@ export async function flushDebounceJob(
       "debounce flush: over the ceiling with nothing to answer (conv=%s) — the burst is empty, so there is no refusal to report",
       String(conversationId),
     );
+    await armInterrupted(ceilingPage);
     return { outcome: "done" };
   }
   // Asked only when there is something to say: `allowed` writes nothing, so the common flush pays no
@@ -2952,9 +2969,11 @@ export async function flushDebounceJob(
         ? job.payload.lastMessageId
         : null;
     let unanswerable = false;
+    let emptyPage: ChatwootMessageRow[] = [];
     const outcome = await coalesceAndRunTurn(
       {
         onEmptyBurst: (page) => {
+          emptyPage = page;
           unanswerable = page.some(
             (m) =>
               m.id === triggerId &&
@@ -3028,9 +3047,16 @@ export async function flushDebounceJob(
         base,
       });
     }
+    const interrupted =
+      outcome === "empty" && (await armInterrupted(emptyPage));
     // NOTE: Nothing to answer: the flush does not decide the conversation's fate on the hot path; it
     // arms the delayed judgement, which reads everything fresh.
-    if (outcome === "empty" && unanswerable && ctx.convDbId !== null) {
+    if (
+      outcome === "empty" &&
+      unanswerable &&
+      !interrupted &&
+      ctx.convDbId !== null
+    ) {
       await armNothingToAnswer({
         tenantId,
         instanceId,
@@ -3163,6 +3189,50 @@ export async function flushDebounceJob(
     // the stretch before it.
     clearFlushHold(graphThreadId);
   }
+}
+
+// The process can die between the reply claim and the end of the send. The claim is never given back, so the
+// next flush finds the messages taken and nothing to answer, and no code of the run that died is left to
+// say so. A message claimed above the handled mark is that state, and also a turn still sending or a reply
+// that left just before the death: the `lost:` row tells them apart, from the claim's age and the thread.
+async function armInterruptedBurst(p: {
+  job: ClaimedJob;
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  convDbId: bigint;
+  handledUpTo: number | null | undefined;
+  page: readonly ChatwootMessageRow[];
+  base: PrismaClient;
+}): Promise<boolean> {
+  const armedUpTo = readLastMessageId(p.job.payload);
+  if (armedUpTo === null) return false;
+  const ids = pendingIncoming([...p.page], p.handledUpTo ?? null)
+    .map((m) => m.id)
+    .filter((id) => id <= armedUpTo);
+  if (ids.length === 0) return false;
+  const state = await readSelectionState({
+    tenantId: p.tenantId,
+    conversationDbId: p.convDbId,
+    messageIds: ids,
+    base: p.base,
+  });
+  const taken = ids.filter(
+    (id) => state.claimed.has(id) && !resetLandedAfter(id, state.resetAt),
+  );
+  if (taken.length === 0 || (await jobRetired(p.job, p.base))) return false;
+  return oweLostTurn({
+    tenantId: p.tenantId,
+    instanceId: p.instanceId,
+    chatwootConversationId: p.conversationId,
+    messageId: Math.min(...taken),
+    newestMessageId: Math.max(...taken),
+    once: true,
+    error: new Error(
+      "o processo parou antes de confirmar o envio da resposta, e ela não está na conversa",
+    ),
+    base: p.base,
+  });
 }
 
 // Production handler: no injected deps (real client/model/checkpointer).

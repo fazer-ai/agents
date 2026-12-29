@@ -37,7 +37,6 @@ function withTextOnly(m: AIMessage): AIMessage {
         (m.tool_calls ?? []).map((c) => [c.id, FOREIGN_CALL_SIGNATURE]),
       ),
     },
-    response_metadata: m.response_metadata,
     usage_metadata: m.usage_metadata,
     id: m.id,
     name: m.name,

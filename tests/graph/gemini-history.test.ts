@@ -118,6 +118,27 @@ describe("a thread with turns another provider wrote, sent to Gemini", () => {
     });
   }
 
+  // With LC_OUTPUT_VERSION=v1 the stored turn carries `output_version`, which makes a message built
+  // with it repeat its calls as content blocks.
+  test("a turn stored as standard content still sends each call once", async () => {
+    const parts = await sentParts([
+      new HumanMessage("Where is my order?"),
+      new AIMessage({
+        content: [{ type: "text", text: "Checking." }],
+        tool_calls: [{ id: "t1", name: "get_order", args: { id: 7 } }],
+        response_metadata: { model_provider: "openai", output_version: "v1" },
+      }),
+      new ToolMessage({ content: "shipped", tool_call_id: "t1" }),
+    ]);
+    expect(parts[1]).toEqual([
+      { text: "Checking." },
+      {
+        functionCall: { name: "get_order", args: { id: 7 } },
+        thoughtSignature: "skip_thought_signature_validator",
+      },
+    ]);
+  });
+
   test("Gemini's own calls keep the signatures they came with", async () => {
     // As the adapter stores them: one signature, on the first of the parallel calls.
     for (const response_metadata of [{ model_provider: "google-genai" }, {}]) {

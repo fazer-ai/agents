@@ -11,7 +11,12 @@ import {
   parseSchedule,
   type Schedule,
 } from "@/modules/business-hours/hours";
-import { dedupeKeyStartsWith, upsertJobRow } from "@/modules/scheduler/service";
+import {
+  dedupeKeyStartsWith,
+  OWES_TEAM,
+  OWES_TEAM_ERROR,
+  upsertJobRow,
+} from "@/modules/scheduler/service";
 
 // The answer a closed schedule still owes (`outOfHoursAction: "answer_at_opening"`): the message
 // silenced out of hours arms one RESUME_AT_OPENING row per conversation for the next opening, and
@@ -72,6 +77,35 @@ export async function armOpenForTeam(params: {
   );
 }
 
+// The team got the conversation on this message, so the row of it or of an older one has nothing left to
+// open, whatever happens to the conversation next. Called once Chatwoot took the opening, and told by
+// message id: in any doubt the row stays and opens it again. One statement, so a newer message arming the
+// row at the same time keeps it. The marks are those of `retireJobsByDedupeKeyOn`, for a run on its way.
+export async function settleOpenForTeam(params: {
+  tenantId: bigint;
+  threadId: string;
+  openedOnMessageId: number;
+  base?: PrismaClient;
+}): Promise<void> {
+  const { tenantId, threadId, openedOnMessageId } = params;
+  const stamp = JSON.stringify({ cancelledAt: new Date().toISOString() });
+  await runScopedOn(
+    params.base ?? basePrisma,
+    sysCtx(tenantId),
+    (db) => db.$executeRaw`
+      UPDATE scheduler_jobs
+         SET status = 'DONE',
+             payload = payload || ${stamp}::jsonb,
+             claim_seq = claim_seq + 1,
+             updated_at = now()
+       WHERE tenant_id = ${tenantId}
+         AND kind = 'RESUME_AT_OPENING'
+         AND dedupe_key = ${openForTeamDedupeKey(threadId)}
+         AND status IN ('PENDING', 'CLAIMED')
+         AND (payload->>'sinceMessageId')::int <= ${openedOnMessageId}`,
+  );
+}
+
 // A night's conversations are spread over the first minutes of the opening, so their replies do not
 // all leave together and the customers writing at that moment find the model free.
 export const RESUME_SPREAD_MS = 5 * 60_000;
@@ -114,6 +148,31 @@ export interface ResumePayload {
   notOwed: number[];
   // The run opens the conversation for the team instead of answering it.
   openForTeam: boolean;
+  // Set once the tries ran out: what is left is handing the conversation to the team.
+  owed: OwedToTeam | null;
+}
+
+export interface OwedToTeam {
+  since: Date;
+  error: string | null;
+  // The failure note already went out, so another try only opens the conversation.
+  told: boolean;
+  // A late try asked Chatwoot to open it, so an open conversation with nobody on it may be its work.
+  opening: boolean;
+}
+
+function owedToTeamOf(payload: Record<string, unknown>): OwedToTeam | null {
+  const at = payload[OWES_TEAM];
+  if (typeof at !== "string") return null;
+  const since = new Date(at);
+  if (Number.isNaN(since.getTime())) return null;
+  const error = payload[OWES_TEAM_ERROR];
+  return {
+    since,
+    error: typeof error === "string" && error !== "" ? error : null,
+    told: payload.teamTold === true,
+    opening: payload.teamOpening === true,
+  };
 }
 
 export function readResumePayload(
@@ -136,6 +195,7 @@ export function readResumePayload(
         lastSilencedId: lastSilencedOf(payload),
         notOwed: notOwedOf(payload),
         openForTeam: payload.openForTeam === true,
+        owed: owedToTeamOf(payload),
       };
 }
 
@@ -360,7 +420,8 @@ export async function retimeResumesOfAgents(
       );
       return rows.flatMap((row) => {
         const p = readResumePayload(row.payload as Prisma.JsonObject);
-        if (!p || !hoursOf.has(p.agentId)) return [];
+        // A row that owes the team the conversation waits for no opening.
+        if (!p || p.owed !== null || !hoursOf.has(p.agentId)) return [];
         const runAt = resumeRunAt(
           hoursOf.get(p.agentId) ?? null,
           now,

@@ -6,6 +6,10 @@ import basePrisma from "@/api/lib/prisma";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { filesNotYetHeld } from "@/modules/chatwoot/render";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import {
   attendanceHasStarted,
@@ -458,7 +462,7 @@ export async function ingestMessageIntoThread(
                   chatwootConversationId: conversationId,
                 },
               },
-              select: { id: true, inbox: { select: { agentId: true } } },
+              select: { id: true, ...responderSelect({}) },
             }),
           );
           logger.error(
@@ -473,7 +477,7 @@ export async function ingestMessageIntoThread(
               turnId: crypto.randomUUID(),
               source: "inbox",
               conversationId: conv?.id ?? null,
-              agentId: conv?.inbox?.agentId ?? null,
+              agentId: loadedResponder(conv).agentId,
               base,
             },
             {

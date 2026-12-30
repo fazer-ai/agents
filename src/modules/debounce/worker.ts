@@ -7,6 +7,10 @@ import { asSuperAdminOn } from "@/lib/tenancy";
 import { tickFailures } from "@/lib/tick-failure";
 import { runWithWorkLabel } from "@/lib/work-label";
 import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
+import {
   type CapacityOccupancy,
   emitCapacityWait,
 } from "@/modules/flowlog/capacity";
@@ -120,7 +124,7 @@ async function announceLaneWait(
           select: {
             id: true,
             inboxId: true,
-            inbox: { select: { agentId: true } },
+            ...responderSelect({}),
           },
         }),
       )
@@ -132,7 +136,7 @@ async function announceLaneWait(
       source: "inbox",
       conversationId: conversation?.id ?? null,
       inboxId: conversation?.inboxId ?? null,
-      agentId: conversation?.inbox?.agentId ?? null,
+      agentId: loadedResponder(conversation).agentId,
       threadId,
       base,
     },

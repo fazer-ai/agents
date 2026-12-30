@@ -75,6 +75,11 @@ import {
   readContactAuthConfig,
 } from "@/modules/contact-auth/settings";
 import {
+  loadedResponder,
+  responderOf,
+  responderSelect,
+} from "@/modules/conversations/responder";
+import {
   type DecisionsConfig,
   decisionsFingerprint,
   readDecisionsConfig,
@@ -463,7 +468,7 @@ export async function attendanceNow(p: {
           status: true,
           assigneeType: true,
           assigneeId: true,
-          inbox: { select: { agentId: true } },
+          ...responderSelect({}),
         },
       });
       if (!conv) return null;
@@ -471,7 +476,9 @@ export async function attendanceNow(p: {
         return attendanceOf(conv, false);
       // A bot of ours holding it is answered by the inbox's CURRENT responder, as the receiver
       // routes it (`observerRuntimeForRoute`), and by its own agent only where the inbox has none.
-      let answerer = conv.inbox?.agentId ?? null;
+      // That last step is this reading's own: with no agent on the inbox no turn answers, and
+      // `attendedBy` still counts the bot that holds it as an AI (docs/chatwoot.md).
+      let answerer = loadedResponder(conv).agentId;
       if (conv.assigneeType === "AgentBot" && conv.assigneeId !== null) {
         const bot = await db.chatwootAgentBot.findFirst({
           where: {
@@ -1291,38 +1298,47 @@ function _isRequestRefused(err: unknown): boolean {
   );
 }
 
-// STILL ON THE INBOX, not merely still a monitoring agent: an unobserve changes neither the agent
-// nor the queued OBSERVE row. Asked of BOTH bindings (a monitoring agent may be the responder). A
+// STILL ON THE CONVERSATION, not merely still a monitoring agent: an unobserve changes neither the agent
+// nor the queued OBSERVE row. As who answers it (a monitoring agent may) or as an observer of its inbox. A
 // failed read, or an inbox the conversation does not name yet, keeps the tick. An unstamped
 // observer row is an attach in flight: `attaching`, retried, since acting on it could still be
 // taken back and completing on it is permanent for a resolve.
-async function agentStillOnInbox(
-  tenantId: bigint,
+async function agentStillOnConversation(
+  conversation: {
+    tenantId: bigint;
+    instanceId: bigint;
+    conversationId: number;
+  },
   inboxId: bigint,
   agentId: bigint,
   base: PrismaClient,
 ): Promise<"yes" | "no" | "attaching" | "unreadable"> {
   try {
-    return await runScopedOn(base, sysCtx(tenantId), async (db) => {
-      const inbox = await db.inbox.findUnique({
-        where: { id: inboxId },
-        select: {
-          agentId: true,
-          observers: {
-            where: { agentId },
-            select: { id: true, attachedAt: true },
+    return await runScopedOn(
+      base,
+      sysCtx(conversation.tenantId),
+      async (db) => {
+        const { agentId: answering, inbox } = await responderOf(
+          db,
+          { conversation, stored: inboxId },
+          {
+            inbox: {
+              observers: {
+                where: { agentId },
+                select: { id: true, attachedAt: true },
+              },
+            },
           },
-        },
-      });
-      if (!inbox) return "no";
-      // NOTE: the RESPONDER binding first; it is a column on the inbox, written in one statement,
-      // so it is never pending.
-      if (inbox.agentId === agentId) return "yes";
-      if (inbox.observers.length === 0) return "no";
-      return inbox.observers.some((o) => o.attachedAt === null)
-        ? "attaching"
-        : "yes";
-    });
+        );
+        if (!inbox) return "no";
+        // NOTE: who answers comes first: it is written in one statement, so it is never pending.
+        if (answering === agentId) return "yes";
+        if (inbox.observers.length === 0) return "no";
+        return inbox.observers.some((o) => o.attachedAt === null)
+          ? "attaching"
+          : "yes";
+      },
+    );
   } catch (err) {
     logger.warn(
       { err, agentId: String(agentId), inboxId: String(inboxId) },
@@ -1712,8 +1728,8 @@ export async function runObserve(
     SCOPED_SNAPSHOT_TX_OPTIONS,
   );
   if (loaded !== null && loaded.conv?.inboxId != null) {
-    const onInbox = await agentStillOnInbox(
-      tenantId,
+    const onInbox = await agentStillOnConversation(
+      { tenantId, instanceId, conversationId },
       loaded.conv.inboxId,
       agentId,
       base,
@@ -2180,8 +2196,8 @@ export async function runObserve(
       return false;
     }
     if (convNow?.inboxId != null) {
-      const onInbox = await agentStillOnInbox(
-        tenantId,
+      const onInbox = await agentStillOnConversation(
+        { tenantId, instanceId, conversationId },
         convNow.inboxId,
         agentId,
         base,

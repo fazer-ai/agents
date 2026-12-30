@@ -87,6 +87,11 @@ import {
 } from "@/modules/conversations/failure-note";
 import { settleHolder } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
+import {
+  loadedResponder,
+  responderOf,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
@@ -2141,10 +2146,14 @@ export async function flushDebounceJob(
     // NOTE: The unbound-inbox bail stays BELOW the gate: above it, a closed gate on an inbox that
     // lost its agent would leave without advancing the watermark, and the burst would be answered
     // after a later rebind.
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true, chatwootInboxId: true },
-    });
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
+      },
+      { inbox: { chatwootInboxId: true } },
+    );
     // Gate: only the bot still owns it (pending, no human / our bot).
     if (
       !shouldBotHandle(
@@ -2172,7 +2181,7 @@ export async function flushDebounceJob(
         }),
         convDbId: conv.id,
         inboxDbId: conv.inboxId,
-        agentId: inbox?.agentId ?? null,
+        agentId,
         // Carried on this branch too, and it is not decoration: the exit below retires the ledger
         // rows of the burst it consumed, and this is that burst's LOWER bound. Missing, the range is
         // open at the bottom and reaches back over a strand an earlier message left behind.
@@ -2191,7 +2200,7 @@ export async function flushDebounceJob(
           ),
       };
     }
-    if (!inbox?.agentId) {
+    if (agentId === null) {
       // NOTE: The inbox has no agent (never had one, or lost it after the arm). The watermark is
       // deliberately NOT advanced: the burst has to survive a later rebind.
       return {
@@ -2202,14 +2211,14 @@ export async function flushDebounceJob(
       };
     }
     const agentRow = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { settings: true },
     });
     const loaded = await loadAgentConfig(db, {
       tenantId,
       instanceId,
       conversationId,
-      agentId: inbox.agentId,
+      agentId,
       threadId,
     });
     if (!loaded) {
@@ -2217,7 +2226,7 @@ export async function flushDebounceJob(
       // waits for the switch while an observing agent's is the observer's to read. Classified from a
       // read taken AFTER the refusal, since a flip can land between `agentRow` and the config load.
       const now = await db.agent.findUnique({
-        where: { id: inbox.agentId },
+        where: { id: agentId },
         // NOTE: Settings from this same read: `agentRow` predates the flip, and the same edit
         // usually changes the `analysis` setting the observe arm reads.
         select: { enabled: true, mode: true, settings: true },
@@ -2227,7 +2236,7 @@ export async function flushDebounceJob(
           observing: true as const,
           convDbId: conv.id,
           inboxDbId: conv.inboxId,
-          agentId: inbox.agentId,
+          agentId,
           contactInboxId: conv.contactInboxId,
           watermark: conv.lastHandledMessageId,
           settings: now.settings,
@@ -3343,7 +3352,7 @@ async function writeDeathLine(
         select: {
           id: true,
           inboxId: true,
-          inbox: { select: { agentId: true } },
+          ...responderSelect({}),
         },
       }),
     );
@@ -3353,7 +3362,7 @@ async function writeDeathLine(
         turnId: crypto.randomUUID(),
         source: "inbox",
         conversationId: conv?.id ?? null,
-        agentId: conv?.inbox?.agentId ?? null,
+        agentId: loadedResponder(conv).agentId,
         inboxId: conv?.inboxId ?? null,
         threadId,
         base,

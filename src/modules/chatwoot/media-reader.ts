@@ -2,6 +2,10 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import {
+  responderBotIds,
+  responderOf,
+} from "@/modules/conversations/responder";
 import { effectiveAssignee, shouldBotHandle } from "./normalize";
 
 // WHO READS A MESSAGE'S MEDIA, and pays for it (docs/stt.md, "Who reads a message's media"). The
@@ -80,40 +84,37 @@ export async function mediaReaderFor(
   },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: { id: inboxId },
-      select: {
-        agentId: true,
-        chatwootInstanceId: true,
-        chatwootInboxId: true,
-        observers: {
-          where: { attachedAt: { not: null } },
-          orderBy: { id: "asc" },
-          select: {
-            agent: { select: { id: true, enabled: true, settings: true } },
+    const { agentId: answering, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, conversationId: at.chatwootConversationId },
+        stored: inboxId,
+      },
+      {
+        inbox: {
+          chatwootInstanceId: true,
+          chatwootInboxId: true,
+          observers: {
+            where: { attachedAt: { not: null } },
+            orderBy: { id: "asc" },
+            select: {
+              agent: { select: { id: true, enabled: true, settings: true } },
+            },
           },
         },
       },
-    });
+    );
     if (!inbox) return null;
-    const bound = inbox.agentId
+    const bound = answering
       ? await db.agent.findUnique({
-          where: { id: inbox.agentId },
+          where: { id: answering },
           select: { id: true, enabled: true, settings: true, mode: true },
         })
       : null;
-    const bots = await db.chatwootAgentBot.findMany({
-      where: {
-        chatwootInstanceId: inbox.chatwootInstanceId,
-        agentId: {
-          in: [
-            ...(bound ? [bound.id] : []),
-            ...inbox.observers.map((o) => o.agent.id),
-          ],
-        },
-      },
-      select: { agentId: true, chatwootAgentBotId: true },
-    });
+    const bots = await responderBotIds(db, inbox.chatwootInstanceId, [
+      ...(bound ? [bound.id] : []),
+      ...inbox.observers.map((o) => o.agent.id),
+    ]);
     const conv =
       at.chatwootConversationId !== null
         ? await db.conversation.findUnique({
@@ -137,8 +138,7 @@ export async function mediaReaderFor(
   });
   if (found === null) return null;
   const { inbox, bound, bots, conv } = found;
-  const botOf = (agentId: bigint) =>
-    bots.find((b) => b.agentId === agentId)?.chatwootAgentBotId ?? null;
+  const botOf = (agentId: bigint) => bots.get(agentId) ?? null;
   const hasRoute = (agentId: bigint) => botOf(agentId) !== null;
   // Beside a bound responder, a watcher whose bot holds the conversation is delivered down the
   // responder's path, not as a watcher, so it reads nothing there. Held by the witness that routes the
@@ -149,7 +149,7 @@ export async function mediaReaderFor(
       : at.live.mirror
     : conv;
   const heldAsResponder = (agentId: bigint) =>
-    inbox.agentId !== null &&
+    bound !== null &&
     routing?.assigneeType === "AgentBot" &&
     routing.assigneeId != null &&
     routing.assigneeId === botOf(agentId);

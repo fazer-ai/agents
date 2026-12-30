@@ -1,0 +1,80 @@
+// Refuses reading the agent of an inbox, or the bot of an agent, outside src/modules/conversations/responder.ts (scoped in
+// biome.jsonc), where `responderOf` answers which agent and which bot a conversation has. A read about
+// the inbox itself (binding, provisioning, the channels screen) stays, with its reason in a
+// `biome-ignore` at the line: those lines are the list (docs/chatwoot.md, "Who answers a conversation").
+//
+// Caught: `inbox.find*/count/groupBy/aggregate(...)` naming `agentId`, an `inbox: { ... }` selection or
+// filter naming it, written in place or assigned (`where.inbox = ...`), a constant named `...INBOX...` holding one, `<something>Inbox.agentId`,
+// `const { agentId } = inbox`, SQL naming `inboxes` beside a bare `agent_id`, and `agent_id` through an
+// inbox alias (`i`, `bi`, `ib`, `inb`, `inbox`). Also `chatwootAgentBot.find*/count` whose `where` names
+// `agentId` or is a variable: a bot looked up by its Chatwoot id or its route is another question. An `agentId` under `observers` is the watcher's, and passes.
+// Not caught: a selection built in a constant of another name, or a `find` with no `select`, when the
+// row is read through a name that does not end in `inbox`; SQL that hides the table or the column in an
+// interpolation, or gives the inbox another alias; a bot read in SQL; whether
+// the reason on a listed line is true, which only a reader can tell; and Chatwoot's own answer (`inboxAgentBotId`), which
+// is not this column.
+language js;
+
+or {
+    JsCallExpression(callee = $c) as $site where {
+        $c <: r"(?:[\s\S]*[^A-Za-z0-9_$])?inbox\s*\.\s*(?:find[A-Za-z]*|count|groupBy|aggregate)",
+        $site <: contains or {
+            JsPropertyObjectMember(name = $n) as $p,
+            JsShorthandPropertyObjectMember(name = $n) as $p
+        } where { $n <: r"agentId", not $p <: within `observers: $x` }
+    },
+    JsCallExpression(callee = $c) as $site where {
+        $c <: r"(?:[\s\S]*[^A-Za-z0-9_$])?chatwootAgentBot\s*\.\s*(?:find[A-Za-z]*|count)",
+        $site <: contains or {
+            JsPropertyObjectMember(name = $w, value = $by) where {
+                $w <: r"where",
+                $by <: or {
+                    r"[A-Za-z_$][A-Za-z0-9_$.]*",
+                    contains or {
+                        JsPropertyObjectMember(name = $n),
+                        JsShorthandPropertyObjectMember(name = $n)
+                    } where { $n <: r"agentId" }
+                }
+            },
+            JsShorthandPropertyObjectMember(name = $w) where { $w <: r"where" }
+        }
+    },
+    JsPropertyObjectMember(name = $o, value = $v) as $site where {
+        $o <: r"inbox",
+        $v <: contains or {
+            JsPropertyObjectMember(name = $n) as $p,
+            JsShorthandPropertyObjectMember(name = $n) as $p
+        } where { $n <: r"agentId", not $p <: within `observers: $x` }
+    },
+    JsAssignmentExpression(left = $l, right = $v) as $site where {
+        $l <: r"[\s\S]*\.\s*inbox",
+        $v <: contains or {
+            JsPropertyObjectMember(name = $n) as $p,
+            JsShorthandPropertyObjectMember(name = $n) as $p
+        } where { $n <: r"agentId", not $p <: within `observers: $x` }
+    },
+    JsStaticMemberExpression(object = $o, member = $m) as $site where {
+        $m <: r"agentId",
+        $o <: r"(?:[\s\S]*[^A-Za-z0-9_$])?[A-Za-z]*[iI]nbox"
+    },
+    JsVariableDeclarator(id = $id, initializer = $i) as $site where {
+        $id <: r"\{(?:[\s\S]*[^A-Za-z0-9_$])?agentId(?:[^A-Za-z0-9_$][\s\S]*)?\}",
+        $i <: r"=\s*(?:[\s\S]*[^A-Za-z0-9_$])?[A-Za-z]*[iI]nbox"
+    },
+    JsVariableDeclarator(id = $id, initializer = $i) as $site where {
+        $id <: r"[A-Z0-9_]*INBOX[A-Z0-9_]*",
+        $i <: contains JsPropertyObjectMember(name = $n) as $p where {
+            $n <: r"agentId",
+            not $p <: within `observers: $x`
+        }
+    },
+    or { JsTemplateExpression(), JsStringLiteralExpression() } as $site where {
+        $site <: r"[\s\S]*[^A-Za-z0-9_](?i:inboxes)[^A-Za-z0-9_][\s\S]*",
+        $site <: r"[\s\S]*[^A-Za-z0-9_.](?i:agent_id)[^A-Za-z0-9_][\s\S]*"
+    },
+    or { JsTemplateExpression(), JsStringLiteralExpression() } as $site where {
+        $site <: r"[\s\S]*[^A-Za-z0-9_](?i:b?i|ib|inb|inbox(?:es)?)\.(?i:agent_id)[^A-Za-z0-9_][\s\S]*"
+    }
+} where {
+    register_diagnostic(span = $site, message = "Ask `responderOf` (src/modules/conversations/responder.ts) which agent and bot answer a conversation. A question about the inbox itself keeps this read with a `biome-ignore` saying why.")
+}

@@ -314,6 +314,13 @@ describe.skipIf(!dbUp)("a reply waiting for capacity (issue #812)", () => {
       expect(line?.source).toBe("inbox");
       expect(line?.conversationId).toBe(waiter.id);
       expect(line?.conversationId).not.toBe(holder.id);
+      // Filed under the agent that answers the conversation.
+      const bound = await suDb.inbox.findUniqueOrThrow({
+        where: { id: inboxDbId },
+        select: { agentId: true },
+      });
+      expect(bound.agentId).not.toBeNull();
+      expect(line?.agentId).toBe(bound.agentId);
       // The lane's own reading rides on the line, so it says which limit bound.
       expect(line?.detail).toMatchObject({
         waitedOn: "debounce_lane",

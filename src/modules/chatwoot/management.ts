@@ -1489,6 +1489,7 @@ export async function softDisconnectChatwootInstance(
       // `RETURNING`, so the bindings removed are the same set the detach walks, and the count is
       // that set. Listed first and cleared after, a bind in between would leave an inbox unbound here
       // with its bot still attached in Chatwoot. `agent_id IS NOT NULL` makes the write its own filter.
+      // biome-ignore lint/plugin/one-conversation-responder: disconnecting the account unbinds every inbox of it.
       const unbound = await db.$queryRaw<{ chatwoot_inbox_id: number }[]>`
       UPDATE inboxes
          SET agent_id = NULL, updated_at = now()
@@ -1563,6 +1564,7 @@ export async function softDisconnectChatwootInstance(
         // narrows the window, not closes it: we never issue a detach our committed state no longer
         // authorizes.
         const authorized = await runScopedOn(base, ctx, (db) =>
+          // biome-ignore lint/plugin/one-conversation-responder: whether the inbox is still unbound, before its bot is detached in Chatwoot.
           db.inbox.count({
             where: {
               chatwootInstanceId: id,
@@ -1677,6 +1679,7 @@ async function detachRemovedBots(
   }
   for (const inboxId of detach) {
     const authorized = await runScopedOn(base, ctx, (db) =>
+      // biome-ignore lint/plugin/one-conversation-responder: whether the inbox is still unbound, before its bot is detached in Chatwoot.
       db.inbox.count({
         where: {
           chatwootInstanceId: id,
@@ -1757,6 +1760,7 @@ async function claimForRemoval(db: ScopedDb, tenantId: bigint, ids: bigint[]) {
     SELECT id FROM inboxes
      WHERE tenant_id = ${tenantId} AND chatwoot_instance_id IN (${accounts})
      ORDER BY id FOR NO KEY UPDATE`;
+  // biome-ignore lint/plugin/one-conversation-responder: disconnecting the accounts unbinds every inbox of them.
   const unbound = await db.$queryRaw<
     { chatwoot_instance_id: bigint; chatwoot_inbox_id: number }[]
   >`
@@ -2048,6 +2052,7 @@ export interface InboxDto {
   voiceAgentId: string | null;
 }
 
+// biome-ignore lint/plugin/one-conversation-responder: the channels screen shows what each inbox is bound to.
 const INBOX_SELECT = {
   id: true,
   chatwootInstanceId: true,
@@ -2127,6 +2132,7 @@ export async function readOutOfOfficeInboxes(
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
   const bound = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to, whose state its editor warns about.
     db.inbox.findMany({
       where: { agentId },
       orderBy: { id: "asc" },
@@ -2249,6 +2255,7 @@ export async function reconcileInboxBots(
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
   const inboxes = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the channels screen checks the bot of each binding.
     db.inbox.findMany({
       where: { OR: [{ agentId: { not: null } }, { observers: { some: {} } }] },
       select: {
@@ -2339,6 +2346,7 @@ async function ensureAgentBotAndReattach(
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
   const before = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the persona's bot before it is provisioned again.
     db.chatwootAgentBot.findUnique({
       where: {
         tenantId_chatwootInstanceId_agentId: {
@@ -2380,6 +2388,7 @@ async function ensureAgentBotAndReattach(
       // of this loop" is only a reproducible question if there is one.
       orderBy: { inboxId: "asc" },
     }),
+    // biome-ignore lint/plugin/one-conversation-responder: the inboxes whose binding puts the persona's new bot back.
     await db.inbox.findMany({
       where: {
         agentId,
@@ -2419,7 +2428,8 @@ async function ensureAgentBotAndReattach(
                 attachedAt: { not: null },
               },
             })) > 0
-          : (await db.inbox.count({
+          : // biome-ignore lint/plugin/one-conversation-responder: whether the binding still stands, before its bot is attached in Chatwoot again.
+            (await db.inbox.count({
               where: { id: other.inboxId, agentId },
             })) > 0,
       );
@@ -2450,7 +2460,8 @@ async function ensureAgentBotAndReattach(
                 attachedAt: { not: null },
               },
             })) > 0
-          : (await db.inbox.count({
+          : // biome-ignore lint/plugin/one-conversation-responder: whether the binding still stood after its bot was attached in Chatwoot again.
+            (await db.inbox.count({
               where: { id: other.inboxId, agentId },
             })) > 0,
       ).catch(() => true);
@@ -2488,6 +2499,7 @@ export async function assertInboxReconnectable(
   base: PrismaClient = basePrisma,
 ) {
   return runScopedOn(base, ctx, async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: reconnecting an inbox puts back the bot of its binding.
     const row = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
@@ -2647,6 +2659,7 @@ export async function listAgentsAndTeams(
   // The inboxes it answers and the ones it observes, as for its labels (`agentInboxScope`): a
   // watcher's rules and tools hand off too, to someone in the account it watches.
   const rows = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to, whose teams and people its settings can name.
     db.inbox.findMany({
       where: {
         id: deps.inboxId,
@@ -2793,6 +2806,7 @@ export async function loadAgentTemplateDefinitions(
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
   const inboxes = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to, whose templates its editor offers.
     db.inbox.findMany({
       where: { agentId },
       select: { chatwootInstanceId: true, chatwootInboxId: true },
@@ -2894,6 +2908,7 @@ async function agentInboxScope(
   // agent is attached through `InboxObserver` and answers none, and its editor lists labels and
   // attributes too (the decisions engine's rules write them), as a voice agent's tool preconditions do.
   const inboxes = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the accounts of the inboxes the agent is bound to, whose labels its editor offers.
     db.inbox.findMany({
       where: {
         OR: [
@@ -3158,6 +3173,7 @@ export async function assertInboxBindable(
   base: PrismaClient = basePrisma,
 ) {
   return runScopedOn(base, ctx, async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: binding an agent, checked against the one bound now.
     const row = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
@@ -3255,6 +3271,7 @@ export async function bindInbox(
   //    Chatwoot/network failure surfaces as a uniform 502 (ChatwootApiError carries PII-free status
   //    only); we never persist agentId if this step fails, so our state and Chatwoot stay in sync.
   try {
+    // biome-ignore lint/plugin/one-conversation-responder: binding an agent, checked against the one bound now.
     if (agentId !== null && agentId !== inbox.agentId) {
       // bind or switch: ensure the persona's bot and connect it (replaces any prior bot on the inbox).
       const client = await loadChatwootClient(
@@ -3285,6 +3302,7 @@ export async function bindInbox(
         inbox.chatwootInboxId,
         bot.chatwootAgentBotId,
       );
+      // biome-ignore lint/plugin/one-conversation-responder: unbinding the agent bound now.
     } else if (agentId === null && inbox.agentId !== null) {
       // unbind: detach whatever persona bot is connected to this inbox.
       const client = await loadChatwootClient(
@@ -3417,6 +3435,7 @@ export async function bindInbox(
       }
       // Read inside the transaction with the row locked, because the audit compares against
       // it: an unlocked read would let two overlapping binds both claim to start from null.
+      // biome-ignore lint/plugin/one-conversation-responder: the binding before this write, for its audit.
       const locked = await db.$queryRaw<{ agent_id: bigint | null }[]>`
       SELECT agent_id
         FROM inboxes
@@ -3445,6 +3464,7 @@ export async function bindInbox(
               observerAgentIds: was.filter((id) => id !== String(agentId)),
             },
           });
+          // biome-ignore lint/plugin/one-conversation-responder: the bot of the observer being detached.
           const bot = await db.chatwootAgentBot.findUnique({
             where: {
               tenantId_chatwootInstanceId_agentId: {
@@ -3524,6 +3544,7 @@ export async function readObserveTarget(
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
   return runScopedOn(base, ctx, async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: an agent cannot observe an inbox it is bound to.
     const row = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
@@ -4054,6 +4075,7 @@ export async function unobserveInbox(
     if (!row) {
       throw new NotFoundError("inbox not found", "errors.inboxNotFound");
     }
+    // biome-ignore lint/plugin/one-conversation-responder: the bot of the observer being detached.
     const bot = await db.chatwootAgentBot.findUnique({
       where: {
         tenantId_chatwootInstanceId_agentId: {
@@ -4216,6 +4238,7 @@ export async function removeInbox(
     // NOTE: re-read under the row lock, not from `inbox` above: a sync or bind can write in the
     // window left open above, and the trail describes what was removed, not what was read.
     await db.$queryRaw`SELECT id FROM inboxes WHERE id = ${inboxId} FOR NO KEY UPDATE`;
+    // biome-ignore lint/plugin/one-conversation-responder: what an inbox being removed was bound to, for its audit.
     const current = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {

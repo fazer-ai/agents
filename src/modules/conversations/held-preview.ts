@@ -229,6 +229,7 @@ export async function previewInboxChange(
   base: PrismaClient = basePrisma,
 ): Promise<HeldPreview> {
   return runScopedOn(base, ctx, async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: what binding another agent to the inbox would move.
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
@@ -243,6 +244,7 @@ export async function previewInboxChange(
     const next = await inboxResponder(db, { ...inbox, agentId: nextAgentId });
     if (nextAgentId !== null && next === null)
       throw new NotFoundError("agent not found", "errors.agentNotFound");
+    // biome-ignore lint/plugin/one-conversation-responder: what binding another agent to the inbox would move.
     if (inbox.agentId === nextAgentId || inbox.instance.disconnectedAt !== null)
       return { count: 0, goesTo: "none" };
     return asPreview(

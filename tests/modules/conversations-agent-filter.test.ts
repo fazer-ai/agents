@@ -207,6 +207,49 @@ describe.skipIf(!dbUp)("conversations filtered by agent", () => {
     expect(ids(page.items)).toEqual([101, 102, 103]);
   });
 
+  test("each conversation names the agent that answers it, and that agent's hours", async () => {
+    const hours = await suDb.businessHours.create({
+      data: {
+        tenantId: tenantA,
+        name: "Fechado",
+        timezone: "UTC",
+        // Open on one day only, three days from now: closed today, whatever the hour.
+        windows: [
+          {
+            day: (new Date().getUTCDay() + 3) % 7,
+            start: "09:00",
+            end: "10:00",
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    await suDb.agent.update({
+      where: { id: sales },
+      data: { businessHoursId: hours.id },
+    });
+    try {
+      const page = await listConversations(ctx(tenantA), {}, appDb);
+      expect(
+        page.items
+          .map((c) => [c.chatwootConversationId, c.agentName, c.outOfHours])
+          .sort((a, b) => Number(a[0]) - Number(b[0])),
+      ).toEqual([
+        [101, "Sales", true],
+        [102, "Sales", true],
+        [103, "Sales", true],
+        [201, "Support", false],
+        [301, null, false],
+      ]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: sales },
+        data: { businessHoursId: null },
+      });
+      await suDb.businessHours.delete({ where: { id: hours.id } });
+    }
+  });
+
   test("a monitoring agent's filter is the conversations of the inboxes it observes", async () => {
     const page = await listConversations(
       ctx(tenantA),

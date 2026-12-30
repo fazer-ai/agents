@@ -2,6 +2,11 @@ import type { Prisma } from "@/../generated/prisma/client";
 import { withEntityLock } from "@/lib/locks";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
+import {
+  loadedResponder,
+  responderBot,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { upsertJobRow } from "@/modules/scheduler/service";
 
 // The conversations an inbox's bot is holding for an agent that will not answer them.
@@ -31,7 +36,8 @@ export async function ourBotIds(
   ]);
 }
 
-// Who answers an inbox now, as far as holding a conversation goes.
+// The agent bound to an inbox, or answering a conversation, as far as holding a conversation goes: the
+// caller says which agent (`responderOf` for a conversation).
 export interface InboxResponder {
   agentId: bigint;
   enabled: boolean;
@@ -42,23 +48,18 @@ export interface InboxResponder {
 
 export async function inboxResponder(
   db: ScopedDb,
-  inbox: { agentId: bigint | null; chatwootInstanceId: bigint },
+  bound: { agentId: bigint | null; chatwootInstanceId: bigint },
 ): Promise<InboxResponder | null> {
-  if (inbox.agentId === null) return null;
+  const { agentId } = bound;
+  if (agentId === null) return null;
   const agent = await db.agent.findUnique({
-    where: { id: inbox.agentId },
+    where: { id: agentId },
     select: { enabled: true, mode: true },
   });
   if (!agent) return null;
-  const bot = await db.chatwootAgentBot.findFirst({
-    where: {
-      chatwootInstanceId: inbox.chatwootInstanceId,
-      agentId: inbox.agentId,
-    },
-    select: { chatwootAgentBotId: true },
-  });
+  const bot = await responderBot(db, bound.chatwootInstanceId, agentId);
   return {
-    agentId: inbox.agentId,
+    agentId,
     enabled: agent.enabled,
     mode: agent.mode,
     botId: bot?.chatwootAgentBotId ?? null,
@@ -149,6 +150,7 @@ interface HeldInbox {
   chatwootInstanceId: bigint;
 }
 
+// biome-ignore lint/plugin/one-conversation-responder: the inboxes an agent is bound to, or was.
 const HELD_INBOX = { id: true, agentId: true, chatwootInstanceId: true };
 
 // Every inbox where this agent holds something: the ones it answers, and the ones it answered before
@@ -158,10 +160,12 @@ export async function inboxesHeldByAgent(
   db: ScopedDb,
   agentId: bigint,
 ): Promise<{ bound: HeldInbox[]; former: HeldInbox[] }> {
+  // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to.
   const bound = await db.inbox.findMany({
     where: { agentId, instance: { disconnectedAt: null } },
     select: HELD_INBOX,
   });
+  // biome-ignore lint/plugin/one-conversation-responder: every bot the agent has, over the accounts it is on.
   const bots = await db.chatwootAgentBot.findMany({
     where: { agentId, instance: { disconnectedAt: null } },
     select: { chatwootInstanceId: true, chatwootAgentBotId: true },
@@ -169,6 +173,7 @@ export async function inboxesHeldByAgent(
   const former: HeldInbox[] = [];
   for (const b of bots)
     former.push(
+      // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is not bound to any more.
       ...(await db.inbox.findMany({
         where: {
           chatwootInstanceId: b.chatwootInstanceId,
@@ -244,13 +249,13 @@ export async function passCutTurnOn(
       status: true,
       assigneeType: true,
       assigneeId: true,
-      inbox: { select: { id: true, agentId: true } },
+      ...responderSelect({ id: true }),
     },
   });
   if (!conv?.inbox) return null;
   if (conv.assigneeType !== null && conv.assigneeType !== "AgentBot")
     return null;
-  const changed = conv.inbox.agentId !== params.agentId;
+  const changed = loadedResponder(conv).agentId !== params.agentId;
   let sameSpan = false;
   if (!changed) {
     const agent = await db.agent.findUnique({
@@ -417,6 +422,7 @@ export async function retireAgent(
   db: ScopedDb,
   params: { tenantId: bigint; agentId: bigint },
 ): Promise<void> {
+  // biome-ignore lint/plugin/one-conversation-responder: every bot of the agent being deleted.
   const bots = await db.chatwootAgentBot.findMany({
     where: { agentId: params.agentId },
     select: { chatwootInstanceId: true, chatwootAgentBotId: true },

@@ -610,6 +610,7 @@ async function botClient(
   clientDeps: LoadChatwootClientDeps,
 ): Promise<ChatwootClient> {
   const bot = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the definition's agent sends as itself, and may open the conversation.
     db.chatwootAgentBot.findFirst({
       where: { chatwootInstanceId: instanceId, agentId },
       select: { accessToken: true },

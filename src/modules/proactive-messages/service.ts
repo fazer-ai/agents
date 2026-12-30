@@ -205,6 +205,7 @@ async function requireAgentInbox(
   agentId: bigint,
   inboxId: bigint,
 ): Promise<ProactiveInbox> {
+  // biome-ignore lint/plugin/one-conversation-responder: a definition sends only from an inbox its agent is bound to.
   const inbox = await db.inbox.findUnique({
     where: { id: inboxId },
     select: {
@@ -216,6 +217,7 @@ async function requireAgentInbox(
       provider: true,
     },
   });
+  // biome-ignore lint/plugin/one-conversation-responder: a definition sends only from an inbox its agent is bound to.
   if (!inbox || inbox.agentId !== agentId)
     throw new AppError(
       "the inbox is not one of this agent's inboxes",
@@ -868,6 +870,7 @@ export async function listProactiveInboxes(
   const base = deps.base ?? basePrisma;
   const inboxes = await runScopedOn(base, ctx, async (db) => {
     await requireAgent(db, agentId);
+    // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to, for the definition's form.
     return db.inbox.findMany({
       where: { agentId },
       orderBy: { id: "asc" },

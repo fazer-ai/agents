@@ -41,6 +41,10 @@ import {
 } from "@/modules/chatwoot/transcript";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import {
+  RESPONDER_JOIN_SQL,
+  responderOf,
+} from "@/modules/conversations/responder";
+import {
   fillMissingAudio,
   fillMissingVisuals,
 } from "@/modules/debounce/handler";
@@ -159,8 +163,7 @@ export function snoozedSweepSelectionSql(
                   AND jw.status IN ('PENDING', 'FAILED')
              ) AS waiting
         FROM conversations c
-        JOIN inboxes i ON i.id = c.inbox_id
-        JOIN agents a ON a.id = i.agent_id
+        ${RESPONDER_JOIN_SQL}
         -- The schedule the handler reads (follow-up hours, else business hours), for its version.
         LEFT JOIN business_hours h
           ON h.id = COALESCE(a.follow_up_hours_id, a.business_hours_id)
@@ -459,13 +462,17 @@ export async function snoozedFollowUpHandler(
       },
     });
     if (!conv?.inboxId) return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true, provider: true, chatwootInboxId: true },
-    });
-    if (!inbox?.agentId) return null;
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
+      },
+      { inbox: { provider: true, chatwootInboxId: true } },
+    );
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: {
         enabled: true,
         mode: true,
@@ -493,7 +500,7 @@ export async function snoozedFollowUpHandler(
       armedAt: agent.snoozedFollowUpArmedAt,
       hours,
       reply: { whatsappProvider: inbox.provider },
-      agentId: inbox.agentId,
+      agentId,
       chatwootInboxId: inbox.chatwootInboxId,
       settings: agent.settings,
     };
@@ -711,13 +718,13 @@ export async function snoozedFollowUpHandler(
   // A send-time message read that failed is not a withdrawal: the step is tried again, not dropped.
   let messageReadFailed = false;
   const stillBoundToPlan = async () => {
-    const inbox = await runScopedOn(base, sysCtx(tenantId), (db) =>
-      db.inbox.findUnique({
-        where: { id: ctx.conv.inboxId as bigint },
-        select: { agentId: true },
+    const { agentId } = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      responderOf(db, {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: ctx.conv.inboxId as bigint,
       }),
     );
-    return inbox?.agentId === ctx.agentId;
+    return agentId === ctx.agentId;
   };
   const outcome = await runAgentNudge({
     signal: run?.signal,

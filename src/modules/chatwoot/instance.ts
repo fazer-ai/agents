@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { responderBot } from "@/modules/conversations/responder";
 import { type ChatwootClient, createChatwootClient } from "./client";
 
 // Loads a ChatwootClient for a tenant's instance with both tokens decrypted. Single place that
@@ -106,16 +107,7 @@ export async function agentBotChatwootId(
   base: PrismaClient = basePrisma,
 ): Promise<number | null> {
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.chatwootAgentBot.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_agentId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          agentId,
-        },
-      },
-      select: { chatwootAgentBotId: true },
-    }),
+    responderBot(db, instanceId, agentId),
   );
   return row?.chatwootAgentBotId ?? null;
 }
@@ -143,16 +135,7 @@ export async function loadAgentBot(
   base: PrismaClient = basePrisma,
 ): Promise<AgentBotIdentity | null> {
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.chatwootAgentBot.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_agentId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          agentId,
-        },
-      },
-      select: { chatwootAgentBotId: true, accessToken: true },
-    }),
+    responderBot(db, instanceId, agentId),
   );
   return row
     ? {

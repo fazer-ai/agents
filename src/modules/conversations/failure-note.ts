@@ -30,6 +30,10 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { assignPinnedTarget } from "@/modules/handoff/assign-pinned";
 import {
   type HandoffConfig,
@@ -213,7 +217,7 @@ async function personaOf(
         chatwootInstanceId: instanceId,
         chatwootConversationId,
       },
-      select: { inbox: { select: { agentId: true } } },
+      select: responderSelect({}),
     }),
   );
   const routed =
@@ -229,7 +233,7 @@ async function personaOf(
           }),
         )
       : null;
-  const agentId = conv?.inbox?.agentId ?? routed?.agentId;
+  const agentId = loadedResponder(conv).agentId ?? routed?.agentId;
   if (agentId == null) return null;
   const bot = await loadAgentBot(tenantId, instanceId, agentId, base);
   if (!bot?.accessToken) return null;

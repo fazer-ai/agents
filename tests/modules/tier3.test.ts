@@ -2208,6 +2208,34 @@ describe.skipIf(!dbUp)("tier-3 conversation ops (stub client)", () => {
       expect(moved.inboxId).toBe(staffed);
     });
 
+    // The preview reads the destination as the apply does.
+    test("the preview of a hand-back is judged on the inbox Chatwoot names", async () => {
+      await suDb.conversation.update({
+        where: { id: convId },
+        data: { inboxId },
+      });
+      await held();
+      const preview = (chatwootInboxId: number) =>
+        assertConversationReturnable(
+          ctx(tenant),
+          convId,
+          {
+            makeClient: makeStub({
+              assigneeType: "User",
+              assigneeId: 7,
+              inboxId: chatwootInboxId,
+              attachedBotId: { [chatwootInboxId]: 501 },
+            }).makeClient,
+          },
+          appDb,
+        ).then(
+          () => "returnable",
+          (e) => (e as ConflictError).translationKey,
+        );
+      expect(await preview(92)).toBe("returnable");
+      expect(await preview(91)).toBe("errors.returnNoResponder");
+    });
+
     // The move is a fact read live, so the mirror learns it even when a hand-back write then fails.
     test("the mirror learns the destination even when the fallback unassign fails", async () => {
       await held();
@@ -2921,6 +2949,39 @@ describe.skipIf(!dbUp)("tier-3 conversation ops (stub client)", () => {
       await suDb.inbox.update({
         where: { id: inboxId },
         data: { agentId: responderId },
+      });
+    }
+  });
+
+  // Chatwoot names no inbox and the mirror lost its own mid-way: the answer is the one it started with.
+  test("a mirror that loses its inbox mid-hand-back keeps the responder it was read with", async () => {
+    await suDb.conversation.update({
+      where: { id: convId },
+      data: { status: "open", assigneeType: "User", assigneeId: 7 },
+    });
+    try {
+      const stub = makeStub({ assigneeType: "User", assigneeId: 7 });
+      const inner = stub.makeClient;
+      const outcome = await returnConversationToAgent(
+        ctx(tenant),
+        convId,
+        {
+          makeClient: async (...a: Parameters<typeof inner>) => {
+            await suDb.conversation.update({
+              where: { id: convId },
+              data: { inboxId: null },
+            });
+            return inner(...a);
+          },
+        },
+        appDb,
+      );
+      expect(outcome).toBe("returned");
+      expect(stub.calls.assignAgentBot).toEqual([501]);
+    } finally {
+      await suDb.conversation.update({
+        where: { id: convId },
+        data: { inboxId },
       });
     }
   });

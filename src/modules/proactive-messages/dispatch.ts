@@ -20,6 +20,10 @@ import { clipText } from "@/lib/text";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
@@ -461,13 +465,13 @@ interface PendingRecord {
 // at the start of a dispatch and again right before the send, since a turn wait can be long: a
 // disabled agent, a monitoring one (it never writes to a customer), or an inbox now answered by
 // another agent (the reply would reach that one, with no record of the send).
-function standingRefusal(
-  agent: { id: bigint; enabled: boolean; mode: string },
-  inbox: { agentId: bigint | null } | null,
-): string | null {
+function standingRefusal(def: DefinitionRead): string | null {
+  const { agent } = def;
   if (!agent.enabled) return "agent_disabled";
   if (isMonitoring(agent.mode)) return "agent_monitoring";
-  if (inbox && inbox.agentId !== agent.id) return "inbox_rebound";
+  // No inbox at all is refused elsewhere.
+  if (def.inbox && loadedResponder(def).agentId !== agent.id)
+    return "inbox_rebound";
   return null;
 }
 
@@ -564,16 +568,14 @@ function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
                 businessHoursId: true,
               },
             },
-            inbox: {
-              select: {
-                id: true,
-                agentId: true,
-                chatwootInstanceId: true,
-                chatwootInboxId: true,
-                channelType: true,
-                provider: true,
-              },
-            },
+            // In the definition's own read: who answers in the inbox it sends from.
+            ...responderSelect({
+              id: true,
+              chatwootInstanceId: true,
+              chatwootInboxId: true,
+              channelType: true,
+              provider: true,
+            }),
           },
         },
       },
@@ -925,15 +927,16 @@ async function armRefusedRecord(
       chatwootInstanceId: row.chatwootInstanceId,
       chatwootConversationId: row.chatwootConversationId,
     },
-    select: { contactInboxId: true, inbox: { select: { agentId: true } } },
+    select: { contactInboxId: true, ...responderSelect({}) },
   });
   // A deleted definition names no agent, and the inbox still does.
+  const answering = loadedResponder(mirror).agentId;
   const agent =
     row.definition?.agent ??
-    (mirror?.inbox?.agentId == null
+    (answering === null
       ? null
       : await db.agent.findUnique({
-          where: { id: mirror.inbox.agentId },
+          where: { id: answering },
           select: { id: true, settings: true },
         }));
   if (!agent || mirror?.contactInboxId == null) {
@@ -1059,7 +1062,7 @@ async function dispatchClaimed(
   )
     return end("not_sent", "definition_changed");
   const agent = def.agent;
-  const refusal = standingRefusal(agent, def.inbox);
+  const refusal = standingRefusal(def);
   if (refusal) return end("not_sent", refusal);
   const content = readContent(def);
   const inbox: ProactiveInbox | null = def.inbox;
@@ -1196,7 +1199,7 @@ async function dispatchClaimed(
       if (p.signal?.aborted) return "deadline";
       const again = await readDefinition();
       if (!again) return "definition_deleted";
-      const standing = standingRefusal(again.agent, again.inbox);
+      const standing = standingRefusal(again);
       if (standing) return standing;
       const mirror = await scoped((db) => readMirror(db, conv));
       const changed = snapshotChange(

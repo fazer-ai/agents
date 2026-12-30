@@ -11,6 +11,7 @@ import {
   parseSchedule,
   type Schedule,
 } from "@/modules/business-hours/hours";
+import { responderOf } from "@/modules/conversations/responder";
 import {
   dedupeKeyStartsWith,
   OWES_TEAM,
@@ -158,17 +159,14 @@ export async function armLostTurn(params: {
       runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) => {
         // The row is read and then written: two failures of one conversation take turns.
         await withEntityLock(db, `resume-arm:${threadId}`, async () => {});
-        const conv = await db.conversation.findUnique({
-          where: {
-            tenantId_chatwootInstanceId_chatwootConversationId: {
-              tenantId,
-              chatwootInstanceId: params.instanceId,
-              chatwootConversationId: params.conversationId,
-            },
+        const { agentId } = await responderOf(db, {
+          conversation: {
+            tenantId,
+            instanceId: params.instanceId,
+            conversationId: params.conversationId,
           },
-          select: { inbox: { select: { agentId: true } } },
+          stored: "mirrored",
         });
-        const agentId = conv?.inbox?.agentId;
         if (!agentId) return false;
         const dedupeKey = lostTurnDedupeKey(threadId);
         const newest = params.newestMessageId ?? params.messageId;

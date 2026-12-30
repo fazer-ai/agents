@@ -16,6 +16,7 @@ import {
   type ChatwootClient,
 } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import { responderOf } from "@/modules/conversations/responder";
 import {
   emitFlowEvent,
   type FlowContext,
@@ -83,23 +84,21 @@ export async function resolveVisionConfig(
   // The agent whose settings answer, when the caller already knows it: a delivery on an OBSERVER's
   // route is read by the observer's runtime, not by whoever `Inbox.agentId` names (possibly nobody).
   // Absent, the inbox's responder answers.
-  opts: { agentId?: bigint | null } = {},
+  opts: { agentId?: bigint | null; conversationId?: number | null } = {},
 ): Promise<VisionConfig | null> {
   const cfg = await runScopedOn(base, sysCtx(tenantId), async (db) => {
     const agentId =
       opts.agentId ??
       (
-        await db.inbox.findUnique({
-          where: {
-            tenantId_chatwootInstanceId_chatwootInboxId: {
-              tenantId,
-              chatwootInstanceId: instanceId,
-              chatwootInboxId,
-            },
+        await responderOf(db, {
+          conversation: {
+            tenantId,
+            instanceId,
+            conversationId: opts.conversationId ?? null,
           },
-          select: { agentId: true },
+          payload: chatwootInboxId,
         })
-      )?.agentId;
+      ).agentId;
     if (!agentId) return null;
     const agent = await db.agent.findUnique({
       where: { id: agentId },

@@ -362,6 +362,7 @@ function rawConvSelect(
 function countsFilterSql(f: DashboardFilter): Prisma.Sql {
   const inbox = f.inboxId ?? null;
   const agent = f.agentId ?? null;
+  // biome-ignore lint/plugin/one-conversation-responder: a segment of the dashboard, the agent's inboxes; who answered is `ran_agents` beside it.
   return Prisma.sql`(${inbox}::bigint IS NULL OR s.inbox_id = ${inbox})
     AND (${agent}::bigint IS NULL OR bi.agent_id = ${agent} OR ${agent} = ANY(s.ran_agents))`;
 }
@@ -589,7 +590,8 @@ export function funnelSeriesSql(
   const agent = f.agentId ?? null;
   const rated =
     breakdown === "agent"
-      ? Prisma.sql`
+      ? // biome-ignore lint/plugin/one-conversation-responder: a segment of the dashboard, the agent's inboxes; who answered is `ran_agents` beside it.
+        Prisma.sql`
         SELECT m.member, v.*, (m.member = ANY(v.ran_agents)) AS member_ran
           FROM convs v LEFT JOIN inboxes i ON i.id = v.inbox_id
          CROSS JOIN LATERAL (

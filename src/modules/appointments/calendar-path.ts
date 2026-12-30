@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { parseThreadId } from "@/graph/nudge";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { responderOf } from "@/modules/conversations/responder";
 import {
   calendarPathOf,
   type GoogleCalendarPath,
@@ -27,15 +28,14 @@ export async function calendarPathInUse(
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== tenantId) return null;
   const types = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const conv = await db.conversation.findFirst({
-      where: {
+    const { agentId } = await responderOf(db, {
+      conversation: {
         tenantId,
-        chatwootInstanceId: parsed.instanceId,
-        chatwootConversationId: parsed.conversationId,
+        instanceId: parsed.instanceId,
+        conversationId: parsed.conversationId,
       },
-      select: { inbox: { select: { agentId: true } } },
+      stored: "mirrored",
     });
-    const agentId = conv?.inbox?.agentId;
     if (!agentId) return [];
     const grants = await db.agentToolSelection.findMany({
       where: {

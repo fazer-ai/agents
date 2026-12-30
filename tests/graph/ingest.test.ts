@@ -212,9 +212,24 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
       instanceId,
       contactInboxId,
     );
+    const agent = await suDb.agent.create({
+      data: { tenantId, name: "Dona", systemPrompt: "x", modelConfig: {} },
+      select: { id: true },
+    });
+    const inbox = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 896,
+        name: "Suporte",
+        agentId: agent.id,
+      },
+      select: { id: true },
+    });
     const conv = await suDb.conversation.create({
       data: {
         tenantId,
+        inboxId: inbox.id,
         chatwootInstanceId: instanceId,
         chatwootConversationId: convId,
         status: "open",
@@ -257,16 +272,18 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
     const linhas = await flowLogRows(suDb, {
       orderBy: { id: "asc" },
       where: { tenantId, conversationId: conv.id, stage: "memory" },
-      select: { level: true, detail: true },
+      select: { level: true, detail: true, agentId: true },
     });
     expect(
       linhas.map((l) => ({
+        agentId: l.agentId,
         level: l.level,
         reason: (l.detail as { reason?: string } | null)?.reason ?? null,
         role: (l.detail as { role?: string } | null)?.role ?? null,
       })),
     ).toEqual([
       {
+        agentId: agent.id,
         level: "error",
         reason: "ingest_append_undecidable",
         role: "human_agent",

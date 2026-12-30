@@ -3,6 +3,11 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  loadedResponder,
+  responderBotIds,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
@@ -215,13 +220,20 @@ export interface ReconcileCounts {
 interface BoundInbox {
   id: bigint;
   chatwootInboxId: number;
+  // Who answers there as the pass begins. Kept for the whole pass: a message lost before the agent of
+  // the inbox changed halfway is still handed over, and the recovery asks who answers it by then.
+  route: AnsweringRoute;
+  managedBotIds: ReadonlySet<number>;
+}
+
+// What a lost message is replayed as.
+interface AnsweringRoute {
   agentId: bigint;
   bindingGeneration: number;
   responderBoundAt: Date | null;
   // A monitoring agent never replies here, so what its lost message is owed is memory only.
   owesMemoryOnly: boolean;
   routeBotId: number | null;
-  managedBotIds: ReadonlySet<number>;
 }
 
 async function boundInboxes(
@@ -230,35 +242,37 @@ async function boundInboxes(
   instanceId: bigint,
 ): Promise<BoundInbox[]> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: the sweep reads one listing in Chatwoot for each inbox that has an agent.
     const inboxes = await db.inbox.findMany({
       where: { chatwootInstanceId: instanceId, agentId: { not: null } },
-      select: {
+      select: responderSelect({
         id: true,
         chatwootInboxId: true,
-        agentId: true,
         bindingGeneration: true,
         responderBoundAt: true,
-      },
+      }).inbox.select,
+    });
+    const answered = inboxes.flatMap((row) => {
+      const { agentId, inbox } = loadedResponder({ inbox: row });
+      return agentId === null ? [] : [{ agentId, inbox }];
     });
     const agents = await db.agent.findMany({
-      where: { id: { in: inboxes.map((i) => i.agentId as bigint) } },
+      where: { id: { in: answered.map((a) => a.agentId) } },
       select: { id: true, mode: true },
     });
     const modeOf = new Map(agents.map((a) => [a.id, a.mode]));
-    const bots = await db.chatwootAgentBot.findMany({
-      where: { chatwootInstanceId: instanceId },
-      select: { agentId: true, chatwootAgentBotId: true },
-    });
-    const botOf = new Map(bots.map((b) => [b.agentId, b.chatwootAgentBotId]));
-    const managedBotIds = new Set(bots.map((b) => b.chatwootAgentBotId));
-    return inboxes.map((i) => ({
-      id: i.id,
-      chatwootInboxId: i.chatwootInboxId,
-      agentId: i.agentId as bigint,
-      bindingGeneration: i.bindingGeneration,
-      responderBoundAt: i.responderBoundAt,
-      owesMemoryOnly: modeOf.get(i.agentId as bigint) === "monitoring",
-      routeBotId: botOf.get(i.agentId as bigint) ?? null,
+    const botOf = await responderBotIds(db, instanceId);
+    const managedBotIds = new Set(botOf.values());
+    return answered.map(({ agentId, inbox }) => ({
+      id: inbox.id,
+      chatwootInboxId: inbox.chatwootInboxId,
+      route: {
+        agentId,
+        bindingGeneration: inbox.bindingGeneration,
+        responderBoundAt: inbox.responderBoundAt,
+        owesMemoryOnly: modeOf.get(agentId) === "monitoring",
+        routeBotId: botOf.get(agentId) ?? null,
+      },
       managedBotIds,
     }));
   });
@@ -271,7 +285,7 @@ async function handOver(
   base: PrismaClient,
   tenantId: bigint,
   instanceId: bigint,
-  inbox: BoundInbox,
+  route: AnsweringRoute,
   conversationId: number,
   message: ChatwootMessageRow,
 ): Promise<boolean> {
@@ -292,13 +306,13 @@ async function handOver(
         OR: [
           { routeObserved: false },
           { routeObserved: null, routeAgentBotId: null },
-          ...(inbox.routeBotId !== null
-            ? [{ routeObserved: null, routeAgentBotId: inbox.routeBotId }]
+          ...(route.routeBotId !== null
+            ? [{ routeObserved: null, routeAgentBotId: route.routeBotId }]
             : []),
           { routeObserved: null, bindingGeneration: null },
           {
             routeObserved: null,
-            bindingGeneration: { not: inbox.bindingGeneration },
+            bindingGeneration: { not: route.bindingGeneration },
           },
         ],
       },
@@ -367,10 +381,10 @@ async function handOver(
           processedAt: new Date(),
           conversationId,
           inboundMessageId: message.id,
-          routeAgentBotId: inbox.routeBotId,
+          routeAgentBotId: route.routeBotId,
           routeObserved: false,
-          bindingGeneration: inbox.bindingGeneration,
-          ...(inbox.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
+          bindingGeneration: route.bindingGeneration,
+          ...(route.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
         },
         select: { id: true },
       });
@@ -531,6 +545,7 @@ async function judgeConversation(
   conversationId: number,
 ): Promise<void> {
   const { base, tenantId, instanceId, client, inbox, since, settledBefore } = p;
+  const { route } = inbox;
   const { counts } = p;
   // A tap on a fixed action answers nothing written before it, so the message behind it is judged too.
   const passed = new Set<number>();
@@ -548,9 +563,9 @@ async function judgeConversation(
     // NOTE: Chatwoot's `created_at` is whole seconds and the binding is stamped in milliseconds, so the
     // binding is compared at its second: a message in the same second may have followed it.
     if (
-      inbox.responderBoundAt !== null &&
+      route.responderBoundAt !== null &&
       message.createdAt.getTime() <
-        Math.floor(inbox.responderBoundAt.getTime() / 1000) * 1000
+        Math.floor(route.responderBoundAt.getTime() / 1000) * 1000
     )
       return;
     const taps = await fixedActionTaps({
@@ -573,7 +588,7 @@ async function judgeConversation(
         base,
         tenantId,
         instanceId,
-        inbox,
+        route,
         conversationId,
         message,
       ))
@@ -647,7 +662,7 @@ async function lineFor(
       turnId: crypto.randomUUID(),
       source: "inbox",
       conversationId: conv?.id ?? null,
-      agentId: inbox.agentId,
+      agentId: inbox.route.agentId,
       inboxId: inbox.id,
       base,
     },

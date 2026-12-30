@@ -17,6 +17,7 @@ import {
 } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import { cleanTranscription } from "@/modules/chatwoot/render";
+import { responderOf } from "@/modules/conversations/responder";
 import { readDebugModes } from "@/modules/flowlog/debug-mode";
 import {
   emitFlowEvent,
@@ -52,23 +53,21 @@ export async function resolveSttConfig(
   base: PrismaClient = basePrisma,
   // The agent whose settings answer, when the caller knows it: an observer's route is read by the
   // observer's runtime, not by the inbox's responder (`Inbox.agentId`, possibly nobody).
-  opts: { agentId?: bigint | null } = {},
+  opts: { agentId?: bigint | null; conversationId?: number | null } = {},
 ): Promise<SttConfig | null> {
   const cfg = await runScopedOn(base, sysCtx(tenantId), async (db) => {
     const agentId =
       opts.agentId ??
       (
-        await db.inbox.findUnique({
-          where: {
-            tenantId_chatwootInstanceId_chatwootInboxId: {
-              tenantId,
-              chatwootInstanceId: instanceId,
-              chatwootInboxId,
-            },
+        await responderOf(db, {
+          conversation: {
+            tenantId,
+            instanceId,
+            conversationId: opts.conversationId ?? null,
           },
-          select: { agentId: true },
+          payload: chatwootInboxId,
         })
-      )?.agentId;
+      ).agentId;
     if (!agentId) return null;
     const agent = await db.agent.findUnique({
       where: { id: agentId },

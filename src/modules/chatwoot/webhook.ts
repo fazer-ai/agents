@@ -193,6 +193,12 @@ import {
 import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { retireNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
+  loadedResponder,
+  responderBot,
+  responderOf,
+  responderSelect,
+} from "@/modules/conversations/responder";
+import {
   type ReturnToAgentOutcome,
   returnConversationToAgent,
 } from "@/modules/conversations/service";
@@ -378,7 +384,7 @@ function sysCtx(tenantId: bigint): TenantContext {
 async function inboxAgentRuntime(
   tenantId: bigint,
   instanceId: bigint,
-  chatwootInboxId: number | null,
+  at: { conversationId: number | null; chatwootInboxId: number | null },
   base: PrismaClient,
 ): Promise<{
   agentId: bigint;
@@ -407,32 +413,32 @@ async function inboxAgentRuntime(
   // arrived in.
   bindingGeneration: number;
 } | null> {
+  const { conversationId, chatwootInboxId } = at;
   if (chatwootInboxId == null) return null;
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootInboxId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootInboxId,
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        payload: chatwootInboxId,
+      },
+      {
+        inbox: {
+          id: true,
+          provider: true,
+          responderBoundAt: true,
+          bindingGeneration: true,
         },
       },
-      select: {
-        id: true,
-        agentId: true,
-        provider: true,
-        responderBoundAt: true,
-        bindingGeneration: true,
-      },
-    });
-    if (!inbox?.agentId) return null;
+    );
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { enabled: true, mode: true, settings: true },
     });
     if (!agent) return null;
     return {
-      agentId: inbox.agentId,
+      agentId,
       inboxId: inbox.id,
       chatwootInboxId,
       enabled: agent.enabled,
@@ -505,36 +511,34 @@ async function conversationInboxRuntime(
 ): Promise<InboxRuntime | null> {
   if (chatwootConversationId == null) return null;
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const conv = await db.conversation.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootConversationId: {
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: {
           tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId,
+          instanceId,
+          conversationId: chatwootConversationId,
         },
+        stored: "mirrored",
       },
-      select: {
+      {
         inbox: {
-          select: {
-            id: true,
-            chatwootInboxId: true,
-            provider: true,
-            agentId: true,
-            responderBoundAt: true,
-            bindingGeneration: true,
-          },
+          id: true,
+          chatwootInboxId: true,
+          provider: true,
+          responderBoundAt: true,
+          bindingGeneration: true,
         },
       },
-    });
-    const inbox = conv?.inbox;
-    if (!inbox?.agentId) return null;
+    );
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { enabled: true, mode: true, settings: true },
     });
     if (!agent) return null;
     return {
-      agentId: inbox.agentId,
+      agentId,
       inboxId: inbox.id,
       chatwootInboxId: inbox.chatwootInboxId,
       enabled: agent.enabled,
@@ -724,7 +728,6 @@ async function boundObserverRuntime(
         id: true,
         chatwootInboxId: true,
         provider: true,
-        agentId: true,
         responderBoundAt: true,
         bindingGeneration: true,
         observers: {
@@ -784,20 +787,13 @@ async function observerRuntimeForRoute(
   // armed off it can tell "the row has not landed" from "the agent was detached".
 ): Promise<(InboxRuntime & { attaching: boolean }) | null> {
   if (routeAgentBotId === null) return null;
-  const inbox =
-    at.chatwootInboxId != null
-      ? { chatwootInstanceId: instanceId, chatwootInboxId: at.chatwootInboxId }
-      : at.chatwootConversationId != null
-        ? {
-            conversations: {
-              some: {
-                chatwootInstanceId: instanceId,
-                chatwootConversationId: at.chatwootConversationId,
-              },
-            },
-          }
-        : null;
-  if (inbox === null) return null;
+  if (at.chatwootInboxId == null && at.chatwootConversationId == null)
+    return null;
+  const conversation = {
+    tenantId,
+    instanceId,
+    conversationId: at.chatwootConversationId,
+  };
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const bot = await db.chatwootAgentBot.findFirst({
       where: {
@@ -811,23 +807,28 @@ async function observerRuntimeForRoute(
       },
     });
     if (!bot) return null;
-    const row = await db.inbox.findFirst({
-      where: { tenantId, ...inbox },
-      select: {
-        id: true,
-        chatwootInboxId: true,
-        provider: true,
-        agentId: true,
-        responderBoundAt: true,
-        bindingGeneration: true,
-        observers: {
-          where: { agentId: bot.agentId },
-          // NOTE: The STAMP as well as the row: a row with none is an attach the fork has not confirmed,
-          // which counts as observing wherever it gates a refusal and is reported as the attach window here.
-          select: { id: true, attachedAt: true },
+    const { agentId: answering, inbox: row } = await responderOf(
+      db,
+      at.chatwootInboxId != null
+        ? { conversation, payload: at.chatwootInboxId }
+        : { conversation, stored: "mirrored" },
+      {
+        inbox: {
+          id: true,
+          chatwootInboxId: true,
+          provider: true,
+          responderBoundAt: true,
+          bindingGeneration: true,
+          observers: {
+            where: { agentId: bot.agentId },
+            // NOTE: The STAMP as well as the row: a row with none is an attach the fork has not
+            // confirmed, which counts as observing wherever it gates a refusal and is reported as the
+            // attach window here.
+            select: { id: true, attachedAt: true },
+          },
         },
       },
-    });
+    );
     if (!row) return null;
     if (recordedAsObserver)
       return {
@@ -846,7 +847,7 @@ async function observerRuntimeForRoute(
         responderBoundAt: row.responderBoundAt,
         bindingGeneration: row.bindingGeneration,
       };
-    if (row.agentId === bot.agentId) return null;
+    if (answering === bot.agentId) return null;
     // The mirror answers for a payload that named no assignee: a conversation still assigned to a
     // bot that answered this inbox before is that bot's route. Read as "nobody holds it", it would go to
     // the observer's path while the new responder stands down before another bot's conversation, and
@@ -874,7 +875,7 @@ async function observerRuntimeForRoute(
     if (
       held?.type === "AgentBot" &&
       held.id === routeAgentBotId &&
-      row.agentId !== null
+      answering !== null
     )
       return null;
     // NOTE: The row, or (inside the attach window) a monitoring agent on a route that is not the
@@ -928,19 +929,23 @@ async function conversationAgent(
       select: { inboxId: true },
     });
     if (conv?.inboxId == null) return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true },
+    const { agentId } = await responderOf(db, {
+      conversation: {
+        tenantId,
+        instanceId,
+        conversationId: chatwootConversationId,
+      },
+      stored: conv.inboxId,
     });
-    if (!inbox?.agentId) return null;
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { mode: true },
     });
     if (!agent) return null;
     // NOTE: The ids come with the mode because a command line that names no agent is attributable to
     // nothing.
-    return { agentId: inbox.agentId, inboxId: conv.inboxId, mode: agent.mode };
+    return { agentId, inboxId: conv.inboxId, mode: agent.mode };
   });
 }
 
@@ -1357,7 +1362,7 @@ export async function handToRecovery(
             select: {
               id: true,
               inboxId: true,
-              inbox: { select: { agentId: true } },
+              ...responderSelect({}),
             },
           }),
         ).catch(() => null);
@@ -1367,7 +1372,7 @@ export async function handToRecovery(
       turnId: crypto.randomUUID(),
       source: "inbox",
       conversationId: conv?.id ?? null,
-      agentId: conv?.inbox?.agentId ?? null,
+      agentId: loadedResponder(conv).agentId,
       inboxId: conv?.inboxId ?? null,
       base,
     },
@@ -2129,13 +2134,17 @@ async function mediaAdmitted(
   const conversationId = n.conversationId as number;
   try {
     const ctx = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-      const inbox = await db.inbox.findFirst({
-        where: { chatwootInstanceId: instanceId, chatwootInboxId },
-        select: { id: true, agentId: true, channelType: true },
-      });
-      const agent = inbox?.agentId
+      const { agentId, inbox } = await responderOf(
+        db,
+        {
+          conversation: { tenantId, instanceId, conversationId },
+          payload: chatwootInboxId,
+        },
+        { inbox: { id: true, channelType: true } },
+      );
+      const agent = agentId
         ? await db.agent.findUnique({
-            where: { id: inbox.agentId },
+            where: { id: agentId },
             select: { settings: true, mode: true },
           })
         : null;
@@ -2153,7 +2162,13 @@ async function mediaAdmitted(
           mediaRefusedThroughMessageId: true,
         },
       });
-      return { inbox, settings: agent?.settings, mode: agent?.mode, conv };
+      return {
+        agentId,
+        inbox,
+        settings: agent?.settings,
+        mode: agent?.mode,
+        conv,
+      };
     });
     // The refusal mark wins over any yes, including the caller's and a gate switched off since:
     // a replayed delivery re-asks the gate, and a consent given since would answer for a file sent
@@ -2185,7 +2200,7 @@ async function mediaAdmitted(
         )
       );
     }
-    const agentId = ctx.inbox?.agentId;
+    const { agentId } = ctx;
     if (!ctx.inbox || !agentId) return true;
     const cfg = readContactAuthConfig(ctx.settings);
     if (!cfg.enabled) return true;
@@ -2429,7 +2444,7 @@ export async function runEagerMedia(
           chatwootInboxId,
           base,
           // NOTE: The route's agent, which on an observer's route is not the inbox's.
-          { agentId: owner.agentId },
+          { agentId: owner.agentId, conversationId: n.conversationId },
         );
         if (sttCfg && (await admitted())) {
           const transcribe = owner.deps?.transcribe ?? transcribeInboundAudio;
@@ -2492,7 +2507,7 @@ export async function runEagerMedia(
         chatwootInboxId,
         base,
         // NOTE: The route's agent, which on an observer's route is not the inbox's.
-        { agentId: owner.agentId },
+        { agentId: owner.agentId, conversationId: n.conversationId },
       );
       // Only a new extraction waits for the gate; metadata already on an attachment is reused. Email
       // body images are not counted as unread: telling them from an ornament needs the download.
@@ -3121,22 +3136,21 @@ async function maybeConsumeCommandOrGate(params: {
     let agentEnabled = true;
     let hours: Schedule | null = null;
     if (conv.inboxId !== null) {
-      const inbox = await db.inbox.findUnique({
-        where: { id: conv.inboxId },
-        select: {
-          agentId: true,
-          chatwootInboxId: true,
-          channelType: true,
-          provider: true,
+      const { agentId: answering, inbox } = await responderOf(
+        db,
+        {
+          conversation: { tenantId, instanceId, conversationId },
+          stored: conv.inboxId,
         },
-      });
+        { inbox: { chatwootInboxId: true, channelType: true, provider: true } },
+      );
       inboxChatwootId = inbox?.chatwootInboxId ?? null;
       channelType = inbox?.channelType ?? null;
       provider = inbox?.provider ?? null;
-      if (inbox?.agentId) {
-        agentId = inbox.agentId;
+      if (answering !== null) {
+        agentId = answering;
         const agent = await db.agent.findUnique({
-          where: { id: inbox.agentId },
+          where: { id: answering },
           select: {
             mode: true,
             enabled: true,
@@ -4537,6 +4551,7 @@ async function maybeConsumeCommandOrGate(params: {
         return false;
       }
       const instances = await runScopedOn(base, sysCtx(tenantId), (db) =>
+        // biome-ignore lint/plugin/one-conversation-responder: on how many accounts the agent is bound to an inbox.
         db.inbox.findMany({
           where: { agentId },
           select: { chatwootInstanceId: true },
@@ -5114,7 +5129,7 @@ export async function runResolutionHooks(p: {
     const responderClosingRt = await inboxAgentRuntime(
       p.tenantId,
       p.instanceId,
-      closingInboxId,
+      { conversationId, chatwootInboxId: closingInboxId },
       base,
     );
     if (responderClosingRt) {
@@ -5201,7 +5216,7 @@ export async function runResolutionHooks(p: {
               const rt = await inboxAgentRuntime(
                 p.tenantId,
                 p.instanceId,
-                closingInboxId,
+                { conversationId, chatwootInboxId: closingInboxId },
                 base,
               ).catch(() => undefined);
               if (rt === undefined) return "go" as const;
@@ -5343,7 +5358,7 @@ async function processDelivery(
         ? await inboxAgentRuntime(
             params.tenantId,
             params.instanceId,
-            n.inboxId,
+            { conversationId: n.conversationId, chatwootInboxId: n.inboxId },
             base,
           )
         : await conversationInboxRuntime(
@@ -5577,14 +5592,7 @@ async function processDelivery(
     observer !== null && responderRt !== null
       ? ((
           await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-            db.chatwootAgentBot.findFirst({
-              where: {
-                tenantId: params.tenantId,
-                chatwootInstanceId: params.instanceId,
-                agentId: responderRt.agentId,
-              },
-              select: { chatwootAgentBotId: true },
-            }),
+            responderBot(db, params.instanceId, responderRt.agentId),
           )
         )?.chatwootAgentBotId ?? null)
       : null;
@@ -5993,6 +6001,7 @@ async function processDelivery(
             base,
             sysCtx(params.tenantId),
             (db) =>
+              // biome-ignore lint/plugin/one-conversation-responder: the bot of the watcher that owns the memory, not of who answers.
               db.chatwootAgentBot.findFirst({
                 where: {
                   tenantId: params.tenantId,
@@ -6165,7 +6174,7 @@ async function processDelivery(
     const responderRt = await inboxAgentRuntime(
       params.tenantId,
       params.instanceId,
-      inboxId,
+      { conversationId: n.conversationId, chatwootInboxId: inboxId },
       base,
     );
     const observerRt = await observerRuntimeForRoute(
@@ -7000,6 +7009,7 @@ async function processDelivery(
               const cfg = await resolveArmConfig({
                 tenantId: params.tenantId,
                 instanceId: params.instanceId,
+                conversationId: n.conversationId,
                 chatwootInboxId: inboxId,
                 threadId,
                 mediaArriving,

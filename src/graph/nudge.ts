@@ -47,6 +47,7 @@ import {
   TurnErrors,
 } from "@/modules/conversation-notes/turn-errors";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
+import { responderOf } from "@/modules/conversations/responder";
 import { openCaseFor } from "@/modules/cross-inbox-case/service";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
 import { emitCapacityWait } from "@/modules/flowlog/capacity";
@@ -788,25 +789,21 @@ async function runAgentNudgeBody(
       },
     });
     if (!conv?.inboxId) return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: {
-        agentId: true,
-        channelType: true,
-        provider: true,
-        chatwootInboxId: true,
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
       },
-    });
-    if (!inbox?.agentId) return null;
-    if (
-      params.expectAgentId !== undefined &&
-      inbox.agentId !== params.expectAgentId
-    )
+      { inbox: { channelType: true, provider: true, chatwootInboxId: true } },
+    );
+    if (agentId === null) return null;
+    if (params.expectAgentId !== undefined && agentId !== params.expectAgentId)
       return null;
     // Test-mode gate: a "test" agent must not send proactive messages in a conversation that
     // hasn't been activated with /teste. Covers EVERY nudge caller (follow-up + inbound events).
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { mode: true, settings: true },
     });
     if (
@@ -838,7 +835,7 @@ async function runAgentNudgeBody(
       tenantId,
       instanceId,
       conversationId,
-      agentId: inbox.agentId,
+      agentId,
       threadId: params.threadId,
       // NOTE: the mirror's column here, where every reactive path uses the message's instant: a
       // proactive turn runs BECAUSE no message triggered it, so "how long ago did the customer write"

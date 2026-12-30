@@ -180,16 +180,15 @@ function stubClient() {
   return async () => client;
 }
 
-// A base whose reader election cannot be read: the inbox read that loads the watchers throws.
+// A base whose reader election cannot be read: the inbox read that loads every attached watcher throws.
+// The observer's runtime reads one watcher of the inbox, by its agent, and stays readable.
 function electionDownBase(): PrismaClient {
   return appDb.$extends({
     query: {
       inbox: {
         async findUnique({ args, query }) {
-          if (
-            (args.select as { observers?: unknown } | undefined)?.observers !==
-            undefined
-          )
+          const watchers = args.select?.observers;
+          if (typeof watchers === "object" && watchers.where?.attachedAt)
             throw new Error("injected: election unreadable");
           return query(args);
         },
@@ -1557,6 +1556,34 @@ describe.skipIf(!dbUp)(
         expect(l.agentId).toBe(agentOf.get(FREE_WATCHER_BOT) as bigint);
     });
 
+    // With no agent on the inbox there is no responder's path to be delivered down: the watcher whose
+    // bot holds the conversation is delivered as a watcher, and reads.
+    test("a watcher whose bot holds a conversation of an inbox with no agent is its reader", async () => {
+      const inboxId = inboxRow.get(INBOX_HELD_WATCHER) as bigint;
+      await suDb.inbox.update({
+        where: { id: inboxId },
+        data: { agentId: null },
+      });
+      try {
+        await deliver({
+          convId: 961,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: HOLDING_WATCHER_BOT,
+          heldByBot: HOLDING_WATCHER_BOT,
+        });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        const lines = await readingLines(961);
+        expect(lines.length).toBeGreaterThan(0);
+        for (const l of lines)
+          expect(l.agentId).toBe(agentOf.get(HOLDING_WATCHER_BOT) as bigint);
+      } finally {
+        await suDb.inbox.update({
+          where: { id: inboxId },
+          data: { agentId: agentOf.get(OFF_RESPONDER_BOT) as bigint },
+        });
+      }
+    });
+
     // The delivery's own holder decides which watcher is held, as it decides which path the route
     // takes: a stored row that has not caught up does not leave the media unread.
     test.each([
@@ -2419,20 +2446,7 @@ describe.skipIf(!dbUp)(
     // settles. The watcher's delayed append is what holds it, unread, when it comes due.
     test("a consumed message whose election cannot be read is remembered unread, once", async () => {
       await activate(61, INBOX_TEST, TEST_WATCHER_BOT);
-      const electionDown = appDb.$extends({
-        query: {
-          inbox: {
-            async findUnique({ args, query }) {
-              if (
-                (args.select as { observers?: unknown } | undefined)
-                  ?.observers !== undefined
-              )
-                throw new Error("injected: election unreadable");
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
+      const electionDown = electionDownBase();
       const saver = new MemorySaver();
       await closedHours(TESTER_BOT, async () => {
         const messageId = await deliver({
@@ -2486,20 +2500,7 @@ describe.skipIf(!dbUp)(
     // for it: an unreadable election on the consuming route still remembers it, unread.
     test("a consumed message no watcher received is remembered unread when the election fails", async () => {
       await activate(67, INBOX_TEST, TEST_WATCHER_BOT);
-      const electionDown = appDb.$extends({
-        query: {
-          inbox: {
-            async findUnique({ args, query }) {
-              if (
-                (args.select as { observers?: unknown } | undefined)
-                  ?.observers !== undefined
-              )
-                throw new Error("injected: election unreadable");
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
+      const electionDown = electionDownBase();
       await closedHours(TESTER_BOT, async () => {
         providers.stt = 0;
         providers.vision = 0;

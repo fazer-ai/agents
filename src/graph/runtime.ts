@@ -62,6 +62,7 @@ import {
   observeBeforeClose,
   recordResolutionOrigin,
 } from "@/modules/conversations/record-resolution";
+import { responderOf } from "@/modules/conversations/responder";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
@@ -4053,17 +4054,11 @@ async function armNothingToAnswerDirect(
   const base = params.base ?? basePrisma;
   const threadId = chatwootThreadId(tenantId, instanceId, conversationId);
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootInboxId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootInboxId: inboxId,
-        },
-      },
-      select: { agentId: true },
+    const { agentId } = await responderOf(db, {
+      conversation: { tenantId, instanceId, conversationId },
+      payload: inboxId,
     });
-    if (!inbox?.agentId) return null;
+    if (agentId === null) return null;
     const conv = await db.conversation.findFirst({
       where: {
         tenantId,
@@ -4072,7 +4067,7 @@ async function armNothingToAnswerDirect(
       },
       select: { id: true },
     });
-    return conv ? { agentId: inbox.agentId, conversationDbId: conv.id } : null;
+    return conv ? { agentId, conversationDbId: conv.id } : null;
   });
   if (!found) return;
   await armNothingToAnswer({
@@ -4139,24 +4134,18 @@ export async function runAgentTurn(
   // Binding and config are read in one scope and reported apart (the caller writes a `route`
   // line off the answer), so a rebind cannot land between two reads.
   const resolved = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootInboxId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootInboxId: inboxId,
-        },
-      },
-      select: { agentId: true },
+    const { agentId } = await responderOf(db, {
+      conversation: { tenantId, instanceId, conversationId },
+      payload: inboxId,
     });
-    if (!inbox?.agentId) return { bound: false as const, config: null };
+    if (agentId === null) return { bound: false as const, config: null };
     return {
       bound: true as const,
       config: await loadAgentConfig(db, {
         tenantId,
         instanceId,
         conversationId,
-        agentId: inbox.agentId,
+        agentId,
         threadId,
         // NOTE: The instant of the message this turn answers, off the triggering payload.
         lastIncomingAt: n.message?.createdAt ?? null,

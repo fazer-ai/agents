@@ -3,6 +3,7 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { withEntityLock } from "@/lib/locks";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { responderOf } from "@/modules/conversations/responder";
 import { upsertJobRow } from "@/modules/scheduler/service";
 import { type DebounceConfig, readDebounceConfig } from "./settings";
 
@@ -39,6 +40,7 @@ const MEDIA_WAIT_WINDOW_SECONDS = 5;
 export async function resolveArmConfig(params: {
   tenantId: bigint;
   instanceId: bigint;
+  conversationId?: number | null;
   chatwootInboxId: number;
   threadId: string;
   mediaArriving: boolean;
@@ -46,19 +48,17 @@ export async function resolveArmConfig(params: {
 }): Promise<ArmConfig | null> {
   const base = params.base ?? basePrisma;
   return runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootInboxId: {
-          tenantId: params.tenantId,
-          chatwootInstanceId: params.instanceId,
-          chatwootInboxId: params.chatwootInboxId,
-        },
+    const { agentId } = await responderOf(db, {
+      conversation: {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId: params.conversationId ?? null,
       },
-      select: { agentId: true },
+      payload: params.chatwootInboxId,
     });
-    if (!inbox?.agentId) return null;
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { enabled: true, settings: true },
     });
     if (!agent?.enabled) return null;
@@ -101,19 +101,13 @@ export async function resolveDebounceConfig(
   base: PrismaClient = basePrisma,
 ): Promise<DebounceConfig | null> {
   const cfg = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootInboxId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootInboxId,
-        },
-      },
-      select: { agentId: true },
+    const { agentId } = await responderOf(db, {
+      conversation: { tenantId, instanceId, conversationId: null },
+      payload: chatwootInboxId,
     });
-    if (!inbox?.agentId) return null;
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { enabled: true, settings: true },
     });
     if (!agent?.enabled) return null;

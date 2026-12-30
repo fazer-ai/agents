@@ -12,6 +12,10 @@ import {
 } from "@/modules/chatwoot/instance";
 import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import {
   CUT_TURN_NOTE,
@@ -102,9 +106,7 @@ async function readHeld(
         lastInboundMessageId: true,
         openedForTeamMessageId: true,
         cutAfterAction: true,
-        inbox: {
-          select: { id: true, agentId: true, chatwootInstanceId: true },
-        },
+        ...responderSelect({ id: true }),
       },
     });
     if (!conv?.inbox || conv.status !== "pending") return null;
@@ -117,7 +119,10 @@ async function readHeld(
       !(await ourBotIds(db, conv.chatwootInstanceId)).has(holderBotId)
     )
       return null;
-    const responder = await inboxResponder(db, conv.inbox);
+    const responder = await inboxResponder(db, {
+      agentId: loadedResponder(conv).agentId,
+      chatwootInstanceId: conv.chatwootInstanceId,
+    });
     const destination = heldDestination(holderBotId, responder);
     const acted = conv.cutAfterAction;
     const waited =
@@ -435,15 +440,16 @@ export async function settleHolder(p: {
         status: true,
         assigneeType: true,
         assigneeId: true,
-        inbox: {
-          select: { id: true, agentId: true, chatwootInstanceId: true },
-        },
+        ...responderSelect({ id: true }),
       },
     });
     if (!conv?.inbox) return null;
     return {
       conv,
-      responder: await inboxResponder(db, conv.inbox),
+      responder: await inboxResponder(db, {
+        agentId: loadedResponder(conv).agentId,
+        chatwootInstanceId: p.instanceId,
+      }),
       acted: await owesOpening(db, conv.id),
     };
   });
@@ -484,14 +490,14 @@ export async function agentCannotAnswer(
         threadId: true,
         testActivatedAt: true,
         contactId: true,
-        inbox: { select: { agentId: true, chatwootInboxId: true } },
+        ...responderSelect({ chatwootInboxId: true }),
       },
     }),
   );
   try {
     await requireAnsweringResponder(
       ctx,
-      conv.inbox,
+      loadedResponder(conv),
       conv.chatwootInstanceId,
       base,
       {

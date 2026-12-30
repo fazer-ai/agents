@@ -1,4 +1,4 @@
-import { Check, Copy, Info, Trash2 } from "lucide-react";
+import { Info, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -13,6 +13,7 @@ import {
   useModalController,
   useToast,
 } from "@/client/components";
+import { McpCopyButton } from "@/client/components/mcp/McpCopyButton";
 import { McpInstall } from "@/client/components/mcp/McpInstall";
 import { useAuth } from "@/client/contexts/AuthContext";
 import { api } from "@/client/lib/api";
@@ -44,7 +45,6 @@ export function McpPage() {
   const [info, setInfo] = useState<NonNullable<InfoData> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [copied, setCopied] = useState(false);
   const confirm = useModalController<ConfirmPayload>();
 
   const loadConnections = useCallback(async () => {
@@ -105,21 +105,6 @@ export function McpPage() {
     });
   };
 
-  const copyUrl = async () => {
-    if (!info?.url) return;
-    try {
-      await navigator.clipboard.writeText(info.url);
-      setCopied(true);
-    } catch {
-      // Clipboard may be unavailable (insecure context); the URL stays selectable.
-    }
-  };
-
-  // Standalone t() (not nested in another t()'s options) so i18n:extract keeps the keys.
-  const dcrState = info?.dcrEnabled
-    ? t("mcp.my.dcrOpen", "open")
-    : t("mcp.my.dcrClosed", "closed");
-
   // Only admins reach Components > MCP (the agent-tools page is an admin-only route) and see
   // "Components" in the nav, so the cross-link note is admin-only — a dead link helps no one else.
   const isAdmin = isAdminRole(user?.role);
@@ -178,28 +163,54 @@ export function McpPage() {
               {t("mcp.my.connectTitle", "How to connect")}
             </h2>
 
-            <McpInstall url={info.url} />
-
-            <div className="space-y-1.5">
-              <span className="text-text-secondary text-sm font-medium">
-                {t("mcp.my.endpoint", "MCP endpoint")}
-              </span>
-              <div className="flex items-center gap-2">
-                <code className="border-border bg-bg-tertiary text-text-primary flex-1 truncate rounded-lg border px-3 py-2 font-mono text-xs">
-                  {info.url}
-                </code>
-                <Button size="sm" variant="secondary" onClick={copyUrl}>
-                  {copied ? (
-                    <Check className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  {copied
-                    ? t("common.copied", "Copied")
-                    : t("common.copy", "Copy")}
-                </Button>
+            <McpInstall url={info.url} selfRegistration={info.dcrEnabled}>
+              <div className="space-y-1.5">
+                <span className="text-text-secondary text-sm font-medium">
+                  {t("mcp.my.endpoint", "MCP endpoint")}
+                </span>
+                <div className="flex items-center gap-2">
+                  <code className="border-border bg-bg-tertiary text-text-primary flex-1 truncate rounded-lg border px-3 py-2 font-mono text-xs">
+                    {info.url}
+                  </code>
+                  <McpCopyButton
+                    value={info.url}
+                    label={t("mcp.my.copyEndpoint", "Copy the endpoint")}
+                  />
+                </div>
               </div>
-            </div>
+
+              <div className="border-border space-y-2 rounded-lg border p-4">
+                <span className="text-text-primary text-sm font-medium">
+                  {t("mcp.my.authOAuth", "OAuth 2.1 (recommended)")}
+                </span>
+                <p className="text-text-secondary text-sm">
+                  {info.dcrEnabled
+                    ? t(
+                        "mcp.my.authOAuthOpenHint",
+                        "Point your MCP client at the endpoint and it discovers the login automatically. Self-registration (DCR) is open.",
+                      )
+                    : t(
+                        "mcp.my.authOAuthClosedHint",
+                        "Point your MCP client at the endpoint, with the client ID a super admin gave you, and it discovers the login. Self-registration (DCR) is closed.",
+                      )}
+                </p>
+              </div>
+
+              <div className="border-border space-y-2 rounded-lg border p-4">
+                <span className="text-text-primary text-sm font-medium">
+                  {t("mcp.my.authApiKey", "API key (alternative)")}
+                </span>
+                <p className="text-text-secondary text-sm">
+                  {t(
+                    "mcp.my.authApiKeyHint",
+                    "Or send a per-tenant API key as a bearer token instead of OAuth. Create one under API keys.",
+                  )}
+                </p>
+                <code className="bg-bg-tertiary text-text-secondary block w-fit rounded px-2 py-1 font-mono text-xs">
+                  {"Authorization: Bearer fazerai_…"}
+                </code>
+              </div>
+            </McpInstall>
 
             <div className="space-y-1.5">
               <span className="text-text-secondary text-sm font-medium">
@@ -212,34 +223,6 @@ export function McpPage() {
                   </Badge>
                 ))}
               </div>
-            </div>
-
-            <div className="border-border space-y-2 rounded-lg border p-4">
-              <span className="text-text-primary text-sm font-medium">
-                {t("mcp.my.authOAuth", "OAuth 2.1 (recommended)")}
-              </span>
-              <p className="text-text-secondary text-sm">
-                {t(
-                  "mcp.my.authOAuthHint",
-                  "Point your MCP client at the endpoint and it discovers the login automatically. Self-registration (DCR) is {{state}}.",
-                  { state: dcrState },
-                )}
-              </p>
-            </div>
-
-            <div className="border-border space-y-2 rounded-lg border p-4">
-              <span className="text-text-primary text-sm font-medium">
-                {t("mcp.my.authApiKey", "API key (alternative)")}
-              </span>
-              <p className="text-text-secondary text-sm">
-                {t(
-                  "mcp.my.authApiKeyHint",
-                  "Or send a per-tenant API key as a bearer token instead of OAuth. Create one under API keys.",
-                )}
-              </p>
-              <code className="bg-bg-tertiary text-text-secondary block w-fit rounded px-2 py-1 font-mono text-xs">
-                {"Authorization: Bearer fazerai_…"}
-              </code>
             </div>
           </section>
         )}

@@ -97,7 +97,13 @@ A reply is claimed before it is sent, so a process that dies in between leaves `
 
 This is stricter than an ordinary message, whose claim is never given back. The ordinary path does not change.
 
-A message whose reply another turn is sending at that moment is left to it, and is not owed. A person taking the conversation settles what is owed, and its claim becomes `DISPENSED`, as for a chosen silence, so the manual re-engage can still answer it. If the agent stopped before its turn, the handover ended and the inbox's agent owes the message. If that one cannot answer either, its schedule is closed, or ten minutes went by, the pass over held conversations opens the conversation for the team.
+The turn that hands over knows what it leaves, so any message it names is owed, whatever it already said. A handover asked for from outside that turn cannot know, so a message whose reply was claimed, being sent or long gone, is not owed. One nobody closed, or closed by a chosen silence, is.
+
+A person taking the conversation settles what is owed, and its claim becomes `DISPENSED`, as for a chosen silence, so the manual re-engage can still answer it. If the agent stopped before its turn, the handover ended and the inbox's agent owes the message. If that one cannot answer either, or ten minutes went by, the pass over held conversations opens the conversation for the team.
+
+An owed message never went through the webhook as the agent that owes it, so the flush asks what the webhook would have: an agent outside its schedule, that only sends customers to another channel, or in test and never activated in that conversation does not answer, and the flush opens the conversation for the team. An inbox left with no agent ends the same way.
+
+Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That turn's claim is refused, and as it ends it arms the flush again if something is still owed by somebody else (`rearmOwedToAnother`, `runtime.ts`).
 
 ## Configuration
 

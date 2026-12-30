@@ -55,6 +55,24 @@ export async function owedAmong(
   return new Set(rows.map((r) => r.id));
 }
 
+// Whether a message is still owed here and not by this agent any more: something else changed who answers,
+// such as a transfer to another inbox, while its turn ran.
+export async function owedByAnother(
+  db: ScopedDb,
+  p: { conversationDbId: bigint; as: ReplyingAs },
+): Promise<boolean> {
+  const [row] = await db.$queryRaw<Array<{ other: boolean }>>`
+    SELECT EXISTS (SELECT 1 FROM handover_messages m
+                    WHERE m.conversation_id = ${p.conversationDbId} AND m.state = 'OWED')
+           AND NOT EXISTS (
+             SELECT 1 FROM conversations c
+             ${RESPONDER_JOIN_SQL}
+              WHERE c.id = ${p.conversationDbId}
+                AND c.handover_id = ${p.as.handoverId}
+                AND a.id = ${p.as.agentId}) AS other`;
+  return row?.other === true;
+}
+
 type Asked<P> = P & { as: ReplyingAs & { handoverId: bigint } };
 
 function answersNow<
@@ -180,14 +198,16 @@ export async function owedClaims(
 // reply's name is the reply, and without one the message is owed again. Throws when the page cannot tell:
 // it could not be read back to the claim, or holds a message of a bot with no name, which a Chatwoot that
 // drops the name would show for the reply. The run is then tried again, and past its tries the
-// conversation goes to the team, since answering could answer twice and leaving it would answer never.
+// conversation goes to the team, since answering could answer twice and leaving it would answer never. Says
+// whether any is owed again.
 export async function settleDeadClaims(p: {
   client: ChatwootClient;
   conversationId: number;
   conversationDbId: bigint;
   dead: readonly OwedClaim[];
   write: (fn: (db: ScopedDb) => Promise<void>) => Promise<void>;
-}): Promise<void> {
+}): Promise<boolean> {
+  let owedAgain = false;
   const replies = Map.groupBy(p.dead, (c) => c.reply);
   for (const [reply, claims] of replies) {
     const after = Math.min(...claims.map((c) => c.after ?? c.id));
@@ -210,6 +230,7 @@ export async function settleDeadClaims(p: {
     const landed = found.known && found.id !== null;
     if (!landed && (!found.known || nameless))
       throw new OwedReplyInDoubt(p.conversationId);
+    owedAgain ||= !landed;
     await p.write(async (db) => {
       await db.handoverMessage.updateMany({
         where: {
@@ -222,6 +243,7 @@ export async function settleDeadClaims(p: {
       });
     });
   }
+  return owedAgain;
 }
 
 class OwedReplyInDoubt extends Error {

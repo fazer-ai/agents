@@ -26,6 +26,7 @@ import type { AnswerDelivery } from "@/graph/tools/native";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
+import { isTestSilenced } from "@/modules/agents/test-mode";
 import { retireRedirectFollowUp } from "@/modules/channel-redirect/followup";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import {
@@ -90,7 +91,10 @@ import {
   oweLostTurn,
 } from "@/modules/conversations/failure-note";
 import { armHeldConversations, botsOn } from "@/modules/conversations/held";
-import { settleHolder } from "@/modules/conversations/held-release";
+import {
+  releaseHeldConversation,
+  settleHolder,
+} from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
   loadedResponder,
@@ -134,6 +138,7 @@ import {
 } from "@/modules/vision/extract-message";
 import { readVisionConfig } from "@/modules/vision/settings";
 import {
+  newestOwed,
   owedClaims,
   type ReplyingAs,
   replyingAs,
@@ -2162,6 +2167,7 @@ export async function flushDebounceJob(
         // NOTE: Read for the spend ceiling's shortcut below, a claim about the whole backlog that
         // stops being true once the per-message era starts on this conversation.
         replyClaimFloorMessageId: true,
+        testActivatedAt: true,
       },
     });
     if (!conv?.inboxId) return null;
@@ -2235,6 +2241,8 @@ export async function flushDebounceJob(
     if (agentId === null) {
       // NOTE: The inbox has no agent (never had one, or lost it after the arm). The watermark is
       // deliberately NOT advanced: the burst has to survive a later rebind.
+      if (handover && (await stillOwes(db, conv.id, false)))
+        return { owedToTeam: true as const, convDbId: conv.id };
       return {
         unbound: true as const,
         convDbId: conv.id,
@@ -2244,7 +2252,7 @@ export async function flushDebounceJob(
     }
     const agentRow = await db.agent.findUnique({
       where: { id: agentId },
-      select: { settings: true },
+      select: { settings: true, mode: true },
     });
     const loaded = await loadAgentConfig(db, {
       tenantId,
@@ -2284,21 +2292,15 @@ export async function flushDebounceJob(
       }
       return null;
     }
-    // Back with an agent whose schedule is closed, what a handover left owed is the team's, as any message
-    // the inbox's pass finds with it. A message that came by the webhook asked the schedule there.
+    // Outside its schedule, or in test and never activated here, whoever answers now does not answer what a
+    // handover left owed: the team gets it. A message that came by the webhook was asked this there.
     if (
       handover &&
-      !handover.open &&
       (await stillOwes(db, conv.id, false)) &&
-      (await answersNothingNow(db, agentId, conv.inboxId, new Date()))
-    ) {
-      await armHeldConversations(db, {
-        tenantId,
-        inboxId: conv.inboxId,
-        sameSpan: false,
-      });
-      return null;
-    }
+      (isTestSilenced(agentRow?.mode ?? "production", conv.testActivatedAt) ||
+        (await answersNothingNow(db, agentId, conv.inboxId, new Date())))
+    )
+      return { owedToTeam: true as const, convDbId: conv.id };
     return {
       convDbId: conv.id,
       inboxChatwootId: inbox.chatwootInboxId,
@@ -2316,6 +2318,22 @@ export async function flushDebounceJob(
   // watermark: an open message can sit below the mark, and below the floor the scalars decide.
   const gateExitFrom = ctx.perMessageFloor ?? ctx.watermark ?? null;
 
+  // Chatwoot refusing it throws, so the job tries again.
+  if ("owedToTeam" in ctx) {
+    const messageId = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      newestOwed(db, ctx.convDbId),
+    );
+    if (messageId !== null)
+      await releaseHeldConversation({
+        tenantId,
+        conversationDbId: ctx.convDbId,
+        base,
+        makeClient: deps?.makeClient,
+        announceAs: agentBotId,
+        unanswered: { messageId, late: false, owed: true },
+      });
+    return { outcome: "done" };
+  }
   // NOTE: An unbound inbox is a state an operator has to repair, so it leaves the same line the
   // webhook's direct path leaves rather than ending as a silent "done".
   if ("unbound" in ctx) {
@@ -3045,8 +3063,9 @@ export async function flushDebounceJob(
       const dead = claimsSeen.filter(
         (c) => c.sendOver && (idle || c.processDead === true),
       );
-      if (dead.length > 0)
-        await settleDeadClaims({
+      const owedAgain =
+        dead.length > 0 &&
+        (await settleDeadClaims({
           client: await loadChatwootClient(tenantId, instanceId, {
             base,
             makeClient: deps?.makeClient,
@@ -3055,7 +3074,9 @@ export async function flushDebounceJob(
           conversationDbId: ctx.convDbId,
           dead,
           write: (fn) => runScopedOn(base, sysCtx(tenantId), fn),
-        });
+        }));
+      // From the top, where it is asked whether this agent answers it now.
+      if (owedAgain) return { outcome: "reschedule", runAt: new Date() };
       // One whose reply may still be going out is not answered beside it.
       if (dead.length < claimsSeen.length && !pastDeferralCeiling) {
         await stampDeferral({

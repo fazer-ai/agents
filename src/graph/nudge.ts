@@ -49,7 +49,10 @@ import {
 } from "@/modules/conversation-notes/turn-errors";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
-import { handedOverHere } from "@/modules/conversations/turn-scope";
+import {
+  handedOverHere,
+  inTurnBoundLater,
+} from "@/modules/conversations/turn-scope";
 import { openCaseFor } from "@/modules/cross-inbox-case/service";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
 import { emitCapacityWait } from "@/modules/flowlog/capacity";
@@ -682,13 +685,16 @@ export function runAgentNudge(
   params: RunAgentNudgeParams,
 ): Promise<RunAgentNudgeOutcome> {
   return withLateSensitiveScope((bindSensitive) =>
-    runScopedAgentNudge(params, bindSensitive),
+    inTurnBoundLater((bindTurn) =>
+      runScopedAgentNudge(params, bindSensitive, bindTurn),
+    ),
   );
 }
 
 async function runScopedAgentNudge(
   params: RunAgentNudgeParams,
   bindSensitive: (sensitive: () => boolean) => void,
+  bindTurn: (conversationDbId: bigint | null) => void,
 ): Promise<RunAgentNudgeOutcome> {
   const turnStartedAt = performance.now();
   const closing: NudgeClosing = {
@@ -709,6 +715,7 @@ async function runScopedAgentNudge(
       closing,
       turnStartedAt,
       bindSensitive,
+      bindTurn,
     );
   } catch (err) {
     threw = true;
@@ -756,6 +763,7 @@ async function runAgentNudgeBody(
   closing: NudgeClosing,
   turnStartedAt: number,
   bindSensitive: (sensitive: () => boolean) => void,
+  bindTurn: (conversationDbId: bigint | null) => void,
 ): Promise<RunAgentNudgeOutcome> {
   const base = params.base ?? basePrisma;
   const parsed = parseThreadId(params.threadId);
@@ -895,6 +903,7 @@ async function runAgentNudgeBody(
   // gate that produced them. Everything downstream (toolset, graph, guardrail) reads this binding,
   // so the block reaches all three without a second name to keep in sync.
   let cfg: AgentConfig = loaded.cfg;
+  bindTurn(cfg.conversationDbId);
   // The follow-up turns' own model, resolved before any gate spends anything. Unset is the agent's
   // model (undefined); set and unable to run holds the step as the agent's own unresolvable credential
   // does, and never falls back to the agent's key. A step that only closes reaches no model, so it

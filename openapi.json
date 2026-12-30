@@ -25372,6 +25372,18 @@
             }
           },
           {
+            "name": "deleting",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "$ref": "#/components/parameters/TenantId"
           }
         ],

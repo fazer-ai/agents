@@ -10,6 +10,7 @@ import {
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import config from "@/config";
 import { loadAgentConfig } from "@/graph/prepare";
 import { runScopedOn } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
@@ -531,6 +532,65 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
         expect(w.answers(c.number).slice(1)).toEqual(["B"]);
         expect(w.cw.at(c.number).status).toBe("pending");
       }
+    });
+
+    test("asked from outside A's turn, a message A answered is not owed again, and one it was silent on is", async () => {
+      const c = await w.conversation();
+      const m1 = await w.write(c, "oi");
+      await w.settle();
+      expect(await w.handOver(c, "A", "B", [m1])).toMatchObject({ owed: [] });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A"]);
+
+      // One B took over from A and answered, handed on by somebody else.
+      const { c: second, m1: owed } = await owedToB();
+      await w.settle();
+      expect(await w.handOver(second, "B", "C", [owed])).toMatchObject({
+        owed: [],
+      });
+      await w.settle();
+      expect(w.answers(second.number)).toEqual(["B"]);
+
+      const quiet = await w.conversation();
+      w.says(w.silence("A"));
+      const m2 = await w.write(quiet, "ok");
+      await w.settle();
+      w.says(null);
+      expect(await w.handOver(quiet, "A", "B", [m2])).toMatchObject({
+        owed: [m2],
+      });
+      await w.settle();
+      expect(w.answers(quiet.number)).toEqual(["B"]);
+    });
+
+    for (const quiet of [false, true])
+      test(`moved to C's inbox while B's model runs, B ${quiet ? "choosing silence" : "answering"}: C answers`, async () => {
+        const { c } = await owedToB();
+        if (quiet) w.says(w.silence("B"));
+        w.duringModel(async (who) => {
+          if (who !== "B") return;
+          w.duringModel(null);
+          await w.move(c, { inbox: "Y" });
+        });
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["C"]);
+        expect(w.cw.at(c.number).status).toBe("pending");
+      });
+
+    test("moved to an inbox with no agent while B's model runs: the team gets it", async () => {
+      const { c } = await owedToB();
+      await suDb.inbox.update({
+        where: { id: w.inbox.Y },
+        data: { agentId: null },
+      });
+      w.duringModel(async (who) => {
+        if (who !== "B") return;
+        w.duringModel(null);
+        await w.move(c, { inbox: "Y" });
+      });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+      expect(w.cw.at(c.number).status).toBe("open");
     });
 
     test("delivered again while B's model runs", async () => {
@@ -1254,6 +1314,63 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       }
     });
 
+    test("the schedule: owed to B while B's is closed, the team gets it, whatever B had claimed", async () => {
+      for (const claimed of [false, true]) {
+        const { c, m1 } = await owedToB();
+        const open = await closed("B");
+        try {
+          if (claimed)
+            await suDb.handoverMessage.updateMany({
+              where: { conversationId: c.id, messageId: m1 },
+              data: {
+                state: "CLAIMED",
+                claimedAt: new Date(Date.now() - 3 * 60_000),
+                claimedBy: crypto.randomUUID(),
+                claimedReply: crypto.randomUUID(),
+                claimedAfterMessageId: m1,
+              },
+            });
+          await w.settle();
+          expect(w.cw.at(c.number).status).toBe("open");
+          expect(w.sent.filter((s) => s.conv === c.number)).toEqual([]);
+        } finally {
+          await open();
+        }
+      }
+    });
+
+    for (const who of ["A", "B"] as const)
+      test(`the mode: owed to ${who}, in test and never activated here, the team gets it`, async () => {
+        const { c } = await owedToB();
+        await suDb.agent.update({
+          where: { id: w.agent[who] },
+          data: { mode: "test" },
+        });
+        // By itself, so no pass over the inbox is armed and the job finds out.
+        if (who === "A")
+          await suDb.$executeRaw`UPDATE agents SET enabled = false WHERE id = ${w.agent.B}`;
+        await w.settle();
+        expect(w.cw.at(c.number).status).toBe("open");
+        expect(w.answers(c.number)).toEqual([]);
+      });
+
+    test("a process that runs no debounce worker leaves the message to the job that has the owed one", async () => {
+      await debounce("B", false);
+      const { c } = await owedToB();
+      const saved = config.debounceWorker.enabled;
+      config.debounceWorker.enabled = false;
+      try {
+        await w.write(c, "E aceita boleto?");
+        expect(w.answers(c.number)).toEqual([]);
+      } finally {
+        config.debounceWorker.enabled = saved;
+      }
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+      expect(w.asked.at(-1)?.text).toContain("plano anual");
+      expect(w.asked.at(-1)?.text).toContain("boleto");
+    });
+
     test("the schedule: A's being closed holds nothing of B", async () => {
       const open = await closed("A");
       try {
@@ -1269,18 +1386,24 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       }
     });
 
-    test("the follow-up: one armed before is B's by the time it is due", async () => {
-      const steps = (text: string) => ({
-        followUp: {
-          enabled: true,
-          steps: [{ delayValue: 1, delayUnit: "minutes", instructions: text }],
-        },
-      });
+    // A conversation A answered some minutes ago, with a follow-up of one minute due.
+    const followUpDue = async () => {
       for (const who of ["A", "B"] as const)
         await suDb.agent.update({
           where: { id: w.agent[who] },
           data: {
-            settings: steps(`RETOMADA-${who}`),
+            settings: {
+              followUp: {
+                enabled: true,
+                steps: [
+                  {
+                    delayValue: 1,
+                    delayUnit: "minutes",
+                    instructions: `RETOMADA-${who}`,
+                  },
+                ],
+              },
+            },
             followUpArmedAt: new Date(0),
           },
         });
@@ -1297,7 +1420,7 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
         },
         select: { threadId: true },
       });
-      const armed = await suDb.schedulerJob.create({
+      const { id } = await suDb.schedulerJob.create({
         data: {
           tenantId: w.tenantId,
           kind: "FOLLOWUP",
@@ -1306,18 +1429,45 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
           payload: { threadId, stepIndex: 0 },
         },
       });
+      return { c, jobId: id };
+    };
+
+    test("the follow-up: one armed before is B's by the time it is due", async () => {
+      const { c, jobId } = await followUpDue();
       await w.handOver(c, "A", "B");
       expect(
-        (
-          await suDb.schedulerJob.findUniqueOrThrow({
-            where: { id: armed.id },
-          })
-        ).status,
+        (await suDb.schedulerJob.findUniqueOrThrow({ where: { id: jobId } }))
+          .status,
       ).toBe("PENDING");
       await w.settle();
       expect(w.answers(c.number)).toEqual(["B"]);
       expect(w.asked.at(-1)?.text).toContain("RETOMADA-B");
       expect(JSON.stringify(w.asked)).not.toContain("RETOMADA-A");
+    });
+
+    test("the follow-up: A's hands the conversation over and asks for a person in its silence: B has it, not the team", async () => {
+      const { c } = await followUpDue();
+      let called = false;
+      w.says((who) => {
+        if (who !== "A") return null;
+        if (called) return new AIMessage("");
+        called = true;
+        return new AIMessage({
+          content: "",
+          tool_calls: [
+            { name: "skip_reply", args: { reason: "needs_human" }, id: "s" },
+          ],
+        });
+      });
+      w.duringModel(async (who) => {
+        if (who !== "A") return;
+        w.duringModel(null);
+        expect(await w.handOver(c, "A", "B")).toMatchObject({ ok: true });
+      });
+      await w.settle1();
+      expect(called).toBe(true);
+      expect(w.cw.at(c.number).status).toBe("pending");
+      expect((await w.row(c.id)).handover?.endedAt).toBeNull();
     });
 
     test("the mode: a command works while B, in test, has the conversation, and is text to A", async () => {
@@ -1425,6 +1575,20 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       await updateAgent(w.ctx, w.agent.B, { enabled: false }, appDb);
       await w.settle();
       for (const c of [owed, free])
+        expect(w.cw.at(c.number).status).toBe("open");
+    });
+
+    test("A about to be deleted: the console counts the ones B has too, and only then", async () => {
+      const own = await w.conversation(botOf("A"));
+      const theirs = await w.conversation();
+      await w.handOver(theirs, "A", "B");
+      const count = async (deleting: boolean) =>
+        (await previewAgentStop(w.ctx, w.agent.A, appDb, { deleting })).count;
+      expect(await count(false)).toBe(1);
+      expect(await count(true)).toBe(2);
+      await deleteAgent(w.ctx, w.agent.A, appDb);
+      await w.settle();
+      for (const c of [own, theirs])
         expect(w.cw.at(c.number).status).toBe("open");
     });
 

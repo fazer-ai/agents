@@ -4,7 +4,6 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { ourBotIds } from "./held";
-import { turnRunning } from "./reengage";
 import { loadedResponder, responderBot, responderSelect } from "./responder";
 import { noteHandedOver, runsInTurnOf } from "./turn-scope";
 
@@ -29,7 +28,7 @@ export type HandoverResult =
   | {
       ok: true;
       handoverId: bigint;
-      // The ones owed now. A message whose reply another turn is already sending is not among them.
+      // The ones owed now. Asked from outside the turn, a message already answered is not among them.
       owed: number[];
     }
   | { ok: false; reason: HandoverRefusal };
@@ -122,7 +121,7 @@ export async function handOverConversation(p: {
         where: { id: conversationDbId },
         data: { handoverId },
       });
-      const owed = await owe(db, { ...p, handoverId, base });
+      const owed = await owe(db, { ...p, handoverId });
       if (owed.length > 0)
         await armDebounceOn(db, {
           tenantId,
@@ -139,8 +138,9 @@ export async function handOverConversation(p: {
   return done;
 }
 
-// Under the conversation's lock. A message somebody is answering right now is left to them: its reply is
-// claimed and the turn that claimed it is still running, and is not the one handing over.
+// Under the conversation's lock. The turn that hands over knows what it leaves, whatever it has already
+// said. From anywhere else, a message whose reply was claimed is answered or being answered, and stays so:
+// only one nobody closed, or closed by choosing silence, is owed.
 async function owe(
   db: ScopedDb,
   p: {
@@ -148,16 +148,12 @@ async function owe(
     conversationDbId: bigint;
     handoverId: bigint;
     messageIds: readonly number[];
-    base: PrismaClient;
   },
 ): Promise<number[]> {
   const { tenantId, conversationDbId, handoverId } = p;
   let ids = [...new Set(p.messageIds)].sort((a, b) => a - b);
   if (ids.length === 0) return [];
-  if (
-    !runsInTurnOf(conversationDbId) &&
-    (await turnRunning(tenantId, conversationDbId, p.base))
-  ) {
+  if (!runsInTurnOf(conversationDbId)) {
     const taken = await db.$queryRaw<Array<{ id: number }>>`
       SELECT r.message_id AS id
         FROM message_reply_claims r

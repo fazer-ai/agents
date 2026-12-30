@@ -139,11 +139,13 @@ function asPreview(split: { team: number; agent: number }): HeldPreview {
 
 // What switching this agent off, or deleting it, gives away: to the team in the inboxes it answers, and
 // to whoever answers now in the ones it answered before. `underway` is a pass already armed over any of
-// them, so the number is on its way down by itself.
+// them, so the number is on its way down by itself. `deleting` leaves its inboxes with no agent, which ends
+// the handovers made in them: those go to the team too.
 async function countHeldByAgent(
   db: ScopedDb,
   tenantId: bigint,
   agentId: bigint,
+  deleting: boolean,
 ): Promise<{
   team: number;
   agent: number;
@@ -156,7 +158,13 @@ async function countHeldByAgent(
   const leaving = { agentId };
   for (const inbox of bound)
     total.team += (
-      await countHeldMoves(db, tenantId, inbox, null, leaving)
+      await countHeldMoves(
+        db,
+        tenantId,
+        inbox,
+        null,
+        deleting ? "all" : leaving,
+      )
     ).team;
   for (const inbox of former) {
     const split = await countHeldMoves(
@@ -196,11 +204,13 @@ async function heldByAgent(
   db: ScopedDb,
   tenantId: bigint,
   agentId: bigint,
+  deleting = false,
 ): Promise<HeldPreview> {
   const { underway, failing, answers, ...split } = await countHeldByAgent(
     db,
     tenantId,
     agentId,
+    deleting,
   );
   return {
     ...asPreview(split),
@@ -217,6 +227,7 @@ export async function previewAgentStop(
   ctx: TenantContext,
   agentId: bigint,
   base: PrismaClient = basePrisma,
+  { deleting = false }: { deleting?: boolean } = {},
 ): Promise<HeldPreview> {
   return runScopedOn(base, ctx, async (db) => {
     const agent = await db.agent.findUnique({
@@ -225,7 +236,7 @@ export async function previewAgentStop(
     });
     if (!agent)
       throw new NotFoundError("agent not found", "errors.agentNotFound");
-    return heldByAgent(db, requireTenant(ctx), agentId);
+    return heldByAgent(db, requireTenant(ctx), agentId, deleting);
   });
 }
 

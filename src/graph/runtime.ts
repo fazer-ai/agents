@@ -65,7 +65,12 @@ import {
 } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
 import { handedOverHere, inTurnOf } from "@/modules/conversations/turn-scope";
-import { settleClaimed } from "@/modules/debounce/owed";
+import {
+  newestOwed,
+  owedByAnother,
+  settleClaimed,
+} from "@/modules/debounce/owed";
+import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
@@ -1168,7 +1173,8 @@ async function runTurnBody(
   );
   // NOTE: Whatever stood down without asking did it before the agent's model (a gate, the turn limit,
   // the input guardrail), so no tool ran and nothing holds the thread.
-  return !cut.settled &&
+  const settled =
+    !cut.settled &&
     (outcome === "taken-over-unread" ||
       outcome === "taken-over" ||
       outcome === "agent-unavailable") &&
@@ -1176,8 +1182,42 @@ async function runTurnBody(
       acted: false,
       silenced: outcome === "agent-unavailable",
     })) === "owed"
-    ? "agent-changed"
-    : outcome;
+      ? "agent-changed"
+      : outcome;
+  await rearmOwedToAnother(params);
+  return settled;
+}
+
+// Who answers can change while the turn runs with nothing arming a job for it, as when the conversation is
+// moved to another inbox: what a handover left owed is then somebody else's, and this turn, which spoke
+// for its own agent, closed none of it. The flush finds who answers now.
+async function rearmOwedToAnother(params: RunTurnBodyParams): Promise<void> {
+  const { tenantId, threadId, agentBotId, loaded } = params;
+  const { conversationDbId } = loaded;
+  // Handed over by the turn itself, its job came with the handover.
+  if (conversationDbId === null || handedOverHere(conversationDbId) !== null)
+    return;
+  if (!(await owesToAnother(params))) return;
+  await runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) =>
+    armDebounceOn(db, {
+      tenantId,
+      threadId,
+      agentBotId,
+      cfg: owedArmConfig(null),
+      lastMessageId: (await newestOwed(db, conversationDbId)) ?? undefined,
+    }),
+  );
+}
+
+async function owesToAnother({
+  base,
+  tenantId,
+  loaded: { conversationDbId, handoverId, agentId },
+}: RunTurnBodyParams): Promise<boolean> {
+  if (handoverId == null || conversationDbId === null) return false;
+  return runScopedOn(base ?? basePrisma, sysCtx(tenantId), (db) =>
+    owedByAnother(db, { conversationDbId, as: { agentId, handoverId } }),
+  );
 }
 
 // `passCutTurnOn` for this turn.
@@ -3507,6 +3547,7 @@ async function runScopedTurnBody(
           if (closed || handoffState?.completed === true) return;
           // Handed to another agent in this turn: what is left to say is that agent's, not a person's.
           if (handedOverHere(loaded.conversationDbId) !== null) return;
+          if (await owesToAnother(params)) return;
           if (await writeCalledOff()) return;
           const msgs = ownMessages;
           const row = await handoverRow(

@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // them go may still say its last line. Held in memory because it ends with the turn: a run after it is the
 // next agent's.
 interface TurnStore {
-  conversationDbId: bigint;
+  conversationDbId: bigint | null;
   gave: { messageIds: Set<number>; ourBots: readonly number[] } | null;
 }
 const scope = new AsyncLocalStorage<TurnStore>();
@@ -19,9 +19,25 @@ export function inTurnOf<T>(
     : scope.run({ conversationDbId, gave: null }, run);
 }
 
+// The same for a turn that reads its conversation as it runs: `bind` says which, once it is known.
+export function inTurnBoundLater<T>(
+  run: (bind: (conversationDbId: bigint | null) => void) => Promise<T>,
+): Promise<T> {
+  const store: TurnStore = { conversationDbId: null, gave: null };
+  return scope.run(store, () =>
+    run((conversationDbId) => {
+      store.conversationDbId = conversationDbId;
+    }),
+  );
+}
+
 function turnOf(conversationDbId: bigint | null): TurnStore | null {
   const store = scope.getStore();
-  return store && store.conversationDbId === conversationDbId ? store : null;
+  return store &&
+    conversationDbId !== null &&
+    store.conversationDbId === conversationDbId
+    ? store
+    : null;
 }
 
 export function runsInTurnOf(conversationDbId: bigint): boolean {

@@ -11,6 +11,7 @@ import {
 import { isDraining, trackWork } from "@/lib/shutdown";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { runWithWorkLabel } from "@/lib/work-label";
+import { responderBot, responderOf } from "@/modules/conversations/responder";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
@@ -893,13 +894,14 @@ async function mirrorOf(
       select: { id: true, inboxId: true },
     });
     if (!conv) return null;
-    const inbox = conv.inboxId
-      ? await db.inbox.findUnique({
-          where: { id: conv.inboxId },
-          select: { agentId: true },
-        })
+    const agentId = conv.inboxId
+      ? (
+          await responderOf(db, {
+            conversation: { id: conv.id },
+            stored: conv.inboxId,
+          })
+        ).agentId
       : null;
-    const agentId = inbox?.agentId ?? null;
     const observerBotId =
       row.routeObserved === true ? row.routeAgentBotId : null;
     const lineAgentId =
@@ -925,13 +927,7 @@ async function mirrorOf(
       responderHasRoute:
         !withResponderRoute || agentId === null
           ? null
-          : (await db.chatwootAgentBot.count({
-              where: {
-                tenantId,
-                chatwootInstanceId: row.chatwootInstanceId,
-                agentId,
-              },
-            })) > 0,
+          : (await responderBot(db, row.chatwootInstanceId, agentId)) !== null,
     };
   });
 }

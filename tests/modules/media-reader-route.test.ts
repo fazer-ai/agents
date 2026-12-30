@@ -180,16 +180,15 @@ function stubClient() {
   return async () => client;
 }
 
-// A base whose reader election cannot be read: the inbox read that loads the watchers throws.
+// A base whose reader election cannot be read: the inbox read that loads every attached watcher throws.
+// The observer's runtime reads one watcher of the inbox, by its agent, and stays readable.
 function electionDownBase(): PrismaClient {
   return appDb.$extends({
     query: {
       inbox: {
         async findUnique({ args, query }) {
-          if (
-            (args.select as { observers?: unknown } | undefined)?.observers !==
-            undefined
-          )
+          const watchers = args.select?.observers;
+          if (typeof watchers === "object" && watchers.where?.attachedAt)
             throw new Error("injected: election unreadable");
           return query(args);
         },
@@ -2419,20 +2418,7 @@ describe.skipIf(!dbUp)(
     // settles. The watcher's delayed append is what holds it, unread, when it comes due.
     test("a consumed message whose election cannot be read is remembered unread, once", async () => {
       await activate(61, INBOX_TEST, TEST_WATCHER_BOT);
-      const electionDown = appDb.$extends({
-        query: {
-          inbox: {
-            async findUnique({ args, query }) {
-              if (
-                (args.select as { observers?: unknown } | undefined)
-                  ?.observers !== undefined
-              )
-                throw new Error("injected: election unreadable");
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
+      const electionDown = electionDownBase();
       const saver = new MemorySaver();
       await closedHours(TESTER_BOT, async () => {
         const messageId = await deliver({
@@ -2486,20 +2472,7 @@ describe.skipIf(!dbUp)(
     // for it: an unreadable election on the consuming route still remembers it, unread.
     test("a consumed message no watcher received is remembered unread when the election fails", async () => {
       await activate(67, INBOX_TEST, TEST_WATCHER_BOT);
-      const electionDown = appDb.$extends({
-        query: {
-          inbox: {
-            async findUnique({ args, query }) {
-              if (
-                (args.select as { observers?: unknown } | undefined)
-                  ?.observers !== undefined
-              )
-                throw new Error("injected: election unreadable");
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
+      const electionDown = electionDownBase();
       await closedHours(TESTER_BOT, async () => {
         providers.stt = 0;
         providers.vision = 0;

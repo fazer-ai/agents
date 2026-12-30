@@ -8,6 +8,7 @@ import { resetLandedAfter, threadResetBoundary } from "@/graph/reset-episode";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { ingestsContinuously } from "@/modules/agents/mode";
+import { responderBot, responderOf } from "@/modules/conversations/responder";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { platformMessageRecord } from "@/modules/proactive-messages/record";
@@ -194,19 +195,24 @@ export async function recoverStrandedHumanReply(
     // fills it in. Folded into "no route" it would resolve `not-owed`, terminal, on a mirror Chatwoot
     // could complete a minute later.
     if (conv.inboxId === null) return "sparse" as const;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: {
-        id: true,
-        chatwootInboxId: true,
-        agentId: true,
-        provider: true,
-        // NOTE: when the responder was bound, which `responderCoversMessage` dates the message against
-        // below.
-        responderBoundAt: true,
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
       },
-    });
-    if (!inbox?.agentId) return null;
+      {
+        inbox: {
+          id: true,
+          chatwootInboxId: true,
+          provider: true,
+          // NOTE: when the responder was bound, which `responderCoversMessage` dates the message
+          // against below.
+          responderBoundAt: true,
+        },
+      },
+    );
+    if (agentId === null) return null;
     // `routeObserved` has a third value: the claim states the role, so a delivery stranded
     // before its claim carries null, and `role-unstated` is one of the verdicts that arm this. Read as
     // `false`, an observer's append beside a `test` or switched-off responder would be discarded for
@@ -240,7 +246,7 @@ export async function recoverStrandedHumanReply(
       row.routeObserved ??
       (!heldByRouteBot &&
         routeBotAgentId !== null &&
-        routeBotAgentId !== inbox.agentId &&
+        routeBotAgentId !== agentId &&
         (await db.inboxObserver.count({
           where: {
             tenantId,
@@ -260,7 +266,7 @@ export async function recoverStrandedHumanReply(
     // so `routeAgentBotId` can name another persona that holds the conversation; asked through the bot
     // on both routes, a `test` or switched-off assigned agent (or a responder rebind) would discard an
     // append the inbox's responder owed.
-    const routeAgentId = observed ? routeBotAgentId : inbox.agentId;
+    const routeAgentId = observed ? routeBotAgentId : agentId;
     if (routeAgentId === null) return null;
     const agent = await db.agent.findUnique({
       where: { id: routeAgentId },
@@ -271,7 +277,7 @@ export async function recoverStrandedHumanReply(
     // condition: an observer beside a responder shares its memory and folds into it; one with none
     // folds nothing. Asked of the inbox's binding, the same reading `routeRemembers` makes.
     const responder = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { enabled: true, mode: true, settings: true },
     });
     // The responder's bot, which names its route in the ledger: whether it received this
@@ -279,16 +285,8 @@ export async function recoverStrandedHumanReply(
     // decides anything.
     const responderBotId =
       observed && responder !== null
-        ? ((
-            await db.chatwootAgentBot.findFirst({
-              where: {
-                tenantId,
-                chatwootInstanceId: instanceId,
-                agentId: inbox.agentId,
-              },
-              select: { chatwootAgentBotId: true },
-            })
-          )?.chatwootAgentBotId ?? null)
+        ? ((await responderBot(db, instanceId, agentId))?.chatwootAgentBotId ??
+          null)
         : null;
     return {
       contactInboxId: conv.contactInboxId,
@@ -307,7 +305,7 @@ export async function recoverStrandedHumanReply(
         responder === null
           ? null
           : {
-              agentId: inbox.agentId,
+              agentId,
               enabled: responder.enabled,
               mode: responder.mode,
               settings: responder.settings,

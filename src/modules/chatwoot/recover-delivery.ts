@@ -23,6 +23,11 @@ import {
   readDirectFence,
 } from "@/modules/conversations/failure-note";
 import {
+  loadedResponder,
+  responderOf,
+  responderSelect,
+} from "@/modules/conversations/responder";
+import {
   foreignReplyBoundary,
   type ReplyIdentity,
 } from "@/modules/debounce/watermark";
@@ -438,7 +443,6 @@ async function runRecovery(params: {
             id: true,
             chatwootInboxId: true,
             name: true,
-            agentId: true,
             channelType: true,
           },
         },
@@ -834,38 +838,36 @@ async function runRecovery(params: {
   // message without replying. The agent's MODE comes in the same scoped transaction, because whether
   // a control command is ACTIVE is that mode, and binding and mode must answer about one moment.
   const route = await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    const found = await db.inbox.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootInboxId: {
-          tenantId: params.tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootInboxId: routeInboxId,
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId: params.tenantId, instanceId, conversationId },
+        payload: routeInboxId,
+      },
+      {
+        inbox: {
+          id: true,
+          chatwootInboxId: true,
+          name: true,
+          // When THIS binding was made. A role the row never stated cannot be read off a binding
+          // younger than the delivery; see the refusal below.
+          responderBoundAt: true,
+          // NOTE: ...and whether any binding has moved since, which the stamp above cannot answer: an
+          // observer attached or detached leaves `responderBoundAt` where it was.
+          bindingGeneration: true,
         },
       },
-      select: {
-        id: true,
-        chatwootInboxId: true,
-        name: true,
-        agentId: true,
-        // When THIS binding was made. A role the row never stated cannot be read off a binding
-        // younger than the delivery; see the refusal below.
-        responderBoundAt: true,
-        // NOTE: ...and whether any binding has moved since, which the stamp above cannot answer: an
-        // observer attached or detached leaves `responderBoundAt` where it was.
-        bindingGeneration: true,
-      },
-    });
+    );
     const agent =
-      found?.agentId == null
+      agentId === null
         ? null
         : await db.agent.findUnique({
-            where: { id: found.agentId },
+            where: { id: agentId },
             select: { mode: true },
           });
-    return { inbox: found, mode: agent?.mode ?? null };
+    return { agentId, inbox, mode: agent?.mode ?? null };
   });
-  const inbox = route.inbox;
-  const agentId = inbox?.agentId ?? null;
+  const { agentId, inbox } = route;
   const agentMode = route.mode;
 
   // The route's role, as the receiver recorded it. An observer's delivery is nameable by
@@ -2105,10 +2107,10 @@ async function replyIdentity(params: {
           chatwootConversationId: params.conversationId,
         },
       },
-      select: { inbox: { select: { agentId: true, provider: true } } },
+      select: responderSelect({ provider: true }),
     }),
   );
-  const agentId = bound?.inbox?.agentId;
+  const { agentId, inbox } = loadedResponder(bound);
   const managedBotId = agentId
     ? await agentBotChatwootId(
         params.tenantId,
@@ -2117,7 +2119,7 @@ async function replyIdentity(params: {
         params.base,
       )
     : null;
-  return { managedBotId, whatsappProvider: bound?.inbox?.provider ?? null };
+  return { managedBotId, whatsappProvider: inbox?.provider ?? null };
 }
 
 // How far past the stranded message the catch-up read walks before leaving the decision to the line.
@@ -2414,7 +2416,7 @@ export async function announceUnanswered(
               select: {
                 id: true,
                 inboxId: true,
-                inbox: { select: { agentId: true } },
+                ...responderSelect({}),
               },
             }),
         observerBotId === null
@@ -2511,7 +2513,7 @@ export async function announceUnanswered(
         agentId:
           row.routeObserved === true
             ? (observer?.agentId ?? null)
-            : (conv?.inbox?.agentId ?? null),
+            : loadedResponder(conv).agentId,
         inboxId: conv?.inboxId ?? null,
         base,
       },

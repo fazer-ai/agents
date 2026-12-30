@@ -3,6 +3,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { responderOf } from "@/modules/conversations/responder";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
@@ -137,13 +138,17 @@ export async function recoverStrandedTakeover(
       },
     });
     if (conv?.inboxId == null) return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true, provider: true },
-    });
-    if (!inbox?.agentId) return null;
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
+      },
+      { inbox: { provider: true } },
+    );
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { mode: true, settings: true },
     });
     if (!agent) return null;
@@ -153,7 +158,7 @@ export async function recoverStrandedTakeover(
       status: conv.status,
       statusClaimUntil: conv.statusClaimUntil,
       statusClaimFrom: conv.statusClaimFrom,
-      agentId: inbox.agentId,
+      agentId,
       whatsappProvider: inbox.provider,
       mode: agent.mode,
       settings: agent.settings,

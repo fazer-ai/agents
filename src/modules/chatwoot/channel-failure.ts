@@ -13,6 +13,7 @@ import {
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import { responderOf } from "@/modules/conversations/responder";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import {
@@ -600,18 +601,17 @@ export async function mediaFallbackHandler(
     // NOTE: The reply belongs to the episode a `/reset` closed.
     if (resetLandedAfter(messageId, conv.resetAtMessageId))
       return "the conversation was reset after the failed reply";
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: {
-        agentId: true,
-        chatwootInboxId: true,
-        channelType: true,
-        provider: true,
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId: job.tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
       },
-    });
+      { inbox: { chatwootInboxId: true, channelType: true, provider: true } },
+    );
     // NOTE: The inbox may have been unbound or handed to another agent while the job waited: the persona
     // that sent the audio no longer answers here.
-    if (inbox?.agentId !== bot.agentId)
+    if (agentId === null || agentId !== bot.agentId)
       return "the inbox is no longer bound to this agent";
     const agent = await db.agent.findUnique({
       where: { id: bot.agentId },

@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import { responderOf } from "@/modules/conversations/responder";
 import { effectiveAssignee, shouldBotHandle } from "./normalize";
 
 // WHO READS A MESSAGE'S MEDIA, and pays for it (docs/stt.md, "Who reads a message's media"). The
@@ -80,25 +81,30 @@ export async function mediaReaderFor(
   },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: { id: inboxId },
-      select: {
-        agentId: true,
-        chatwootInstanceId: true,
-        chatwootInboxId: true,
-        observers: {
-          where: { attachedAt: { not: null } },
-          orderBy: { id: "asc" },
-          select: {
-            agent: { select: { id: true, enabled: true, settings: true } },
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, conversationId: at.chatwootConversationId },
+        stored: inboxId,
+      },
+      {
+        inbox: {
+          chatwootInstanceId: true,
+          chatwootInboxId: true,
+          observers: {
+            where: { attachedAt: { not: null } },
+            orderBy: { id: "asc" },
+            select: {
+              agent: { select: { id: true, enabled: true, settings: true } },
+            },
           },
         },
       },
-    });
+    );
     if (!inbox) return null;
-    const bound = inbox.agentId
+    const bound = agentId
       ? await db.agent.findUnique({
-          where: { id: inbox.agentId },
+          where: { id: agentId },
           select: { id: true, enabled: true, settings: true, mode: true },
         })
       : null;
@@ -149,7 +155,7 @@ export async function mediaReaderFor(
       : at.live.mirror
     : conv;
   const heldAsResponder = (agentId: bigint) =>
-    inbox.agentId !== null &&
+    agentId !== null &&
     routing?.assigneeType === "AgentBot" &&
     routing.assigneeId != null &&
     routing.assigneeId === botOf(agentId);

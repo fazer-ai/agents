@@ -102,6 +102,7 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { recordTurnDelivery } from "@/modules/turn-limit/service";
+import { ownTurnView } from "./agent-view";
 import {
   hiddenNotesDetail,
   hiddenNotesThisTurn,
@@ -3058,8 +3059,13 @@ async function runAgentNudgeBody(
     // Silence via the explicit sentinel / narrated-emptiness guard (never post that), else strip any
     // stray sentinel occurrence from a real reply so it can't leak into the customer message.
     const drafted = proactiveReply(lastAssistantText(result.messages));
+    // What this turn's agent wrote and did (runtime.ts gives the reason).
+    const ownMessages = ownTurnView(
+      result.messages as BaseMessage[],
+      cfg.agentId,
+    );
     turnValues.read(result.messages);
-    const hiddenNotes = hiddenNotesThisTurn(result.messages as BaseMessage[]);
+    const hiddenNotes = hiddenNotesThisTurn(ownMessages);
     if (hiddenNotes.length > 0)
       emitFlowEvent(flow, {
         stage: "generate",
@@ -3151,7 +3157,7 @@ async function runAgentNudgeBody(
     const restored =
       heldDraft !== null &&
       !(canMessagePre && canMessagePost && sendModeNow() === "freeform") &&
-      chosenSilence(result.messages as BaseMessage[]) === null
+      chosenSilence(ownMessages) === null
         ? proactiveReply(heldDraft).text
         : "";
     const jsonRestored = restored !== "" && !saysNothing(restored);
@@ -3220,7 +3226,7 @@ async function runAgentNudgeBody(
         canMessagePost &&
         !handoffState.completed &&
         !resolvedThisTurn(result.messages as BaseMessage[])
-          ? chosenSilence(result.messages as BaseMessage[])
+          ? chosenSilence(ownMessages)
           : null;
       const handover = chosen ? skipHandoverKind(chosen, true) : null;
       if (handover && (await stillWanted())) {

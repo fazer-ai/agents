@@ -3120,6 +3120,7 @@ export async function buildModelAndGraph(
     .filter((s): s is string => Boolean(s))
     .join("\n\n");
   return buildAgentGraph({
+    agentId: String(cfg.agentId),
     model,
     systemPrompt,
     checkpointer,

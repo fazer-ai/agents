@@ -18,7 +18,9 @@ import {
   isCalledOffToolResult,
   isNudgeTurn,
   isUnranToolResult,
+  markedByAgent,
   pairedResults,
+  stampedAgentId,
 } from "./markers";
 import {
   claimIngestWrite,
@@ -388,6 +390,12 @@ export async function undoRefusedTurn(params: {
                   turnActedBeforeItsReply(produced, params.inertTools)
                 ? params.undeliveredNote(first)
                 : null;
+        // Words in the reply's place are the agent's that wrote it. The run can open on a step an
+        // earlier attempt left, so it is read off the reply, the last of it.
+        const author = current.find((m) => m.id === decided.ids.at(-1));
+        const owner = author ? stampedAgentId(author) : null;
+        if (written?.getType() === "ai" && owner !== null)
+          markedByAgent(written, owner);
         // What takes a removed message's place keeps its sensitive mark: a screening's replacement can
         // repeat what a draft that asked for a sensitive tool said, and nothing else in the thread
         // may carry the sign (an unparsed call has no result to carry it).

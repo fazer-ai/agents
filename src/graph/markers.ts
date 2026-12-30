@@ -22,6 +22,7 @@ type SystemMarker =
   | "human_agent"
   | "human_handback"
   | "undelivered_reply"
+  | "other_agent"
   | "undelivered_proactive"
   | "called_off"
   | "turn_review_veto"
@@ -67,6 +68,33 @@ export function conversationStamp(
 export function stampedConversationId(message: BaseMessage): number | null {
   const raw = message.additional_kwargs?.[CONVERSATION_KWARG];
   return typeof raw === "number" ? raw : null;
+}
+
+// The agent that wrote an assistant message, made its calls or got a tool result: the one the turn
+// started with, whoever answers the inbox when it ends (src/graph/graph.ts). A message without it is
+// the inbox's agent's (./agent-view.ts). A string, since the id is a bigint. Inert on the wire, like
+// the stamp above.
+const AGENT_KWARG = "fazerAgentId";
+
+export function agentStamp(agentId: string): Record<string, unknown> {
+  return { [AGENT_KWARG]: agentId };
+}
+
+export function stampedAgentId(message: BaseMessage): string | null {
+  const raw = message.additional_kwargs?.[AGENT_KWARG];
+  return typeof raw === "string" && raw.length > 0 ? raw : null;
+}
+
+// In place, as the other marks of a message the graph just built.
+export function markedByAgent<M extends BaseMessage>(
+  message: M,
+  agentId: string,
+): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    ...agentStamp(agentId),
+  };
+  return message;
 }
 
 // When a message was sent, stamped on it as the instant Chatwoot recorded. The model sees it rendered
@@ -467,6 +495,41 @@ export function undeliveredReplyNote(
 
 export function isUndeliveredReplyNote(message: BaseMessage): boolean {
   return hasMarker(message, "undelivered_reply");
+}
+
+// The two notes an agent reads about another agent of the same inbox. Built as the history is read
+// (./agent-view.ts) and never stored: the agent they speak of reads the thread as it is.
+//
+// The note above, for an agent that does not see the actions it points to.
+export const OTHER_AGENT_ACTED_NOTE =
+  "(Contexto do sistema: outro agente desta conversa executou ações neste ponto, que não aparecem aqui, e a resposta sobre elas não chegou ao cliente, porque uma mensagem nova dele chegou antes do envio. O cliente ainda não sabe o resultado dessas ações.)";
+
+export function otherAgentActedNote(note: BaseMessage): HumanMessage {
+  return new HumanMessage({
+    ...(note.id === undefined ? {} : { id: note.id }),
+    content: OTHER_AGENT_ACTED_NOTE,
+    additional_kwargs: {
+      ...note.additional_kwargs,
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+// What another agent wrote while it tried to answer the message this one is answering now.
+export const OTHER_AGENT_ATTEMPT_NOTE =
+  "(Contexto do sistema: outro agente desta conversa escreveu o texto abaixo ao tentar responder à mensagem seguinte. O cliente pode não ter recebido esse texto.)";
+
+export function otherAgentAttemptNote(text: string): HumanMessage {
+  return new HumanMessage({
+    content: `${OTHER_AGENT_ATTEMPT_NOTE}\n\n${text}`,
+    additional_kwargs: {
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+export function isOtherAgentNote(message: BaseMessage): boolean {
+  return hasMarker(message, "other_agent");
 }
 
 // What stands where a proactive turn's draft was, when the draft became a private note instead of

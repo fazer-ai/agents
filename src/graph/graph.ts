@@ -48,6 +48,7 @@ import {
   boundToolDescription,
   type TurnReviewFeedback,
 } from "@/modules/guardrails/turn-review";
+import { agentView } from "./agent-view";
 import { hiddenNotesOf, hiddenNotesThisTurn } from "./anthropic-progress-notes";
 import {
   clientToolsNode,
@@ -63,6 +64,7 @@ import {
   droppedCallsStamp,
   isJsonHeld,
   isTurnRuleVeto,
+  markedByAgent,
   markedDeclaredActed,
   markedHandedBack,
   markedJsonHeld,
@@ -70,6 +72,7 @@ import {
   markedRuleRedo,
   markedSetAside,
   pairedResults,
+  stampedAgentId,
   TURN_RULE_NOTE_TAG,
   turnReviewHeldToolResult,
   wasHandedBack,
@@ -338,6 +341,12 @@ export interface BuildAgentGraphParams {
   // Tools the host application runs in the browser (see ./client-tools.ts). A call to one suspends
   // the turn instead of running. Absent on every path but the client channel.
   clientToolNames?: ReadonlySet<string>;
+  // The agent this turn runs as. What the graph writes is recorded with it, and what it reads of the
+  // thread is that agent's view (./agent-view.ts). Absent, nothing is stamped or left out.
+  agentId?: string;
+  // The inbox's agent, whose messages with no agent on them are. The running one unless the caller
+  // says otherwise.
+  inboxAgentId?: string;
 }
 
 export type { RevisionInfo } from "./revision-calls";
@@ -657,15 +666,18 @@ function withoutCalls(
 // `sensitiveNames`: a replacement of a step that asked for a sensitive tool keeps the mark, since
 // the text the repair keeps beside the call can repeat its arguments, and the name it removes was the
 // only sign of that on a call made before the tool was marked.
+// `seen`: the same messages as the running agent receives them. A stalled repeat is the running
+// agent's own, and an id another agent's call happens to share is not one.
 function repairDanglingToolCalls(
   messages: BaseMessage[],
   sensitiveNames: ReadonlySet<string> = new Set(),
+  seen: BaseMessage[] = messages,
 ): {
   messages: BaseMessage[];
   replacements: BaseMessage[];
   calls: number;
 } {
-  const stalled = repeatsAnsweredCalls(messages);
+  const stalled = repeatsAnsweredCalls(seen);
   const scope = stalled ? messages.slice(0, -1) : messages;
   const found = danglingToolCalls(scope);
   const repaired = [...messages];
@@ -1003,7 +1015,16 @@ export function buildAgentGraph({
   reviewTurnReply,
   turnReviewHalted,
   clientToolNames,
+  agentId,
+  inboxAgentId = agentId,
 }: BuildAgentGraphParams) {
+  // The thread as the running agent receives it (./agent-view.ts): what every model, reviewer and
+  // tool of this turn reads. Only what the nodes return is written, and that names the thread's own
+  // messages, never a copy of the view.
+  const viewed = (messages: BaseMessage[]): BaseMessage[] =>
+    agentId === undefined || inboxAgentId === undefined
+      ? messages
+      : agentView(messages, { agentId, inboxAgentId });
   const hasTools = !!tools && tools.length > 0;
   // A final answer carrying JSON the agent may not send. Not one that also calls: its text is not the
   // reply, the round after the calls writes that. With no tools bound there is no such round, and a
@@ -1881,18 +1902,22 @@ export function buildAgentGraph({
       // again (`silenceNarration`), and the reducer applies them in order.
       const residue = unansweredInputs(state.messages);
       const gone = new Set(residue.ids);
-      const repair = repairDanglingToolCalls(
+      const thread =
         gone.size === 0
           ? state.messages
-          : state.messages.filter((m) => !gone.has(m.id as string)),
+          : state.messages.filter((m) => !gone.has(m.id as string));
+      const repair = repairDanglingToolCalls(
+        thread,
         sensitiveNames,
+        viewed(thread),
       );
-      if (repair.replacements.length === 0 && gone.size === 0)
-        return await agentNodeBody(state);
+      // The repair reads the whole thread and the view comes after it, so a step of another agent is
+      // repaired like any other and never leaves the view as half a batch.
       const update = await agentNodeBody({
         ...state,
-        messages: repair.messages,
+        messages: viewed(repair.messages),
       });
+      if (repair.replacements.length === 0 && gone.size === 0) return update;
       if (repair.replacements.length > 0)
         onDanglingToolCalls?.({ calls: repair.calls });
       if (gone.size > 0)
@@ -2153,6 +2178,28 @@ export function buildAgentGraph({
     };
   };
 
+  // Every step and result a node writes is recorded with the agent that ran it. A message that
+  // takes the place of one in the thread (a repaired call, a draft taken out) is still that message:
+  // it keeps the agent the thread has for it, or none.
+  const recordingAgent =
+    <S extends typeof MessagesAnnotation.State, C, U extends object>(
+      node: (state: S, config: C) => Promise<U>,
+    ) =>
+    async (state: S, config: C): Promise<U> => {
+      const out = await node(state, config);
+      const written = (out as { messages?: BaseMessage[] }).messages;
+      if (agentId === undefined || !Array.isArray(written)) return out;
+      const held = new Map(state.messages.map((m) => [m.id, m]));
+      for (const m of written) {
+        const type = m.getType();
+        if (type !== "ai" && type !== "tool") continue;
+        const replaced = m.id === undefined ? undefined : held.get(m.id);
+        const owner = replaced ? stampedAgentId(replaced) : agentId;
+        if (owner !== null) markedByAgent(m, owner);
+      }
+      return out;
+    };
+
   // Every answer to a sensitive tool's call carries the mark (sensitive.ts, SENSITIVE_KWARG):
   // its result, a refusal, a review's veto. A later turn replays them from the checkpoint, and the
   // mark is what tells the trace to hide them when the toolset no longer names the tool.
@@ -2162,7 +2209,7 @@ export function buildAgentGraph({
       node: (state: S, config: C) => Promise<{ messages: BaseMessage[] }>,
     ) =>
     async (state: S, config: C): Promise<{ messages: BaseMessage[] }> => {
-      const out = await node(state, config);
+      const out = await recordingAgent(node)(state, config);
       if (sensitiveNames.size === 0) return out;
       const last = state.messages.at(-1);
       const calls =
@@ -2229,7 +2276,7 @@ export function buildAgentGraph({
 
   const builder = new StateGraph(MessagesAnnotation).addNode(
     "agent",
-    markingSensitiveCalls(agentNode),
+    recordingAgent(markingSensitiveCalls(agentNode)),
   );
   // A resumed client-tool turn re-enters at `client_tools`, not at START, so it goes back through
   // the marking node too: a tool switched to sensitive while the turn waited for the browser has
@@ -2255,9 +2302,14 @@ export function buildAgentGraph({
         "tools",
         markingSensitiveAnswers(
           async (
-            state: typeof MessagesAnnotation.State,
+            thread: typeof MessagesAnnotation.State,
             config: ToolRunnableConfig,
           ) => {
+            // The reviewers, the choice check and `ToolNode` (which skips a call whose id is already
+            // answered) read the history the model was given.
+            const messages = viewed(thread.messages);
+            const state =
+              messages === thread.messages ? thread : { ...thread, messages };
             const refused = await refuseCalledOffCalls(state);
             if (refused) return refused;
             // During the factual-grounding rewrite only the calls its round admitted run, and the rest
@@ -2412,7 +2464,7 @@ export function buildAgentGraph({
       )
       // NOTE: built on every graph so the edges type-check, and unreachable without client tools:
       // with an empty set no call is ever pending for it.
-      .addNode("client_tools", clientToolsNode(clientNames))
+      .addNode("client_tools", recordingAgent(clientToolsNode(clientNames)))
       .addEdge("client_tools", afterClientTools)
       // toolsCondition routes to "tools" when the last AIMessage has tool calls, else to END.
       .addConditionalEdges("agent", toolsCondition)
@@ -2431,7 +2483,7 @@ export function buildAgentGraph({
     // brings no tools at all. Without it the checkpointer's pending interrupt has no node to belong
     // to, `getState` drops it, and a turn still waiting for the browser reads as abandoned.
     builder
-      .addNode("client_tools", clientToolsNode(clientNames))
+      .addNode("client_tools", recordingAgent(clientToolsNode(clientNames)))
       .addEdge("client_tools", afterClientTools)
       .addConditionalEdges(
         "agent",

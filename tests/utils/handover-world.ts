@@ -198,6 +198,7 @@ export async function handoverWorld(p: {
         at: { before?: number; after?: number } = {},
       ) => {
         if (deaf.has(id)) throw new Error("Chatwoot does not answer");
+        await duringReading?.();
         return {
           payload:
             at.after !== undefined
@@ -244,6 +245,8 @@ export async function handoverWorld(p: {
     });
   };
   let duringListing: (() => Promise<void>) | null = null;
+  // Runs as the messages of a conversation are read, before any turn starts.
+  let duringReading: (() => Promise<void>) | null = null;
   let ids: number[] = [];
   // The conversations whose messages cannot be read.
   const deaf = new Set<number>();
@@ -281,6 +284,9 @@ export async function handoverWorld(p: {
     },
     duringListing: (fn: typeof duringListing) => {
       duringListing = fn;
+    },
+    duringReading: (fn: typeof duringReading) => {
+      duringReading = fn;
     },
     onSend: (fn: typeof onSend) => {
       onSend = fn;
@@ -323,7 +329,7 @@ export async function handoverWorld(p: {
       sent = [];
       ids = [];
       deaf.clear();
-      duringModel = duringListing = onSend = says = null;
+      duringModel = duringListing = duringReading = onSend = says = null;
       for (const table of [
         "scheduler_jobs",
         "conversations",

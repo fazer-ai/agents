@@ -103,7 +103,7 @@ A person taking the conversation settles what is owed, and its claim becomes `DI
 
 An owed message never went through the webhook as the agent that owes it, so the flush asks what the webhook would have: an agent outside its schedule, that only sends customers to another channel, or in test and never activated in that conversation does not answer, and the flush opens the conversation for the team. An inbox left with no agent ends the same way.
 
-Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That turn's claim is refused, and as it ends it arms the flush again if something is still owed by somebody else (`rearmOwedToAnother`, `runtime.ts`).
+Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That run closes none of it, wherever it stops, so a flush that would end with something owed by somebody else runs again instead (`flushDebounceJob`).
 
 ## Configuration
 

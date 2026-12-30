@@ -65,12 +65,7 @@ import {
 } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
 import { handedOverHere, inTurnOf } from "@/modules/conversations/turn-scope";
-import {
-  newestOwed,
-  owedByAnother,
-  settleClaimed,
-} from "@/modules/debounce/owed";
-import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
+import { owedByAnother, settleClaimed } from "@/modules/debounce/owed";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
@@ -1173,8 +1168,7 @@ async function runTurnBody(
   );
   // NOTE: Whatever stood down without asking did it before the agent's model (a gate, the turn limit,
   // the input guardrail), so no tool ran and nothing holds the thread.
-  const settled =
-    !cut.settled &&
+  return !cut.settled &&
     (outcome === "taken-over-unread" ||
       outcome === "taken-over" ||
       outcome === "agent-unavailable") &&
@@ -1182,33 +1176,12 @@ async function runTurnBody(
       acted: false,
       silenced: outcome === "agent-unavailable",
     })) === "owed"
-      ? "agent-changed"
-      : outcome;
-  await rearmOwedToAnother(params);
-  return settled;
+    ? "agent-changed"
+    : outcome;
 }
 
-// Who answers can change while the turn runs with nothing arming a job for it, as when the conversation is
-// moved to another inbox: what a handover left owed is then somebody else's, and this turn, which spoke
-// for its own agent, closed none of it. The flush finds who answers now.
-async function rearmOwedToAnother(params: RunTurnBodyParams): Promise<void> {
-  const { tenantId, threadId, agentBotId, loaded } = params;
-  const { conversationDbId } = loaded;
-  // Handed over by the turn itself, its job came with the handover.
-  if (conversationDbId === null || handedOverHere(conversationDbId) !== null)
-    return;
-  if (!(await owesToAnother(params))) return;
-  await runScopedOn(params.base ?? basePrisma, sysCtx(tenantId), async (db) =>
-    armDebounceOn(db, {
-      tenantId,
-      threadId,
-      agentBotId,
-      cfg: owedArmConfig(null),
-      lastMessageId: (await newestOwed(db, conversationDbId)) ?? undefined,
-    }),
-  );
-}
-
+// Whether what a handover left owed is somebody else's by now, as when the conversation was moved to another
+// inbox while the turn ran.
 async function owesToAnother({
   base,
   tenantId,

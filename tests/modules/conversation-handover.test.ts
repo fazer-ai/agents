@@ -577,6 +577,17 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
         expect(w.cw.at(c.number).status).toBe("pending");
       });
 
+    test("moved to C's inbox while B's flush reads the conversation: C answers", async () => {
+      const { c } = await owedToB();
+      w.duringReading(async () => {
+        w.duringReading(null);
+        await w.move(c, { inbox: "Y" });
+      });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["C"]);
+      expect(w.cw.at(c.number).status).toBe("pending");
+    });
+
     test("moved to an inbox with no agent while B's model runs: the team gets it", async () => {
       const { c } = await owedToB();
       await suDb.inbox.update({
@@ -1353,6 +1364,47 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
         expect(w.cw.at(c.number).status).toBe("open");
         expect(w.answers(c.number)).toEqual([]);
       });
+
+    test("the mode: activated in the other half of a channel redirect, B answers what is owed", async () => {
+      const { c } = await owedToB();
+      const [here, there] = await Promise.all(
+        [w.inbox.X, w.inbox.Y].map((id) =>
+          suDb.inbox.findUniqueOrThrow({ where: { id } }),
+        ),
+      );
+      await suDb.agent.update({
+        where: { id: w.agent.B },
+        data: {
+          mode: "test",
+          settings: {
+            channelRedirect: {
+              enabled: true,
+              entryInboxId: there?.chatwootInboxId,
+              widgetInboxId: here?.chatwootInboxId,
+            },
+          },
+        },
+      });
+      const { id: contactId } = await suDb.contact.create({
+        data: {
+          tenantId: w.tenantId,
+          chatwootInstanceId: w.instanceId,
+          chatwootContactId: 7_700_001,
+        },
+      });
+      const other = await w.conversation(undefined, { inbox: "Y" });
+      await suDb.conversation.update({
+        where: { id: other.id },
+        data: { contactId, testActivatedAt: new Date() },
+      });
+      await suDb.conversation.update({
+        where: { id: c.id },
+        data: { contactId },
+      });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+      expect(w.cw.at(c.number).status).toBe("pending");
+    });
 
     test("a process that runs no debounce worker leaves the message to the job that has the owed one", async () => {
       await debounce("B", false);

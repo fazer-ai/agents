@@ -27,6 +27,7 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { retireRedirectFollowUp } from "@/modules/channel-redirect/followup";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import {
@@ -139,6 +140,7 @@ import {
 import { readVisionConfig } from "@/modules/vision/settings";
 import {
   newestOwed,
+  owedByAnother,
   owedClaims,
   type ReplyingAs,
   replyingAs,
@@ -2117,6 +2119,32 @@ async function ingestObservedBurst(args: {
 export async function flushDebounceJob(
   params: FlushDebounceParams,
 ): Promise<JobResult> {
+  const ran: RanAs = { as: null };
+  const result = await flushAs(params, ran);
+  // Who answers can change while it runs with nothing arming a job for it, as when the conversation is moved
+  // to another inbox. What a handover left owed is then somebody else's, and this run, which spoke for its
+  // own agent, closed none of it wherever it stopped.
+  const { as } = ran;
+  if (
+    result.outcome === "done" &&
+    as !== null &&
+    (await runScopedOn(params.base, sysCtx(params.job.tenantId), (db) =>
+      owedByAnother(db, as),
+    ))
+  )
+    return { outcome: "reschedule", runAt: new Date() };
+  return result;
+}
+
+// Of a conversation once handed over, the agent the run answers as.
+interface RanAs {
+  as: { conversationDbId: bigint; as: ReplyingAs } | null;
+}
+
+async function flushAs(
+  params: FlushDebounceParams,
+  ran: RanAs,
+): Promise<JobResult> {
   const { job, base, deps } = params;
   // Whether the job's deadline ended this run. The run was failed and its retry answers the burst,
   // so the gate exits below (a refusal notice, a hand-over, the settlement that dispenses the burst)
@@ -2167,6 +2195,7 @@ export async function flushDebounceJob(
         // NOTE: Read for the spend ceiling's shortcut below, a claim about the whole backlog that
         // stops being true once the per-message era starts on this conversation.
         replyClaimFloorMessageId: true,
+        contactId: true,
         testActivatedAt: true,
       },
     });
@@ -2292,12 +2321,35 @@ export async function flushDebounceJob(
       }
       return null;
     }
+    if (handover)
+      ran.as = {
+        conversationDbId: conv.id,
+        as: { agentId, handoverId: handover.id },
+      };
+    const agentMode = agentRow?.mode ?? "production";
     // Outside its schedule, or in test and never activated here, whoever answers now does not answer what a
     // handover left owed: the team gets it. A message that came by the webhook was asked this there.
     if (
       handover &&
       (await stillOwes(db, conv.id, false)) &&
-      (isTestSilenced(agentRow?.mode ?? "production", conv.testActivatedAt) ||
+      (isTestSilenced(
+        agentMode,
+        await episodeTestActivatedAt({
+          tenantId,
+          instanceId,
+          cfg: readChannelRedirectConfig(agentRow?.settings),
+          agentMode,
+          conv: {
+            testActivatedAt: conv.testActivatedAt,
+            contactId: conv.contactId,
+            chatwootInboxId: inbox.chatwootInboxId,
+          },
+          base,
+          scoped: db,
+          // Unread, the flush is tried again rather than taken as never activated.
+          strict: true,
+        }),
+      ) ||
         (await answersNothingNow(db, agentId, conv.inboxId, new Date())))
     )
       return { owedToTeam: true as const, convDbId: conv.id };

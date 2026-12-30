@@ -105,6 +105,8 @@ export function markedByAgent<M extends BaseMessage>(
 export interface SaidInCall {
   text: string;
   closing?: true;
+  // It only asked the customer to wait: what came of the call is still to be told.
+  holding?: true;
 }
 const SAID_KWARG = "fazerSaid";
 

@@ -19,6 +19,7 @@ import {
   type PassPayload,
   unansweredSince,
 } from "./held";
+import { HANDED_OVER } from "./responder";
 import { outOfHours, whyNotRunnable } from "./runnable";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
@@ -47,6 +48,8 @@ async function countHeldMoves(
   tenantId: bigint,
   inbox: { id: bigint; chatwootInstanceId: bigint },
   responder: InboxResponder | null,
+  // The conversations handed to another agent that the change takes away from it (`heldMoves`).
+  leaving: { agentId: bigint } | "all",
   binding = false,
 ): Promise<{ team: number; agent: number }> {
   const owed = responder
@@ -57,6 +60,7 @@ async function countHeldMoves(
     await ourBotIds(db, inbox.chatwootInstanceId),
     responder,
     owed,
+    leaving,
   );
   const count = await db.conversation.count({ where });
   if (!responder?.enabled) return { team: count, agent: 0 };
@@ -64,7 +68,7 @@ async function countHeldMoves(
   const stays: Prisma.ConversationWhereInput = {
     inboxId: inbox.id,
     status: "pending",
-    NOT: { threadId: { in: owed } },
+    NOT: [{ threadId: { in: owed } }, HANDED_OVER],
     OR: [
       { assigneeType: null },
       { assigneeType: "AgentBot", assigneeId: null },
@@ -149,14 +153,18 @@ async function countHeldByAgent(
 }> {
   const { bound, former } = await inboxesHeldByAgent(db, agentId);
   const total = { team: 0, agent: 0 };
+  const leaving = { agentId };
   for (const inbox of bound)
-    total.team += (await countHeldMoves(db, tenantId, inbox, null)).team;
+    total.team += (
+      await countHeldMoves(db, tenantId, inbox, null, leaving)
+    ).team;
   for (const inbox of former) {
     const split = await countHeldMoves(
       db,
       tenantId,
       inbox,
       await inboxResponder(db, inbox),
+      leaving,
     );
     total.team += split.team;
     total.agent += split.agent;
@@ -248,7 +256,7 @@ export async function previewInboxChange(
     if (inbox.agentId === nextAgentId || inbox.instance.disconnectedAt !== null)
       return { count: 0, goesTo: "none" };
     return asPreview(
-      await countHeldMoves(db, requireTenant(ctx), inbox, next, true),
+      await countHeldMoves(db, requireTenant(ctx), inbox, next, "all", true),
     );
   });
 }

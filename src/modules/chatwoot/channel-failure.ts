@@ -13,7 +13,12 @@ import {
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
-import { responderOf } from "@/modules/conversations/responder";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
+import { botsOn } from "@/modules/conversations/held";
+import {
+  HANDOVER_SELECT,
+  responderOf,
+} from "@/modules/conversations/responder";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import {
@@ -565,13 +570,31 @@ export async function mediaFallbackHandler(
     live,
     base,
   });
+  let ourBots: OurBots = agentBotId;
   const ours = (c: {
     status: string | null;
     assigneeType: string | null;
     assigneeId: number | null;
-  }) => shouldBotHandle(c, { ourAgentBotId: agentBotId });
-  // NOTE: With THIS bot's id: a conversation handed to another bot is not ours either.
-  if (!ours(live) || (reconciled.state !== null && !ours(reconciled.state))) {
+  }) => shouldBotHandle(c, { ourAgentBotId: ourBots });
+  const notOurs = () =>
+    !ours(live) || (reconciled.state !== null && !ours(reconciled.state));
+  // NOTE: With THIS bot's id: a conversation another bot has is not ours either. One handed over between our
+  // agents may still name the previous one's.
+  if (notOurs())
+    ourBots = await runScopedOn(base, sysCtx(job.tenantId), async (db) => {
+      const conv = await db.conversation.findFirst({
+        where: {
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conversationId,
+        },
+        select: { handover: HANDOVER_SELECT },
+      });
+      return botsOn(db, instanceId, {
+        botId: agentBotId,
+        handover: conv?.handover ?? null,
+      });
+    });
+  if (notOurs()) {
     return stop("the conversation was handed off and is no longer the bot's");
   }
   // LAST, and after every network read: the database answers for a `/reset` or a rebinding that

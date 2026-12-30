@@ -29,6 +29,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import {
   loadedResponder,
@@ -43,6 +44,7 @@ import {
   newestAnswering,
   onlyActionsSince,
 } from "@/modules/proactive-messages/tap";
+import { botsOn } from "./held";
 
 // Hands the conversation to the team, with a private note, when a turn is definitively lost, so the
 // person working the inbox has it in their queue and can tell a dead turn from an agent that chose
@@ -207,6 +209,7 @@ async function personaOf(
 ): Promise<{
   botToken: string;
   chatwootAgentBotId: number;
+  ourBots: OurBots;
   handoff: HandoffConfig;
   mirrored: boolean;
 } | null> {
@@ -233,7 +236,8 @@ async function personaOf(
           }),
         )
       : null;
-  const agentId = loadedResponder(conv).agentId ?? routed?.agentId;
+  const responder = loadedResponder(conv);
+  const agentId = responder.agentId ?? routed?.agentId;
   if (agentId == null) return null;
   const bot = await loadAgentBot(tenantId, instanceId, agentId, base);
   if (!bot?.accessToken) return null;
@@ -243,6 +247,12 @@ async function personaOf(
   return {
     botToken: bot.accessToken,
     chatwootAgentBotId: bot.chatwootAgentBotId,
+    ourBots: await runScopedOn(base, sysCtx(tenantId), (db) =>
+      botsOn(db, instanceId, {
+        botId: bot.chatwootAgentBotId,
+        handover: responder.handover,
+      }),
+    ),
     handoff: readHandoffConfig(agent?.settings ?? null),
     mirrored: conv !== null,
   };
@@ -531,7 +541,7 @@ async function tryHandOver(
                 assigneeId: live.assigneeId,
                 status: live.status,
               },
-              { ourAgentBotId: persona.chatwootAgentBotId },
+              { ourAgentBotId: persona.ourBots },
             )
           ) {
             lastAsk = null;
@@ -542,7 +552,7 @@ async function tryHandOver(
               tenantId,
               instanceId,
               conversationId,
-              ourAgentBotId: persona.chatwootAgentBotId,
+              ourAgentBotId: persona.ourBots,
               base,
             });
           let ownership = await ownershipNow();

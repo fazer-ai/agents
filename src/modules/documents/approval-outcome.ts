@@ -23,6 +23,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import { botsOn } from "@/modules/conversations/held";
 import { settleHolder } from "@/modules/conversations/held-release";
 import { responderOf } from "@/modules/conversations/responder";
 import { readDebugModes } from "@/modules/flowlog/debug-mode";
@@ -89,7 +90,7 @@ async function conversationOf(
       },
     });
     if (!conv?.inboxId) return null;
-    const { agentId, bot } = await responderOf(
+    const { agentId, bot, handover } = await responderOf(
       db,
       { conversation: { id: conversationId }, stored: conv.inboxId },
       { botOn: conv.chatwootInstanceId },
@@ -105,7 +106,10 @@ async function conversationOf(
       agentId: agent.id,
       fullDetail: readDebugModes(agent.settings, null).fullDetail,
       handoff: readHandoffConfig(agent.settings),
-      botId: bot.chatwootAgentBotId,
+      ourBots: await botsOn(db, conv.chatwootInstanceId, {
+        botId: bot.chatwootAgentBotId,
+        handover,
+      }),
       botToken: decryptJson<string>(bot.accessToken),
     };
   });
@@ -162,7 +166,7 @@ async function botOwnsLive(
         assigneeId: live.assigneeId,
         resolvedBy: target.conv.resolvedBy,
       },
-      { ourAgentBotId: target.botId },
+      { ourAgentBotId: target.ourBots },
     ),
     status: live.status,
   };

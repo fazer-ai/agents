@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { SaidInCall } from "../markers";
 import type { NoEffectReporter } from "./effect-free";
 
 // One tool invocation, as the tools node runs it. A handler that refuses without doing what the call
@@ -8,7 +9,7 @@ import type { NoEffectReporter } from "./effect-free";
 // can keep the fact on that call's own result, whatever ids the batch carries.
 export interface CallWords {
   // What the call says to the customer while it runs (`sayInCall`).
-  said: string[];
+  said: SaidInCall[];
   // The call took the turn's reply (`takeReplyInCall`).
   tookReply: boolean;
 }
@@ -83,9 +84,12 @@ export function asThisCall(): AsCall {
 // Called by a tool once a message it sent into THIS conversation has landed: the words exist nowhere
 // but in the call, and an agent that does not see the call still has to know they were said
 // (../agent-view.ts). Outside an invocation it is a no-op.
-export function sayInCall(text: string | undefined): void {
+export function sayInCall(
+  text: string | undefined,
+  as: { holding?: true } = {},
+): void {
   const said = text?.trim();
-  if (said) scope.getStore()?.words.said.push(said);
+  if (said) scope.getStore()?.words.said.push({ text: said, ...as });
 }
 
 // Called by a transfer that decided what the customer reads, its own line or nothing: what the turn's

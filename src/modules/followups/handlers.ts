@@ -29,14 +29,17 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { STATUS_CLAIM_TTL_MS } from "@/modules/chatwoot/status-claim";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import { botsOn } from "@/modules/conversations/held";
 import {
   RESPONDER_JOIN_SQL,
   responderBot,
   responderOf,
 } from "@/modules/conversations/responder";
+import { replyingAs } from "@/modules/debounce/owed";
 import {
   readSelectionState,
   selectOpenMessages,
@@ -590,18 +593,21 @@ async function ourAgentBotIdOf(
   tenantId: bigint,
   instanceId: bigint,
   conversationId: number,
-): Promise<number | null> {
-  const { bot } = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    responderOf(
+): Promise<OurBots> {
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const { bot, handover } = await responderOf(
       db,
       {
         conversation: { tenantId, instanceId, conversationId },
         stored: "mirrored",
       },
       { botOn: instanceId },
-    ),
-  );
-  return bot?.chatwootAgentBotId ?? null;
+    );
+    return botsOn(db, instanceId, {
+      botId: bot?.chatwootAgentBotId ?? null,
+      handover,
+    });
+  });
 }
 
 // How long past the hand-over's status claim the retry runs, so the claim has run out by then.
@@ -660,17 +666,22 @@ function maxOrNull(a: number | null, b: number | null): number | null {
   return a === null ? b : b === null ? a : Math.max(a, b);
 }
 
-// The Chatwoot ids of the agent's own bots on this instance.
+// The Chatwoot ids of the bots whose messages are this side's on the conversation (`botsOn`).
 async function agentBotIdsOf(
   base: PrismaClient,
   tenantId: bigint,
   instanceId: bigint,
-  agentId: bigint,
+  answering: { agentId: bigint; handover: object | null },
 ): Promise<number[]> {
-  const bot = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    responderBot(db, instanceId, agentId),
+  const bots = await runScopedOn(base, sysCtx(tenantId), async (db) =>
+    botsOn(db, instanceId, {
+      botId:
+        (await responderBot(db, instanceId, answering.agentId))
+          ?.chatwootAgentBotId ?? null,
+      handover: answering.handover,
+    }),
   );
-  return bot ? [bot.chatwootAgentBotId] : [];
+  return bots === null ? [] : typeof bots === "number" ? [bots] : [...bots];
 }
 
 // A deferral that does not depend on the configuration (a retry backoff, a turn in flight, a live
@@ -847,7 +858,7 @@ export async function followUpHandler(
       },
     });
     if (!conv?.inboxId) return null;
-    const { agentId, inbox } = await responderOf(
+    const { agentId, inbox, handover } = await responderOf(
       db,
       {
         conversation: { tenantId, instanceId, conversationId },
@@ -913,6 +924,7 @@ export async function followUpHandler(
     return {
       conv,
       agentId,
+      handover,
       whatsappProvider: inbox.provider,
       // Through the shared derivation: only the agent's own switch matters to a line this short.
       fullDetail: readDebugModes(agent.settings, null).fullDetail,
@@ -1122,16 +1134,12 @@ export async function followUpHandler(
   const stillOpen = async (
     rows: Row[],
   ): Promise<{ open: Set<number>; settled: Set<number> }> => {
-    const agentBotIds = await agentBotIdsOf(
-      base,
-      tenantId,
-      instanceId,
-      ctx.agentId,
-    );
+    const agentBotIds = await agentBotIdsOf(base, tenantId, instanceId, ctx);
     const state = await readSelectionState({
       tenantId,
       conversationDbId: ctx.conv.id,
       messageIds: pendingIncoming(rows, null).map((m) => m.id),
+      as: replyingAs(ctx),
       base,
     });
     const open = new Set(
@@ -1140,7 +1148,7 @@ export async function followUpHandler(
         scalarFloor: handledThrough,
         state,
         purpose: "reply",
-        managedBotId: agentBotIds[0] ?? null,
+        managedBotId: agentBotIds.length > 0 ? agentBotIds : null,
         whatsappProvider: ctx.whatsappProvider,
       }).map((m) => m.id),
     );
@@ -1162,7 +1170,7 @@ export async function followUpHandler(
       tenantId,
       instanceId,
       chatwootConversationId: conversationId,
-      agentBotIds: await agentBotIdsOf(base, tenantId, instanceId, ctx.agentId),
+      agentBotIds: await agentBotIdsOf(base, tenantId, instanceId, ctx),
       handledThrough,
       whatsappProvider: ctx.whatsappProvider,
       stillOpen,
@@ -1221,12 +1229,7 @@ export async function followUpHandler(
             tenantId,
             instanceId,
             chatwootConversationId: conversationId,
-            agentBotIds: await agentBotIdsOf(
-              base,
-              tenantId,
-              instanceId,
-              ctx.agentId,
-            ),
+            agentBotIds: await agentBotIdsOf(base, tenantId, instanceId, ctx),
             handledThrough,
             whatsappProvider: ctx.whatsappProvider,
             stillOpen,

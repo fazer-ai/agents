@@ -9,6 +9,7 @@ import {
 import { replySendId } from "@/modules/chatwoot/constants";
 import { asRendered, literalForChatwoot } from "@/modules/chatwoot/liquid";
 import {
+  type ChatwootMessageRow,
   chatwootMessageListLength,
   parseChatwootMessages,
 } from "@/modules/chatwoot/messages";
@@ -654,6 +655,21 @@ export async function findLandedMessage(
   sendId: string,
   after: number | null,
 ): Promise<LandedVerdict> {
+  return findMessageBack(
+    client,
+    conversationId,
+    after,
+    (m) => m.sendId === sendId,
+  );
+}
+
+// The newest message `is` answers yes to, asked of each one from the newest back to `after`.
+export async function findMessageBack(
+  client: ChatwootClient,
+  conversationId: number,
+  after: number | null,
+  is: (message: ChatwootMessageRow) => boolean,
+): Promise<LandedVerdict> {
   const deadline = Date.now() + READBACK_BUDGET_MS;
   let before: number | undefined;
   try {
@@ -669,9 +685,9 @@ export async function findLandedMessage(
       // body and a page of unreadable rows into the same empty array.
       const carried = chatwootMessageListLength(raw);
       const rows = parseChatwootMessages(raw);
-      // Found is asked first, before the page's quality: the id was minted for this send alone, so
-      // a row carrying it is the message whatever its neighbours are.
-      const hit = rows.find((m) => m.sendId === sendId);
+      // Found is asked first, before the page's quality: a send id is minted for one send alone, so a
+      // row carrying it is the message whatever its neighbours are.
+      const hit = rows.find(is);
       if (hit !== undefined) {
         // NOTE: still a message the turn created, and the turn's closing line names it.
         if (typeof hit.id === "number") noteLandedMessage(client, hit.id);

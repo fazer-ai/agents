@@ -95,3 +95,17 @@ export async function outOfHours(
   });
   return hours ? isOutOfHoursNow(parseSchedule(hours), at) : false;
 }
+
+// On, and answering nothing in this inbox at this moment: its schedule is closed, or it only sends people
+// to another channel.
+export async function answersNothingNow(
+  db: ScopedDb,
+  agentId: bigint,
+  inboxId: bigint,
+  at: Date,
+): Promise<boolean> {
+  return (
+    (await outOfHours(db, agentId, at)) ||
+    (await onlyRedirects(db, agentId, inboxId))
+  );
+}

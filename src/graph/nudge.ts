@@ -25,6 +25,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import { botsOf } from "@/modules/chatwoot/our-bots";
 import {
   type LiveHolder,
   reconcileMirrorFromLive,
@@ -48,6 +49,7 @@ import {
 } from "@/modules/conversation-notes/turn-errors";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
+import { handedOverHere } from "@/modules/conversations/turn-scope";
 import { openCaseFor } from "@/modules/cross-inbox-case/service";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
 import { emitCapacityWait } from "@/modules/flowlog/capacity";
@@ -1138,7 +1140,7 @@ async function runAgentNudgeBody(
           resolvedBy: origin,
         },
         {
-          ourAgentBotId: cfg.agentBotId,
+          ourAgentBotId: botsOf(cfg),
           alsoResolved: params.deliverToResolved || closedByThisTurn(),
         },
       );
@@ -1253,7 +1255,7 @@ async function runAgentNudgeBody(
             resolvedBy: loaded.resolvedBy,
           },
           {
-            ourAgentBotId: cfg.agentBotId,
+            ourAgentBotId: botsOf(cfg),
             alsoResolved: params.deliverToResolved,
           },
         )
@@ -1516,7 +1518,7 @@ async function runAgentNudgeBody(
           resolvedBy: closedByThisTurn() ? "agent" : (conv?.resolvedBy ?? null),
         },
         {
-          ourAgentBotId: cfg.agentBotId,
+          ourAgentBotId: botsOf(cfg),
           alsoResolved: params.deliverToResolved || closedByThisTurn(),
         },
       )
@@ -1583,7 +1585,7 @@ async function runAgentNudgeBody(
               resolvedBy: conv?.resolvedBy ?? null,
             },
             {
-              ourAgentBotId: cfg.agentBotId,
+              ourAgentBotId: botsOf(cfg),
               alsoResolved: params.deliverToResolved,
             },
           );
@@ -3249,6 +3251,7 @@ async function runAgentNudgeBody(
       const chosen =
         canMessagePost &&
         !handoffState.completed &&
+        handedOverHere(cfg.conversationDbId) === null &&
         !resolvedThisTurn(result.messages as BaseMessage[])
           ? chosenSilence(ownMessages)
           : null;

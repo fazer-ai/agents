@@ -150,6 +150,8 @@ model Tenant {
   decisionRuleStates            DecisionRuleState[]
   decisionRuleClaims            DecisionRuleClaim[]
   replyDispensals               ReplyDispensal[]
+  conversationHandovers         ConversationHandover[]
+  handoverMessages              HandoverMessage[]
   agentThreads                  AgentThread[]
   attendanceSummaries           AttendanceSummary[]
   otherInboxSummaries           OtherInboxSummary[]
@@ -851,6 +853,7 @@ model Inbox {
   tenant                 Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   instance               ChatwootInstance             @relation(fields: [chatwootInstanceId], references: [id], onDelete: Cascade)
   conversations          Conversation[]
+  handovers              ConversationHandover[]
   observers              InboxObserver[]
   occurrenceSweepCursors OccurrenceSweepCursor[]
   proactiveDefinitions   ProactiveMessageDefinition[]
@@ -1067,6 +1070,9 @@ model Conversation {
   // to compare and the rule falls back to its unprotected form.
   resolvedByAt                    Float?    @map("resolved_by_at")
   threadId                        String    @map("thread_id") // tenantId:instanceId:convId
+  // The conversation's last handover, open or ended (`ConversationHandover`). Null for the ones that
+  // never had one.
+  handoverId                      BigInt?   @map("handover_id")
   // Mirror of the conversation's Chatwoot custom attributes and of the LINKED KANBAN CARD's ones
   // (conversation.custom_attributes / conversation.kanban_task.custom_attributes on the webhook
   // payload). Same contract as Contact.customAttributes: refreshed on every event, read by the
@@ -1444,6 +1450,9 @@ model Conversation {
   replyClaims            MessageReplyClaim[]
   turnDeliveries         AgentTurnDelivery[]
   replyDispensals        ReplyDispensal[]
+  handover               ConversationHandover?        @relation("LastHandover", fields: [handoverId], references: [id], onDelete: SetNull)
+  handovers              ConversationHandover[]       @relation("HandoversOfConversation")
+  handoverMessages       HandoverMessage[]
   ruleStates             DecisionRuleState[]
   ruleClaims             DecisionRuleClaim[]
   readings               ConversationReading[]
@@ -1560,6 +1569,72 @@ model ReplyDispensal {
   @@index([conversationId, toMessageId])
   @@index([tenantId])
   @@map("reply_dispensals")
+}
+
+// A conversation with an agent of its own: while `endedAt` is null, `toAgentId` answers it instead of the
+// agent of its inbox (src/modules/conversations/handover.ts). A partial unique index allows one open per
+// conversation. Triggers of the migration write `endedAt`: when the conversation is resolved, opened,
+// taken by a person, reset or moved, when its inbox changes agents, and when the agent stops answering.
+model ConversationHandover {
+  id             BigInt    @id @default(autoincrement())
+  tenantId       BigInt    @map("tenant_id")
+  conversationId BigInt    @map("conversation_id")
+  inboxId        BigInt?   @map("inbox_id")
+  fromAgentId    BigInt?   @map("from_agent_id")
+  toAgentId      BigInt?   @map("to_agent_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  endedAt        DateTime? @map("ended_at")
+  endReason      String?   @map("end_reason")
+
+  tenant       Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation      @relation("HandoversOfConversation", fields: [conversationId], references: [id], onDelete: Cascade)
+  lastOf       Conversation[]    @relation("LastHandover")
+  inbox        Inbox?            @relation(fields: [inboxId], references: [id], onDelete: SetNull)
+  fromAgent    Agent?            @relation("HandedFrom", fields: [fromAgentId], references: [id], onDelete: SetNull)
+  toAgent      Agent?            @relation("HandedTo", fields: [toAgentId], references: [id], onDelete: SetNull)
+  messages     HandoverMessage[]
+
+  @@index([conversationId])
+  @@index([inboxId])
+  @@index([fromAgentId])
+  @@index([toAgentId])
+  @@index([tenantId])
+  @@map("conversation_handovers")
+}
+
+// OWED: whoever answers the conversation now has to answer it. CLAIMED: a reply to it is being sent, by
+// the process and the bot named here. SETTLED: answered, or left without an answer on purpose.
+enum HandoverMessageState {
+  OWED
+  CLAIMED
+  SETTLED
+}
+
+// A customer message that the turn that handed the conversation over had read. For every other reader it
+// is closed (it has its `MessageReplyClaim`), and only the agent that answers the conversation now opens
+// it (src/modules/debounce/owed.ts).
+model HandoverMessage {
+  conversationId        BigInt               @map("conversation_id")
+  messageId             Int                  @map("message_id")
+  tenantId              BigInt               @map("tenant_id")
+  handoverId            BigInt               @map("handover_id")
+  state                 HandoverMessageState @default(OWED)
+  claimedAt             DateTime?            @map("claimed_at")
+  claimedBy             String?              @map("claimed_by") @db.Uuid
+  // In the name every message of that reply gives itself, which is how the page tells whether it was sent.
+  claimedReply          String?              @map("claimed_reply") @db.Uuid
+  // The newest message on the page as the claim was taken: the reply can only be after it.
+  claimedAfterMessageId Int?                 @map("claimed_after_message_id")
+  createdAt             DateTime             @default(now()) @map("created_at")
+
+  tenant       Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation         @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  handover     ConversationHandover @relation(fields: [handoverId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, messageId])
+  @@index([handoverId])
+  @@index([tenantId])
+  @@map("handover_messages")
 }
 
 // Per-graph-thread state, one row per (tenant, instance, contactInboxId) — the same key the graph
@@ -1738,6 +1813,8 @@ model Agent {
   ruleStates           DecisionRuleState[]
   ruleClaims           DecisionRuleClaim[]
   proactiveDefinitions ProactiveMessageDefinition[]
+  handoversFrom        ConversationHandover[]       @relation("HandedFrom")
+  handoversTo          ConversationHandover[]       @relation("HandedTo")
 
   @@index([tenantId])
   @@map("agents")
@@ -3059,7 +3136,7 @@ model DataTable {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  tenant Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   rows   DataTableRow[]
   grants AgentToolSelection[]
 

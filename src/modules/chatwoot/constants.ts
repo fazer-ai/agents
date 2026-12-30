@@ -34,6 +34,18 @@ export function replyKeyOf(sendId: string | null | undefined): string | null {
   return (sendId && REPLY_KEY.exec(sendId)?.[1]) || null;
 }
 
+// A new key for a reply. One sent in a conversation that was handed over starts with the claim it was
+// taken under, so whoever finds that claim standing can ask the page whether the reply was sent
+// (src/modules/debounce/owed.ts).
+export function newReplyKey(claim: string | null): string {
+  const key = crypto.randomUUID();
+  return claim === null ? key : `${claim}.${key}`;
+}
+export function claimOfReply(sendId: string | null | undefined): string | null {
+  const [claim, rest] = (replyKeyOf(sendId) ?? "").split(".");
+  return (rest && claim) || null;
+}
+
 // Set on everything the platform sends on the ADMIN token (a cross-inbox case opening and its
 // notes). Chatwoot files those under the token's owner, a user, so without it the AI agent's own
 // words read as a person's to whoever reads the conversation back. The owner typing by hand in
@@ -80,4 +92,11 @@ export const WHATSAPP_RECOVERY_AGE_MS = 90 * 60 * 1000;
 // The scheduler key of one lost delivery's recovery.
 export function deliveryRecoveryDedupeKey(deliveryRowId: bigint): string {
   return `delivery-recovery:${deliveryRowId}`;
+}
+
+// The delivery id of a row the check against Chatwoot wrote (./reconcile-sweep.ts) for a message no
+// webhook ever brought.
+export const RECONCILED_DELIVERY = "reconcile:";
+export function isReconciledDelivery(deliveryId: string): boolean {
+  return deliveryId.startsWith(RECONCILED_DELIVERY);
 }

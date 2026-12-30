@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import { botsOn } from "@/modules/conversations/held";
 import {
   responderBotIds,
   responderOf,
@@ -84,7 +85,11 @@ export async function mediaReaderFor(
   },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const { agentId: answering, inbox } = await responderOf(
+    const {
+      agentId: answering,
+      handover,
+      inbox,
+    } = await responderOf(
       db,
       {
         conversation: { tenantId, conversationId: at.chatwootConversationId },
@@ -134,11 +139,17 @@ export async function mediaReaderFor(
             },
           })
         : null;
-    return { inbox, bound, bots, conv };
+    // Handed over, whichever bot of ours holds it, it is the answering agent's.
+    const handedOver =
+      handover === null
+        ? null
+        : await botsOn(db, inbox.chatwootInstanceId, { botId: null, handover });
+    return { inbox, bound, bots, conv, handedOver };
   });
   if (found === null) return null;
-  const { inbox, bound, bots, conv } = found;
+  const { inbox, bound, bots, conv, handedOver } = found;
   const botOf = (agentId: bigint) => bots.get(agentId) ?? null;
+  const holdersOf = (agentId: bigint) => handedOver ?? botOf(agentId);
   const hasRoute = (agentId: bigint) => botOf(agentId) !== null;
   // Beside a bound responder, a watcher whose bot holds the conversation is delivered down the
   // responder's path, not as a watcher, so it reads nothing there. Held by the witness that routes the
@@ -161,7 +172,7 @@ export async function mediaReaderFor(
       : at.live
         ? {
             ...effectiveAssignee(at.live.payload, at.live.mirror, {
-              ourAgentBotId: botOf(b.id),
+              ourAgentBotId: holdersOf(b.id),
             }),
             status: at.live.status,
           }
@@ -175,7 +186,7 @@ export async function mediaReaderFor(
     return (
       conv !== null &&
       holder !== null &&
-      shouldBotHandle(holder, { ourAgentBotId: botOf(b.id) }) &&
+      shouldBotHandle(holder, { ourAgentBotId: holdersOf(b.id) }) &&
       (await episodeTestActivatedAt({
         tenantId,
         instanceId: inbox.chatwootInstanceId,

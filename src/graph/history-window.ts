@@ -108,9 +108,17 @@ export function selectHistoryWindow(
       });
       if (edge === undefined) break;
       start = edge;
-      while (start > 0 && history[start - 1]?.getType() !== "human") start--;
+      // Another agent's note is no input: it can stand between the act and the note about it.
+      while (
+        start > 0 &&
+        (history[start - 1]?.getType() !== "human" ||
+          isOtherAgentNote(history[start - 1] as BaseMessage))
+      )
+        start--;
       if (start === 0) break;
       start--;
+      while (start > 0 && isOtherAgentNote(history[start - 1] as BaseMessage))
+        start--;
     }
   }
 

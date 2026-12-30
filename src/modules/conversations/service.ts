@@ -74,9 +74,11 @@ import {
   type DecisionTick,
   decisionTickOf,
 } from "@/modules/conversations/decision-trail";
+import { botsOn } from "@/modules/conversations/held";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import {
   answeredBy,
+  type HandoverRow,
   loadedResponder,
   type Responder,
   responderBot,
@@ -854,6 +856,7 @@ async function loadConvRef(
     chatwootInboxId: number;
     observers: { agentId: bigint }[];
   } | null;
+  handover: HandoverRow | null;
   contact: { name: string | null; voiceReply: boolean | null } | null;
   instance: {
     accountId: number;
@@ -1249,7 +1252,7 @@ export async function getConversationDetail(
   const tenantId = requireTenant(ctx);
   const conv = await loadConvRef(ctx, id, base);
   // Resolve the bound persona's name (separate read — Inbox carries only agentId, no relation).
-  const { agentId } = loadedResponder(conv);
+  const { agentId, handover } = loadedResponder(conv);
   const agent =
     agentId != null
       ? await runScopedOn(base, ctx, (db) =>
@@ -1289,11 +1292,14 @@ export async function getConversationDetail(
   }));
   const ourAgentBotId =
     agentId != null
-      ? ((
-          await runScopedOn(base, ctx, (db) =>
-            responderBot(db, conv.chatwootInstanceId, agentId),
-          )
-        )?.chatwootAgentBotId ?? null)
+      ? await runScopedOn(base, ctx, async (db) =>
+          botsOn(db, conv.chatwootInstanceId, {
+            botId:
+              (await responderBot(db, conv.chatwootInstanceId, agentId))
+                ?.chatwootAgentBotId ?? null,
+            handover,
+          }),
+        )
       : null;
 
   // The EPISODE's activation, not this row's. A channel-redirect episode is two conversations
@@ -2448,7 +2454,7 @@ export async function assertConversationReturnable(
     {
       chatwootInstanceId: conv.chatwootInstanceId,
       chatwootInboxId: target.inbox?.chatwootInboxId ?? null,
-      agentId: target.agentId,
+      agentId: target.inboxAgentId,
     },
     client,
     base,
@@ -2595,7 +2601,8 @@ export async function returnConversationToAgent(
     {
       chatwootInstanceId: conv.chatwootInstanceId,
       chatwootInboxId: liveInbox?.chatwootInboxId ?? null,
-      agentId: answering,
+      // Chatwoot has the inbox's own agent attached, whoever the conversation was handed to.
+      agentId: target?.inboxAgentId ?? null,
     },
     client,
     base,

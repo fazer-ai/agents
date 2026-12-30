@@ -154,7 +154,7 @@ type LastReplyDeliveryParams = {
   instanceId: bigint;
   chatwootConversationId: number;
   // The Chatwoot ids of the agent's own bots on this instance: another bot's message is not this
-  // agent's reply.
+  // agent's reply. Once the conversation was handed over, every bot of ours on it.
   agentBotIds: number[];
   // The inbox's WhatsApp provider, which says whether a sender-less outgoing row can be a person on
   // the phone or only an echo of our own send.
@@ -341,7 +341,7 @@ async function readLastReplyDelivery(
   // (`foreignReplyBoundary`): a sender-less row counts only where the provider tells a phone apart
   // from an echo of our own send.
   const identity = {
-    managedBotId: params.agentBotIds[0] ?? null,
+    managedBotId: params.agentBotIds.length > 0 ? params.agentBotIds : null,
     whatsappProvider: params.whatsappProvider,
   };
   const person = (m: Row) =>

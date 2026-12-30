@@ -8,6 +8,12 @@ import { threadsOwedByOthers } from "@/modules/availability/resume";
 import { ChatwootApiError } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import { BINDING_CLOCK_SKEW_MS } from "@/modules/chatwoot/responder-coverage";
+import {
+  newestOwed,
+  OWES_AFTER_HANDOVER,
+  stillOwes,
+} from "@/modules/debounce/owed";
+import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { emitDeadLetter } from "@/modules/flowlog/dead-letter";
 import { JOB_DEATH_LEVEL } from "@/modules/scheduler/lanes";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -36,8 +42,8 @@ import {
   reengageConversation,
   turnRunning,
 } from "./reengage";
-import { loadedResponder, responderSelect } from "./responder";
-import { onlyRedirects, outOfHours } from "./runnable";
+import { HANDED_OVER, loadedResponder, responderSelect } from "./responder";
+import { answersNothingNow } from "./runnable";
 
 // The background pass over ONE inbox after its agent was switched on or off, replaced, removed or deleted
 // (./held.ts has the rule), in pages, each run saving where it stopped. RELEASE sends every conversation a
@@ -470,12 +476,8 @@ async function look(pass: Pass): Promise<{
     if (known !== undefined) return known;
     const silent =
       isMonitoring(agent.mode) ||
-      (await runScopedOn(
-        base,
-        sysCtx(tenantId),
-        async (db) =>
-          (await outOfHours(db, agent.agentId, now())) ||
-          (await onlyRedirects(db, agent.agentId, inboxId)),
+      (await runScopedOn(base, sysCtx(tenantId), (db) =>
+        answersNothingNow(db, agent.agentId, inboxId, now()),
       ));
     silences.set(agent.agentId, silent);
     return silent;
@@ -493,6 +495,8 @@ async function look(pass: Pass): Promise<{
         status: "pending",
         cutAfterAction: false,
         AND: [
+          // Handed to another agent, it is that one's to answer, and its job's.
+          { NOT: HANDED_OVER },
           // What `heldDestination` says stays with this agent: its own, and the ones nobody holds.
           {
             OR: [
@@ -505,6 +509,7 @@ async function look(pass: Pass): Promise<{
             OR: [
               { lastInboundAt: { gte: from, lte: to } },
               ...(p.recentOnly ? [] : [unansweredSince(db, from)]),
+              OWES_AFTER_HANDOVER,
             ],
           },
         ],
@@ -515,6 +520,8 @@ async function look(pass: Pass): Promise<{
         chatwootConversationId: true,
         lastInboundAt: true,
         openedForTeamMessageId: true,
+        threadId: true,
+        handoverId: true,
         ...ANSWERING,
       },
       orderBy: { id: "asc" },
@@ -538,7 +545,11 @@ async function look(pass: Pass): Promise<{
     };
     let answers: InboxResponder | null = null;
     // Whether the team has the conversation now, or somebody else settled it.
-    const open = async (messageId: number, late: boolean): Promise<boolean> =>
+    const open = async (
+      messageId: number,
+      late: boolean,
+      owed?: true,
+    ): Promise<boolean> =>
       (await releaseHeldConversation({
         ...at,
         // As the bot: a customer wrote and got no answer, so the team is told. Of one from long before
@@ -547,10 +558,47 @@ async function look(pass: Pass): Promise<{
           (conv.lastInboundAt ?? since) < from
             ? null
             : (answers?.botId ?? null),
-        unanswered: { messageId, late },
-      })) === "team" || (await customerWaitingOn(at)) === null;
+        unanswered: { messageId, late, owed },
+      })) === "team" ||
+      (owed
+        ? !(await runScopedOn(base, sysCtx(tenantId), (db) =>
+            stillOwes(db, conv.id),
+          ))
+        : (await customerWaitingOn(at)) === null);
     const due = answerDeadline(conv.lastInboundAt, since);
     try {
+      // One a handover left to whoever answers now reads as answered everywhere else.
+      const owes =
+        conv.handoverId === null
+          ? null
+          : await runScopedOn(base, sysCtx(tenantId), (db) =>
+              newestOwed(db, conv.id),
+            );
+      if (owes !== null) {
+        answers = await answeringOf(pass, conv);
+        const late = now().getTime() >= due;
+        let settled = false;
+        if (
+          answers === null ||
+          (await isSilent(answers)) ||
+          (await agentCannotAnswer(tenantId, conv.id, base))
+        )
+          settled = await open(owes, false, true);
+        else if (late) {
+          const wait =
+            now().getTime() < due + TURN_GRACE_MS &&
+            (await turnRunning(tenantId, conv.id, base));
+          settled = !wait && (await open(owes, true, true));
+        } else await armOwed(pass, conv.threadId, answers, owes);
+        if (!settled) {
+          waiting += 1;
+          nextLook = Math.min(
+            nextLook,
+            Math.max(due, now().getTime() + ROUND_RETRY_MS * Number(late)),
+          );
+        }
+        continue;
+      }
       const messageId = await customerWaitingOn(at);
       // Given back by the team, it is theirs to follow.
       if (messageId === null || messageId === conv.openedForTeamMessageId)
@@ -613,6 +661,29 @@ async function look(pass: Pass): Promise<{
     waiting,
     nextLook,
   };
+}
+
+// The job that answers what is owed, for the agent that answers now. One already armed is only brought
+// forward.
+async function armOwed(
+  { tenantId, base }: Pass,
+  threadId: string,
+  answers: InboxResponder,
+  lastMessageId: number,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const agent = await db.agent.findUnique({
+      where: { id: answers.agentId },
+      select: { settings: true },
+    });
+    await armDebounceOn(db, {
+      tenantId,
+      threadId,
+      agentBotId: answers.botId,
+      cfg: owedArmConfig(agent?.settings),
+      lastMessageId,
+    });
+  });
 }
 
 // The turn of the inbox's agent. One that throws (the provider down, a revoked key) leaves its customer

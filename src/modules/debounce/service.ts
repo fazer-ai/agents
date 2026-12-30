@@ -3,7 +3,10 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { withEntityLock } from "@/lib/locks";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
-import { responderOf } from "@/modules/conversations/responder";
+import {
+  type LastHandover,
+  responderOf,
+} from "@/modules/conversations/responder";
 import { upsertJobRow } from "@/modules/scheduler/service";
 import { type DebounceConfig, readDebounceConfig } from "./settings";
 
@@ -48,7 +51,7 @@ export async function resolveArmConfig(params: {
 }): Promise<ArmConfig | null> {
   const base = params.base ?? basePrisma;
   return runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    const { agentId } = await responderOf(db, {
+    const { agentId, handover } = await responderOf(db, {
       conversation: {
         tenantId: params.tenantId,
         instanceId: params.instanceId,
@@ -65,6 +68,16 @@ export async function resolveArmConfig(params: {
     const cfg = readDebounceConfig(agent.settings);
     if (cfg.enabled)
       return params.mediaArriving ? { ...cfg, lateMedia: true } : cfg;
+    // Of a conversation handed over, every message goes through the flush, whatever the agent's own
+    // debounce: it is what answers the owed ones too, in one turn, and moves the conversation to the bot
+    // that answers.
+    if (
+      handover &&
+      config.debounceWorker.enabled &&
+      !params.mediaArriving &&
+      (await isHandedOver(db, handover))
+    )
+      return { ...cfg, enabled: true, windowSeconds: 0 };
     if (!config.debounceWorker.enabled) return null;
     if (!params.mediaArriving) {
       const live = await db.schedulerJob.findFirst({
@@ -90,6 +103,26 @@ export async function resolveArmConfig(params: {
       lateMedia: true,
     };
   });
+}
+
+// What answers a message a handover left: nobody is typing, so there is no burst to wait for.
+export function owedArmConfig(settings: unknown): DebounceConfig {
+  return { ...readDebounceConfig(settings), enabled: true, windowSeconds: 0 };
+}
+
+// Handed over and still so, or with an answer still owed from it.
+async function isHandedOver(
+  db: ScopedDb,
+  handover: LastHandover,
+): Promise<boolean> {
+  if (handover.open) return true;
+  const owed = await db.handoverMessage.count({
+    where: {
+      conversation: { handoverId: handover.id },
+      state: { not: "SETTLED" },
+    },
+  });
+  return owed > 0;
 }
 
 // Resolves the debounce config for the inbox's agent. Returns null when the agent is unbound,
@@ -374,131 +407,134 @@ export interface ArmDebounceParams {
 // from threadId, so the payload stays JSON-safe (no bigint). Returns the computed flush time so the
 // caller can surface a live countdown on the realtime "waiting for more messages" indicator.
 export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
+  return runScopedOn(params.base ?? basePrisma, sysCtx(params.tenantId), (db) =>
+    armDebounceOn(db, params),
+  );
+}
+
+// Inside the caller's transaction.
+export async function armDebounceOn(
+  db: ScopedDb,
+  params: Omit<ArmDebounceParams, "base">,
+): Promise<Date> {
   const { tenantId, threadId, agentBotId, cfg } = params;
-  const base = params.base ?? basePrisma;
   const nowMs = (params.now ?? new Date()).getTime();
   const dedupeKey = debounceDedupeKey(threadId);
-  return runScopedOn(base, sysCtx(tenantId), (db) =>
-    withEntityLock(db, `debounce-arm:${threadId}`, async () => {
-      const existing = await db.schedulerJob.findFirst({
-        where: { kind: "DEBOUNCE", dedupeKey },
-        select: { status: true, payload: true, runAt: true, claimSeq: true },
-      });
-      // The deferral deadline survives re-arms of a LIVE row (PENDING or CLAIMED), unlike
-      // `burstStartedAt`, which a claim in flight resets: it measures how long the burst has waited
-      // for a busy thread, which a customer typing again must not restart. A DONE or DEAD row carries
-      // nothing, or the next burst would start out already past its deadline.
-      const stillLive =
-        existing?.status === "PENDING" || existing?.status === "CLAIMED";
-      const deferringSince = stillLive
-        ? readDeferringSince(existing.payload)
+  return withEntityLock(db, `debounce-arm:${threadId}`, async () => {
+    const existing = await db.schedulerJob.findFirst({
+      where: { kind: "DEBOUNCE", dedupeKey },
+      select: { status: true, payload: true, runAt: true, claimSeq: true },
+    });
+    // The deferral deadline survives re-arms of a LIVE row (PENDING or CLAIMED), unlike
+    // `burstStartedAt`, which a claim in flight resets: it measures how long the burst has waited
+    // for a busy thread, which a customer typing again must not restart. A DONE or DEAD row carries
+    // nothing, or the next burst would start out already past its deadline.
+    const stillLive =
+      existing?.status === "PENDING" || existing?.status === "CLAIMED";
+    const deferringSince = stillLive
+      ? readDeferringSince(existing.payload)
+      : null;
+    const mediaWaitSince = stillLive
+      ? readMediaWaitSince(existing.payload)
+      : null;
+    // A live PENDING row is the burst this message joins; anything else (no row, DONE,
+    // DEAD, or a claim in flight) means the previous flush is finished business and this message
+    // opens a new burst. Every question below reads that one fact, so they cannot answer it
+    // differently.
+    const continuingBurst = existing?.status === "PENDING";
+    // When the live row was first armed. Unlike `burstStartedAt`, a re-arm of a claimed row keeps
+    // it: the flush reads it to tell a job armed before this process started.
+    const liveSince =
+      (stillLive
+        ? (readLiveSince(existing.payload) ?? readBurstStart(existing.payload))
+        : null) ?? nowMs;
+    const prevBurst = continuingBurst ? readBurstStart(existing.payload) : null;
+    const burstStartedAt = prevBurst ?? nowMs;
+    // High-water message id across the burst's arms (a fresh burst starts over, like burstStartedAt).
+    const prevLast = continuingBurst
+      ? readLastMessageId(existing.payload)
+      : null;
+    const lastCandidate = Math.max(prevLast ?? 0, params.lastMessageId ?? 0);
+    const lastMessageId = lastCandidate > 0 ? lastCandidate : null;
+    // An arm that leaves the burst's newest message where it was (an older delivery arriving late) is
+    // the same burst, so a doubtful send recorded for it stays.
+    const sendUnconfirmed =
+      prevLast !== null &&
+      prevLast === lastMessageId &&
+      readSendUnconfirmed(existing?.payload);
+    const reactionArmed =
+      params.reaction === true ||
+      (stillLive && readReactionArmed(existing.payload));
+    // Carried across a CLAIMED row too, like `deferringSince`: a text that arrives while the
+    // reaction's flush runs supersedes that turn, and the flush it arms would find its own text on
+    // the page and never ask for the reaction.
+    const prevReactionFrom = stillLive
+      ? readReactionFrom(existing.payload)
+      : null;
+    const ownReactionFrom =
+      params.reaction === true && params.lastMessageId != null
+        ? params.lastMessageId
         : null;
-      const mediaWaitSince = stillLive
-        ? readMediaWaitSince(existing.payload)
+    const reactionFrom =
+      prevReactionFrom === null
+        ? ownReactionFrom
+        : ownReactionFrom === null
+          ? prevReactionFrom
+          : Math.min(prevReactionFrom, ownReactionFrom);
+    // A burst this message joins keeps the mode it was armed with (a PENDING row, or a claimed one
+    // already waiting for a file): the joining delivery's config does not turn an ordinary burst
+    // into a media-only one.
+    const sameBurst =
+      continuingBurst ||
+      (stillLive &&
+        (mediaWaitSince !== null || readLateMedia(existing.payload)));
+    const mediaOnly =
+      (stillLive && readMediaOnly(existing.payload)) ||
+      (!sameBurst && cfg.mediaOnly === true);
+    const lateMedia =
+      cfg.lateMedia === true || (stillLive && readLateMedia(existing.payload));
+    // The retry the flush in flight noted on the row it still holds. Already due is honoured too:
+    // the last round before the ceiling can be milliseconds ahead.
+    const notedRetry =
+      existing?.status === "CLAIMED" && mediaWaitSince !== null
+        ? readRetryAt(existing.payload, existing.claimSeq)
         : null;
-      // A live PENDING row is the burst this message joins; anything else (no row, DONE,
-      // DEAD, or a claim in flight) means the previous flush is finished business and this message
-      // opens a new burst. Every question below reads that one fact, so they cannot answer it
-      // differently.
-      const continuingBurst = existing?.status === "PENDING";
-      // When the live row was first armed. Unlike `burstStartedAt`, a re-arm of a claimed row keeps
-      // it: the flush reads it to tell a job armed before this process started.
-      const liveSince =
-        (stillLive
-          ? (readLiveSince(existing.payload) ??
-            readBurstStart(existing.payload))
-          : null) ?? nowMs;
-      const prevBurst = continuingBurst
-        ? readBurstStart(existing.payload)
-        : null;
-      const burstStartedAt = prevBurst ?? nowMs;
-      // High-water message id across the burst's arms (a fresh burst starts over, like burstStartedAt).
-      const prevLast = continuingBurst
-        ? readLastMessageId(existing.payload)
-        : null;
-      const lastCandidate = Math.max(prevLast ?? 0, params.lastMessageId ?? 0);
-      const lastMessageId = lastCandidate > 0 ? lastCandidate : null;
-      // An arm that leaves the burst's newest message where it was (an older delivery arriving late) is
-      // the same burst, so a doubtful send recorded for it stays.
-      const sendUnconfirmed =
-        prevLast !== null &&
-        prevLast === lastMessageId &&
-        readSendUnconfirmed(existing?.payload);
-      const reactionArmed =
-        params.reaction === true ||
-        (stillLive && readReactionArmed(existing.payload));
-      // Carried across a CLAIMED row too, like `deferringSince`: a text that arrives while the
-      // reaction's flush runs supersedes that turn, and the flush it arms would find its own text on
-      // the page and never ask for the reaction.
-      const prevReactionFrom = stillLive
-        ? readReactionFrom(existing.payload)
-        : null;
-      const ownReactionFrom =
-        params.reaction === true && params.lastMessageId != null
-          ? params.lastMessageId
-          : null;
-      const reactionFrom =
-        prevReactionFrom === null
-          ? ownReactionFrom
-          : ownReactionFrom === null
-            ? prevReactionFrom
-            : Math.min(prevReactionFrom, ownReactionFrom);
-      // A burst this message joins keeps the mode it was armed with (a PENDING row, or a claimed one
-      // already waiting for a file): the joining delivery's config does not turn an ordinary burst
-      // into a media-only one.
-      const sameBurst =
-        continuingBurst ||
-        (stillLive &&
-          (mediaWaitSince !== null || readLateMedia(existing.payload)));
-      const mediaOnly =
-        (stillLive && readMediaOnly(existing.payload)) ||
-        (!sameBurst && cfg.mediaOnly === true);
-      const lateMedia =
-        cfg.lateMedia === true ||
-        (stillLive && readLateMedia(existing.payload));
-      // The retry the flush in flight noted on the row it still holds. Already due is honoured too:
-      // the last round before the ceiling can be milliseconds ahead.
-      const notedRetry =
-        existing?.status === "CLAIMED" && mediaWaitSince !== null
-          ? readRetryAt(existing.payload, existing.claimSeq)
-          : null;
-      // A burst waiting for a file keeps its next retry: a message pushing it out by the window could
-      // carry it past the media deadline. Only a PENDING row's time is a retry: a CLAIMED row's is
-      // when the run in flight came due, and the flush brings the re-armed row forward itself.
-      const runAtMs = Math.min(
-        nowMs + cfg.windowSeconds * 1000,
-        burstStartedAt + cfg.maxWindowSeconds * 1000,
-        mediaWaitSince !== null && existing?.status === "PENDING"
-          ? existing.runAt.getTime()
-          : Number.POSITIVE_INFINITY,
-        notedRetry ?? Number.POSITIVE_INFINITY,
-      );
-      const payload = {
-        threadId,
-        agentBotId,
-        burstStartedAt,
-        liveSince,
-        ...(lastMessageId !== null ? { lastMessageId } : {}),
-        ...(reactionArmed ? { reactionArmed: true } : {}),
-        ...(reactionFrom !== null ? { reactionFrom } : {}),
-        ...(deferringSince !== null ? { deferringSince } : {}),
-        ...(mediaWaitSince !== null ? { mediaWaitSince } : {}),
-        ...(mediaOnly ? { mediaOnly: true } : {}),
-        ...(lateMedia ? { lateMedia: true } : {}),
-        ...(sendUnconfirmed ? { sendUnconfirmed: true } : {}),
-      } satisfies Prisma.InputJsonObject;
-      await upsertJobRow(db, {
-        tenantId,
-        kind: "DEBOUNCE",
-        dedupeKey,
-        runAt: new Date(runAtMs),
-        payload,
-        // NOTE: A new burst is new work with fresh attempts (the key is the THREAD, reused by every
-        // burst); a message joining the open burst is the SAME flush pushed out, and must not hand
-        // one waiting on its backoff more attempts.
-        rearm: continuingBurst ? "same-work" : "new-work",
-      });
-      return new Date(runAtMs);
-    }),
-  );
+    // A burst waiting for a file keeps its next retry: a message pushing it out by the window could
+    // carry it past the media deadline. Only a PENDING row's time is a retry: a CLAIMED row's is
+    // when the run in flight came due, and the flush brings the re-armed row forward itself.
+    const runAtMs = Math.min(
+      nowMs + cfg.windowSeconds * 1000,
+      burstStartedAt + cfg.maxWindowSeconds * 1000,
+      mediaWaitSince !== null && existing?.status === "PENDING"
+        ? existing.runAt.getTime()
+        : Number.POSITIVE_INFINITY,
+      notedRetry ?? Number.POSITIVE_INFINITY,
+    );
+    const payload = {
+      threadId,
+      agentBotId,
+      burstStartedAt,
+      liveSince,
+      ...(lastMessageId !== null ? { lastMessageId } : {}),
+      ...(reactionArmed ? { reactionArmed: true } : {}),
+      ...(reactionFrom !== null ? { reactionFrom } : {}),
+      ...(deferringSince !== null ? { deferringSince } : {}),
+      ...(mediaWaitSince !== null ? { mediaWaitSince } : {}),
+      ...(mediaOnly ? { mediaOnly: true } : {}),
+      ...(lateMedia ? { lateMedia: true } : {}),
+      ...(sendUnconfirmed ? { sendUnconfirmed: true } : {}),
+    } satisfies Prisma.InputJsonObject;
+    await upsertJobRow(db, {
+      tenantId,
+      kind: "DEBOUNCE",
+      dedupeKey,
+      runAt: new Date(runAtMs),
+      payload,
+      // NOTE: A new burst is new work with fresh attempts (the key is the THREAD, reused by every
+      // burst); a message joining the open burst is the SAME flush pushed out, and must not hand
+      // one waiting on its backoff more attempts.
+      rearm: continuingBurst ? "same-work" : "new-work",
+    });
+    return new Date(runAtMs);
+  });
 }

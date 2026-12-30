@@ -16,6 +16,7 @@ import {
   loadedResponder,
   responderSelect,
 } from "@/modules/conversations/responder";
+import { stillOwes } from "@/modules/debounce/owed";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import {
   CUT_TURN_NOTE,
@@ -119,11 +120,16 @@ async function readHeld(
       !(await ourBotIds(db, conv.chatwootInstanceId)).has(holderBotId)
     )
       return null;
+    const { agentId, handover } = loadedResponder(conv);
     const responder = await inboxResponder(db, {
-      agentId: loadedResponder(conv).agentId,
+      agentId,
       chatwootInstanceId: conv.chatwootInstanceId,
     });
-    const destination = heldDestination(holderBotId, responder);
+    // Handed over, it is that agent's under whichever bot of ours Chatwoot shows.
+    const destination = heldDestination(
+      handover?.open ? null : holderBotId,
+      responder,
+    );
     const acted = conv.cutAfterAction;
     const waited =
       !acted &&
@@ -277,8 +283,9 @@ export async function releaseHeldConversation(p: {
   answersFrom?: Date;
   // The inbox's own agent holds it, or nobody does, and this message of the customer's will get no answer
   // from it: it goes to the team all the same, unless Chatwoot shows it settled by the time of the write.
-  // `late`, because nobody answered in time, with a note saying so.
-  unanswered?: { messageId: number; late: boolean };
+  // `late`, because nobody answered in time, with a note saying so. `owed`: it is one a handover left to
+  // whoever answers now, which Chatwoot may show answered by the last words of the agent that handed it.
+  unanswered?: { messageId: number; late: boolean; owed?: true };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
@@ -289,15 +296,16 @@ export async function releaseHeldConversation(p: {
     const held = await readHeld(tenantId, p.conversationDbId, base, p);
     if (held === null || !p.unanswered || held.destination !== "stays")
       return held;
-    const waitingOn = await customerWaitingOn({
-      tenantId,
-      conversationDbId: held.id,
-      base,
-      ...deps,
-    });
-    return waitingOn === p.unanswered.messageId
-      ? { ...held, destination: "team" }
-      : held;
+    const { messageId, late, owed } = p.unanswered;
+    const waits = owed
+      ? await runScopedOn(base, ctx, (db) => stillOwes(db, held.id, late))
+      : (await customerWaitingOn({
+          tenantId,
+          conversationDbId: held.id,
+          base,
+          ...deps,
+        })) === messageId;
+    return waits ? { ...held, destination: "team" } : held;
   };
   // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
   // decided again. A second conflict in a row is somebody working on it.
@@ -444,21 +452,24 @@ export async function settleHolder(p: {
       },
     });
     if (!conv?.inbox) return null;
+    const { agentId, handover } = loadedResponder(conv);
     return {
       conv,
+      handed: handover?.open === true,
       responder: await inboxResponder(db, {
-        agentId: loadedResponder(conv).agentId,
+        agentId,
         chatwootInstanceId: p.instanceId,
       }),
       acted: await owesOpening(db, conv.id),
     };
   });
   if (at?.responder == null) return null;
-  const { conv, responder, acted } = at;
+  const { conv, responder, acted, handed } = at;
   if (
     conv.status === "pending" &&
     (acted ||
-      (conv.assigneeType === "AgentBot" &&
+      (!handed &&
+        conv.assigneeType === "AgentBot" &&
         conv.assigneeId !== null &&
         responder.botId !== null &&
         conv.assigneeId !== responder.botId))

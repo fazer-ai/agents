@@ -24,6 +24,7 @@ import {
   pendingIncoming,
 } from "@/modules/chatwoot/messages";
 import { shouldBotHandle } from "@/modules/chatwoot/normalize";
+import { botsOf } from "@/modules/chatwoot/our-bots";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import {
   authorizeContact,
@@ -341,7 +342,7 @@ async function answerTail(
       assigneeId: resolved.assigneeId,
       status: resolved.status,
     },
-    { ourAgentBotId: resolved.loaded.agentBotId },
+    { ourAgentBotId: botsOf(resolved.loaded) },
   );
   if (!gateOpen) return { outcome: "gate-closed" };
 
@@ -415,6 +416,7 @@ async function answerTail(
       tenantId,
       conversationDbId: resolved.convDbId,
       messageIds: tail.map((m) => m.id),
+      as: resolved.loaded,
       base,
     });
     if (spoken.size === 0) return tail;
@@ -656,7 +658,7 @@ async function answerTail(
           assigneeId: conv?.assigneeId ?? null,
           status: conv?.status ?? null,
         },
-        { ourAgentBotId: resolved.loaded.agentBotId },
+        { ourAgentBotId: botsOf(resolved.loaded) },
       );
     });
     if (!stillOurs) return { outcome: "gate-closed" };
@@ -733,7 +735,7 @@ async function answerTail(
         // chegou antes de o agente observar a caixa, então nenhum anexo dela tem extração, e sem isto
         // o turno diria que não conseguiu ler a imagem.
         fillMissingMedia: "all",
-        managedBotId: resolved.loaded.agentBotId,
+        managedBotId: botsOf(resolved.loaded),
         whatsappProvider: resolved.loaded.whatsappProvider,
         label,
       },

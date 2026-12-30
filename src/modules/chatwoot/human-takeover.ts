@@ -30,6 +30,7 @@ import {
   shouldBotHandle,
   type TakeoverRoute,
 } from "./normalize";
+import type { OurBots } from "./our-bots";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { announceStatusChange } from "./status-announce";
 import { statusClaimDeadline } from "./status-claim";
@@ -67,7 +68,7 @@ export async function conversationOwnershipNow(p: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
-  ourAgentBotId: number | null;
+  ourAgentBotId: OurBots;
   base: PrismaClient;
 }): Promise<
   // The OWNED answer carries the row it was read off, because a caller that acts on this reading has
@@ -345,7 +346,7 @@ export interface HumanReplyTakeoverParams {
   // The Chatwoot Agent Bot id the ownership question compares against — "our bot", for this caller.
   // The live delivery passes the ROUTE's bot (see the fence below); the recovery has no route and
   // passes the inbox persona's, which is the same identity the token belongs to.
-  ourAgentBotId: number | null;
+  ourAgentBotId: OurBots;
   // The agent this conversation's inbox is bound to, for the flow line.
   agentId: bigint;
   // The source version the decision was made on (epoch seconds), or null. It lets a hand-back that

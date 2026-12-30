@@ -6,6 +6,7 @@ import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   loadedResponder,
   responderBotIds,
+  responderOf,
   responderSelect,
 } from "@/modules/conversations/responder";
 import { writeFlowEvent } from "@/modules/flowlog/service";
@@ -18,6 +19,7 @@ import {
 } from "@/modules/scheduler/worker";
 import { markAccountIdentities } from "./account-identity";
 import type { ChatwootClient, ChatwootInboxConversation } from "./client";
+import { RECONCILED_DELIVERY } from "./constants";
 import { type LoadChatwootClientDeps, loadChatwootClient } from "./instance";
 import { RECONCILE_MAX_LOOKBACK_MS } from "./ledger-retention";
 import {
@@ -61,7 +63,7 @@ export function reconciledDeliveryId(
   conversationId: number,
   messageId: number,
 ): string {
-  return `reconcile:${conversationId}:${messageId}`;
+  return `${RECONCILED_DELIVERY}${conversationId}:${messageId}`;
 }
 
 // The customer message a conversation owes an answer to, read off its newest page: the newest public
@@ -221,7 +223,8 @@ interface BoundInbox {
   id: bigint;
   chatwootInboxId: number;
   // Who answers there as the pass begins. Kept for the whole pass: a message lost before the agent of
-  // the inbox changed halfway is still handed over, and the recovery asks who answers it by then.
+  // the inbox changed halfway is still handed over, and the recovery asks who answers it by then. A
+  // conversation with an agent of its own goes by that one instead (`routeOf`).
   route: AnsweringRoute;
   managedBotIds: ReadonlySet<number>;
 }
@@ -233,7 +236,9 @@ interface AnsweringRoute {
   responderBoundAt: Date | null;
   // A monitoring agent never replies here, so what its lost message is owed is memory only.
   owesMemoryOnly: boolean;
-  routeBotId: number | null;
+  // The bot its deliveries arrive on. With the conversation handed to another agent there are two: that
+  // agent's, which the row is written with, and the inbox's own.
+  routeBotIds: number[];
 }
 
 async function boundInboxes(
@@ -242,7 +247,7 @@ async function boundInboxes(
   instanceId: bigint,
 ): Promise<BoundInbox[]> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    // biome-ignore lint/plugin/one-conversation-responder: the sweep reads one listing in Chatwoot for each inbox that has an agent.
+    // biome-ignore lint/plugin/one-conversation-responder: the sweep reads one listing in Chatwoot for each inbox that has an agent. The conversation's own agent wins over this one (routeOf), and without one the answer read as the pass begins stands.
     const inboxes = await db.inbox.findMany({
       where: { chatwootInstanceId: instanceId, agentId: { not: null } },
       select: responderSelect({
@@ -253,7 +258,10 @@ async function boundInboxes(
       }).inbox.select,
     });
     const answered = inboxes.flatMap((row) => {
-      const { agentId, inbox } = loadedResponder({ inbox: row });
+      const { agentId, inbox } = loadedResponder({
+        inbox: row,
+        handover: null,
+      });
       return agentId === null ? [] : [{ agentId, inbox }];
     });
     const agents = await db.agent.findMany({
@@ -271,10 +279,44 @@ async function boundInboxes(
         bindingGeneration: inbox.bindingGeneration,
         responderBoundAt: inbox.responderBoundAt,
         owesMemoryOnly: modeOf.get(agentId) === "monitoring",
-        routeBotId: botOf.get(agentId) ?? null,
+        routeBotIds: idsOf(botOf.get(agentId)),
       },
       managedBotIds,
     }));
+  });
+}
+
+const idsOf = (...ids: Array<number | undefined>): number[] =>
+  ids.filter((id) => id !== undefined);
+
+// Whom the lost message of this conversation is handed to, asked once it is known to be lost: the agent the
+// conversation was handed to, or else the inbox's as the pass began.
+async function routeOf(
+  p: InboxRead,
+  conversationId: number,
+): Promise<AnsweringRoute & { handed?: true }> {
+  const { inbox, instanceId, tenantId } = p;
+  return runScopedOn(p.base, sysCtx(tenantId), async (db) => {
+    const { agentId, inboxAgentId, handover } = await responderOf(db, {
+      conversation: { tenantId, instanceId, conversationId },
+      stored: inbox.id,
+    });
+    if (!handover?.open || agentId === null) return inbox.route;
+    // `owesMemoryOnly` stays the inbox agent's: the recovery lifts it while an agent that answers has the
+    // conversation (`dutyNow`), and by then it may be back with the one that only watches.
+    const bots = await responderBotIds(db, instanceId, [
+      agentId,
+      ...(inboxAgentId === null ? [] : [inboxAgentId]),
+    ]);
+    return {
+      ...inbox.route,
+      agentId,
+      routeBotIds: idsOf(
+        bots.get(agentId),
+        inboxAgentId === null ? undefined : bots.get(inboxAgentId),
+      ),
+      handed: true,
+    };
   });
 }
 
@@ -306,9 +348,7 @@ async function handOver(
         OR: [
           { routeObserved: false },
           { routeObserved: null, routeAgentBotId: null },
-          ...(route.routeBotId !== null
-            ? [{ routeObserved: null, routeAgentBotId: route.routeBotId }]
-            : []),
+          { routeObserved: null, routeAgentBotId: { in: route.routeBotIds } },
           { routeObserved: null, bindingGeneration: null },
           {
             routeObserved: null,
@@ -381,7 +421,7 @@ async function handOver(
           processedAt: new Date(),
           conversationId,
           inboundMessageId: message.id,
-          routeAgentBotId: route.routeBotId,
+          routeAgentBotId: route.routeBotIds[0] ?? null,
           routeObserved: false,
           bindingGeneration: route.bindingGeneration,
           ...(route.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
@@ -545,7 +585,6 @@ async function judgeConversation(
   conversationId: number,
 ): Promise<void> {
   const { base, tenantId, instanceId, client, inbox, since, settledBefore } = p;
-  const { route } = inbox;
   const { counts } = p;
   // A tap on a fixed action answers nothing written before it, so the message behind it is judged too.
   const passed = new Set<number>();
@@ -558,11 +597,14 @@ async function judgeConversation(
       since,
     );
     if (!message?.createdAt || message.createdAt < since) return;
+    const route = await routeOf(p, conversationId);
     // A message from before the responder was bound was received for another role (an observer
     // promoted since keeps its bot), and the row written here would name today's binding.
     // NOTE: Chatwoot's `created_at` is whole seconds and the binding is stamped in milliseconds, so the
     // binding is compared at its second: a message in the same second may have followed it.
+    // Not of a conversation handed over since: that agent took it as it was.
     if (
+      !route.handed &&
       route.responderBoundAt !== null &&
       message.createdAt.getTime() <
         Math.floor(route.responderBoundAt.getTime() / 1000) * 1000
@@ -599,6 +641,7 @@ async function judgeConversation(
         tenantId,
         instanceId,
         inbox,
+        route.agentId,
         conversationId,
         message.id,
       );
@@ -641,6 +684,7 @@ async function lineFor(
   tenantId: bigint,
   instanceId: bigint,
   inbox: BoundInbox,
+  agentId: bigint,
   conversationId: number,
   messageId: number,
 ): Promise<void> {
@@ -662,7 +706,7 @@ async function lineFor(
       turnId: crypto.randomUUID(),
       source: "inbox",
       conversationId: conv?.id ?? null,
-      agentId: inbox.route.agentId,
+      agentId,
       inboxId: inbox.id,
       base,
     },

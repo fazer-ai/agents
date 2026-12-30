@@ -22,8 +22,12 @@ import {
   oweLostTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
+import { botsOn } from "@/modules/conversations/held";
 import {
+  HANDOVER_SELECT,
+  type HandoverRow,
   loadedResponder,
+  responderBot,
   responderOf,
   responderSelect,
 } from "@/modules/conversations/responder";
@@ -55,6 +59,7 @@ import {
 import type { ChatwootClient } from "./client";
 import {
   deliveryRecoveryDedupeKey,
+  isReconciledDelivery,
   WHATSAPP_RECOVERY_AGE_MS,
 } from "./constants";
 import {
@@ -397,6 +402,30 @@ async function markAndPutBack(
   });
 }
 
+// The row as its recovery reads it. One the check against Chatwoot wrote (./reconcile-sweep.ts) says what
+// the inbox's agent of that moment owed, and "memory only" was because that one only watches: handed since
+// to an agent that answers, the message is owed an answer.
+async function dutyNow(
+  p: { tenantId: bigint; base: PrismaClient; row: LoadedRow },
+  handover: HandoverRow | null,
+): Promise<LoadedRow> {
+  const { row } = p;
+  if (
+    row.owesMemoryOnly !== true ||
+    handover === null ||
+    handover.endedAt !== null ||
+    !isReconciledDelivery(row.deliveryId)
+  )
+    return row;
+  await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateMany({
+      where: { id: row.id },
+      data: { owesMemoryOnly: null },
+    }),
+  );
+  return { ...row, owesMemoryOnly: null };
+}
+
 async function runRecovery(params: {
   tenantId: bigint;
   base: PrismaClient;
@@ -407,7 +436,7 @@ async function runRecovery(params: {
   messageId: number;
   now: Date;
 }): Promise<RecoveryOutcome> {
-  const { base, row, instanceId, conversationId, messageId } = params;
+  const { base, instanceId, conversationId, messageId } = params;
   // Whether this replay could post a reply, which decides three reads and refusals below. It
   // cannot on an OBSERVER's route (it posts nothing by construction), on a `message_updated` (no turn
   // anywhere, so memory only), or where the stranded pass owed memory only because a person held the
@@ -446,9 +475,11 @@ async function runRecovery(params: {
             channelType: true,
           },
         },
+        handover: HANDOVER_SELECT,
       },
     }),
   );
+  const row = await dutyNow(params, conv?.handover ?? null);
   // ...and an observer's role the row never stated, where the evidence states it: an observer's replay
   // posts nothing, so the reply-only reads and refusals below (the newest page, the freshness fence)
   // must not end the recovery of its append. Read off the MIRROR's inbox, the one the route is
@@ -838,7 +869,7 @@ async function runRecovery(params: {
   // message without replying. The agent's MODE comes in the same scoped transaction, because whether
   // a control command is ACTIVE is that mode, and binding and mode must answer about one moment.
   const route = await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    const { agentId, inbox } = await responderOf(
+    const { agentId, inboxAgentId, handover, inbox } = await responderOf(
       db,
       {
         conversation: { tenantId: params.tenantId, instanceId, conversationId },
@@ -865,7 +896,12 @@ async function runRecovery(params: {
             where: { id: agentId },
             select: { mode: true },
           });
-    return { agentId, inbox, mode: agent?.mode ?? null };
+    // Handed over, the inbox's own bot is still the route its messages arrive on.
+    const inboxBot =
+      handover?.open && inboxAgentId !== null
+        ? await responderBot(db, instanceId, inboxAgentId)
+        : null;
+    return { agentId, inbox, inboxBot, mode: agent?.mode ?? null };
   });
   const { agentId, inbox } = route;
   const agentMode = route.mode;
@@ -948,7 +984,8 @@ async function runRecovery(params: {
     row.routeObserved === null &&
     observerRouteBotId === null &&
     routeBotId !== null &&
-    routeBotId !== responderBotId
+    routeBotId !== responderBotId &&
+    routeBotId !== route.inboxBot?.chatwootAgentBotId
   ) {
     logger.warn(
       "chatwoot recovery: %s arrived on bot %d, which does not answer this inbox, and names no route role; it stranded before the receiver could state one and this module does not guess — not replayed",
@@ -2110,8 +2147,8 @@ async function replyIdentity(params: {
       select: responderSelect({ provider: true }),
     }),
   );
-  const { agentId, inbox } = loadedResponder(bound);
-  const managedBotId = agentId
+  const { agentId, inbox, handover } = loadedResponder(bound);
+  const botId = agentId
     ? await agentBotChatwootId(
         params.tenantId,
         params.instanceId,
@@ -2119,6 +2156,12 @@ async function replyIdentity(params: {
         params.base,
       )
     : null;
+  const managedBotId =
+    handover === null
+      ? botId
+      : await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+          botsOn(db, params.instanceId, { botId, handover }),
+        );
   return { managedBotId, whatsappProvider: inbox?.provider ?? null };
 }
 

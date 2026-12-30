@@ -22,7 +22,7 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { replySendId } from "@/modules/chatwoot/constants";
+import { newReplyKey, replySendId } from "@/modules/chatwoot/constants";
 import {
   describeClosedGate,
   type GateCloseDetail,
@@ -43,6 +43,7 @@ import {
   messageHadTheWords,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import { botsOf, type OurBots } from "@/modules/chatwoot/our-bots";
 import { recordSends } from "@/modules/chatwoot/record-sends";
 import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
@@ -63,6 +64,8 @@ import {
   recordResolutionOrigin,
 } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
+import { handedOverHere, inTurnOf } from "@/modules/conversations/turn-scope";
+import { settleClaimed } from "@/modules/debounce/owed";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
@@ -397,7 +400,7 @@ export interface RuntimeDeps {
     tenantId: bigint;
     instanceId: bigint;
     conversationId: number;
-    ourAgentBotId: number | null;
+    ourAgentBotId: OurBots;
     base: PrismaClient;
   }) => Promise<
     // `closed` rides with `false` because the caller writes the `handoff` line from it; a
@@ -525,6 +528,8 @@ export interface RunLoadedTurnParams {
     // flush pass `toMessageId - 1`; the manual re-engage (which answers a tail the mark covers)
     // passes the mark it read on the way in, where null means "no mark was there", not "no ceiling".
     maxHandledAllowed: number | null;
+    // The newest message on the page the last gate before the send read, when it read one.
+    newestSeen?: () => number | null;
     // Whether this reply also answers the older messages whose words its model read: a message whose
     // own turn was superseded is answered by the reply of the turn that superseded it, so the claim
     // covers it too, without deciding it, and a redelivery of it finds it answered.
@@ -579,7 +584,7 @@ export async function handoverRow(
   base: PrismaClient,
   tenantId: bigint,
   conversationDbId: bigint | null,
-  ourBot: number | null,
+  ourBot: OurBots,
 ): Promise<{ spoken: boolean; ours: boolean }> {
   if (conversationDbId === null) return { spoken: true, ours: false };
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -795,6 +800,8 @@ async function deliverPendingAttachments(
   // Asked right before the first send, so a batch that sends nothing never marks the burst
   // answered. Memoized by the caller.
   claimBeforeSend: () => Promise<boolean> = async () => true,
+  // What the messages of this reply name themselves by, where one can be owed.
+  replyClaim: string | null = null,
 ): Promise<AttachmentDelivery> {
   // Sorted by the model's tool-call order, not by the order the downloads finished in: the
   // batch runs concurrently, and a caption only makes sense next to the picture it was written for.
@@ -874,6 +881,9 @@ async function deliverPendingAttachments(
             file.caption === undefined
               ? undefined
               : literalForChatwoot(file.caption),
+          ...(replyClaim === null
+            ? {}
+            : { sendId: replySendId(newReplyKey(replyClaim)) }),
         },
       );
       sent = true;
@@ -922,7 +932,15 @@ function describeClaimLoss(reason: ReplyClaimLoss): string {
 // never given back: a failed send leaves the burst marked, trading a lost reply (surfaced by
 // `lastError` and the re-engage button) for never sending a duplicate. A release on failure would
 // change that trade for every posting path. See docs/graph.md, "The reply claim".
-export async function runLoadedTurn(
+export function runLoadedTurn(
+  params: RunLoadedTurnParams,
+): Promise<RunAgentTurnOutcome> {
+  return inTurnOf(params.loaded.conversationDbId, () =>
+    runClaimingTurn(params),
+  );
+}
+
+async function runClaimingTurn(
   params: RunLoadedTurnParams,
 ): Promise<RunAgentTurnOutcome> {
   const target = params.claimReply;
@@ -953,6 +971,10 @@ export async function runLoadedTurn(
   // supersede gate: turns that then say nothing (guardrail, empty reply, revoked document) must
   // leave the column untouched. Two racing turns still meet in one atomic CAS.
   let decided: boolean | null = null;
+  // What this reply's messages name themselves by, in a conversation where one can be owed
+  // (../modules/debounce/owed.ts).
+  const replyClaim =
+    params.loaded.handoverId == null ? null : crypto.randomUUID();
   // The older messages a won claim wrote; null while no claim was won.
   let alsoClaimed: number[] | null = null;
   const claimBeforeSend = async (): Promise<boolean> => {
@@ -965,6 +987,9 @@ export async function runLoadedTurn(
       messageIds: target.messageIds,
       initiatedBy: target.initiatedBy,
       alsoAnswers: alsoAnswers(),
+      as: params.loaded,
+      reply: replyClaim,
+      newestSeen: target.newestSeen?.() ?? null,
       base,
     });
     if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
@@ -997,6 +1022,9 @@ export async function runLoadedTurn(
       messageIds: target.messageIds,
       initiatedBy: "transfer",
       alsoAnswers: alsoAnswers(),
+      as: params.loaded,
+      reply: replyClaim,
+      newestSeen: target.newestSeen?.() ?? null,
       base,
     });
     if (claim.won) alsoClaimed = claim.alsoClaimed ?? [];
@@ -1025,6 +1053,7 @@ export async function runLoadedTurn(
       maxHandledAllowed: target.maxHandledAllowed,
       messageIds: target.messageIds,
       initiatedBy: target.initiatedBy,
+      as: params.loaded,
       base,
     });
   // Once the claim was asked its answer stands.
@@ -1070,15 +1099,33 @@ export async function runLoadedTurn(
     );
     return true;
   };
-  return runTurnBody({
-    ...params,
-    claimBeforeSend,
-    claimForTransfer,
-    claimAlreadyLost,
-    claimLostBeforeInvoke,
-    alsoAnswered,
-    ...(target.coversHistoryInputs ? { noteHistoryRead } : {}),
-  });
+  try {
+    return await runTurnBody({
+      ...params,
+      claimBeforeSend,
+      claimForTransfer,
+      claimAlreadyLost,
+      claimLostBeforeInvoke,
+      alsoAnswered,
+      replyClaim,
+      ...(target.coversHistoryInputs ? { noteHistoryRead } : {}),
+    });
+  } finally {
+    // The owed messages this reply took are over with it. Left claimed, a process that stops later would
+    // leave them looking like the ones of a turn it died in.
+    if (alsoClaimed !== null && params.loaded.handoverId != null)
+      await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+        settleClaimed(db, {
+          conversationDbId: target.conversationDbId,
+          messageIds: target.messageIds,
+        }),
+      ).catch((err) => {
+        logger.warn(
+          { err, conv: params.conversationId },
+          "turn: could not settle the owed messages its reply took",
+        );
+      });
+  }
 }
 
 // `RunLoadedTurnParams` plus the claim gate the wrapper above built. Not on the public type because
@@ -1093,6 +1140,7 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
   ) => Promise<boolean>;
   noteHistoryRead?: (history: readonly BaseMessage[]) => void;
   alsoAnswered?: () => Promise<number[]>;
+  replyClaim?: string | null;
 };
 
 // Whether a read receipt on this channel can reach anything. Unknown counts as WhatsApp: the
@@ -1276,6 +1324,12 @@ async function runScopedTurnBody(
   // leaves the burst unmarked, "agent-unavailable" has the caller re-read the agent); the episode
   // is asked first, so a run that lost both answers "stale". See docs/graph.md, "Asked at the write".
   let silenced = false;
+  // Whose bots are ours where this turn asks if the conversation is still its own. A turn that handed it
+  // over goes on until its last line, whichever bot of ours has it by then: only a person stops it.
+  const ourBotsHere = (): OurBots =>
+    handedOverHere(loaded.conversationDbId)?.ourBots ??
+    botsOf(loaded) ??
+    agentBotId;
   const writeCalledOff = async (): Promise<boolean> => {
     if (
       params.stillWanted !== null &&
@@ -1317,7 +1371,7 @@ async function runScopedTurnBody(
           assigneeId: conv?.assigneeId ?? null,
           status: conv?.status ?? null,
         },
-        { ourAgentBotId: loaded.agentBotId ?? agentBotId },
+        { ourAgentBotId: ourBotsHere() },
       );
     });
   const botOwnsItNow = async (): Promise<boolean> =>
@@ -1457,7 +1511,7 @@ async function runScopedTurnBody(
           tenantId,
           instanceId,
           conversationId,
-          ourAgentBotId: loaded.agentBotId ?? agentBotId,
+          ourAgentBotId: ourBotsHere(),
           base,
         }),
       conversationId,
@@ -2021,8 +2075,8 @@ async function runScopedTurnBody(
     // note included (the fork quotes an attachment as it quotes text). Never on the operator's words
     // standing in for the reply: those answer something else.
     const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
-    const newReplyKey = (): string => {
-      const key = crypto.randomUUID();
+    const nextReplyKey = (): string => {
+      const key = newReplyKey(params.replyClaim ?? null);
       sentReply.keys.push(key);
       return key;
     };
@@ -2071,7 +2125,7 @@ async function runScopedTurnBody(
           if (!(await claim())) return "superseded";
           // One reply: the voice note and the text that follows it share the key. A text sent in its place
           // has its own, or the resend of a refused voice note would not see that text.
-          const replyKey = newReplyKey();
+          const replyKey = nextReplyKey();
           const audioSendId = replySendId(replyKey);
           if (spoken.written.length === 0) sentReply.parts.push([audioSendId]);
           const sent = await client.sendAudioMessage(
@@ -2185,7 +2239,7 @@ async function runScopedTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
-      newReplyKey(),
+      nextReplyKey(),
       gatedAfterPause ? claimAfterPause : null,
       inReplyTo,
     );
@@ -2516,7 +2570,7 @@ async function runScopedTurnBody(
                 tenantId,
                 instanceId,
                 conversationId,
-                ourAgentBotId: loaded.agentBotId ?? agentBotId,
+                ourAgentBotId: ourBotsHere(),
                 base,
               }).catch((err: unknown) => {
                 logger.warn(
@@ -2745,7 +2799,7 @@ async function runScopedTurnBody(
           tenantId,
           instanceId,
           conversationId,
-          ourAgentBotId: loaded.agentBotId ?? agentBotId,
+          ourAgentBotId: ourBotsHere(),
           base,
         }).catch((err: unknown) => {
           logger.warn(
@@ -2871,7 +2925,7 @@ async function runScopedTurnBody(
         if (inReply === null) return "blocked";
         if (!(await claimTransferLine())) return "superseded";
         await client.sendMessage(conversationId, inReply, {
-          sendId: replySendId(crypto.randomUUID()),
+          sendId: replySendId(newReplyKey(params.replyClaim ?? null)),
         });
         deliveredBalloons = 1;
         return "posted";
@@ -2883,7 +2937,7 @@ async function runScopedTurnBody(
         if (blocked) return blocked;
         if (!(await claimBeforeSend())) return "superseded";
         await client.sendMessage(conversationId, inReply, {
-          sendId: replySendId(crypto.randomUUID()),
+          sendId: replySendId(newReplyKey(params.replyClaim ?? null)),
         });
         deliveredBalloons = 1;
         return "posted";
@@ -2915,7 +2969,7 @@ async function runScopedTurnBody(
         tenantId,
         instanceId,
         conversationId,
-        ourAgentBotId: loaded.agentBotId ?? agentBotId,
+        ourAgentBotId: ourBotsHere(),
         base,
       }).catch((err: unknown) => {
         logger.warn(
@@ -3264,7 +3318,7 @@ async function runScopedTurnBody(
       // POST, which is a network call and cannot share a transaction with the read; single-replica
       // deployments accept it (docs/graph.md, "Pieces"). The same read takes the voice preference
       // `set_voice_preference` may have written during the invoke.
-      const ourBot = loaded.agentBotId ?? agentBotId;
+      const ourBot = ourBotsHere();
       const recheck = await runScopedOn(base, sysCtx(tenantId), async (db) => {
         const conv = await db.conversation.findUnique({
           where: {
@@ -3451,6 +3505,8 @@ async function runScopedTurnBody(
         // already moved the conversation; a delivered attachment does not stand in the way.
         const handOverIfOwed = async (closed: boolean): Promise<void> => {
           if (closed || handoffState?.completed === true) return;
+          // Handed to another agent in this turn: what is left to say is that agent's, not a person's.
+          if (handedOverHere(loaded.conversationDbId) !== null) return;
           if (await writeCalledOff()) return;
           const msgs = ownMessages;
           const row = await handoverRow(
@@ -3492,6 +3548,7 @@ async function runScopedTurnBody(
           { tenantId: params.tenantId, base },
           writeCalledOff,
           claimBeforeSend,
+          params.replyClaim,
         );
         sentAttachment ||= sent;
         // NOTE: Another turn holds the burst and nothing went out, so the whole turn stands down.
@@ -3611,6 +3668,7 @@ async function runScopedTurnBody(
         { tenantId: params.tenantId, base },
         writeCalledOff,
         claimBeforeSend,
+        params.replyClaim,
       );
       sentAttachment ||= attachments.sent;
       if (attachments.lostClaim) return refused("superseded");
@@ -4225,7 +4283,7 @@ export async function runAgentTurn(
     triggerId !== null &&
     triggerId <=
       foreignReplyBoundary(latest, {
-        managedBotId: loaded.agentBotId,
+        managedBotId: botsOf(loaded),
         whatsappProvider: loaded.whatsappProvider,
       });
   const shouldPost =
@@ -4240,6 +4298,7 @@ export async function runAgentTurn(
               tenantId,
               conversationDbId: convDbId,
               messageIds: pendingIncoming(latest, null).map((m) => m.id),
+              as: loaded,
               base,
             });
             const above = selectOpenMessages({
@@ -4249,7 +4308,7 @@ export async function runAgentTurn(
               // NOTE: The loaded persona, which sends with `loaded.agentBotToken`, not the route's
               // bot: after a rebind, its own messages would read as a third party's.
               purpose: "reply",
-              managedBotId: loaded.agentBotId,
+              managedBotId: botsOf(loaded),
               // NOTE: A reply typed on the paired phone has no sender; only the provider says whether
               // it is an agent or the echo of our own reply.
               whatsappProvider: loaded.whatsappProvider,
@@ -4426,6 +4485,7 @@ export async function runAgentTurn(
           outcome === "posted" || outcome === "posted-partial"
             ? { kind: "claimed" }
             : { kind: "messages", messageIds: [n.message.id] },
+        as: loaded,
         base,
       });
     } catch (e) {

@@ -903,7 +903,7 @@ export class ChatwootClient {
     bytes: ArrayBuffer,
     fileName: string,
     mime: string,
-    opts: { caption?: string } = {},
+    opts: { caption?: string; sendId?: string } = {},
   ): Promise<unknown> {
     this.assertToken(this.config.botToken, "POST file attachment");
     const form = new FormData();
@@ -914,7 +914,7 @@ export class ChatwootClient {
     if (opts.caption) form.append("content", opts.caption);
     form.append(
       "content_attributes",
-      JSON.stringify({ [CHATWOOT_SEND_ID_KEY]: engineSendId() }),
+      JSON.stringify({ [CHATWOOT_SEND_ID_KEY]: opts.sendId ?? engineSendId() }),
     );
     const res = await this.fetchImpl(
       `${this.accountBase}/conversations/${conversationId}/messages`,

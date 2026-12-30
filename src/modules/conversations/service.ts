@@ -76,6 +76,13 @@ import {
 } from "@/modules/conversations/decision-trail";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import {
+  loadedResponder,
+  type Responder,
+  responderBot,
+  responderOf,
+  responderSelect,
+} from "@/modules/conversations/responder";
+import {
   type ConversationUsage,
   getConversationUsage,
 } from "@/modules/conversations/usage";
@@ -320,14 +327,11 @@ export async function listConversations(
         lastEventAt: true,
         lastError: true,
         lastErrorAt: true,
-        inbox: {
-          select: {
-            id: true,
-            name: true,
-            agentId: true,
-            observers: { select: { agentId: true } },
-          },
-        },
+        ...responderSelect({
+          id: true,
+          name: true,
+          observers: { select: { agentId: true } },
+        }),
         contact: { select: { name: true } },
       },
     });
@@ -342,7 +346,7 @@ export async function listConversations(
     ...new Set(
       rows
         .flatMap((r) => [
-          r.inbox?.agentId,
+          loadedResponder(r).agentId,
           ...(r.inbox?.observers.map((o) => o.agentId) ?? []),
         ])
         .filter((x): x is bigint => x != null),
@@ -423,11 +427,8 @@ export async function listConversations(
     lastErrorAt: r.lastErrorAt ? r.lastErrorAt.toISOString() : null,
     inbox: r.inbox ? { id: String(r.inbox.id), name: r.inbox.name } : null,
     contact: r.contact ? { name: r.contact.name } : null,
-    agentName:
-      r.inbox?.agentId != null
-        ? (agentNameById.get(String(r.inbox.agentId)) ?? null)
-        : null,
-    outOfHours: agentOutOfHours(r.inbox?.agentId),
+    agentName: agentNameById.get(String(loadedResponder(r).agentId)) ?? null,
+    outOfHours: agentOutOfHours(loadedResponder(r).agentId),
     awaitingApproval: awaiting.has(String(r.id)),
     observerNames: (r.inbox?.observers ?? [])
       .map((o) => agentNameById.get(String(o.agentId)))
@@ -882,15 +883,12 @@ async function loadConvRef(
         chatwootFirstReplyAt: true,
         lastProactiveAt: true,
         silenceResetAt: true,
-        inbox: {
-          select: {
-            id: true,
-            name: true,
-            agentId: true,
-            chatwootInboxId: true,
-            observers: { select: { agentId: true } },
-          },
-        },
+        ...responderSelect({
+          id: true,
+          name: true,
+          chatwootInboxId: true,
+          observers: { select: { agentId: true } },
+        }),
         contact: { select: { name: true, voiceReply: true } },
         instance: {
           select: {
@@ -1247,7 +1245,7 @@ export async function getConversationDetail(
   const tenantId = requireTenant(ctx);
   const conv = await loadConvRef(ctx, id, base);
   // Resolve the bound persona's name (separate read — Inbox carries only agentId, no relation).
-  const agentId = conv.inbox?.agentId ?? null;
+  const { agentId } = loadedResponder(conv);
   const agent =
     agentId != null
       ? await runScopedOn(base, ctx, (db) =>
@@ -1267,9 +1265,8 @@ export async function getConversationDetail(
         )
       : null;
 
-  // The bound persona's Chatwoot agent-bot id, which is what makes "another bot is holding this"
-  // answerable at all: without it every AgentBot assignee looks like ours. Same resolution the webhook
-  // gate does (Inbox.agentId -> ChatwootAgentBot).
+  // The answering persona's Chatwoot agent-bot id, which is what makes "another bot is holding this"
+  // answerable at all: without it every AgentBot assignee looks like ours.
   const observerIds = conv.inbox?.observers.map((o) => o.agentId) ?? [];
   const observerRows =
     observerIds.length > 0
@@ -1290,14 +1287,7 @@ export async function getConversationDetail(
     agentId != null
       ? ((
           await runScopedOn(base, ctx, (db) =>
-            db.chatwootAgentBot.findFirst({
-              where: {
-                tenantId,
-                chatwootInstanceId: conv.chatwootInstanceId,
-                agentId,
-              },
-              select: { chatwootAgentBotId: true },
-            }),
+            responderBot(db, conv.chatwootInstanceId, agentId),
           )
         )?.chatwootAgentBotId ?? null)
       : null;
@@ -2240,7 +2230,7 @@ export type ReturnToAgentOutcome = "returned" | "taken-over";
 // console button, the MCP tool, `/reset`), since each would strand the conversation the same way.
 export async function requireAnsweringResponder(
   ctx: TenantContext,
-  inbox: { agentId: bigint | null } | null,
+  responder: { agentId: bigint | null } | null,
   chatwootInstanceId: bigint,
   base: PrismaClient,
   // The conversation this is being asked about, when the caller has one. The RUNNABLE probe needs it
@@ -2255,7 +2245,7 @@ export async function requireAnsweringResponder(
     chatwootInboxId: number | null;
   },
 ): Promise<void> {
-  const agentId = inbox?.agentId ?? null;
+  const agentId = responder?.agentId ?? null;
   if (agentId === null) {
     throw new ConflictError(
       "No responder is bound to the inbox of this conversation.",
@@ -2273,16 +2263,7 @@ export async function requireAnsweringResponder(
       // NOTE: ...and the persona's bot on THIS deployment. A binding is not an identity: the row can
       // be missing (an instance reconnected, a bot deleted upstream and the reconcile not run), and
       // then the runtime has no token and no route to answer with.
-      db.chatwootAgentBot.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_agentId: {
-            tenantId: requireTenant(ctx),
-            chatwootInstanceId,
-            agentId,
-          },
-        },
-        select: { chatwootAgentBotId: true },
-      }),
+      responderBot(db, chatwootInstanceId, agentId),
     ]),
   );
   if (!agent?.enabled) {
@@ -2390,19 +2371,11 @@ async function requireLiveAttachment(
   base: PrismaClient,
   conversationId: bigint,
 ): Promise<void> {
-  if (where.chatwootInboxId === null || where.agentId === null) return;
+  const { agentId } = where;
+  if (where.chatwootInboxId === null || agentId === null) return;
   const ours = (
     await runScopedOn(base, ctx, (db) =>
-      db.chatwootAgentBot.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_agentId: {
-            tenantId: requireTenant(ctx),
-            chatwootInstanceId: where.chatwootInstanceId,
-            agentId: where.agentId ?? 0n,
-          },
-        },
-        select: { chatwootAgentBotId: true },
-      }),
+      responderBot(db, where.chatwootInstanceId, agentId),
     )
   )?.chatwootAgentBotId;
   // try/catch and not `.catch`, because the call itself can throw: a client that cannot answer this
@@ -2458,12 +2431,11 @@ export async function assertConversationReturnable(
     client,
     conv.chatwootConversationId,
   );
-  const inbox = await resolveHandBackInbox(
+  const target = await resolveHandBackTarget(
     ctx,
     base,
-    conv.chatwootInstanceId,
+    conv,
     live?.inboxId ?? null,
-    conv.inbox,
   );
   // NOTE: in the apply's own order, attachment first and the local state last: coherence covers the
   // REASON as well as the verdict, so a responder both off and detached gets the same refusal key.
@@ -2471,42 +2443,48 @@ export async function assertConversationReturnable(
     ctx,
     {
       chatwootInstanceId: conv.chatwootInstanceId,
-      chatwootInboxId: inbox?.chatwootInboxId ?? null,
-      agentId: inbox?.agentId ?? null,
+      chatwootInboxId: target.inbox?.chatwootInboxId ?? null,
+      agentId: target.agentId,
     },
     client,
     base,
     id,
   );
-  await requireAnsweringResponder(ctx, inbox, conv.chatwootInstanceId, base, {
+  await requireAnsweringResponder(ctx, target, conv.chatwootInstanceId, base, {
     conversationId: conv.chatwootConversationId,
     threadId: conv.threadId,
     testActivatedAt: conv.testActivatedAt,
     contactId: conv.contactId,
-    chatwootInboxId: inbox?.chatwootInboxId ?? null,
+    chatwootInboxId: target.inbox?.chatwootInboxId ?? null,
   });
 }
 
-// Which inbox a hand-back is judged against, off what CHATWOOT says rather than the mirror. Shared
-// by the preview and the apply so the two cannot drift. `mirrored` stands only when the source named
-// no inbox; an inbox the source names that has no row here is null (this runtime does not serve it,
-// so it has no responder), never the mirror's stale row.
-async function resolveHandBackInbox(
+// Which inbox a hand-back is judged against, and who answers there, off what CHATWOOT says rather than
+// the mirror. The mirrored one stands only when the source named no inbox; an inbox the source names
+// that has no row here is null (this runtime does not serve it, so it has no responder), never the
+// mirror's stale row.
+async function resolveHandBackTarget(
   ctx: TenantContext,
   base: PrismaClient,
-  chatwootInstanceId: bigint,
+  conv: Awaited<ReturnType<typeof loadConvRef>>,
   liveInboxId: number | null,
-  mirrored: { agentId: bigint | null; chatwootInboxId: number } | null,
-): Promise<{ agentId: bigint | null; chatwootInboxId: number } | null> {
-  if (liveInboxId === null) return mirrored;
-  if (mirrored !== null && mirrored.chatwootInboxId === liveInboxId) {
+): Promise<Responder<{ chatwootInboxId: number }>> {
+  const mirrored = loadedResponder(conv);
+  if (liveInboxId === null || mirrored.inbox?.chatwootInboxId === liveInboxId)
     return mirrored;
-  }
   return await runScopedOn(base, ctx, (db) =>
-    db.inbox.findFirst({
-      where: { chatwootInstanceId, chatwootInboxId: liveInboxId },
-      select: { agentId: true, chatwootInboxId: true },
-    }),
+    responderOf(
+      db,
+      {
+        conversation: {
+          tenantId: requireTenant(ctx),
+          instanceId: conv.chatwootInstanceId,
+          conversationId: conv.chatwootConversationId,
+        },
+        payload: liveInboxId,
+      },
+      { inbox: { chatwootInboxId: true } },
+    ),
   );
 }
 
@@ -2570,7 +2548,7 @@ export async function returnConversationToAgent(
   // before this read or after the hand-back. The lock is released before the Chatwoot write. The full
   // sequence is in docs/chatwoot.md ("Nothing to hand back to").
   const relocated = before?.inboxId ?? null;
-  const nowInbox = await runScopedOn(base, ctx, async (db) => {
+  const now = await runScopedOn(base, ctx, async (db) => {
     // The inbox NUMBER as well as the agent: the live attachment below has to be read on the
     // inbox the conversation is on now.
     const targetId =
@@ -2596,19 +2574,24 @@ export async function returnConversationToAgent(
     // reading. The lock is on the inbox the hand-back is judged against, which is the row
     // `persistBinding` takes for that same inbox.
     await db.$queryRaw`SELECT id FROM inboxes WHERE id = ${targetId} FOR NO KEY UPDATE`;
-    return db.inbox.findUnique({
-      where: { id: targetId },
+    return responderOf(
+      db,
+      { conversation: { id }, stored: targetId },
       // NOTE: `id` as well, because the mirror's own `inboxId` is corrected from it after the write.
-      select: { id: true, agentId: true, chatwootInboxId: true },
-    });
+      { inbox: { id: true, chatwootInboxId: true } },
+    );
   });
-  const liveInbox = relocated === null ? (nowInbox ?? conv.inbox) : nowInbox;
+  const nowInbox = now?.inbox ?? null;
+  const target =
+    relocated === null && nowInbox === null ? loadedResponder(conv) : now;
+  const answering = target?.agentId ?? null;
+  const liveInbox = target?.inbox ?? null;
   await requireLiveAttachment(
     ctx,
     {
       chatwootInstanceId: conv.chatwootInstanceId,
       chatwootInboxId: liveInbox?.chatwootInboxId ?? null,
-      agentId: liveInbox?.agentId ?? null,
+      agentId: answering,
     },
     client,
     base,
@@ -2639,35 +2622,22 @@ export async function returnConversationToAgent(
   // NOTE: the responder's local state, asked last, after both GETs: an agent switched off, flipped
   // to monitoring, swapped or with a broken credential while those were on the wire would otherwise
   // be invisible, and the hand-back would remove the human for an agent that will not answer.
-  await requireAnsweringResponder(
-    ctx,
-    liveInbox,
-    conv.chatwootInstanceId,
-    base,
-    {
-      conversationId: conv.chatwootConversationId,
-      threadId: conv.threadId,
-      testActivatedAt: conv.testActivatedAt,
-      contactId: conv.contactId,
-      chatwootInboxId: liveInbox?.chatwootInboxId ?? null,
-    },
-  );
+  await requireAnsweringResponder(ctx, target, conv.chatwootInstanceId, base, {
+    conversationId: conv.chatwootConversationId,
+    threadId: conv.threadId,
+    testActivatedAt: conv.testActivatedAt,
+    contactId: conv.contactId,
+    chatwootInboxId: liveInbox?.chatwootInboxId ?? null,
+  });
   // The bot of the inbox the hand-back was judged on. Chatwoot clears the bot assignee whenever a
   // person takes the conversation, so removing the person alone leaves it in "Unassigned" while the
   // agent answers it; the hand-back assigns this bot instead (docs/chatwoot.md, next to the unassign note).
   // Read before the first remote write, so a failed read changes nothing in Chatwoot.
   const ourAgentBotId =
-    liveInbox?.agentId != null
+    answering !== null
       ? ((
           await runScopedOn(base, ctx, (db) =>
-            db.chatwootAgentBot.findFirst({
-              where: {
-                tenantId,
-                chatwootInstanceId: conv.chatwootInstanceId,
-                agentId: liveInbox?.agentId ?? 0n,
-              },
-              select: { chatwootAgentBotId: true },
-            }),
+            responderBot(db, conv.chatwootInstanceId, answering),
           )
         )?.chatwootAgentBotId ?? null)
       : null;
@@ -2739,18 +2709,16 @@ export async function returnConversationToAgent(
   const boundNow = await runScopedOn(base, ctx, async (db) => {
     if (nowInbox === null) return null;
     await db.$queryRaw`SELECT id FROM inboxes WHERE chatwoot_instance_id = ${conv.chatwootInstanceId} AND chatwoot_inbox_id = ${nowInbox.chatwootInboxId} FOR NO KEY UPDATE`;
-    return db.inbox.findFirst({
-      where: {
-        chatwootInstanceId: conv.chatwootInstanceId,
-        chatwootInboxId: nowInbox.chatwootInboxId,
+    return responderOf(db, {
+      conversation: {
+        tenantId,
+        instanceId: conv.chatwootInstanceId,
+        conversationId: conv.chatwootConversationId,
       },
-      select: { agentId: true },
+      payload: nowInbox.chatwootInboxId,
     });
   });
-  if (
-    nowInbox !== null &&
-    (boundNow?.agentId ?? null) !== (liveInbox?.agentId ?? null)
-  ) {
+  if (nowInbox !== null && (boundNow?.agentId ?? null) !== answering) {
     throw new ConflictError(
       "The responder of this inbox changed while the conversation was being returned; try again.",
       "errors.returnResponderChanged",

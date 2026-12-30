@@ -35,6 +35,7 @@ import {
   contactAuthHasRuleStage,
 } from "@/modules/contact-auth/settings";
 import { recordConversationAction } from "@/modules/conversations/audit";
+import { responderOf } from "@/modules/conversations/responder";
 import { coalesceAndRunTurn, readBurstPage } from "@/modules/debounce/handler";
 import {
   readClaimedMessageIds,
@@ -199,13 +200,14 @@ function resolveReengage(
     });
     if (!conv) return "not-found" as const;
     if (!conv.inboxId) return "no-agent" as const;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true, chatwootInboxId: true },
-    });
-    if (!inbox?.agentId) return "no-agent" as const;
+    const { agentId, inbox } = await responderOf(
+      db,
+      { conversation: { id: conv.id }, stored: conv.inboxId },
+      { inbox: { chatwootInboxId: true } },
+    );
+    if (agentId === null) return "no-agent" as const;
     const agentRow = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: { settings: true },
     });
     const loaded = await loadAgentConfig(
@@ -214,7 +216,7 @@ function resolveReengage(
         tenantId,
         instanceId: conv.chatwootInstanceId,
         conversationId: conv.chatwootConversationId,
-        agentId: inbox.agentId,
+        agentId,
         threadId: conv.threadId,
       },
       { skipExperiment: opts.skipExperiment },

@@ -24,6 +24,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
+import { responderOf } from "@/modules/conversations/responder";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import { ourSideHasSpoken } from "@/modules/followups/eligibility";
 import { type ClaimedJob, upsertJobRow } from "@/modules/scheduler/service";
@@ -259,11 +260,12 @@ async function stillOurs(p: {
     if (!conv?.inboxId || ourSideHasSpoken(conv)) return null;
     if (resetLandedAfter(p.triggerMessageId, conv.resetAtMessageId))
       return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true, chatwootInboxId: true },
-    });
-    if (inbox?.agentId !== p.agentId) return null;
+    const { agentId, inbox } = await responderOf(
+      db,
+      { conversation: { id: p.conversationDbId }, stored: conv.inboxId },
+      { inbox: { chatwootInboxId: true } },
+    );
+    if (agentId === null || agentId !== p.agentId) return null;
     const agent = await db.agent.findUnique({
       where: { id: p.agentId },
       select: { enabled: true, mode: true, settings: true },

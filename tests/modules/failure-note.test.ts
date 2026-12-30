@@ -1463,6 +1463,7 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
           detail: true,
           errorMessage: true,
           conversationId: true,
+          agentId: true,
         },
       });
       if (status === "PENDING") {
@@ -1477,6 +1478,7 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
       expect(lines[0]?.level).toBe("error");
       expect(lines[0]?.status).toBe("error");
       expect(lines[0]?.conversationId).toBe(mirror.id);
+      expect(lines[0]?.agentId).toBe(agentId);
       expect(lines[0]?.detail).toEqual({ outcome: "unanswered", runs: 5 });
       expect(lines[0]?.errorMessage).toContain("unanswered");
       expect(lines[0]?.errorMessage).not.toContain("503");
@@ -2037,6 +2039,7 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
           (r.detail as { outcome?: string } | null)?.outcome === "stranded",
       );
       expect(line?.level).toBe("info");
+      expect(line?.agentId).toBe(agentId);
       // The recovery is going to answer: a note or a hand-over now would close the gate it needs.
       expect(writes.filter((w) => w.conversationId === conv)).toHaveLength(0);
       expect(await noticeAt(conv)).toBeNull();

@@ -59,6 +59,7 @@ let tenantId = 0n;
 let otherTenantId = 0n;
 let instanceId = 0n;
 let inboxId = 0n;
+let agentId = 0n;
 let contactId = 0n;
 let templateId = 0n;
 let channelId = 0n;
@@ -190,6 +191,7 @@ describe.skipIf(!dbUp)(
           name: "Atendente",
         },
       });
+      agentId = agent.id;
       const inbox = await suDb.inbox.create({
         data: {
           tenantId,
@@ -292,6 +294,7 @@ describe.skipIf(!dbUp)(
       });
       expect(lines).toHaveLength(1);
       expect(lines[0]?.level).toBe("info");
+      expect(lines[0]?.agentId).toBe(agentId);
 
       const links = alertLinks({
         type: "discord",
@@ -472,6 +475,42 @@ describe.skipIf(!dbUp)(
         ).toHaveLength(1);
       },
     );
+
+    test("a request asked again is dated in the hours of the agent that answers its conversation", async () => {
+      // Already the next day in Kiritimati (UTC+14), and not in the default zone.
+      const now = new Date("2031-03-20T15:00:00Z");
+      const hours = await suDb.businessHours.create({
+        data: { tenantId, name: "Longe", timezone: "Pacific/Kiritimati" },
+        select: { id: true },
+      });
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { businessHoursId: hours.id },
+      });
+      try {
+        const { requestId } = await newRequest();
+        await expire(requestId);
+        const again = await requestApprovalAgain({
+          ctx: ctx(),
+          requestId,
+          base: appDb,
+          now,
+        });
+        const row = await suDb.documentApprovalRequest.findUniqueOrThrow({
+          where: { id: BigInt(again.id) },
+          select: { snapshot: true },
+        });
+        expect((row.snapshot as unknown as DocumentSnapshot).issuedDate).toBe(
+          "2031-03-21",
+        );
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { businessHoursId: null },
+        });
+        await suDb.businessHours.delete({ where: { id: hours.id } });
+      }
+    });
 
     test("asking again after the template was switched off answers with the replacement already made", async () => {
       const { requestId } = await newRequest();

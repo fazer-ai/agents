@@ -57,6 +57,9 @@ const RESPONDER_READS = {
     "export const a = await db.$queryRaw`SELECT a.id FROM conversations c JOIN inboxes i ON i.id = c.inbox_id JOIN agents a ON a.id = i.agent_id`;\n",
   "sql-table":
     "export const a = await db.$queryRawUnsafe('SELECT agent_id FROM inboxes WHERE id = $1', x);\n",
+  bot: "export const a = await db.chatwootAgentBot.findFirst({ where: { chatwootInstanceId: x, agentId: x } });\n",
+  "bot-composite":
+    "export const a = await db.chatwootAgentBot.findUnique({ where: { tenantId_chatwootInstanceId_agentId: { tenantId: x, chatwootInstanceId: x, agentId: x } } });\n",
   "sql-fragment": "export const a = x.sql`AND bi.agent_id = 1`;\n",
 } as const;
 
@@ -331,7 +334,7 @@ const PROBES: Record<string, string> = {
   [P("responder-asked.ts")]:
     `${RESPONDER_ANY}export const a = (await responderOf(db, { conversation: x, payload: 7 })).agentId;\nexport const b = await db.conversation.findUnique({ where: x, select: { id: true, ...responderSelect({ name: true }) } });\nexport const c = await db.$queryRaw\`SELECT c.id FROM conversations c ${"$"}{RESPONDER_JOIN_SQL} WHERE a.enabled\`;\n`,
   [P("responder-other-agent.ts")]:
-    `${RESPONDER_ANY}export const a = await db.inbox.findUnique({ where: x, select: { observers: { select: { agentId: true } } } });\nexport const b = await db.inboxObserver.findMany({ where: { agentId: x } });\nexport const c = await db.$queryRaw\`SELECT o.agent_id FROM inbox_observers o JOIN inboxes i ON i.id = o.inbox_id\`;\nexport const d = await db.inbox.findUnique({ where: x, select: { name: true } });\n`,
+    `${RESPONDER_ANY}export const a = await db.inbox.findUnique({ where: x, select: { observers: { select: { agentId: true } } } });\nexport const b = await db.inboxObserver.findMany({ where: { agentId: x } });\nexport const c = await db.$queryRaw\`SELECT o.agent_id FROM inbox_observers o JOIN inboxes i ON i.id = o.inbox_id\`;\nexport const d = await db.inbox.findUnique({ where: x, select: { name: true } });\nexport const e = await db.chatwootAgentBot.findFirst({ where: { chatwootAgentBotId: 7 }, select: { agentId: true } });\n`,
   [P("responder-waived.ts")]:
     `${RESPONDER_ANY}// biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to.\nexport const a = await db.inbox.findMany({ where: { agentId: x } });\n`,
   [P("responder-waiver-stale.ts")]:

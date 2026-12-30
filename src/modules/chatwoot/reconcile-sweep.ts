@@ -3,6 +3,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { responderOf } from "@/modules/conversations/responder";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { fixedActionTaps } from "@/modules/proactive-messages/tap";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
@@ -230,7 +231,7 @@ async function boundInboxes(
   instanceId: bigint,
 ): Promise<BoundInbox[]> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    // biome-ignore lint/plugin/one-conversation-responder: the sweep walks the bound inboxes of an account, one listing in Chatwoot for each.
+    // biome-ignore lint/plugin/one-conversation-responder: the sweep walks the bound inboxes of an account, one listing in Chatwoot for each, and what one is missing is replayed on its binding's route.
     const inboxes = await db.inbox.findMany({
       where: { chatwootInstanceId: instanceId, agentId: { not: null } },
       select: {
@@ -630,8 +631,8 @@ async function lineFor(
   conversationId: number,
   messageId: number,
 ): Promise<void> {
-  const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.conversation.findUnique({
+  const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const conv = await db.conversation.findUnique({
       where: {
         tenantId_chatwootInstanceId_chatwootConversationId: {
           tenantId,
@@ -640,16 +641,20 @@ async function lineFor(
         },
       },
       select: { id: true },
-    }),
-  ).catch(() => null);
+    });
+    const { agentId } = await responderOf(db, {
+      conversation: { tenantId, instanceId, conversationId },
+      payload: inbox.chatwootInboxId,
+    });
+    return { conversationDbId: conv?.id ?? null, agentId };
+  }).catch(() => null);
   await writeFlowEvent(
     {
       tenantId,
       turnId: crypto.randomUUID(),
       source: "inbox",
-      conversationId: conv?.id ?? null,
-      // biome-ignore lint/plugin/one-conversation-responder: the binding the sweep is walking, which its line is filed under.
-      agentId: inbox.agentId,
+      conversationId: found?.conversationDbId ?? null,
+      agentId: found?.agentId ?? null,
       inboxId: inbox.id,
       base,
     },

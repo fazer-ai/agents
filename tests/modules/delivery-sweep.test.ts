@@ -3332,6 +3332,7 @@ describe.skipIf(!dbUp)("a delivery stranded by a process death", () => {
         .find((m) => m.includes("BEFORE anything named its route"));
       expect(line).toContain("A takeover COULD NOT BE ARMED");
       expect(line).not.toContain("A takeover is armed");
+      expect(line).toContain("has a responder with a route");
     } finally {
       warnings.mockRestore();
       await suDb.chatwootWebhookDelivery.delete({ where: { id: rowId } });

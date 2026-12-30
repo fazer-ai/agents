@@ -2208,6 +2208,34 @@ describe.skipIf(!dbUp)("tier-3 conversation ops (stub client)", () => {
       expect(moved.inboxId).toBe(staffed);
     });
 
+    // The preview reads the destination as the apply does.
+    test("the preview of a hand-back is judged on the inbox Chatwoot names", async () => {
+      await suDb.conversation.update({
+        where: { id: convId },
+        data: { inboxId },
+      });
+      await held();
+      const preview = (chatwootInboxId: number) =>
+        assertConversationReturnable(
+          ctx(tenant),
+          convId,
+          {
+            makeClient: makeStub({
+              assigneeType: "User",
+              assigneeId: 7,
+              inboxId: chatwootInboxId,
+              attachedBotId: { [chatwootInboxId]: 501 },
+            }).makeClient,
+          },
+          appDb,
+        ).then(
+          () => "returnable",
+          (e) => (e as ConflictError).translationKey,
+        );
+      expect(await preview(92)).toBe("returnable");
+      expect(await preview(91)).toBe("errors.returnNoResponder");
+    });
+
     // The move is a fact read live, so the mirror learns it even when a hand-back write then fails.
     test("the mirror learns the destination even when the fallback unassign fails", async () => {
       await held();

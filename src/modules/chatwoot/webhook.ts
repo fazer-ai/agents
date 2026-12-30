@@ -6001,6 +6001,7 @@ async function processDelivery(
             base,
             sysCtx(params.tenantId),
             (db) =>
+              // biome-ignore lint/plugin/one-conversation-responder: the bot of the watcher that owns the memory, not of who answers.
               db.chatwootAgentBot.findFirst({
                 where: {
                   tenantId: params.tenantId,

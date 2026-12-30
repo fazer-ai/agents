@@ -34,6 +34,7 @@ import { STATUS_CLAIM_TTL_MS } from "@/modules/chatwoot/status-claim";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
 import {
   RESPONDER_JOIN_SQL,
+  responderBot,
   responderOf,
 } from "@/modules/conversations/responder";
 import {
@@ -666,13 +667,10 @@ async function agentBotIdsOf(
   instanceId: bigint,
   agentId: bigint,
 ): Promise<number[]> {
-  const bots = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.chatwootAgentBot.findMany({
-      where: { chatwootInstanceId: instanceId, agentId },
-      select: { chatwootAgentBotId: true },
-    }),
+  const bot = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    responderBot(db, instanceId, agentId),
   );
-  return bots.map((b) => b.chatwootAgentBotId);
+  return bot ? [bot.chatwootAgentBotId] : [];
 }
 
 // A deferral that does not depend on the configuration (a retry backoff, a turn in flight, a live

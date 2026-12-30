@@ -108,6 +108,7 @@ export async function mediaReaderFor(
           select: { id: true, enabled: true, settings: true, mode: true },
         })
       : null;
+    // biome-ignore lint/plugin/one-conversation-responder: the bots of the inbox's watchers, in one read with that of the agent asked above.
     const bots = await db.chatwootAgentBot.findMany({
       where: {
         chatwootInstanceId: inbox.chatwootInstanceId,

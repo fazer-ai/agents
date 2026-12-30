@@ -22,6 +22,7 @@ import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import {
   loadedResponder,
+  responderOf,
   responderSelect,
 } from "@/modules/conversations/responder";
 import { readMemoryConfig } from "@/modules/memory/settings";
@@ -467,12 +468,12 @@ interface PendingRecord {
 // another agent (the reply would reach that one, with no record of the send).
 function standingRefusal(
   agent: { id: bigint; enabled: boolean; mode: string },
-  inbox: { agentId: bigint | null } | null,
+  // Who answers there. Undefined when the definition's inbox is gone, which is refused elsewhere.
+  answering: bigint | null | undefined,
 ): string | null {
   if (!agent.enabled) return "agent_disabled";
   if (isMonitoring(agent.mode)) return "agent_monitoring";
-  // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
-  if (inbox && inbox.agentId !== agent.id) return "inbox_rebound";
+  if (answering !== undefined && answering !== agent.id) return "inbox_rebound";
   return null;
 }
 
@@ -1066,7 +1067,8 @@ async function dispatchClaimed(
   )
     return end("not_sent", "definition_changed");
   const agent = def.agent;
-  const refusal = standingRefusal(agent, def.inbox);
+  // biome-ignore lint/plugin/one-conversation-responder: before there is a conversation, the inbox the definition sends from is still its agent's.
+  const refusal = standingRefusal(agent, def.inbox?.agentId);
   if (refusal) return end("not_sent", refusal);
   const content = readContent(def);
   const inbox: ProactiveInbox | null = def.inbox;
@@ -1203,7 +1205,20 @@ async function dispatchClaimed(
       if (p.signal?.aborted) return "deadline";
       const again = await readDefinition();
       if (!again) return "definition_deleted";
-      const standing = standingRefusal(again.agent, again.inbox);
+      const there = again.inbox;
+      const answering = there
+        ? await scoped((db) =>
+            responderOf(db, {
+              conversation: {
+                tenantId: p.tenantId,
+                instanceId: conv.chatwootInstanceId,
+                conversationId: conv.chatwootConversationId,
+              },
+              payload: there.chatwootInboxId,
+            }),
+          )
+        : undefined;
+      const standing = standingRefusal(again.agent, answering?.agentId);
       if (standing) return standing;
       const mirror = await scoped((db) => readMirror(db, conv));
       const changed = snapshotChange(

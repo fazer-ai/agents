@@ -98,7 +98,7 @@ export async function heldConversationsHandler(
   if (p === null || inboxId === null) return { outcome: "done" };
   const tenantId = job.tenantId;
   const state = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    // biome-ignore lint/plugin/one-conversation-responder: the pass runs over one inbox after its binding changed.
+    // biome-ignore lint/plugin/one-conversation-responder: the pass walks one inbox by its binding, and `readHeld` asks who answers each conversation before it is moved.
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {

@@ -165,6 +165,7 @@ export async function inboxesHeldByAgent(
     where: { agentId, instance: { disconnectedAt: null } },
     select: HELD_INBOX,
   });
+  // biome-ignore lint/plugin/one-conversation-responder: every bot the agent has, over the accounts it is on.
   const bots = await db.chatwootAgentBot.findMany({
     where: { agentId, instance: { disconnectedAt: null } },
     select: { chatwootInstanceId: true, chatwootAgentBotId: true },
@@ -421,6 +422,7 @@ export async function retireAgent(
   db: ScopedDb,
   params: { tenantId: bigint; agentId: bigint },
 ): Promise<void> {
+  // biome-ignore lint/plugin/one-conversation-responder: every bot of the agent being deleted.
   const bots = await db.chatwootAgentBot.findMany({
     where: { agentId: params.agentId },
     select: { chatwootInstanceId: true, chatwootAgentBotId: true },

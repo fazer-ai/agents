@@ -512,6 +512,7 @@ export async function renameAgentBots(
 ): Promise<void> {
   const base = deps.base ?? basePrisma;
   const bots = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: every bot of the persona being renamed.
     db.chatwootAgentBot.findMany({
       where: { agentId },
       select: { id: true, chatwootInstanceId: true, chatwootAgentBotId: true },

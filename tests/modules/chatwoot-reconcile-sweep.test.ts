@@ -1940,12 +1940,20 @@ describe.skipIf(!dbUp)("reconciling from Chatwoot", () => {
     const lines = await flowLogRows(suDb, {
       orderBy: { id: "asc" },
       where: { tenantId, stage: "delivery", createdAt: { gte: before } },
-      select: { level: true, detail: true, errorMessage: true },
+      select: { level: true, detail: true, errorMessage: true, agentId: true },
     });
     const reconciled = lines.filter(
       (l) => (l.detail as { outcome?: string })?.outcome === "reconciled",
     );
-    expect(reconciled.filter((l) => l.level === "info")).toHaveLength(2);
+    const each = reconciled.filter((l) => l.level === "info");
+    expect(each).toHaveLength(2);
+    // Under the agent of the inbox the sweep found them in: neither is mirrored yet.
+    const bound = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX },
+      select: { agentId: true },
+    });
+    expect(bound.agentId).not.toBeNull();
+    expect(each.map((l) => l.agentId)).toEqual([bound.agentId, bound.agentId]);
     const headline = reconciled.filter((l) => l.level === "warn");
     expect(headline).toHaveLength(1);
     const detail = headline[0]?.detail as { handedToRecovery?: number } | null;

@@ -9309,6 +9309,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               (l.detail as Record<string, unknown> | null)?.outcome,
             ]),
           ).toEqual(expected.map((e) => [...e]));
+          for (const l of lines) expect(l.agentId).toBe(agentDbId);
         } finally {
           await suDb.schedulerJob.delete({ where: { id: job.id } });
         }

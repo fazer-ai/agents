@@ -2346,6 +2346,7 @@ async function ensureAgentBotAndReattach(
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
   const before = await runScopedOn(base, ctx, (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: the persona's bot before it is provisioned again.
     db.chatwootAgentBot.findUnique({
       where: {
         tenantId_chatwootInstanceId_agentId: {
@@ -3463,6 +3464,7 @@ export async function bindInbox(
               observerAgentIds: was.filter((id) => id !== String(agentId)),
             },
           });
+          // biome-ignore lint/plugin/one-conversation-responder: the bot of the observer being detached.
           const bot = await db.chatwootAgentBot.findUnique({
             where: {
               tenantId_chatwootInstanceId_agentId: {
@@ -4073,6 +4075,7 @@ export async function unobserveInbox(
     if (!row) {
       throw new NotFoundError("inbox not found", "errors.inboxNotFound");
     }
+    // biome-ignore lint/plugin/one-conversation-responder: the bot of the observer being detached.
     const bot = await db.chatwootAgentBot.findUnique({
       where: {
         tenantId_chatwootInstanceId_agentId: {

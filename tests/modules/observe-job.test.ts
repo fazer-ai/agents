@@ -641,6 +641,48 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
     }
   });
 
+  test("a monitoring agent that answers the conversation, observing no inbox, still observes it", async () => {
+    const row = await suDb.inboxObserver.findFirstOrThrow({
+      where: { tenantId, agentId },
+      select: { id: true, inboxId: true, agentId: true },
+    });
+    const { agentId: before } = await suDb.inbox.findUniqueOrThrow({
+      where: { id: row.inboxId },
+      select: { agentId: true },
+    });
+    await suDb.inboxObserver.delete({ where: { id: row.id } });
+    await suDb.inbox.update({ where: { id: row.inboxId }, data: { agentId } });
+    const log: ClientLog = { labelsWritten: [], notes: [], publicSends: 0 };
+    try {
+      await runObserve(
+        tenantId,
+        {
+          instanceId,
+          conversationId: CONV,
+          agentId,
+          reason: "burst",
+          atMessageId: null,
+        },
+        appDb,
+        {
+          makeClient: async () =>
+            stubClient([message(1, "quero cancelar")], [], log),
+          makeModel: () =>
+            new LabellingModel(["cancelamento"]) as unknown as BaseChatModel,
+        },
+      );
+      expect(log.labelsWritten).toEqual([["cancelamento"]]);
+    } finally {
+      await suDb.inbox.update({
+        where: { id: row.inboxId },
+        data: { agentId: before },
+      });
+      await suDb.inboxObserver.create({
+        data: { tenantId, inboxId: row.inboxId, agentId: row.agentId },
+      });
+    }
+  });
+
   // One unanchored page is Chatwoot's newest ~20 rows, so a window above that read one page and
   // called it the window. `before` walks older until the window is covered.
   test("a window wider than one page reads older pages", async () => {

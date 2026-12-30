@@ -2069,6 +2069,11 @@ describe.skipIf(!dbUp)(
         expect(turns).toBe(spent);
         expect(sends()).toEqual([]);
         expect(cw.at(id)).toMatchObject({ status: "open", assigneeId: null });
+        // Opened as the bot of the agent that answers it now, so the team is told.
+        expect(cw.writes.at(-1)).toMatchObject({
+          call: "toggle",
+          as: `BOT-${BOT_B}`,
+        });
         // The tool's note, once, and the one that says the turn was cut.
         expect(cw.notes.map((n) => n.content)).toEqual([
           NOTE.content,

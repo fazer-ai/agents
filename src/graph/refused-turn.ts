@@ -1,5 +1,5 @@
 import {
-  AIMessage,
+  type AIMessage,
   type BaseMessage,
   RemoveMessage,
   type ToolMessage,
@@ -23,6 +23,7 @@ import {
   markedSaid,
   pairedResults,
   type SaidInCall,
+  sentInPlace,
   stampedAgentId,
 } from "./markers";
 import {
@@ -32,6 +33,7 @@ import {
   type ThreadOwner,
 } from "./thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "./thread-state";
+import { callKey } from "./tools/call-scope";
 import { carriesSensitiveTool, markedSensitive } from "./tools/sensitive";
 
 // What a proactive turn leaves behind when it is refused after it was generated. The graph
@@ -495,7 +497,7 @@ export async function writeUnwrittenReplacements(params: {
 
 // A text a call left for the runtime to send, once it was sent.
 export interface SentForCall extends SaidInCall {
-  callId: string;
+  callKey: string;
 }
 
 // Keeps on each call's result what the runtime sent for it: a caption, the closing line of a
@@ -525,11 +527,12 @@ export async function rememberSaidInCalls(params: {
         | undefined
     )?.messages ?? []) as BaseMessage[];
     const results = new Set<BaseMessage>();
-    for (const { callId, ...said } of params.sent) {
+    for (const { callKey: key, ...said } of params.sent) {
       // The last one: a provider may number its calls again on every turn.
       const result = current.findLast(
         (m) =>
-          m.getType() === "tool" && (m as ToolMessage).tool_call_id === callId,
+          m.getType() === "tool" &&
+          callKey((m as ToolMessage).tool_call_id, String(m.name)) === key,
       );
       if (result) results.add(markedSaid(result, [said]));
     }
@@ -647,7 +650,7 @@ export async function rememberWhatWasSent(params: {
     // NOTE: nothing sent still leaves an empty assistant message on the draft's id: the prompt drops
     // it, and the turn keeps its terminal message, which is what a transcript rebuilt from the
     // thread reads as "no reply" instead of falling back to text written beside a tool call.
-    replacement: (id: string) => new AIMessage({ content: sent, id }),
+    replacement: (id: string) => sentInPlace(sent, id),
   }).catch((err) => {
     logger.warn(
       { err, thread: params.graphThreadId },

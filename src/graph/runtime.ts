@@ -877,8 +877,8 @@ async function deliverPendingAttachments(
         },
       );
       sent = true;
-      if (file.callId && file.caption)
-        sentForCalls.push({ callId: file.callId, text: file.caption });
+      if (file.callKey && file.caption)
+        sentForCalls.push({ callKey: file.callKey, text: file.caption });
       emitFlowEvent(flow, {
         stage: "tool",
         status: "ok",
@@ -2303,9 +2303,9 @@ async function runScopedTurnBody(
         return;
       }
       deliveredBalloons = delivered.delivered;
-      if (handoffState.callId)
+      if (handoffState.callKey)
         sentForCalls.push({
-          callId: handoffState.callId,
+          callKey: handoffState.callKey,
           text: screened,
           closing: true,
         });

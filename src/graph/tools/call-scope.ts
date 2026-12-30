@@ -10,12 +10,17 @@ type CallStore = {
   didNothing: boolean;
   failed: boolean;
   handedBack: boolean;
-  // The call's id, null when the provider gave none.
-  callId: string | null;
+  // Which call it is (`callKey`), null outside the graph.
+  callKey: string | null;
   // Where what the call says to the customer while it runs is kept (`sayInCall`).
   said: string[];
 };
 const scope = new AsyncLocalStorage<CallStore>();
+
+// What ties a call to its result: its id, or its tool's name when the provider gave none.
+export function callKey(id: string | null | undefined, name: string): string {
+  return id ? `id:${id}` : `name:${name}`;
+}
 
 // Runs one invocation and says whether the call was reported as having done nothing. `run` gets
 // the invocation's own marker, for a report that names its call (the reporter on the call's config):
@@ -23,7 +28,10 @@ const scope = new AsyncLocalStorage<CallStore>();
 export async function inCallScope<T>(
   run: (didNothing: () => void) => Promise<T>,
   // Given by a caller that has to know what was said even when the call throws.
-  call: { callId: string | null; said: string[] } = { callId: null, said: [] },
+  call: { callKey: string | null; said: string[] } = {
+    callKey: null,
+    said: [],
+  },
 ): Promise<{
   value: T;
   didNothing: boolean;
@@ -59,7 +67,7 @@ export function asThisCall(): AsCall {
     didNothing: false,
     failed: false,
     handedBack: false,
-    callId: null,
+    callKey: null,
     said: [],
   };
   return (fn) => scope.run(store, fn);
@@ -73,10 +81,10 @@ export function sayInCall(text: string | undefined): void {
   if (said) scope.getStore()?.said.push(said);
 }
 
-// The id of the call being run, for text that a tool leaves for the runtime to send later: what the
+// The call being run, for text that a tool leaves for the runtime to send later: what the
 // runtime sent is kept on that call's result (../refused-turn.ts, `rememberSaidInCalls`).
-export function currentCallId(): string | null {
-  return scope.getStore()?.callId ?? null;
+export function currentCallKey(): string | null {
+  return scope.getStore()?.callKey ?? null;
 }
 
 // Called where a handler reports that the call did nothing. Outside an invocation it is a no-op.

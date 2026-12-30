@@ -14,6 +14,7 @@ import {
   isSystemMarker,
   lastStampedConversationId,
   stampedSentAt,
+  wasBesideCall,
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import { DATA_FENCE } from "@/graph/nudge";
@@ -176,7 +177,10 @@ function contextWindow(
     // NOTE: only a message that calls nothing is a reply. Text beside a call is the agent thinking
     // between rounds, or a reply the runtime recovers only under conditions the thread does not
     // record, so it stays out rather than putting words the customer may never have read in context.
-    if (type === "ai" && ((m as AIMessage).tool_calls?.length ?? 0) > 0)
+    if (
+      type === "ai" &&
+      (((m as AIMessage).tool_calls?.length ?? 0) > 0 || wasBesideCall(m))
+    )
       continue;
     if (type === "human")
       out.push({ role: "customer", text, at: stampedSentAt(m) });

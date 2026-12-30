@@ -1,4 +1,4 @@
-import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import type { BaseMessage } from "@langchain/core/messages";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
@@ -128,6 +128,7 @@ import {
   humanHandbackMessage,
   isNudgeTurn,
   nudgeMessage,
+  sentInPlace,
   turnWasCalledOff,
   type UndeliveredProactiveReason,
   undeliveredProactiveNote,
@@ -2396,8 +2397,8 @@ async function runAgentNudgeBody(
   // the line is delivered, except when the graph threw, so the write waits for the release.
   const sentForCalls: SentForCall[] = [];
   const saidForTransfer = (text: string) => {
-    if (handoffState.callId)
-      sentForCalls.push({ callId: handoffState.callId, text, closing: true });
+    if (handoffState.callKey)
+      sentForCalls.push({ callKey: handoffState.callKey, text, closing: true });
   };
   const rememberSaid = () =>
     rememberSaidInCalls({
@@ -3050,7 +3051,7 @@ async function runAgentNudgeBody(
     }
   };
   const rememberTemplateSent = (sent: string) =>
-    replaceDraft((id) => new AIMessage({ content: sent, id }), "template");
+    replaceDraft((id) => sentInPlace(sent, id), "template");
   const rememberDraftNoted = (
     reason: UndeliveredProactiveReason,
     draft: string,
@@ -3479,7 +3480,7 @@ async function runAgentNudgeBody(
         // thread, so the next turn builds on what the customer read.
         if (screened !== reply)
           await replaceDraft(
-            (id) => new AIMessage({ content: screened, id }),
+            (id) => sentInPlace(screened, id),
             "screened reply",
           );
         logger.info(

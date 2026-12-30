@@ -309,7 +309,7 @@ describe("google drive toolpack — send file", () => {
       );
       const said: string[] = [];
       await inCallScope(async () => tool?.invoke({ fileId: "f1", caption }), {
-        callId: "c1",
+        callKey: "id:c1",
         said,
       });
       return said;

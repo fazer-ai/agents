@@ -1,5 +1,6 @@
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import {
+  besideCallStamp,
   droppedCallCount,
   isHumanHandback,
   isUndeliveredReplyNote,
@@ -9,6 +10,7 @@ import {
   otherAgentSaidNote,
   saidInCall,
   stampedAgentId,
+  wasSentInPlace,
 } from "./markers";
 import { contentToText } from "./message-text";
 import { QUOTE_MARK } from "./quote";
@@ -57,17 +59,23 @@ function ownersOf(
   return owners;
 }
 
+const calledSomething = (m: BaseMessage): boolean =>
+  ((m as AIMessage).tool_calls?.length ?? 0) > 0 || droppedCallCount(m) > 0;
+
 // What another agent said in a step, and nothing else of it: no call in any of the forms a provider
 // replays, no reasoning (which can quote a result), and no id, since the Responses API takes an item
 // id back only beside the reasoning that came with it. The sensitive mark stays, for the trace.
 function saidOnly(
   m: BaseMessage,
   quote: string | null,
-  text = contentToText(m.content),
+  said?: string,
 ): AIMessage {
   const copy = new AIMessage({
-    content: text,
-    ...(quote ? { additional_kwargs: { [QUOTE_MARK]: quote } } : {}),
+    content: said ?? contentToText(m.content),
+    additional_kwargs: {
+      ...(quote ? { [QUOTE_MARK]: quote } : {}),
+      ...(said === undefined && calledSomething(m) ? besideCallStamp() : {}),
+    },
   });
   return m.additional_kwargs?.[SENSITIVE_KWARG] === true
     ? markedSensitive(copy)
@@ -92,8 +100,7 @@ export function agentView(
         (m, i) =>
           !foreign[i] ||
           (m.getType() === "ai" &&
-            ((m as AIMessage).tool_calls?.length ?? 0) === 0 &&
-            droppedCallCount(m) === 0 &&
+            !calledSomething(m) &&
             contentToText(m.content).trim() !== ""),
       ),
     ).ids,
@@ -158,7 +165,8 @@ export function agentView(
       }
       return;
     }
-    if (closed || contentToText(m.content).trim() === "") return;
+    if (closed && !wasSentInPlace(m)) return;
+    if (contentToText(m.content).trim() === "") return;
     if (isAttempt(messages, i, foreign, attempts)) {
       noteAhead(m, otherAgentAttemptNote(contentToText(m.content)));
       return;

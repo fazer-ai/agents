@@ -140,7 +140,7 @@ import {
   type AsCall,
   acted,
   asThisCall,
-  currentCallId,
+  currentCallKey,
   didNothing,
   handedBack,
   type Outcome,
@@ -256,7 +256,7 @@ export interface HandoffTurnState {
   readonly lineByOperator?: boolean;
   // The call that made the transfer, null when no call did (a guardrail's, the turn limit's). Its
   // result keeps the line once it is sent (../refused-turn.ts, `rememberSaidInCalls`).
-  readonly callId?: string | null;
+  readonly callKey?: string | null;
   // THIS turn changed the conversation's owner itself: its transfer, or the nudge's IMMEDIATE close
   // (the reactive turn defers its close past the graph). Two marks, because they answer different
   // things: `ownerChanged` is set when a change LANDED and never cleared, and `ownerChangesInFlight`
@@ -328,7 +328,7 @@ export function reserveHandoff(
         own.customerMessage = record.line;
         own.lineByOperator = record.byOperator;
         own.declinedToSpeak = record.silent;
-        own.callId = currentCallId();
+        own.callKey = currentCallKey();
       }
       own.completed = true;
       end();
@@ -503,7 +503,7 @@ export interface PendingAttachment {
   fileName: string;
   caption?: string;
   // The call that queued it, whose result keeps the caption once it is sent (`rememberSaidInCalls`).
-  callId?: string | null;
+  callKey?: string | null;
   // Position in the model's tool-call order, not in download-completion order.
   order: number;
   // Which tool queued it. Read by the delivery loop for the flow line and for the failure message:
@@ -3694,7 +3694,7 @@ function sendImageTool(ctx: ToolCtx) {
           mime: res.mime,
           fileName: res.fileName,
           caption: caption?.trim() || undefined,
-          callId: currentCallId(),
+          callKey: currentCallKey(),
           order,
           tool: "send_image",
           kind: "image",

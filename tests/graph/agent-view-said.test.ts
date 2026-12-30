@@ -238,6 +238,29 @@ describe.skipIf(!h.up)("what a call said to the customer", () => {
     expect(spoken).toEqual(["Vista da frente", "Vou chamar alguém."]);
   });
 
+  test("a provider that gives its calls no id loses neither the caption nor the closing line", async () => {
+    const noId = (step: { calls?: { name: string; args: object }[] }) => ({
+      calls: step.calls?.map((call) => ({ ...call, id: "" })) as never,
+    });
+    for (const [turn, said] of [
+      [sendsPicture(PICTURE), "Vista da frente"],
+      [transfers, "Vou chamar alguém."],
+    ] as const) {
+      const c = await talk();
+      await c.turn({
+        ...turn,
+        script: [...turn.script.slice(0, 1).map(noId), { text: "DEPOIS" }],
+      });
+      expect(c.sent[0]).toBe(said);
+      const after = c.sent.slice(1);
+      await c.handBack();
+      const spoken = history(await readByB(c))
+        .filter(([role]) => role === "assistant")
+        .map(([, text]) => text);
+      expect(spoken).toEqual([said, ...after]);
+    }
+  });
+
   test("a refused picture and one the channel did not take leave no caption", async () => {
     const refused = await talk();
     await refused.turn(sendsPicture("https://other.example.com/x.png"));

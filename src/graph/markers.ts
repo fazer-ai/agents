@@ -124,6 +124,35 @@ export function markedSaid<M extends BaseMessage>(
   return message;
 }
 
+// The text a check or the channel's rule stood in the draft's place, which is what the customer received
+// (./refused-turn.ts, `rememberWhatWasSent`). After a closing line it is the one text of the turn that
+// did go out. Inert on the wire, like the stamps above.
+const SENT_IN_PLACE_KWARG = "fazerSentInPlace";
+
+export function sentInPlace(content: string, id: string): AIMessage {
+  return new AIMessage({
+    content,
+    id,
+    additional_kwargs: { [SENT_IN_PLACE_KWARG]: true },
+  });
+}
+
+export function wasSentInPlace(message: BaseMessage): boolean {
+  return message.additional_kwargs?.[SENT_IN_PLACE_KWARG] === true;
+}
+
+// On the copy another agent reads of a step whose calls were left out: the text stood beside a call, so
+// nothing proves the customer received it, as `contextWindow` holds for a step with its calls.
+const BESIDE_CALL_KWARG = "fazerBesideCall";
+
+export function besideCallStamp(): Record<string, unknown> {
+  return { [BESIDE_CALL_KWARG]: true };
+}
+
+export function wasBesideCall(message: BaseMessage): boolean {
+  return message.additional_kwargs?.[BESIDE_CALL_KWARG] === true;
+}
+
 // When a message was sent, stamped on it as the instant Chatwoot recorded. The model sees it rendered
 // at call time (./history-dates.ts), never in `content`, where the summarizer and playground would
 // quote it as the customer's words. Absent is not "now": a message whose instant we never had (an

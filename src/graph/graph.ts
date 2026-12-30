@@ -94,7 +94,7 @@ import {
   skipReplyRan,
   writesJson,
 } from "./silence";
-import { inCallScope } from "./tools/call-scope";
+import { callKey, inCallScope } from "./tools/call-scope";
 import type { NativeToolName, RagToolName } from "./tools/catalog";
 import {
   type CallReport,
@@ -1967,11 +1967,8 @@ export function buildAgentGraph({
   // marked as never run (`isSchemaRefusal`), and an MCP tool's arguments the adapter refused before
   // sending them (`isMcpArgumentRefusal`). Any other error, a server's or its response's included,
   // stays `ToolNode`'s, a result whose effect is unknown.
-  // What each call of the step being run said to the customer, by its id (or its name, with none), read
-  // once the results exist: a call that spoke and then threw is answered by `ToolNode`.
+  // What each call of the step being run said to the customer, by `callKey`, read once the results exist: a call that spoke and then threw is answered by `ToolNode`.
   const saidByCall = new Map<string, string[]>();
-  const saidKey = (id: string | undefined, name: string): string =>
-    id ? `id:${id}` : `name:${name}`;
   const unparsedRefused = (
     t: StructuredToolInterface,
   ): StructuredToolInterface => {
@@ -1987,7 +1984,7 @@ export function buildAgentGraph({
         // on its result for the turn review the same way.
         let declared: string | null = null;
         const callId = (input as { id?: string } | null)?.id;
-        const key = saidKey(callId, t.name);
+        const key = callKey(callId, t.name);
         const said = saidByCall.get(key) ?? [];
         saidByCall.set(key, said);
         const { value, didNothing, failed, handedBack } = await inCallScope(
@@ -2000,7 +1997,7 @@ export function buildAgentGraph({
                 outer?.(r, callId);
               }),
             ),
-          { callId: callId ?? null, said },
+          { callKey: key, said },
         );
         const withFacts = <M extends BaseMessage>(m: M): M => {
           const noted = didNothing ? markedNoEffect(m) : m;
@@ -2067,7 +2064,7 @@ export function buildAgentGraph({
       if (unknownToolAnswer(m)) markedSetAside(m);
       if (m.getType() !== "tool") continue;
       const answer = m as ToolMessage;
-      const key = saidKey(answer.tool_call_id, String(answer.name));
+      const key = callKey(answer.tool_call_id, String(answer.name));
       const said = saidByCall.get(key) ?? [];
       saidByCall.delete(key);
       if (said.length > 0)

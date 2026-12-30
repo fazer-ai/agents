@@ -14,12 +14,14 @@ import { buildClientToolStubs } from "@/graph/client-tools";
 import { buildAgentGraph } from "@/graph/graph";
 import {
   agentStamp,
+  besideCallStamp,
   conversationStamp,
   droppedCallsStamp,
   humanAgentMessage,
   humanHandbackMessage,
   isOtherAgentNote,
   isUndeliveredReplyNote,
+  markedByAgent,
   markedSaid,
   memoryHeadMessage,
   nudgeMessage,
@@ -28,18 +30,21 @@ import {
   OTHER_AGENT_SAID_NOTE,
   proactiveRecordMessage,
   saidInCall,
+  sentInPlace,
   sourceStamp,
   stampedAgentId,
   turnReviewVetoToolResult,
   UNDELIVERED_REPLY_NOTE,
   undeliveredReplyNote,
+  wasSentInPlace,
 } from "@/graph/markers";
 import { QUOTE_MARK, quotedHistory } from "@/graph/quote";
 import { rememberWhatWasSent } from "@/graph/refused-turn";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
-import { currentCallId, sayInCall } from "@/graph/tools/call-scope";
+import { currentCallKey, sayInCall } from "@/graph/tools/call-scope";
 import { reserveHandoff } from "@/graph/tools/native";
 import { markedSensitive, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
+import { unclippedContext } from "@/modules/guardrails/context";
 import { customerTurn } from "@/modules/guardrails/turn-review";
 import { renderTranscript } from "@/modules/memory/summarize";
 
@@ -167,7 +172,7 @@ describe("agentView", () => {
     expect(copy.id).toBeUndefined();
     expect(copy.tool_calls).toEqual([]);
     expect(copy.invalid_tool_calls).toEqual([]);
-    expect(copy.additional_kwargs).toEqual({});
+    expect(copy.additional_kwargs).toEqual(besideCallStamp());
     expect(copy.response_metadata).toEqual({});
     expect(JSON.stringify(seen)).not.toMatch(/ARG|PENSO|RES-c1/);
   });
@@ -467,6 +472,47 @@ describe("agentView", () => {
       ]);
     });
 
+    test("what stood in the draft's place after a closing line was sent, so it stays", () => {
+      const thread = (last: BaseMessage) => [
+        h("h1", "oi"),
+        ask("A", "a1", "", "c1"),
+        said("c1", "Vou chamar alguém.", true),
+        markedByAgent(last, "A"),
+        h("h2", "ok"),
+      ];
+      const seen = (last: BaseMessage) =>
+        lines(agentView(thread(last), as("B"))).slice(1, -1);
+      expect(seen(sentInPlace("Texto do operador.", "a2"))).toEqual([
+        "ai:Vou chamar alguém.",
+        "ai:Texto do operador.",
+      ]);
+      for (const unsent of [
+        sentInPlace("", "a2"),
+        new AIMessage({ id: "a2", content: "Rascunho." }),
+      ])
+        expect(seen(unsent)).toEqual(["ai:Vou chamar alguém."]);
+    });
+
+    test("a reviewer reads what a call said, and not the text beside it", () => {
+      const seen = agentView(
+        [
+          h("h1", "oi"),
+          ask("A", "a1", "Penso em cobrar.", "c1"),
+          said("c1", "Só um instante."),
+          say("A", "a2", "Pronto."),
+          h("h2", "sim"),
+        ],
+        as("B"),
+      );
+      expect(lines(seen)).toContain("ai:Penso em cobrar.");
+      expect(unclippedContext(seen, 20).map((m) => m.text)).toEqual([
+        "oi",
+        "Só um instante.",
+        "Pronto.",
+        "sim",
+      ]);
+    });
+
     test("a holding message leaves the quote for the reply", () => {
       const seen = agentView(
         [
@@ -652,8 +698,8 @@ describe("the graph on a thread two agents wrote", () => {
       ["k2", "error", [{ text: "Dois." }]],
       ["k3", "success", []],
     ]);
-    expect(handoff.callId as unknown).toBe("k3");
-    expect(currentCallId()).toBeNull();
+    expect(handoff.callKey as unknown).toBe("id:k3");
+    expect(currentCallKey()).toBeNull();
   });
 
   test("a call that repeats an id of the other agent runs, and a reviewer is shown none of the other's calls", async () => {
@@ -833,4 +879,5 @@ test("what was sent in a draft's place carries the agent of the draft", async ()
   ).messages.at(-1) as BaseMessage;
   expect(last.content).toBe("enviado");
   expect(stampedAgentId(last)).toBe("B");
+  expect(wasSentInPlace(last)).toBe(true);
 });

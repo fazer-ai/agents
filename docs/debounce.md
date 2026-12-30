@@ -89,11 +89,13 @@ The turn that hands a conversation to another agent (docs/chatwoot.md, "A conver
 | `CLAIMED` | a reply to it is being sent, with the process, the name of that reply and the newest message of the page as it was claimed |
 | `SETTLED` | answered, answered by silence, or left to a person |
 
-A reply is claimed before it is sent, so a process that dies in between leaves `CLAIMED`. Every message of the reply carries its name in `fazer_ai_send_id` (`newReplyKey`, `claimOfReply`), so whether it went out is read, not guessed. Once the lease of that process lapses, and two minutes after the claim, when a request already on its way would have landed, the next flush reads the page back to the claim (`settleDeadClaims`):
+A reply is claimed before it is sent, so a process that dies in between leaves `CLAIMED`. Every message of the reply carries its name in `fazer_ai_send_id` (`newReplyKey`, `claimOfReply`), so whether it went out is read, not guessed. Once the lease of that process lapses, and two minutes after the claim, when a request already on its way would have landed, the next flush reads the page back to the claim (`settleDeadClaims`), before any gate that could end the run, such as the month's ceiling. Until then it waits, however long the burst already did:
 
 - A message with that name is the reply, and nothing is sent.
 - Without one, the message is owed again and the flush answers it.
 - When Chatwoot does not answer, or the page holds a message of a bot with no name, the check does not know. The flush fails and is tried again, sending nothing meanwhile. Past its tries, the conversation goes to the team: answering could answer twice, and leaving it would never answer.
+
+The mark of what was handled can already be past an owed message, since the turn that handed it over moved it. So a page that lacks one is read back to it, and not only to the mark.
 
 This is stricter than an ordinary message, whose claim is never given back. The ordinary path does not change.
 
@@ -103,7 +105,11 @@ A person taking the conversation settles what is owed, and its claim becomes `DI
 
 An owed message never went through the webhook as the agent that owes it, so the flush asks what the webhook would have: an agent outside its schedule, that only sends customers to another channel, or in test and never activated in that conversation does not answer, and the flush opens the conversation for the team. An inbox left with no agent ends the same way.
 
-Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That run closes none of it, wherever it stops, so a flush that would end with something owed by somebody else runs again instead (`flushDebounceJob`).
+Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That run closes none of it, wherever it stops.
+
+So no exit of the flush is trusted to have settled it: one that would end as done with something still owed runs again instead (`flushDebounceJob`, `owedNow`), at once when somebody else owes it now, and in two seconds otherwise. Five minutes into the burst, what its own agent still has not answered goes to the team.
+
+A person who answers without taking the conversation leaves no row of ours. The selection closes what is below that reply, and so does the opening for the team before it calls anybody (`settleAnsweredByOthers`).
 
 ## Configuration
 

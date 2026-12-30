@@ -29,7 +29,7 @@ import {
   owesOpening,
   unansweredSince,
 } from "./held";
-import { customerWaitingOn } from "./held-evidence";
+import { customerWaitingOn, settleAnsweredByOthers } from "./held-evidence";
 import {
   handoffConversation,
   requireAnsweringResponder,
@@ -307,6 +307,13 @@ export async function releaseHeldConversation(p: {
         })) === messageId;
     return waits ? { ...held, destination: "team" } : held;
   };
+  if (p.unanswered?.owed)
+    await settleAnsweredByOthers({
+      tenantId,
+      conversationDbId: p.conversationDbId,
+      base,
+      ...deps,
+    });
   // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
   // decided again. A second conflict in a row is somebody working on it.
   for (let attempt = 0; attempt < 2; attempt++) {

@@ -464,6 +464,29 @@ export async function oweLostTurn(
   }
 }
 
+async function leftByHandover(
+  p: Pick<
+    FailedTurn,
+    "tenantId" | "instanceId" | "chatwootConversationId" | "aboutMessageId"
+  >,
+  base: PrismaClient,
+): Promise<boolean> {
+  if (p.aboutMessageId == null) return false;
+  const messageId = p.aboutMessageId;
+  const rows = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
+    db.handoverMessage.count({
+      where: {
+        messageId,
+        conversation: {
+          chatwootInstanceId: p.instanceId,
+          chatwootConversationId: p.chatwootConversationId,
+        },
+      },
+    }),
+  );
+  return rows > 0;
+}
+
 // Best-effort end to end: a Chatwoot that is down must never turn one failed turn into two. `assess`
 // is called right before acting, since a message arriving after the failure can start a new turn.
 // A lost turn is HANDED OVER, not only announced: a note on a conversation still `pending` with the
@@ -474,9 +497,11 @@ async function tryHandOver(
   params: FailedTurn,
   seen: HandOverTry,
 ): Promise<Announced> {
+  let path: TurnFailure["path"] | null = null;
   const assess = async () => {
     const failure = await params.assess();
     seen.unread = failure.path === "direct" && failure.fence === "unknown";
+    path = failure.path;
     return failure;
   };
   const base = params.base ?? basePrisma;
@@ -501,6 +526,9 @@ async function tryHandOver(
       return "failed";
     }
     if (!isTurnLost(await assess())) return "not-lost";
+    // Left by a handover, the message is the next agent's, which has a flush of its own for it.
+    if (path === "direct" && (await leftByHandover(params, base)))
+      return "not-lost";
     const client = await loadChatwootClient(tenantId, instanceId, {
       ...params.deps,
       base,

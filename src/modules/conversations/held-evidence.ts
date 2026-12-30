@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   type LoadChatwootClientDeps,
@@ -14,6 +15,8 @@ import {
   messageAuthor,
   parseLiveConversation,
 } from "@/modules/chatwoot/normalize";
+import { dispenseAnsweredUpTo } from "@/modules/debounce/owed";
+import { foreignReplyBoundary } from "@/modules/debounce/watermark";
 import { ourBotIds } from "./held";
 
 // Whether a customer is still waiting, asked of Chatwoot. No mark of ours says so: `lastHandledMessageId`
@@ -95,6 +98,62 @@ export async function customerWaitingOn(p: {
   if (last === null || last === conv.settledMessageId) return null;
   const provider = conv.inbox?.provider ?? null;
   return page.some((m) => m.id > last && isReply(m, provider)) ? null : last;
+}
+
+// A person's public reply with the conversation still ours is written nowhere, so what a handover left owed
+// below it is closed here, off the page, before anybody is called over it. Best-effort: a page that cannot
+// be read leaves it owed.
+export async function settleAnsweredByOthers(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<void> {
+  const ctx: TenantContext = {
+    tenantId: p.tenantId,
+    userId: null,
+    role: "TENANT_ADMIN",
+  };
+  try {
+    const conv = await runScopedOn(p.base, ctx, async (db) => {
+      const row = await db.conversation.findUnique({
+        where: { id: p.conversationDbId },
+        select: {
+          chatwootInstanceId: true,
+          chatwootConversationId: true,
+          inbox: { select: { provider: true } },
+        },
+      });
+      return (
+        row && { ...row, bots: await ourBotIds(db, row.chatwootInstanceId) }
+      );
+    });
+    if (!conv) return;
+    const client = await loadChatwootClient(
+      p.tenantId,
+      conv.chatwootInstanceId,
+      { base: p.base, ...(p.makeClient ? { makeClient: p.makeClient } : {}) },
+    );
+    const answered = foreignReplyBoundary(
+      parseChatwootMessages(
+        await client.getMessages(conv.chatwootConversationId),
+      ),
+      {
+        managedBotId: [...conv.bots],
+        whatsappProvider: conv.inbox?.provider ?? null,
+      },
+    );
+    if (answered > 0)
+      await runScopedOn(p.base, ctx, (db) =>
+        dispenseAnsweredUpTo(db, p.conversationDbId, answered),
+      );
+  } catch (err) {
+    logger.warn(
+      "conversations: could not tell whether a person answered what a handover left (conversation %s): %s",
+      String(p.conversationDbId),
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 // Whether the closed schedule of this agent already settled that message: it is answered at the opening,

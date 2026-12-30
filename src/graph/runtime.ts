@@ -65,7 +65,7 @@ import {
 } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
 import { handedOverHere, inTurnOf } from "@/modules/conversations/turn-scope";
-import { owedByAnother, settleClaimed } from "@/modules/debounce/owed";
+import { passedOn, settleClaimed } from "@/modules/debounce/owed";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
@@ -691,6 +691,8 @@ async function applyDeferredResolve(
     // The run's ownership-aware fence (a takeover as well as a withdrawal). The label write is a wait
     // after the caller's last ask, so it is asked inside the label queue and again before the toggle.
     stillWanted?: () => Promise<boolean>;
+    // The conversation is another agent's by now, and closing it would end the handover and what it left owed.
+    wentToAnother: () => Promise<boolean>;
   },
 ): Promise<boolean> {
   if (!turnState.resolveRequested) return false;
@@ -699,6 +701,7 @@ async function applyDeferredResolve(
   turnState.resolveRequested = false;
   let closed = false;
   try {
+    if (await origin.wentToAnother()) return false;
     // Read live, not from `origin.observed` (taken before a slow delivery): a close landing in
     // that window would otherwise be credited to the agent.
     const observed = await observeBeforeClose(
@@ -1180,16 +1183,16 @@ async function runTurnBody(
     : outcome;
 }
 
-// Whether what a handover left owed is somebody else's by now, as when the conversation was moved to another
-// inbox while the turn ran.
-async function owesToAnother({
+// Whether the conversation is another agent's by now, handed over by this turn or since it began.
+async function wentToAnother({
   base,
   tenantId,
   loaded: { conversationDbId, handoverId, agentId },
 }: RunTurnBodyParams): Promise<boolean> {
-  if (handoverId == null || conversationDbId === null) return false;
+  if (conversationDbId === null) return false;
+  if (handedOverHere(conversationDbId) !== null) return true;
   return runScopedOn(base ?? basePrisma, sysCtx(tenantId), (db) =>
-    owedByAnother(db, { conversationDbId, as: { agentId, handoverId } }),
+    passedOn(db, { conversationDbId, as: { agentId, handoverId } }),
   );
 }
 
@@ -3518,9 +3521,6 @@ async function runScopedTurnBody(
         // already moved the conversation; a delivered attachment does not stand in the way.
         const handOverIfOwed = async (closed: boolean): Promise<void> => {
           if (closed || handoffState?.completed === true) return;
-          // Handed to another agent in this turn: what is left to say is that agent's, not a person's.
-          if (handedOverHere(loaded.conversationDbId) !== null) return;
-          if (await owesToAnother(params)) return;
           if (await writeCalledOff()) return;
           const msgs = ownMessages;
           const row = await handoverRow(
@@ -3536,6 +3536,8 @@ async function runScopedTurnBody(
             row.spoken || turnState.spokeOutsideTheReply === true,
           );
           if (!kind) return;
+          // What is left to say is that agent's, not a person's.
+          if (await wentToAnother(params)) return;
           await applySkipHandover({
             client,
             conversationId,
@@ -3651,6 +3653,7 @@ async function runScopedTurnBody(
               base,
               observed: recheck.observed,
               stillWanted: stillWantedFence,
+              wentToAnother: () => wentToAnother(params),
             },
           );
         }
@@ -3796,6 +3799,7 @@ async function runScopedTurnBody(
         base,
         observed: recheck.observed,
         stillWanted: stillWantedFence,
+        wentToAnother: () => wentToAnother(params),
       });
       return settled("posted");
     };

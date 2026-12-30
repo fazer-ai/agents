@@ -7,6 +7,7 @@ import { normalizeAgentMode } from "@/modules/agents/mode";
 import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
 import { threadsOwedByOthers } from "@/modules/availability/resume";
+import { OWES_AFTER_HANDOVER } from "@/modules/debounce/owed";
 import {
   ANSWER_LOOKBACK_MS,
   armHeldByAgent,
@@ -17,6 +18,7 @@ import {
   inboxResponder,
   ourBotIds,
   type PassPayload,
+  takenBack,
   unansweredSince,
 } from "./held";
 import { HANDED_OVER } from "./responder";
@@ -65,15 +67,18 @@ async function countHeldMoves(
   const count = await db.conversation.count({ where });
   if (!responder?.enabled) return { team: count, agent: 0 };
   // Nobody's, or already this agent's: the change moves none of them, and opens the ones left waiting.
-  const stays: Prisma.ConversationWhereInput = {
+  const unmoved: Prisma.ConversationWhereInput = {
     inboxId: inbox.id,
     status: "pending",
-    NOT: [{ threadId: { in: owed } }, HANDED_OVER],
+    threadId: { notIn: owed },
     OR: [
       { assigneeType: null },
       { assigneeType: "AgentBot", assigneeId: null },
       { assigneeType: "AgentBot", assigneeId: responder.botId },
     ],
+  };
+  const stays: Prisma.ConversationWhereInput = {
+    AND: [unmoved, { NOT: HANDED_OVER }],
   };
   const mode = normalizeAgentMode(responder.mode);
   // An agent in test answers the conversations where it was activated, and takes those.
@@ -101,7 +106,20 @@ async function countHeldMoves(
     db.conversation.count({
       where: { AND: [ofWhich, unansweredSince(db, before)] },
     });
-  if (stopped) return { team: count + (await waited(stays, now)), agent: 0 };
+  // Taken back from another agent with this one's bot on it or none, as a handover leaves it: it goes to the
+  // team only with a customer waiting, and is this agent's again otherwise.
+  const quiet = (ofWhich: Prisma.ConversationWhereInput) =>
+    db.conversation.count({
+      where: {
+        AND: [where, takenBack(leaving), unmoved, ofWhich],
+        NOT: { OR: [unansweredSince(db, now), OWES_AFTER_HANDOVER] },
+      },
+    });
+  if (stopped)
+    return {
+      team: count - (await quiet({})) + (await waited(stays, now)),
+      agent: 0,
+    };
   const before = (await outOfHours(db, responder.agentId, now))
     ? now
     : new Date(now.getTime() - ANSWER_LOOKBACK_MS);
@@ -122,7 +140,8 @@ async function countHeldMoves(
   const left =
     (await waited({ AND: [stays, answers] }, before)) +
     (mode === "test"
-      ? await waited({ AND: [stays, { testActivatedAt: null }] }, now)
+      ? (await waited({ AND: [stays, { testActivatedAt: null }] }, now)) -
+        (await quiet({ testActivatedAt: null }))
       : 0);
   return { team: count - agent + left, agent };
 }

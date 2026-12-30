@@ -54,6 +54,7 @@ import {
   inTurnBoundLater,
 } from "@/modules/conversations/turn-scope";
 import { openCaseFor } from "@/modules/cross-inbox-case/service";
+import { passedOn } from "@/modules/debounce/owed";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
 import { emitCapacityWait } from "@/modules/flowlog/capacity";
 import {
@@ -1667,6 +1668,15 @@ async function runAgentNudgeBody(
     );
     return true;
   };
+  const wentToAnother = async (): Promise<boolean> => {
+    const { conversationDbId, agentId, handoverId } = cfg;
+    return (
+      conversationDbId !== null &&
+      (await runScopedOn(base, sysCtx(tenantId), (db) =>
+        passedOn(db, { conversationDbId, as: { agentId, handoverId } }),
+      ))
+    );
+  };
   const applyPostActions = async ({
     canMessage,
     // The resolve falls with the TRANSFER, on every branch: a conversation the human queue now owns
@@ -1726,6 +1736,8 @@ async function runAgentNudgeBody(
       // NOTE: reported like the two asks above, not skipped in silence: an end that stayed quiet
       // hands its step to the retry on "stale", and a resolve refused here is one that retry owes.
       if (!(await stillWanted())) return "stale";
+      // Nor one that went to another agent since: closing it would end that agent's handover.
+      if (await wentToAnother()) return "applied";
       try {
         await client.toggleStatus(conversationId, "resolved");
         // NOTE: A follow-up ladder only advances while the customer stays silent (an inbound ends the

@@ -140,12 +140,17 @@ export function heldMoves(
     AND: {
       OR: [
         ...moves.map((m) => ({ ...m, NOT: HANDED_OVER })),
-        ...(leaving === undefined
-          ? []
-          : [leaving === "all" ? HANDED_OVER : handedTo(leaving.agentId)]),
+        ...(leaving === undefined ? [] : [takenBack(leaving)]),
       ],
     },
   };
+}
+
+// The conversations handed to another agent that a change takes away from it.
+export function takenBack(
+  leaving: { agentId: bigint } | "all",
+): Prisma.ConversationWhereInput {
+  return leaving === "all" ? HANDED_OVER : handedTo(leaving.agentId);
 }
 
 // How far before a change of agent a customer's message still counts as caught by it: the new agent

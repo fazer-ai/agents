@@ -55,22 +55,44 @@ export async function owedAmong(
   return new Set(rows.map((r) => r.id));
 }
 
-// Whether a message is still owed here and not by this agent any more: something else changed who answers,
-// such as a transfer to another inbox, while its turn ran.
-export async function owedByAnother(
+// What a handover left in this conversation that is not over yet: by another agent than this one now,
+// because something else changed who answers, such as a transfer to another inbox; being answered; or by
+// this one.
+export async function owedNow(
+  db: ScopedDb,
+  p: { conversationDbId: bigint; as: ReplyingAs },
+): Promise<"another" | "claimed" | "own" | null> {
+  const [row] = await db.$queryRaw<
+    Array<{ owed: boolean; claimed: boolean; mine: boolean }>
+  >`
+    SELECT EXISTS (SELECT 1 FROM handover_messages m
+                    WHERE m.conversation_id = ${p.conversationDbId} AND m.state = 'OWED') AS owed,
+           EXISTS (SELECT 1 FROM handover_messages m
+                    WHERE m.conversation_id = ${p.conversationDbId} AND m.state = 'CLAIMED') AS claimed,
+           EXISTS (SELECT 1 FROM conversations c
+                   ${RESPONDER_JOIN_SQL}
+                    WHERE c.id = ${p.conversationDbId}
+                      AND c.handover_id = ${p.as.handoverId}
+                      AND a.id = ${p.as.agentId}) AS mine`;
+  if (row?.owed && !row.mine) return "another";
+  if (row?.claimed) return "claimed";
+  return row?.owed ? "own" : null;
+}
+
+// Whether the conversation went on to another agent since this one took its turn, by a handover or with a
+// message that one owes. Closing it, or calling a person to it, is not this turn's to do any more.
+export async function passedOn(
   db: ScopedDb,
   p: { conversationDbId: bigint; as: ReplyingAs },
 ): Promise<boolean> {
-  const [row] = await db.$queryRaw<Array<{ other: boolean }>>`
-    SELECT EXISTS (SELECT 1 FROM handover_messages m
-                    WHERE m.conversation_id = ${p.conversationDbId} AND m.state = 'OWED')
-           AND NOT EXISTS (
-             SELECT 1 FROM conversations c
-             ${RESPONDER_JOIN_SQL}
-              WHERE c.id = ${p.conversationDbId}
-                AND c.handover_id = ${p.as.handoverId}
-                AND a.id = ${p.as.agentId}) AS other`;
-  return row?.other === true;
+  const conv = await db.conversation.findUnique({
+    where: { id: p.conversationDbId },
+    select: { handoverId: true },
+  });
+  if (conv === null || conv.handoverId === null) return false;
+  return (
+    conv.handoverId !== p.as.handoverId || (await owedNow(db, p)) === "another"
+  );
 }
 
 type Asked<P> = P & { as: ReplyingAs & { handoverId: bigint } };
@@ -151,16 +173,46 @@ export async function dispenseOwed(
           })
         ).map((m) => m.messageId);
   const owed = [...(await owedAmong(db, { ...p, messageIds: ids }))];
-  if (owed.length === 0) return;
+  if (owed.length > 0) await dispense(db, p.conversationDbId, owed);
+}
+
+async function dispense(
+  db: ScopedDb,
+  conversationDbId: bigint,
+  messageIds: readonly number[],
+): Promise<void> {
   await db.$executeRaw`
     WITH closed AS (
       UPDATE handover_messages SET state = 'SETTLED'
-       WHERE conversation_id = ${p.conversationDbId}
-         AND message_id = ANY(${owed}::int[]) AND state = 'OWED'
+       WHERE conversation_id = ${conversationDbId}
+         AND message_id = ANY(${[...messageIds]}::int[]) AND state = 'OWED'
       RETURNING message_id)
     UPDATE message_reply_claims r SET reason = 'DISPENSED'
       FROM closed
-     WHERE r.conversation_id = ${p.conversationDbId} AND r.message_id = closed.message_id`;
+     WHERE r.conversation_id = ${conversationDbId} AND r.message_id = closed.message_id`;
+}
+
+// Somebody who is not an agent of ours answered up to this message without taking the conversation, so
+// nothing below it is owed any more, whoever owed it.
+export async function dispenseAnsweredUpTo(
+  db: ScopedDb,
+  conversationDbId: bigint,
+  messageId: number,
+): Promise<void> {
+  const owed = await db.handoverMessage.findMany({
+    where: {
+      conversationId: conversationDbId,
+      state: "OWED",
+      messageId: { lt: messageId },
+    },
+    select: { messageId: true },
+  });
+  if (owed.length > 0)
+    await dispense(
+      db,
+      conversationDbId,
+      owed.map((m) => m.messageId),
+    );
 }
 
 export interface OwedClaim {
@@ -259,6 +311,17 @@ class OwedReplyInDoubt extends Error {
 export const OWES_AFTER_HANDOVER = {
   handoverMessages: { some: { state: { not: "SETTLED" } } },
 } satisfies Prisma.ConversationWhereInput;
+
+export async function owedIds(
+  db: ScopedDb,
+  conversationDbId: bigint,
+): Promise<number[]> {
+  const rows = await db.handoverMessage.findMany({
+    where: { conversationId: conversationDbId, state: "OWED" },
+    select: { messageId: true },
+  });
+  return rows.map((m) => m.messageId);
+}
 
 export async function newestOwed(
   db: ScopedDb,

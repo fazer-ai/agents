@@ -68,6 +68,7 @@ import {
   observeBeforeClose,
   recordResolutionOrigin,
 } from "@/modules/conversations/record-resolution";
+import { handedOverHere } from "@/modules/conversations/turn-scope";
 import {
   type CaseClient,
   type CaseInbox,
@@ -2653,6 +2654,11 @@ function resolveConversationTool(ctx: ToolCtx) {
       if (ctx.handoffState?.completed) {
         return didNothing(
           "Did not resolve: this turn transferred the conversation to a human, so it is theirs to close, not yours.",
+        );
+      }
+      if (handedOverHere(ctx.conversationDbId ?? null) !== null) {
+        return didNothing(
+          "Did not resolve: this turn passed the conversation to another agent, so it is theirs to close, not yours.",
         );
       }
       const ts = ctx.turnState;

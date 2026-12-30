@@ -139,9 +139,11 @@ import {
 } from "@/modules/vision/extract-message";
 import { readVisionConfig } from "@/modules/vision/settings";
 import {
+  dispenseOwed,
   newestOwed,
-  owedByAnother,
   owedClaims,
+  owedIds,
+  owedNow,
   type ReplyingAs,
   replyingAs,
   settleDeadClaims,
@@ -302,6 +304,8 @@ export interface CoalesceTurnContext {
     reactionArmed: boolean;
     // The burst's earliest reaction, for a conversation with no mark (see `readReactionFrom`).
     reactionFrom?: number | null;
+    // The messages a handover left to whoever answers.
+    owed?: readonly number[];
   };
   // Called with the page the selection read when it found no burst to answer, so the caller can tell
   // "nothing to answer" (the message that armed it has no answerable content) from nothing pending.
@@ -360,12 +364,21 @@ async function withCaughtUp(
   // being missing (a text typed after it), or when the arming message itself is not on the page.
   const missingArmed =
     armedLast !== null && !page.some((m) => m.id === armedLast);
-  if (!catchUp?.reactionArmed && !missingArmed) return page;
+  // Nor one a handover left, which can be below the mark: the turn that handed it over moved it.
+  const missingOwed = (catchUp?.owed ?? []).filter(
+    (id) => !page.some((m) => m.id === id),
+  );
+  if (!catchUp?.reactionArmed && !missingArmed && missingOwed.length === 0)
+    return page;
   const starts = [armedLast, catchUp?.reactionFrom ?? null].filter(
     (n): n is number => n !== null,
   );
-  const after =
+  const from =
     catchUp?.after ?? (starts.length > 0 ? Math.min(...starts) - 1 : null);
+  const after =
+    missingOwed.length > 0
+      ? Math.min(from ?? Infinity, Math.min(...missingOwed) - 1)
+      : from;
   if (after === null) return page;
   // Read until dry (a hundred rows per read), not until the overlap with the page: the reaction
   // can sort above it. A read the cap cuts short adds nothing, because a reply hidden in the gap would
@@ -2119,26 +2132,74 @@ async function ingestObservedBurst(args: {
 export async function flushDebounceJob(
   params: FlushDebounceParams,
 ): Promise<JobResult> {
+  const { job, base, deps } = params;
   const ran: RanAs = { as: null };
   const result = await flushAs(params, ran);
-  // Who answers can change while it runs with nothing arming a job for it, as when the conversation is moved
-  // to another inbox. What a handover left owed is then somebody else's, and this run, which spoke for its
-  // own agent, closed none of it wherever it stopped.
   const { as } = ran;
+  if (result.outcome !== "done" || as === null) return result;
+  // Whatever way the run ended, it is not over while something a handover left is.
+  const left = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+    owedNow(db, as),
+  );
+  if (left === null) return result;
+  // Who answers changed while it ran with nothing arming a job, as when the conversation is moved to another
+  // inbox: this run spoke for its own agent, and closed none of it.
+  if (left === "another") return { outcome: "reschedule", runAt: new Date() };
   if (
-    result.outcome === "done" &&
-    as !== null &&
-    (await runScopedOn(params.base, sysCtx(params.job.tenantId), (db) =>
-      owedByAnother(db, as),
-    ))
+    left === "claimed" ||
+    Date.now() < deferringSinceOf(job) + DEFER_CEILING_MS
   )
-    return { outcome: "reschedule", runAt: new Date() };
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+    };
+  // Its own agent went on not answering it, for a reason no exit names: people do.
+  await openOwedForTeam({
+    tenantId: job.tenantId,
+    conversationDbId: as.conversationDbId,
+    agentBotId: as.agentBotId,
+    base,
+    deps,
+  });
   return result;
+}
+
+function deferringSinceOf(job: ClaimedJob): number {
+  return (
+    readDeferringSince(job.payload) ?? readBurstStart(job.payload) ?? Date.now()
+  );
+}
+
+async function openOwedForTeam(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  agentBotId: number | null;
+  base: PrismaClient;
+  deps?: RuntimeDeps;
+}): Promise<void> {
+  const { tenantId, conversationDbId, base } = p;
+  const messageId = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    newestOwed(db, conversationDbId),
+  );
+  // Chatwoot refusing it throws, so the job tries again.
+  if (messageId !== null)
+    await releaseHeldConversation({
+      tenantId,
+      conversationDbId,
+      base,
+      makeClient: p.deps?.makeClient,
+      announceAs: p.agentBotId,
+      unanswered: { messageId, late: false, owed: true },
+    });
 }
 
 // Of a conversation once handed over, the agent the run answers as.
 interface RanAs {
-  as: { conversationDbId: bigint; as: ReplyingAs } | null;
+  as: {
+    conversationDbId: bigint;
+    as: ReplyingAs;
+    agentBotId: number | null;
+  } | null;
 }
 
 async function flushAs(
@@ -2325,6 +2386,7 @@ async function flushAs(
       ran.as = {
         conversationDbId: conv.id,
         as: { agentId, handoverId: handover.id },
+        agentBotId,
       };
     const agentMode = agentRow?.mode ?? "production";
     // Outside its schedule, or in test and never activated here, whoever answers now does not answer what a
@@ -2370,20 +2432,14 @@ async function flushAs(
   // watermark: an open message can sit below the mark, and below the floor the scalars decide.
   const gateExitFrom = ctx.perMessageFloor ?? ctx.watermark ?? null;
 
-  // Chatwoot refusing it throws, so the job tries again.
   if ("owedToTeam" in ctx) {
-    const messageId = await runScopedOn(base, sysCtx(tenantId), (db) =>
-      newestOwed(db, ctx.convDbId),
-    );
-    if (messageId !== null)
-      await releaseHeldConversation({
-        tenantId,
-        conversationDbId: ctx.convDbId,
-        base,
-        makeClient: deps?.makeClient,
-        announceAs: agentBotId,
-        unanswered: { messageId, late: false, owed: true },
-      });
+    await openOwedForTeam({
+      tenantId,
+      conversationDbId: ctx.convDbId,
+      agentBotId,
+      base,
+      deps,
+    });
     return { outcome: "done" };
   }
   // NOTE: An unbound inbox is a state an operator has to repair, so it leaves the same line the
@@ -2478,6 +2534,84 @@ async function flushAs(
     return { outcome: "done" };
   }
 
+  const graphThreadId = resolveGraphThreadId(
+    tenantId,
+    instanceId,
+    conversationId,
+    ctx.contactInboxId,
+  );
+  // The deferral deadline is the burst's, computed out here so both exclusion paths (this
+  // branch, and the stand-down at acquisition) honour one ceiling.
+  // A deadline, not a counter: `rescheduleJob` resets `attempts`, and a payload counter is
+  // erased by the next re-arm. `deferringSince` is stamped on the first deferral and survives
+  // re-arms, since a message during a CLAIMED flush opens a new burst with a fresh `burstStartedAt`.
+  const deferringSince = deferringSinceOf(job);
+  const pastDeferralCeiling = Date.now() >= deferringSince + DEFER_CEILING_MS;
+  // What a handover left here (./owed.ts), before any gate below can end the run: one whose reply a process
+  // died sending has to be decided first, and the page has to reach back to the ones still owed.
+  let owedHere: number[] = [];
+  if (ctx.loaded.handoverId !== null) {
+    // Read before the thread is: a claim whose thread nobody holds afterwards was left by a dead process.
+    const [owed, claims] = await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      async (db) => [
+        await owedIds(db, ctx.convDbId),
+        await owedClaims(db, ctx.convDbId),
+      ],
+    );
+    owedHere = owed;
+    if (claims.length > 0) {
+      const idle =
+        ctx.contactInboxId !== null &&
+        !isTurnInFlight(graphThreadId) &&
+        !isFlushHeld(graphThreadId) &&
+        !(
+          await readTurnClaim(
+            {
+              tenantId,
+              instanceId,
+              contactInboxId: ctx.contactInboxId,
+              graphThreadId,
+            },
+            base,
+          )
+        ).held;
+      const dead = claims.filter(
+        (c) =>
+          c.sendOver && (idle || c.processDead === true || pastDeferralCeiling),
+      );
+      const owedAgain =
+        dead.length > 0 &&
+        (await settleDeadClaims({
+          client: await loadChatwootClient(tenantId, instanceId, {
+            base,
+            makeClient: deps?.makeClient,
+          }),
+          conversationId,
+          conversationDbId: ctx.convDbId,
+          dead,
+          write: (fn) => runScopedOn(base, sysCtx(tenantId), fn),
+        }));
+      // From the top, where it is asked whether this agent answers it now.
+      if (owedAgain) return { outcome: "reschedule", runAt: new Date() };
+      // One whose reply may still be going out is not answered beside it, however long the burst waited.
+      if (dead.length < claims.length) {
+        await stampDeferral({
+          job,
+          tenantId,
+          threadId,
+          since: deferringSince,
+          base,
+        });
+        return {
+          outcome: "reschedule",
+          runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+        };
+      }
+    }
+  }
+
   // The burst selector, shared by the spend-ceiling branch and the turn so both answer about the
   // same floor. The answered floor is re-read here, after the authorization call, since a message
   // refused meanwhile has moved it; never lower than the watermark read at claim time.
@@ -2499,7 +2633,7 @@ async function flushAs(
       as: ctx.loaded,
       base,
     });
-    return selectOpenMessages({
+    const open = selectOpenMessages({
       page: messages,
       scalarFloor: floor,
       state,
@@ -2509,6 +2643,22 @@ async function flushAs(
       managedBotId: botsOf(ctx.loaded),
       whatsappProvider: ctx.loaded.whatsappProvider,
     });
+    // One owed that something else closed, such as a person's reply with the conversation still ours, is
+    // over: left owed, it would call the team for a customer already answered.
+    const closed = owedHere.filter(
+      (id) =>
+        messages.some((m) => m.id === id) && !open.some((m) => m.id === id),
+    );
+    if (closed.length > 0)
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        dispenseOwed(db, {
+          conversationDbId: ctx.convDbId,
+          last: ctx.loaded.handoverId,
+          as: ctx.loaded,
+          closes: { messageIds: closed },
+        }),
+      );
+    return open;
   };
 
   // An agent flipped to monitoring during one of this flush's waits makes the burst the
@@ -2545,6 +2695,7 @@ async function flushAs(
     after: ctx.watermark ?? null,
     reactionArmed: readReactionArmed(job.payload),
     reactionFrom: readReactionFrom(job.payload),
+    owed: owedHere,
   };
   const armInterrupted = (page: readonly ChatwootMessageRow[]) =>
     armInterruptedBurst({
@@ -3000,20 +3151,6 @@ async function flushAs(
   // A turn already running on this graph thread defers the flush: two concurrent invokes each
   // read-modify-write the channel and store the burst twice. Keyed by graph thread (per contact-inbox),
   // and done here, not in `coalesceAndRunTurn`, whose re-engage caller has nowhere to defer to.
-  const graphThreadId = resolveGraphThreadId(
-    tenantId,
-    instanceId,
-    conversationId,
-    ctx.contactInboxId,
-  );
-  // Owed messages a reply took (./owed.ts), read before the thread is: one whose thread nobody holds
-  // afterwards was left by a process that died in the middle of that reply.
-  const claimsSeen =
-    ctx.loaded.handoverId === null
-      ? []
-      : await runScopedOn(base, sysCtx(tenantId), (db) =>
-          owedClaims(db, ctx.convDbId),
-        );
   // The in-process maps cannot see another replica, so the durable claim in the thread's row is
   // read too, as every other writer on the thread does. Only for a key that has a row: the
   // per-conversation fallback has no `agent_threads` row, and there the maps are the whole answer.
@@ -3039,15 +3176,7 @@ async function flushAs(
       String(conversationId),
     );
   }
-  // The deferral deadline is the burst's, computed out here so both exclusion paths (this
-  // branch, and the stand-down at acquisition) honour one ceiling.
   const nowMs = Date.now();
-  // A deadline, not a counter: `rescheduleJob` resets `attempts`, and a payload counter is
-  // erased by the next re-arm. `deferringSince` is stamped on the first deferral and survives
-  // re-arms, since a message during a CLAIMED flush opens a new burst with a fresh `burstStartedAt`.
-  const deferringSince =
-    readDeferringSince(job.payload) ?? readBurstStart(job.payload) ?? nowMs;
-  const pastDeferralCeiling = nowMs >= deferringSince + DEFER_CEILING_MS;
   // The media wait counts from the flush that first found a file on its way, on its own stamp: the
   // debounce window and the time spent waiting for a busy thread are not time spent waiting for it.
   const mediaSince = readMediaWaitSince(job.payload) ?? nowMs;
@@ -3109,40 +3238,6 @@ async function flushAs(
           err(e),
         ),
       );
-    }
-    if (claimsSeen.length > 0) {
-      const idle = ctx.contactInboxId !== null && !durableClaim.held;
-      const dead = claimsSeen.filter(
-        (c) => c.sendOver && (idle || c.processDead === true),
-      );
-      const owedAgain =
-        dead.length > 0 &&
-        (await settleDeadClaims({
-          client: await loadChatwootClient(tenantId, instanceId, {
-            base,
-            makeClient: deps?.makeClient,
-          }),
-          conversationId,
-          conversationDbId: ctx.convDbId,
-          dead,
-          write: (fn) => runScopedOn(base, sysCtx(tenantId), fn),
-        }));
-      // From the top, where it is asked whether this agent answers it now.
-      if (owedAgain) return { outcome: "reschedule", runAt: new Date() };
-      // One whose reply may still be going out is not answered beside it.
-      if (dead.length < claimsSeen.length && !pastDeferralCeiling) {
-        await stampDeferral({
-          job,
-          tenantId,
-          threadId,
-          since: deferringSince,
-          base,
-        });
-        return {
-          outcome: "reschedule",
-          runAt: new Date(nowMs + DEFER_ON_TURN_MS),
-        };
-      }
     }
     // Set by the claim, read once the turn is over: see the branch at the tail of this function.
     let claimLostPartial = false;

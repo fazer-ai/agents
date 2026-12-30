@@ -125,15 +125,18 @@ export async function responderBot(
   });
 }
 
-// The bot ids of several agents of an account in one read: the one that answers a conversation, and the
-// watchers beside it.
+// The bot ids of several agents of an account in one read: the one that answers a conversation and the
+// watchers beside it, or, with no list, every agent's.
 export async function responderBotIds(
   db: ScopedDb,
   instanceId: bigint,
-  agentIds: bigint[],
+  agentIds?: bigint[],
 ): Promise<Map<bigint, number>> {
   const bots = await db.chatwootAgentBot.findMany({
-    where: { chatwootInstanceId: instanceId, agentId: { in: agentIds } },
+    where: {
+      chatwootInstanceId: instanceId,
+      ...(agentIds ? { agentId: { in: agentIds } } : {}),
+    },
     select: { agentId: true, chatwootAgentBotId: true },
   });
   return new Map(bots.map((b) => [b.agentId, b.chatwootAgentBotId]));

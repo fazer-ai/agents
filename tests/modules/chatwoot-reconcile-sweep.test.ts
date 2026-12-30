@@ -1538,6 +1538,58 @@ describe.skipIf(!dbUp)("reconciling from Chatwoot", () => {
     expect(await ledgerFor(581)).toHaveLength(1);
   });
 
+  // The pass goes by the binding it began with: the outage's messages are always older than a new one,
+  // and the cursor moves past them.
+  for (const [i, what] of (["unbound", "bound again"] as const).entries())
+    test(`a message lost before the inbox was ${what} during the pass is still handed over`, async () => {
+      const id = 1597 + i;
+      const before = await suDb.inbox.findFirstOrThrow({
+        where: { tenantId, chatwootInboxId: INBOX },
+        select: {
+          id: true,
+          agentId: true,
+          bindingGeneration: true,
+          responderBoundAt: true,
+        },
+      });
+      const { id: inboxDbId, ...binding } = before;
+      const s: Scripted = {
+        conversations: new Map([[INBOX, [conv(id, minutesAgo(20))]]]),
+        messages: new Map([[id, [incoming(91000 + i, minutesAgo(20))]]]),
+        listed: [],
+      };
+      const make = chatwoot(s);
+      try {
+        const counts = await reconcileFromChatwoot({
+          tenantId,
+          base: appDb,
+          now: NOW,
+          makeClient: async () => {
+            const client = await make();
+            await suDb.inbox.update({
+              where: { id: inboxDbId },
+              data: {
+                bindingGeneration: { increment: 1 },
+                ...(what === "unbound"
+                  ? { agentId: null, responderBoundAt: null }
+                  : { responderBoundAt: NOW }),
+              },
+            });
+            return client;
+          },
+        });
+        expect(counts.handedToRecovery).toBe(1);
+        expect(await ledgerFor(id)).toMatchObject([
+          {
+            inboundMessageId: 91000 + i,
+            routeAgentBotId: BOT,
+          },
+        ]);
+      } finally {
+        await suDb.inbox.update({ where: { id: inboxDbId }, data: binding });
+      }
+    });
+
   test("a message from before the responder was bound is not made the responder's work", async () => {
     await suDb.inbox.updateMany({
       where: { tenantId, chatwootInboxId: INBOX },

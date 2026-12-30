@@ -6,7 +6,15 @@ import type { NoEffectReporter } from "./effect-free";
 // call's config (fence-report.ts) and the `onNoEffect` callback (effect-free.ts), which carries the
 // tool's name and no call. The scope ties either one to the invocation it happened in, so the graph
 // can keep the fact on that call's own result, whatever ids the batch carries.
-type CallStore = { didNothing: boolean; failed: boolean; handedBack: boolean };
+type CallStore = {
+  didNothing: boolean;
+  failed: boolean;
+  handedBack: boolean;
+  // The call's id, null when the provider gave none.
+  callId: string | null;
+  // Where what the call says to the customer while it runs is kept (`sayInCall`).
+  said: string[];
+};
 const scope = new AsyncLocalStorage<CallStore>();
 
 // Runs one invocation and says whether the call was reported as having done nothing. `run` gets
@@ -14,6 +22,8 @@ const scope = new AsyncLocalStorage<CallStore>();
 // that one is true wherever it fires, also from another call's context.
 export async function inCallScope<T>(
   run: (didNothing: () => void) => Promise<T>,
+  // Given by a caller that has to know what was said even when the call throws.
+  call: { callId: string | null; said: string[] } = { callId: null, said: [] },
 ): Promise<{
   value: T;
   didNothing: boolean;
@@ -24,6 +34,7 @@ export async function inCallScope<T>(
     didNothing: false,
     failed: false,
     handedBack: false,
+    ...call,
   };
   const value = await scope.run(store, () =>
     run(() => {
@@ -48,8 +59,24 @@ export function asThisCall(): AsCall {
     didNothing: false,
     failed: false,
     handedBack: false,
+    callId: null,
+    said: [],
   };
   return (fn) => scope.run(store, fn);
+}
+
+// Called by a tool once a message it sent into THIS conversation has landed: the words exist nowhere
+// but in the call, and an agent that does not see the call still has to know they were said
+// (../agent-view.ts). Outside an invocation it is a no-op.
+export function sayInCall(text: string | undefined): void {
+  const said = text?.trim();
+  if (said) scope.getStore()?.said.push(said);
+}
+
+// The id of the call being run, for text that a tool leaves for the runtime to send later: what the
+// runtime sent is kept on that call's result (../refused-turn.ts, `rememberSaidInCalls`).
+export function currentCallId(): string | null {
+  return scope.getStore()?.callId ?? null;
 }
 
 // Called where a handler reports that the call did nothing. Outside an invocation it is a no-op.

@@ -18,7 +18,7 @@ import {
   type ResolveCaseHold,
   resolveCaseHoldFor,
 } from "@/graph/resolve-labels";
-import { scopedNoEffect } from "@/graph/tools/call-scope";
+import { sayInCall, scopedNoEffect } from "@/graph/tools/call-scope";
 import {
   choiceCheckOverridden,
   readChoiceCheckConfig,
@@ -1779,6 +1779,7 @@ export async function buildToolset(
             // message is on the customer's phone either way, and the operator's timeline must not
             // call that turn silent.
             spokeToCustomer();
+            sayInCall(message);
             if (ctx.stillWanted && !(await ctx.stillWanted())) {
               logger.info(
                 "tool ack: the run was called off after the acknowledgement (conv=%s); the tool will not run",

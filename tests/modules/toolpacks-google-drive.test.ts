@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import type { PrismaClient } from "@/../generated/prisma/client";
+import { inCallScope } from "@/graph/tools/call-scope";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { googleDriveToolpack } from "@/modules/integrations/toolpacks/google-drive";
 import {
@@ -284,6 +285,40 @@ describe("google drive toolpack — send file", () => {
     });
     // NOTE: The file reached the customer, so the turn is told it spoke (and counts toward the limit).
     expect(cw.delivered.count).toBe(1);
+  });
+
+  // Another agent of the inbox does not receive the call, so the words the customer got are kept beside
+  // its result, as written and only once they went out.
+  test("the caption is kept as said to the customer when the file goes out, and not when it does not", async () => {
+    const sendsWith = async (sendFails: boolean, caption?: string) => {
+      const { impl } = routerFetch(
+        driveHandler(
+          { name: "manual.pdf", mimeType: "application/pdf", size: "5" },
+          5,
+        ),
+      );
+      const cw = fakeChatwoot(42);
+      if (sendFails)
+        (
+          cw.chatwoot?.client as unknown as Record<string, unknown>
+        ).sendFileAttachment = async () => {
+          throw new Error("refused");
+        };
+      const tool = sendTool(
+        baseCtx({ fetchImpl: impl, chatwoot: cw.chatwoot }),
+      );
+      const said: string[] = [];
+      await inCallScope(async () => tool?.invoke({ fileId: "f1", caption }), {
+        callId: "c1",
+        said,
+      });
+      return said;
+    };
+    expect(await sendsWith(false, "Manual de {{contact.name}}")).toEqual([
+      "Manual de {{contact.name}}",
+    ]);
+    expect(await sendsWith(false)).toEqual([]);
+    expect(await sendsWith(true, "Segue o manual")).toEqual([]);
   });
 
   // The caption is the model's text, rendered by Chatwoot as Liquid, so it goes escaped.

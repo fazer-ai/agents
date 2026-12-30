@@ -5,6 +5,8 @@ import { customerLine } from "./customer-line";
 //   `transfer`: the customer reads it when the conversation is handed to a person with it;
 //   `customer`: the customer reads it by another channel (a case opened in another inbox, a
 //     caption, an email, a charge);
+//     A message a tool puts in THIS conversation is also kept on the call's result once it went out
+//     (`sayInCall`, `currentCallId` in call-scope.ts), or another agent would not know it was said;
 //   `internal`: nobody outside the team reads it (an id, a note, a label, a search).
 export type ArgAudience = "transfer" | "customer" | "internal";
 

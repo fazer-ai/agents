@@ -143,7 +143,9 @@ import {
   loadAgentConfig,
 } from "./prepare";
 import {
+  rememberSaidInCalls,
   rollBackRefusedTurn,
+  type SentForCall,
   type Settled,
   settlement,
   undoRefusedTurn,
@@ -2390,6 +2392,23 @@ async function runAgentNudgeBody(
     return { name: payload.name, content: payload.content };
   };
 
+  // The line as it went out, for the result of the call that wrote it. The thread is released by the time
+  // the line is delivered, except when the graph threw, so the write waits for the release.
+  const sentForCalls: SentForCall[] = [];
+  const saidForTransfer = (text: string) => {
+    if (handoffState.callId)
+      sentForCalls.push({ callId: handoffState.callId, text, closing: true });
+  };
+  const rememberSaid = () =>
+    rememberSaidInCalls({
+      checkpointer,
+      graphThreadId,
+      sent: sentForCalls.splice(0),
+      owner: graphOwner,
+      base,
+      logPrefix: "agentNudge",
+    });
+
   // What the transfer promised the customer, delivered on the way OUT of the turn, whatever
   // the way out is: the tool can complete the transfer and the model's next step then throw, and no
   // later attempt could deliver the line (the conversation reads `open` from the moment the tool set
@@ -2413,6 +2432,7 @@ async function runAgentNudgeBody(
       const sent = await sendHandoffTemplate();
       if (sent === "stale") return "stale" as const;
       delivered = true;
+      if (sent) saidForTransfer(sent.content);
       await client.sendPrivateNote(
         conversationId,
         `${sent ? outsideWindowHandoffSentNotePrefix(sent.name) : OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}${handoffState.lineByOperator ? line : literalForChatwoot(line)}`,
@@ -2445,6 +2465,7 @@ async function runAgentNudgeBody(
       const signedLine = sign(line2, !line2ByOperator);
       delivered = true;
       keepSentId(await client.sendMessage(conversationId, signedLine));
+      saidForTransfer(line2);
       await recordProactiveSpeech();
       logger.info(
         "agentNudge handed off: conv=%s source=%s",
@@ -2924,6 +2945,7 @@ async function runAgentNudgeBody(
         );
       }
     } else if (claimedGraphThread) clearTurnInFlight(graphThreadId);
+    await rememberSaid();
   }
   // The rollback of a refused stretch. It never decides WHETHER to roll back: `undoRefusedTurn`
   // reads the channel, so a turn that ran a tool, or whose messages another writer already took,
@@ -3179,6 +3201,7 @@ async function runAgentNudgeBody(
     // transfer spoke for this turn) and no ownership to protect (we just handed it over). It does
     // respect the 24h service window.
     const promised = await deliverPromisedLine();
+    await rememberSaid();
     // NOTE: "stale" leaves through its own door, the difference between ending the episode and
     // continuing it: `followUpHandler` stamps `lastFollowUpAt` on a silent turn AND arms the next step,
     // so a retired run reporting silence would write its watermark onto the conversation /reset

@@ -196,8 +196,10 @@ import {
 } from "./prepare";
 import {
   actedToolNames,
+  rememberSaidInCalls,
   rememberWhatWasSent,
   rollBackRefusedTurn,
+  type SentForCall,
   type Settled,
   settlement,
   turnActed,
@@ -775,6 +777,8 @@ interface AttachmentDelivery {
   // `sent: false`: the ask is one statement before the first send, and the gate is memoized, so a
   // batch that delivered anything had already won the claim.
   lostClaim: boolean;
+  // The captions that went out, each with the call that wrote it.
+  said: SentForCall[];
 }
 
 // Delivers the files the agent queued this turn after the reply's gates, best-effort per file.
@@ -800,6 +804,7 @@ async function deliverPendingAttachments(
   let failed = false;
   let stopped = false;
   let lostClaim = false;
+  const said: SentForCall[] = [];
   for (const file of queued) {
     // NOTE: A queued document is bytes, so revocation is re-read right before the send. The instant
     // between this read and the HTTP call stays open on purpose: a lock across a Chatwoot call would
@@ -872,6 +877,8 @@ async function deliverPendingAttachments(
         },
       );
       sent = true;
+      if (file.callId && file.caption)
+        said.push({ callId: file.callId, text: file.caption });
       emitFlowEvent(flow, {
         stage: "tool",
         status: "ok",
@@ -897,7 +904,7 @@ async function deliverPendingAttachments(
       failed = true;
     }
   }
-  return { sent, failed, calledOff: stopped, lostClaim };
+  return { sent, failed, calledOff: stopped, lostClaim, said };
 }
 
 function describeClaimLoss(reason: ReplyClaimLoss): string {
@@ -2200,6 +2207,8 @@ async function runScopedTurnBody(
   let deliveredBalloons: number | null = null;
   // Whether a file reached the customer; an attachment-only turn leaves the balloons null.
   let sentAttachment = false;
+  // What went out for a call of this turn, kept on its result before the thread is released.
+  const sentForCalls: SentForCall[] = [];
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
   // What this turn handed to Chatwoot, by which a send in doubt is settled later.
@@ -2294,6 +2303,12 @@ async function runScopedTurnBody(
         return;
       }
       deliveredBalloons = delivered.delivered;
+      if (handoffState.callId)
+        sentForCalls.push({
+          callId: handoffState.callId,
+          text: screened,
+          closing: true,
+        });
     } catch (e) {
       // NOTE: Best-effort: the transfer succeeded, so an error would stamp lastError on a thread a
       // human already owns, and on the failure path would mask the error that ended the turn.
@@ -3596,6 +3611,7 @@ async function runScopedTurnBody(
         claimBeforeSend,
       );
       sentAttachment ||= attachments.sent;
+      sentForCalls.push(...attachments.said);
       if (attachments.lostClaim) return refused("superseded");
       // NOTE: Called off mid-batch: report what was delivered, since "stale" would replay a burst whose
       // attachment the customer already has.
@@ -3784,6 +3800,16 @@ async function runScopedTurnBody(
       );
     throw err;
   } finally {
+    // NOTE: Before anything is released: the next turn on this thread is waiting for it, and may be
+    // another agent's.
+    if (sentForCalls.length > 0)
+      await rememberSaidInCalls({
+        checkpointer: params.deps?.checkpointer ?? getCheckpointer(),
+        graphThreadId,
+        sent: sentForCalls,
+        held: true,
+        logPrefix: "turn",
+      });
     clearTurnInFlight(threadId);
     // NOTE: With no durable claim there is nothing left to release, and a next turn on this thread
     // waits on neither the queue nor a claim, so the rollback must not wait on the delivery record.

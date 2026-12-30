@@ -20,11 +20,14 @@ import {
   humanHandbackMessage,
   isOtherAgentNote,
   isUndeliveredReplyNote,
+  markedSaid,
   memoryHeadMessage,
   nudgeMessage,
   OTHER_AGENT_ACTED_NOTE,
   OTHER_AGENT_ATTEMPT_NOTE,
+  OTHER_AGENT_SAID_NOTE,
   proactiveRecordMessage,
+  saidInCall,
   sourceStamp,
   stampedAgentId,
   turnReviewVetoToolResult,
@@ -34,6 +37,8 @@ import {
 import { QUOTE_MARK, quotedHistory } from "@/graph/quote";
 import { rememberWhatWasSent } from "@/graph/refused-turn";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
+import { currentCallId, sayInCall } from "@/graph/tools/call-scope";
+import { reserveHandoff } from "@/graph/tools/native";
 import { markedSensitive, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
 import { customerTurn } from "@/modules/guardrails/turn-review";
 import { renderTranscript } from "@/modules/memory/summarize";
@@ -410,6 +415,120 @@ describe("agentView", () => {
     expect(other).toEqual(own.filter((_, i) => i !== 1 && i !== 2));
   });
 
+  describe("words that exist only inside another agent's call", () => {
+    const said = (call: string, text: string, closing?: true) =>
+      markedSaid(got("A", call), [{ text, ...(closing ? { closing } : {}) }]);
+
+    test("take the place of the result, after the text beside the call and in the order of the calls", () => {
+      const thread = [
+        h("h1", "oi"),
+        ask("A", "a1", "Vou ver.", "c1", "c2"),
+        said("c1", "Primeira."),
+        said("c2", "Segunda."),
+        say("A", "a2", "Pronto."),
+        h("h2", "ok"),
+      ];
+      expect(lines(agentView(thread, as("B")))).toEqual([
+        "human:oi",
+        "ai:Vou ver.",
+        "ai:Primeira.",
+        "ai:Segunda.",
+        "ai:Pronto.",
+        "human:ok",
+      ]);
+      expect(agentView(thread, as("A"))).toBe(thread);
+    });
+
+    test("a closing line ends that turn alone, and carries the quote", () => {
+      const thread = [
+        h("h1", "oi"),
+        ask("A", "a1", "", "c0", "c1"),
+        got("A", "c0", { [QUOTE_MARK]: "Lembrete" }),
+        said("c1", "Vou chamar alguém.", true),
+        say("A", "a2", "Já vem."),
+        h("h2", "ok"),
+        say("A", "a3", "Voltei."),
+        h("h3", "tchau"),
+      ];
+      const seen = agentView(thread, as("B"));
+      expect(lines(seen)).toEqual([
+        "human:oi",
+        "ai:Vou chamar alguém.",
+        "human:ok",
+        "ai:Voltei.",
+        "human:tchau",
+      ]);
+      expect(seen.map((m) => m.additional_kwargs[QUOTE_MARK])).toEqual([
+        undefined,
+        "Lembrete",
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    });
+
+    test("a holding message leaves the quote for the reply", () => {
+      const seen = agentView(
+        [
+          h("h1", "oi"),
+          ask("A", "a1", "", "c0", "c1"),
+          got("A", "c0", { [QUOTE_MARK]: "Lembrete" }),
+          said("c1", "Um instante."),
+          say("A", "a2", "Esse."),
+          h("h2", "ok"),
+        ],
+        as("B"),
+      );
+      expect(seen[1]?.additional_kwargs[QUOTE_MARK]).toBeUndefined();
+      expect(seen[2]?.additional_kwargs[QUOTE_MARK]).toBe("Lembrete");
+    });
+
+    test("in an attempt at the input being answered they are said to have been sent, ahead of it", () => {
+      const seen = agentView(
+        [
+          h("h1", "oi"),
+          ask("A", "a1", "Vou ver.", "c1"),
+          markedSensitive(said("c1", "Um instante.")),
+        ],
+        as("B"),
+      );
+      expect(lines(seen)).toEqual([
+        `human:${OTHER_AGENT_ATTEMPT_NOTE}\n\nVou ver.`,
+        `human:${OTHER_AGENT_SAID_NOTE}\n\nUm instante.`,
+        "human:oi",
+      ]);
+      expect(seen[1]?.additional_kwargs[SENSITIVE_KWARG]).toBe(true);
+    });
+
+    test("no note about another agent names a tool, a failure or what it returned", () => {
+      const thread = [
+        h("h1", "oi"),
+        ask("A", "a1", "", "c1"),
+        new ToolMessage({
+          id: "r1",
+          tool_call_id: "c1",
+          name: "consulta",
+          status: "error",
+          content: "HTTP 503 SEGREDO",
+          additional_kwargs: by("A"),
+        }),
+        undeliveredReplyNote(1, "n1"),
+        h("h2", "ok"),
+      ];
+      expect(lines(agentView(thread, as("B")))).toEqual([
+        "human:oi",
+        `human:${OTHER_AGENT_ACTED_NOTE}`,
+        "human:ok",
+      ]);
+      for (const note of [
+        OTHER_AGENT_ACTED_NOTE,
+        OTHER_AGENT_ATTEMPT_NOTE,
+        OTHER_AGENT_SAID_NOTE,
+      ])
+        expect(note).not.toMatch(/falh|erro|ferramenta/i);
+    });
+  });
+
   test("a quote marks one reply: not the next one, and none past the customer's next message", () => {
     const quoting = [
       h("h1", "qual?"),
@@ -476,6 +595,66 @@ describe("the graph on a thread two agents wrote", () => {
       } as unknown as BaseChatModel,
     };
   }
+
+  test("each call of a step keeps its own words, also when it throws, and a transfer knows its call", async () => {
+    const handoff = { customerMessage: null, completed: false } as Parameters<
+      typeof reserveHandoff
+    >[0];
+    const speaks = tool(
+      async ({ say: text, fail }: { say?: string; fail?: boolean }) => {
+        await Promise.resolve();
+        sayInCall(text);
+        if (fail) throw new Error("caiu");
+        if (!text) {
+          const claim = reserveHandoff(handoff);
+          if (typeof claim !== "string")
+            claim.complete({
+              line: "Já vem.",
+              byOperator: false,
+              silent: false,
+            });
+        }
+        return "feito";
+      },
+      {
+        name: "consulta",
+        description: "x",
+        schema: z.object({
+          say: z.string().optional(),
+          fail: z.boolean().optional(),
+        }),
+      },
+    );
+    const { model } = scripted([
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          { id: "k1", name: "consulta", args: { say: "Um." } },
+          { id: "k2", name: "consulta", args: { say: "Dois.", fail: true } },
+          { id: "k3", name: "consulta", args: {} },
+        ],
+      }),
+    ]);
+    const out = await buildAgentGraph({
+      primary: { provider: "openai", model: "m" },
+      model,
+      systemPrompt: "P",
+      tools: [speaks],
+      agentId: "A",
+    }).invoke({ messages: [h("h1", "oi")] });
+    const results = (out.messages as BaseMessage[]).filter(
+      (m) => m.getType() === "tool",
+    ) as ToolMessage[];
+    expect(
+      results.map((m) => [m.tool_call_id, m.status, saidInCall(m)]),
+    ).toEqual([
+      ["k1", "success", [{ text: "Um." }]],
+      ["k2", "error", [{ text: "Dois." }]],
+      ["k3", "success", []],
+    ]);
+    expect(handoff.callId as unknown).toBe("k3");
+    expect(currentCallId()).toBeNull();
+  });
 
   test("a call that repeats an id of the other agent runs, and a reviewer is shown none of the other's calls", async () => {
     const { model, seen } = scripted([ask(null, "b1", "", "call_0")]);

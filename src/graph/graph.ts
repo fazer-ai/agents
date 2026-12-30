@@ -70,6 +70,7 @@ import {
   markedJsonHeld,
   markedNoEffect,
   markedRuleRedo,
+  markedSaid,
   markedSetAside,
   pairedResults,
   stampedAgentId,
@@ -1966,6 +1967,11 @@ export function buildAgentGraph({
   // marked as never run (`isSchemaRefusal`), and an MCP tool's arguments the adapter refused before
   // sending them (`isMcpArgumentRefusal`). Any other error, a server's or its response's included,
   // stays `ToolNode`'s, a result whose effect is unknown.
+  // What each call of the step being run said to the customer, by its id (or its name, with none), read
+  // once the results exist: a call that spoke and then threw is answered by `ToolNode`.
+  const saidByCall = new Map<string, string[]>();
+  const saidKey = (id: string | undefined, name: string): string =>
+    id ? `id:${id}` : `name:${name}`;
   const unparsedRefused = (
     t: StructuredToolInterface,
   ): StructuredToolInterface => {
@@ -1980,6 +1986,10 @@ export function buildAgentGraph({
         // The operator's own declaration that this call acted (an HTTP tool's `actedWhen`), kept
         // on its result for the turn review the same way.
         let declared: string | null = null;
+        const callId = (input as { id?: string } | null)?.id;
+        const key = saidKey(callId, t.name);
+        const said = saidByCall.get(key) ?? [];
+        saidByCall.set(key, said);
         const { value, didNothing, failed, handedBack } = await inCallScope(
           (mark) =>
             t.invoke(
@@ -1990,6 +2000,7 @@ export function buildAgentGraph({
                 outer?.(r, callId);
               }),
             ),
+          { callId: callId ?? null, said },
         );
         const withFacts = <M extends BaseMessage>(m: M): M => {
           const noted = didNothing ? markedNoEffect(m) : m;
@@ -2052,8 +2063,19 @@ export function buildAgentGraph({
   ): Promise<{ messages: BaseMessage[] }> => {
     // biome-ignore lint/style/noNonNullAssertion: hasTools is what built it.
     const out = await toolNode!.invoke(view, config);
-    for (const m of out.messages as BaseMessage[])
+    for (const m of out.messages as BaseMessage[]) {
       if (unknownToolAnswer(m)) markedSetAside(m);
+      if (m.getType() !== "tool") continue;
+      const answer = m as ToolMessage;
+      const key = saidKey(answer.tool_call_id, String(answer.name));
+      const said = saidByCall.get(key) ?? [];
+      saidByCall.delete(key);
+      if (said.length > 0)
+        markedSaid(
+          m,
+          said.map((text) => ({ text })),
+        );
+    }
     return out;
   };
   const toolsByName = new Map((tools ?? []).map((t) => [t.name, t]));

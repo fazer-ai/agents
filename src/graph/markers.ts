@@ -97,6 +97,33 @@ export function markedByAgent<M extends BaseMessage>(
   return message;
 }
 
+// What a call said to the customer in this conversation, kept on its result: a holding message, a
+// caption, the closing line of a transfer. The thread has those words only inside the call, which
+// another agent does not receive (./agent-view.ts). The text is what went out, after the checks, and
+// a send that did not land leaves nothing. `closing`: it was the turn's reply, so nothing the
+// model wrote after it was sent. Inert on the wire, like the stamps above.
+export interface SaidInCall {
+  text: string;
+  closing?: true;
+}
+const SAID_KWARG = "fazerSaid";
+
+export function saidInCall(message: BaseMessage): SaidInCall[] {
+  const raw = message.additional_kwargs?.[SAID_KWARG];
+  return Array.isArray(raw) ? (raw as SaidInCall[]) : [];
+}
+
+export function markedSaid<M extends BaseMessage>(
+  message: M,
+  said: readonly SaidInCall[],
+): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [SAID_KWARG]: [...saidInCall(message), ...said],
+  };
+  return message;
+}
+
 // When a message was sent, stamped on it as the instant Chatwoot recorded. The model sees it rendered
 // at call time (./history-dates.ts), never in `content`, where the summarizer and playground would
 // quote it as the customer's words. Absent is not "now": a message whose instant we never had (an
@@ -522,6 +549,19 @@ export const OTHER_AGENT_ATTEMPT_NOTE =
 export function otherAgentAttemptNote(text: string): HumanMessage {
   return new HumanMessage({
     content: `${OTHER_AGENT_ATTEMPT_NOTE}\n\n${text}`,
+    additional_kwargs: {
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+// What another agent did send while it tried to answer that message: a holding message, a caption.
+export const OTHER_AGENT_SAID_NOTE =
+  "(Contexto do sistema: outro agente desta conversa enviou o texto abaixo ao cliente ao tentar responder à mensagem seguinte.)";
+
+export function otherAgentSaidNote(text: string): HumanMessage {
+  return new HumanMessage({
+    content: `${OTHER_AGENT_SAID_NOTE}\n\n${text}`,
     additional_kwargs: {
       [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
     },

@@ -28,6 +28,7 @@ import {
   isNudgeTurn,
   memoryHeadMessage,
   nudgeMessage,
+  saidInCall,
   stampedConversationId,
   stampedSource,
   UNDELIVERED_PROACTIVE_NOTE_HEAD,
@@ -89,6 +90,16 @@ import {
 } from "../utils/scripted-models";
 import { settlesDuring, throwingModel } from "../utils/tool-logger-settled";
 import { countCalls } from "../utils/waiting";
+
+// What the thread keeps as said to the customer by a call.
+async function saidIn(saver: MemorySaver, threadId: string) {
+  const state = await buildThreadStateGraph(saver).getState({
+    configurable: { thread_id: threadId },
+  });
+  return (
+    (state.values as { messages?: BaseMessage[] }).messages ?? []
+  ).flatMap(saidInCall);
+}
 
 describe("renderNudge (prompt-injection boundary)", () => {
   test("directive comes first and is authoritative", () => {
@@ -9284,6 +9295,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
   test("outside the 24h window, a handoff still leaves the operator the note and the label", async () => {
     await seedConv(9903, null, new Date(Date.now() - 48 * 3_600_000));
     const s = stub();
+    const saver = new MemorySaver();
     const outcome = await runAgentNudge({
       ifNotOurs: "note",
       tenantId,
@@ -9298,11 +9310,13 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
             "Um humano vai te atender.",
           ) as never,
         makeClient: s.makeClient,
-        checkpointer: new MemorySaver(),
+        checkpointer: saver,
         persistUsage: async () => {},
       },
     });
     expect(outcome).toBe("noted-window");
+    // Nor is it kept as said: the customer got nothing.
+    expect(await saidIn(saver, `${tenantId}:${instanceId}:9903`)).toEqual([]);
     // NOTE: The note carries the CLOSING LINE, what the bot meant the customer to read, not the
     // model's final text. Outside the window WhatsApp refuses a free-form send, so nothing is sent
     // and the operator sees the sentence meant for the customer.
@@ -9323,6 +9337,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       async () => {
         await seedConv(18651, null, new Date(Date.now() - 48 * 3_600_000));
         const s = stub();
+        const saver = new MemorySaver();
         const outcome = await runAgentNudge({
           ifNotOurs: "note",
           tenantId,
@@ -9337,11 +9352,17 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
                 "Um humano vai te atender.",
               ) as never,
             makeClient: s.makeClient,
-            checkpointer: new MemorySaver(),
+            checkpointer: saver,
             persistUsage: async () => {},
           },
         });
         expect(outcome).toBe("templated");
+        // What another agent is told was said is the template, never the line only the team read.
+        const said = await saidIn(saver, `${tenantId}:${instanceId}:18651`);
+        expect(said).toHaveLength(1);
+        expect(said[0]?.closing).toBe(true);
+        expect(said[0]?.text).toContain("aviso_transferencia");
+        expect(said[0]?.text).not.toContain("Um humano vai te atender.");
         // The transfer's template, not the default nor the follow-up's.
         expect(s.templates).toEqual([[18651, "aviso_transferencia"]]);
         expect(s.messages).toEqual([]);

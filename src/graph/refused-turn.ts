@@ -2,6 +2,7 @@ import {
   AIMessage,
   type BaseMessage,
   RemoveMessage,
+  type ToolMessage,
 } from "@langchain/core/messages";
 import type { ToolCall } from "@langchain/core/messages/tool";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
@@ -19,7 +20,9 @@ import {
   isNudgeTurn,
   isUnranToolResult,
   markedByAgent,
+  markedSaid,
   pairedResults,
+  type SaidInCall,
   stampedAgentId,
 } from "./markers";
 import {
@@ -488,6 +491,76 @@ export async function writeUnwrittenReplacements(params: {
       );
     return still.length;
   });
+}
+
+// A text a call left for the runtime to send, once it was sent.
+export interface SentForCall extends SaidInCall {
+  callId: string;
+}
+
+// Keeps on each call's result what the runtime sent for it: a caption, the closing line of a
+// transfer. The graph had finished when they went out, so the results are already in the thread and are
+// written again under their own ids, with the same content. `held`: the caller still holds the
+// thread, so no other write can be under way and there is nothing to wait for or to lose to; without
+// it the write goes under `exclusiveChannelWrite`. Best-effort and loud: the customer has the message,
+// and what a miss costs is another agent not knowing it was said.
+export async function rememberSaidInCalls(params: {
+  checkpointer: BaseCheckpointSaver | Promise<BaseCheckpointSaver>;
+  graphThreadId: string;
+  sent: readonly SentForCall[];
+  held?: boolean;
+  owner?: ThreadOwner | null;
+  base?: PrismaClient;
+  reservation?: TurnReservation;
+  logPrefix: "turn" | "agentNudge";
+}): Promise<void> {
+  if (params.sent.length === 0) return;
+  const { graphThreadId, logPrefix } = params;
+  const threadCfg = { configurable: { thread_id: graphThreadId } };
+  const write = async (): Promise<"written" | "gone"> => {
+    const graph = buildThreadStateGraph(await params.checkpointer);
+    const current = ((
+      (await graph.getState(threadCfg)).values as
+        | { messages?: BaseMessage[] }
+        | undefined
+    )?.messages ?? []) as BaseMessage[];
+    const results = new Set<BaseMessage>();
+    for (const { callId, ...said } of params.sent) {
+      // The last one: a provider may number its calls again on every turn.
+      const result = current.findLast(
+        (m) =>
+          m.getType() === "tool" && (m as ToolMessage).tool_call_id === callId,
+      );
+      if (result) results.add(markedSaid(result, [said]));
+    }
+    if (results.size === 0) return "gone";
+    await graph.updateState(
+      threadCfg,
+      { messages: [...results] },
+      THREAD_STATE_NODE,
+    );
+    return "written";
+  };
+  try {
+    const done = params.held
+      ? await write()
+      : await exclusiveChannelWrite<"written" | "gone" | "busy">(
+          params,
+          "busy",
+          write,
+        );
+    if (done !== "written")
+      logger.warn(
+        `${logPrefix} could not keep what a call said to the customer: thread=%s reason=%s`,
+        graphThreadId,
+        done,
+      );
+  } catch (err) {
+    logger.warn(
+      { err, thread: graphThreadId },
+      `${logPrefix}: could not keep what a call said to the customer`,
+    );
+  }
 }
 
 // How a post-generation stretch ended: `undo` says the generated text never reached the customer

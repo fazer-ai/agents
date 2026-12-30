@@ -6,6 +6,8 @@ import {
   isUnranToolResult,
   otherAgentActedNote,
   otherAgentAttemptNote,
+  otherAgentSaidNote,
+  saidInCall,
   stampedAgentId,
 } from "./markers";
 import { contentToText } from "./message-text";
@@ -58,9 +60,13 @@ function ownersOf(
 // What another agent said in a step, and nothing else of it: no call in any of the forms a provider
 // replays, no reasoning (which can quote a result), and no id, since the Responses API takes an item
 // id back only beside the reasoning that came with it. The sensitive mark stays, for the trace.
-function saidOnly(m: BaseMessage, quote: string | null): AIMessage {
+function saidOnly(
+  m: BaseMessage,
+  quote: string | null,
+  text = contentToText(m.content),
+): AIMessage {
   const copy = new AIMessage({
-    content: contentToText(m.content),
+    content: text,
     ...(quote ? { additional_kwargs: { [QUOTE_MARK]: quote } } : {}),
   });
   return m.additional_kwargs?.[SENSITIVE_KWARG] === true
@@ -99,10 +105,25 @@ export function agentView(
   // Whether the calls nearest above the point being read are another agent's.
   let actsAreForeign = false;
   let quote: string | null = null;
+  // Another agent's turn already said its reply through a call: what its model wrote after that was
+  // never sent.
+  let closed = false;
+  // Ahead of the input it was answering, so the request still ends on that input.
+  const noteAhead = (m: BaseMessage, note: BaseMessage) => {
+    out.splice(
+      opening,
+      0,
+      m.additional_kwargs?.[SENSITIVE_KWARG] === true
+        ? markedSensitive(note)
+        : note,
+    );
+    opening++;
+  };
   messages.forEach((m, i) => {
     const type = m.getType();
     if (type === "human") {
       quote = null;
+      closed = false;
       if (typeof m.id === "string" && attempts.has(m.id)) {
         opening = out.length;
         return;
@@ -127,19 +148,19 @@ export function agentView(
     if (type === "tool") {
       const quoted = m.additional_kwargs?.[QUOTE_MARK];
       if (typeof quoted === "string" && quoted) quote = quoted;
+      for (const said of saidInCall(m)) {
+        if (said.closing) closed = true;
+        if (isAttempt(messages, i, foreign, attempts)) {
+          noteAhead(m, otherAgentSaidNote(said.text));
+          continue;
+        }
+        out.push(saidOnly(m, said.closing ? quote : null, said.text));
+      }
       return;
     }
-    if (contentToText(m.content).trim() === "") return;
+    if (closed || contentToText(m.content).trim() === "") return;
     if (isAttempt(messages, i, foreign, attempts)) {
-      const note = otherAgentAttemptNote(contentToText(m.content));
-      out.splice(
-        opening,
-        0,
-        m.additional_kwargs?.[SENSITIVE_KWARG] === true
-          ? markedSensitive(note)
-          : note,
-      );
-      opening++;
+      noteAhead(m, otherAgentAttemptNote(contentToText(m.content)));
       return;
     }
     out.push(saidOnly(m, quote));

@@ -40,6 +40,12 @@ export interface ScriptStep {
 }
 
 const LOOKUP = "consulta";
+// The same lookup, with a holding message the customer reads before it runs.
+const SLOW_LOOKUP = "consulta_lenta";
+// The head of a PNG, which is what the image tool reads the type from.
+const PNG = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+]);
 
 const MODEL_CONFIG: Record<ProviderKey, Record<string, unknown>> = {
   openai: { provider: "openai", model: "gpt-5.4-mini" },
@@ -219,6 +225,9 @@ export async function withScript<T>(
   ) => {
     const url = String(input instanceof Request ? input.url : input);
     const parsed = new URL(url);
+    if (parsed.pathname.includes("/picture")) return new Response(PNG);
+    if (parsed.pathname.includes("/lookup") && parsed.searchParams.has("down"))
+      return new Response("indisponível", { status: 503 });
     if (parsed.pathname.includes("/lookup"))
       return Response.json({ found: `RES-${parsed.searchParams.get("q")}` });
     const raw = String(
@@ -272,6 +281,10 @@ export interface Conversation {
   stored: () => Promise<BaseMessage[]>;
   write: (messages: BaseMessage[]) => Promise<void>;
   sent: string[];
+  // The next sends to the customer fail.
+  breakSends: (broken: boolean) => void;
+  // A person took the conversation at the hand-over and gave it back to the bot.
+  handBack: () => Promise<void>;
   // Summarizes the attendance as an ended one, with the agent given.
   compact: (
     agent: AgentName,
@@ -389,6 +402,23 @@ export async function agentSwitch(slug: string): Promise<AgentSwitch> {
         },
       },
     });
+    const slow = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: SLOW_LOOKUP,
+        label: "Consulta lenta",
+        method: "GET",
+        urlTemplate: `${outboundUrl("/lookup")}?q={{q}}&down=1`,
+        allowedHosts: [new URL(outboundUrl()).host],
+        ackEnabled: true,
+        ackMessage: "Um instante",
+        inputSchema: {
+          type: "object",
+          properties: { q: { type: "string" } },
+          required: ["q"],
+        },
+      },
+    });
     for (const name of ["A", "B", "C"] as const) {
       const agent = await suDb.agent.create({
         data: {
@@ -403,22 +433,28 @@ export async function agentSwitch(slug: string): Promise<AgentSwitch> {
         },
       });
       agents.set(name, agent.id);
-      await suDb.agentToolSelection.create({
-        data: {
-          tenantId,
-          agentId: agent.id,
-          source: "HTTP",
-          toolDefinitionId: tool.id,
-          enabledTools: [],
-          knowledgeBaseIds: [],
-        },
-      });
+      for (const toolDefinitionId of [tool.id, slow.id])
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agent.id,
+            source: "HTTP",
+            toolDefinitionId,
+            enabledTools: [],
+            knowledgeBaseIds: [],
+          },
+        });
       await suDb.agentToolSelection.create({
         data: {
           tenantId,
           agentId: agent.id,
           source: "NATIVE",
-          enabledTools: ["private_note", "skip_reply"],
+          enabledTools: [
+            "private_note",
+            "skip_reply",
+            "handoff_to_human",
+            "send_image",
+          ],
           knowledgeBaseIds: [],
         },
       });
@@ -508,6 +544,12 @@ export async function agentSwitch(slug: string): Promise<AgentSwitch> {
     const checkpointer = new MemorySaver();
     const sent: string[] = [];
     let page: { id: number; content: string }[] = [];
+    let broken = false;
+    const post = (content: string) => {
+      if (broken) throw new Error("refused by the channel");
+      sent.push(content);
+      return {};
+    };
     const client = {
       getMessages: async () => ({
         payload: page.map((m) => ({
@@ -518,10 +560,15 @@ export async function agentSwitch(slug: string): Promise<AgentSwitch> {
           created_at: Math.floor(Date.now() / 1000),
         })),
       }),
-      sendMessage: async (_c: number, content: string) => {
-        sent.push(content);
-        return {};
-      },
+      sendMessage: async (_c: number, content: string) => post(content),
+      sendFileAttachment: async (
+        _c: number,
+        _bytes: ArrayBuffer,
+        _name: string,
+        _mime: string,
+        opts: { caption?: string },
+      ) => post(opts.caption ?? ""),
+      toggleStatus: async () => ({}),
       sendPrivateNote: async () => ({}),
       toggleTyping: async () => ({}),
       getConversation: async () => ({
@@ -541,6 +588,15 @@ export async function agentSwitch(slug: string): Promise<AgentSwitch> {
     };
     return {
       sent,
+      breakSends: (b) => {
+        broken = b;
+      },
+      handBack: async () => {
+        await suDb.conversation.update({
+          where: { id: row.id },
+          data: { status: "pending", assigneeType: null, assigneeId: null },
+        });
+      },
       turn: async (t) => {
         await bind(t.agent);
         page = [{ id: t.id, content: t.text }, ...(t.newer ? [t.newer] : [])];

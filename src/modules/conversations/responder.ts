@@ -125,6 +125,20 @@ export async function responderBot(
   });
 }
 
+// The bot ids of several agents of an account in one read: the one that answers a conversation, and the
+// watchers beside it.
+export async function responderBotIds(
+  db: ScopedDb,
+  instanceId: bigint,
+  agentIds: bigint[],
+): Promise<Map<bigint, number>> {
+  const bots = await db.chatwootAgentBot.findMany({
+    where: { chatwootInstanceId: instanceId, agentId: { in: agentIds } },
+    select: { agentId: true, chatwootAgentBotId: true },
+  });
+  return new Map(bots.map((b) => [b.agentId, b.chatwootAgentBotId]));
+}
+
 // The question the other way round, as a filter: the conversations this agent answers.
 export function answeredBy(agentId: bigint): Prisma.ConversationWhereInput {
   return { inbox: { agentId } };

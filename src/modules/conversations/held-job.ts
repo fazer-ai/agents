@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { parseDbId } from "@/lib/db-id";
@@ -36,6 +36,7 @@ import {
   reengageConversation,
   turnRunning,
 } from "./reengage";
+import { loadedResponder, responderSelect } from "./responder";
 import { onlyRedirects, outOfHours } from "./runnable";
 
 // The background pass over ONE inbox after its agent was switched on or off, replaced, removed or deleted
@@ -78,7 +79,10 @@ interface Pass {
   tenantId: bigint;
   inboxId: bigint;
   jobId: bigint;
+  // The inbox's agent, which says which conversations the pass looks at.
   responder: InboxResponder | null;
+  // Who answers one of them, by agent, so an agent is read once.
+  answering: Map<bigint, InboxResponder | null>;
   base: PrismaClient;
   deps: RuntimeDeps;
   now: () => Date;
@@ -98,7 +102,7 @@ export async function heldConversationsHandler(
   if (p === null || inboxId === null) return { outcome: "done" };
   const tenantId = job.tenantId;
   const state = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    // biome-ignore lint/plugin/one-conversation-responder: the pass walks one inbox by its binding, and `readHeld` asks who answers each conversation before it is moved.
+    // biome-ignore lint/plugin/one-conversation-responder: which conversations of the inbox its agent leaves behind; each one is asked who answers it before anything is done to it.
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
@@ -128,6 +132,7 @@ export async function heldConversationsHandler(
     inboxId,
     jobId: job.id,
     responder,
+    answering: new Map(responder ? [[responder.agentId, responder]] : []),
     base,
     deps,
     now,
@@ -328,13 +333,34 @@ async function alertOutage(pass: Pass, failed: number): Promise<void> {
   });
 }
 
+// What `answeringOf` needs of a conversation, spread into its `select`.
+const ANSWERING = responderSelect({ chatwootInstanceId: true });
+
+async function answeringOf(
+  { tenantId, base, answering }: Pass,
+  conv: Prisma.ConversationGetPayload<{ select: typeof ANSWERING }>,
+): Promise<InboxResponder | null> {
+  const { agentId, inbox } = loadedResponder(conv);
+  if (agentId === null) return null;
+  const known = answering.get(agentId);
+  if (known !== undefined) return known;
+  const read = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    inboxResponder(db, {
+      agentId,
+      chatwootInstanceId: inbox.chatwootInstanceId,
+    }),
+  );
+  answering.set(agentId, read);
+  return read;
+}
+
 // The turns that had acted when the change stopped them, wherever their conversation is now.
 async function openCutTurns(pass: Pass): Promise<number> {
   const { tenantId, inboxId, base } = pass;
   const cut = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.conversation.findMany({
       where: { inboxId, cutAfterAction: true },
-      select: { id: true, chatwootConversationId: true },
+      select: { id: true, chatwootConversationId: true, ...ANSWERING },
       orderBy: { id: "asc" },
     }),
   );
@@ -347,7 +373,7 @@ async function openCutTurns(pass: Pass): Promise<number> {
         conversationDbId: conv.id,
         base,
         makeClient: pass.deps.makeClient,
-        announceAs: pass.responder?.botId ?? null,
+        announceAs: (await answeringOf(pass, conv))?.botId ?? null,
       });
       // Somebody has it: nothing is owed any more.
       await runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -438,18 +464,27 @@ async function look(pass: Pass): Promise<{
     };
   // Watching, outside its hours, or only sending customers to the web chat: nothing would come back for a message already here. One that comes
   // after the change is as any other of that inbox.
-  const silent =
-    isMonitoring(responder.mode) ||
-    (await runScopedOn(
-      base,
-      sysCtx(tenantId),
-      async (db) =>
-        (await outOfHours(db, responder.agentId, now())) ||
-        (await onlyRedirects(db, responder.agentId, inboxId)),
-    ));
+  const silences = new Map<bigint, boolean>();
+  const isSilent = async (agent: InboxResponder): Promise<boolean> => {
+    const known = silences.get(agent.agentId);
+    if (known !== undefined) return known;
+    const silent =
+      isMonitoring(agent.mode) ||
+      (await runScopedOn(
+        base,
+        sysCtx(tenantId),
+        async (db) =>
+          (await outOfHours(db, agent.agentId, now())) ||
+          (await onlyRedirects(db, agent.agentId, inboxId)),
+      ));
+    silences.set(agent.agentId, silent);
+    return silent;
+  };
   const { since, until } = spanOf(p);
   const from = new Date(since.getTime() - ANSWER_LOOKBACK_MS);
-  const to = new Date(until.getTime() + (silent ? 0 : BINDING_CLOCK_SKEW_MS));
+  const to = new Date(
+    until.getTime() + ((await isSilent(responder)) ? 0 : BINDING_CLOCK_SKEW_MS),
+  );
   const startedAt = now().getTime();
   const page = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.conversation.findMany({
@@ -480,6 +515,7 @@ async function look(pass: Pass): Promise<{
         chatwootConversationId: true,
         lastInboundAt: true,
         openedForTeamMessageId: true,
+        ...ANSWERING,
       },
       orderBy: { id: "asc" },
       take: PAGE,
@@ -500,6 +536,7 @@ async function look(pass: Pass): Promise<{
       base,
       makeClient: deps.makeClient,
     };
+    let answers: InboxResponder | null = null;
     // Whether the team has the conversation now, or somebody else settled it.
     const open = async (messageId: number, late: boolean): Promise<boolean> =>
       (await releaseHeldConversation({
@@ -507,7 +544,9 @@ async function look(pass: Pass): Promise<{
         // As the bot: a customer wrote and got no answer, so the team is told. Of one from long before
         // the change, quietly, as the release does.
         announceAs:
-          (conv.lastInboundAt ?? since) < from ? null : responder.botId,
+          (conv.lastInboundAt ?? since) < from
+            ? null
+            : (answers?.botId ?? null),
         unanswered: { messageId, late },
       })) === "team" || (await customerWaitingOn(at)) === null;
     const due = answerDeadline(conv.lastInboundAt, since);
@@ -518,14 +557,19 @@ async function look(pass: Pass): Promise<{
         continue;
       // Read after Chatwoot, so a message silenced while it was being asked counts. An agent that only
       // watches now keeps nothing its schedule promised.
+      answers = await answeringOf(pass, conv);
       if (
-        !isMonitoring(responder.mode) &&
-        (await settledByHoursOf(at, messageId, responder.agentId))
+        answers !== null &&
+        !isMonitoring(answers.mode) &&
+        (await settledByHoursOf(at, messageId, answers.agentId))
       )
         continue;
       const late = now().getTime() >= due;
       let settled = false;
-      if (silent || (await agentCannotAnswer(tenantId, conv.id, base)))
+      if (
+        (answers !== null && (await isSilent(answers))) ||
+        (await agentCannotAnswer(tenantId, conv.id, base))
+      )
         settled = await open(messageId, false);
       else if (late) {
         const wait =

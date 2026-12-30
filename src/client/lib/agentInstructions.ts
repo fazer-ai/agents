@@ -18,6 +18,16 @@ export interface AgentInstructionsInput {
   selfRegistration: boolean;
 }
 
+// PUBLIC_URL is not validated by the server, and this runs while the page renders, so an address that
+// does not parse is shown as it is.
+function appAddress(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url.replace(/\/api\/v1\/mcp$/, "");
+  }
+}
+
 const fence = (code: string) => `\`\`\`\n${code}\n\`\`\``;
 
 // The two texts below also stand in "Set it up by hand", which needs the same facts.
@@ -65,7 +75,7 @@ function clientIdSteps(
       "Ask me for the client ID of {{client}}: this server only lets in clients a super admin registered, and signing in without the ID fails. If I do not have one, tell me to ask a super admin to register {{client}} at {{page}}, with this redirect URI: {{callback}}. The ID is not a secret. Go on only once you have it.",
       {
         client: clientName,
-        page: `${new URL(url).origin}/settings/mcp`,
+        page: `${appAddress(url)}/settings/mcp`,
         callback,
       },
     ),
@@ -126,7 +136,7 @@ function signInSteps(
       return [
         t(
           "mcp.agent.codexSignIn",
-          "Adding it opens the browser, where I sign in and approve your access. If it did not open, or if the command ended before I approved, run {{command}} and wait for it to say the login worked before going on.",
+          'Adding it opens the browser, where I sign in and approve your access, and then I send you "continue". If it did not open, or if the command ended before I approved, run {{command}} and wait for it to say the login worked before going on.',
           { command: `codex mcp login ${MCP_SERVER_ID}` },
         ),
         t(
@@ -161,14 +171,14 @@ export function agentInstructions(
   t: TFunction,
   input: AgentInstructionsInput,
 ): string {
-  const { origin } = new URL(input.url);
+  const origin = appAddress(input.url);
   const steps = [
     ...(input.selfRegistration ? [] : clientIdSteps(t, input)),
     addStep(t, input),
     ...signInSteps(t, input),
     t(
       "mcp.agent.whoami",
-      "Once connected, call the whoami tool of this server and tell me the tenant, the role and the scopes you act with. The account is the one I approved the access with. If I say something is wrong, stop.",
+      "Once connected, call the whoami tool of this server and tell me which account you act as and what you may do. If I say it is the wrong account, stop.",
     ),
   ];
   return `${[
@@ -184,7 +194,7 @@ export function agentInstructions(
     ),
     t(
       "mcp.agent.noBrowser",
-      "If this machine has no browser for me to sign in, stop and tell me. The other way in is an API key, which an admin creates at {{page}} and I put in the client's configuration myself, as the header {{header}}.",
+      'If this machine has no browser for me to sign in, stop and tell me. The other way in is an API key, which an admin creates at {{page}} and I put in the client\'s configuration myself, as the header {{header}}. Then I reload you on this same conversation and send you "continue", and you go to the whoami step.',
       { page: `${origin}/api-keys`, header: "Authorization: Bearer" },
     ),
   ].join("\n\n")}\n`;

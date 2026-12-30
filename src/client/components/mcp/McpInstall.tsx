@@ -68,7 +68,6 @@ export function McpInstall({
 }: McpInstallProps) {
   const { t, i18n } = useTranslation();
   const [selected, setSelected] = useState<McpClientKind>("claude");
-  // Once the browser refuses the clipboard it refuses it on this page for good, so the text stays.
   const [clipboardRefused, setClipboardRefused] = useState(false);
 
   // Proper nouns stay literal; only the generic "Other" tile is translated.
@@ -183,7 +182,7 @@ export function McpInstall({
           variant="primary"
           value={instructions}
           text={t("mcp.my.copyInstructions", "Copy instructions")}
-          onRefused={() => setClipboardRefused(true)}
+          onResult={(copied) => setClipboardRefused(!copied)}
         />
       </div>
 

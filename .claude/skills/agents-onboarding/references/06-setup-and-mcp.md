@@ -37,7 +37,7 @@ O access token fica no store de MCP do harness, não conosco (`guardrails.md`).
 
 ### Se o login falhar: DCR e escopos
 
-**`Dynamic client registration not supported` (Codex) / `Incompatible auth server: does not support dynamic client registration` (Claude Code).** Os dois clientes se auto-registram (RFC 7591) e **nenhum tem plano B**: se o metadata da instância não trouxer `registration_endpoint`, eles abortam antes de abrir o browser. Diagnostique de fora, sem tocar no harness:
+**`Dynamic client registration not supported` (Codex) / `Incompatible auth server: does not support dynamic client registration` (Claude Code).** Os dois clientes se auto-registram (RFC 7591) e, sem um client ID cadastrado, **nenhum tem plano B**: se o metadata da instância não trouxer `registration_endpoint`, eles abortam antes de abrir o browser. Diagnostique de fora, sem tocar no harness:
 
 ```sh
 curl -fsSL --max-redirs 5 https://agents.<seu-dominio>/.well-known/oauth-authorization-server \

@@ -55,7 +55,7 @@ Clients fetch `GET /.well-known/oauth-authorization-server` and `.../oauth-prote
 
 The server is **built per request, bound to the verified principal** — there is no shared mutable state across requests. Tools are registered conditionally on the token's scopes:
 
-- `whoami` (always) — tenant (`null` for a fleet-level SUPER_ADMIN), role, scopes.
+- `whoami` (always) — account (`email`, `name`; for an API key, the account that created it), tenant (`null` for a fleet-level SUPER_ADMIN), role, scopes.
 - `list_conversations` (`mcp:read`) — metadata only, no message bodies; fenced to the token's tenant.
 - `branding_get` (`mcp:read`) — the GLOBAL app identity (brand name + colors + which logo/favicon/mark variants exist); fleet-level, no tenant.
 - `agent_list` (`mcp:read`) — the tenant's agents (id, name, enabled); fenced to the token's tenant. Discovers the `agent_id` the settings tools target.
@@ -158,9 +158,9 @@ The transport `/api/v1/mcp` gets its **own looser per-IP bucket** (`mcpTransport
 
 ## Dynamic Client Registration (RFC 7591, `oauth/dcr.ts`)
 
-**Open by default, because closing it makes the transport unreachable.** `POST /api/v1/mcp/oauth/register` registers a **public PKCE client** (`token_endpoint_auth_method: "none"`); `redirect_uris` pass `validateRedirectUris` (exact https, or http loopback for native/dev clients per RFC 8252 — no wildcard, no fragment). Requested scopes are intersected with `MCP_SCOPES`, but the **effective grant is still role-gated at `/authorize`**, so an open-registration client cannot escalate privilege. With `MCP_DCR_ENABLED=false` the route returns **404** (no signal it exists) and the metadata drops `registration_endpoint`.
+**Open by default, because with it closed no client signs in until a super admin registers it by hand (below).** `POST /api/v1/mcp/oauth/register` registers a **public PKCE client** (`token_endpoint_auth_method: "none"`); `redirect_uris` pass `validateRedirectUris` (exact https, or http loopback for native/dev clients per RFC 8252 — no wildcard, no fragment). Requested scopes are intersected with `MCP_SCOPES`, but the **effective grant is still role-gated at `/authorize`**, so an open-registration client cannot escalate privilege. With `MCP_DCR_ENABLED=false` the route returns **404** (no signal it exists) and the metadata drops `registration_endpoint`.
 
-**Why the default flipped (measured 2026-08-10, against a server replaying our discovery):** no MCP client we support has a fallback for a missing `registration_endpoint` — they abort *before* any login screen.
+**Why the default flipped (measured 2026-08-10, against a server replaying our discovery):** an MCP client with no registered ID has no fallback for a missing `registration_endpoint`: it aborts *before* any login screen.
 
 | client | `registration_endpoint` absent | present |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ The main action of the page copies a message for the person to paste into their 
 - **Every restart or sign-in the person does by hand ends with sending "continue"**, since doing it does not give the agent its turn back. Claude Code and Codex are restarted with the command that reopens the same conversation, because a plain restart opens one without the message. Both commands open the folder's latest conversation, so the message names `/resume` for when that is another one.
 - **It never carries a secret and never asks for one.** An API key, which only an admin creates, is named only as the way in for a machine with no browser, and the person puts it in the client's configuration.
 - **With registration closed, it asks for the client ID first**, and says who registers it, where and with which redirect URI (the table above). "Set it up by hand" says the same for whoever does it alone. The snippet then has `YOUR_CLIENT_ID` where the ID goes.
-- **Its last step is `whoami`**, so the person sees that the agent is connected and with which tenant, role and scopes. The tool returns no name or email, and the message says so by pointing to the account that approved the access.
+- **Its last step is `whoami`**, so the person sees which account the agent acts as.
 - **A refused clipboard shows it on the screen**, to be selected and copied, since a page served over plain HTTP has no clipboard.
 
 ## Checkpointer tenant fence (related)

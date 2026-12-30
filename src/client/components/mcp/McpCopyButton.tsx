@@ -12,8 +12,8 @@ interface McpCopyButtonProps {
   // The accessible name, for a "Copy" whose value the name has to tell.
   label?: string;
   variant?: "primary" | "secondary";
-  // Called when the browser refuses the clipboard, for a value the screen does not show.
-  onRefused?: () => void;
+  // Whether the browser took the copy, for a value the screen has to show when it did not.
+  onResult?: (copied: boolean) => void;
 }
 
 // Copies a value and says so for a moment. A caller whose value changes passes a `key`, so "Copied"
@@ -23,7 +23,7 @@ export function McpCopyButton({
   text,
   label,
   variant = "secondary",
-  onRefused,
+  onResult,
 }: McpCopyButtonProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -46,10 +46,11 @@ export function McpCopyButton({
         t("mcp.my.copyFailed", "Could not copy to the clipboard"),
         "error",
       );
-      onRefused?.();
+      onResult?.(false);
       return;
     }
     setCopied(true);
+    onResult?.(true);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), COPIED_MS);
   };

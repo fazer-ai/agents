@@ -54,7 +54,11 @@ afterAll(() => {
 
 // The real catalogs, because the message is what the person pastes: a key missing in one of them
 // would reach the agent in the wrong language.
-function show(selfRegistration = true, language: "en" | "pt-BR" = "en") {
+function show(
+  selfRegistration = true,
+  language: "en" | "pt-BR" = "en",
+  url = URL,
+) {
   const i18n = createTestI18n(language, {
     en: { translation: enUS },
     "pt-BR": { translation: ptBR },
@@ -62,7 +66,7 @@ function show(selfRegistration = true, language: "en" | "pt-BR" = "en") {
   render(
     withI18n(
       <ToastProvider>
-        <McpInstall url={URL} selfRegistration={selfRegistration}>
+        <McpInstall url={url} selfRegistration={selfRegistration}>
           <p>{"more by hand"}</p>
         </McpInstall>
       </ToastProvider>,
@@ -95,6 +99,7 @@ test("the message carries the chosen client's own command or entry, and ends its
     expect(text).toContain('"continue"');
     const lastStep = text.match(/^\d+\. .*/gm)?.at(-1);
     expect(lastStep).toContain("whoami");
+    expect(lastStep).toContain("which account you act as");
     expect(text).toContain(
       "which an admin creates at https://agents.example.test/api-keys",
     );
@@ -197,6 +202,18 @@ test("a browser that refuses the clipboard says so instead of Copied", async () 
   expect(
     screen.getByText(/^Connect yourself to the app at/).textContent,
   ).toContain("whoami");
+  write = async () => {};
+  await act(async () => {
+    fireEvent.click(mainButton());
+  });
+  expect(screen.queryByText(/^Connect yourself to the app at/)).toBeNull();
+});
+
+test("an address without a scheme does not take the page down", async () => {
+  show(false, "en", "agents.example.test/api/v1/mcp");
+  const text = await copyFor("claude");
+  expect(text).toContain("agents.example.test/settings/mcp");
+  expect(text).toContain("app at agents.example.test through");
 });
 
 test("with self-registration closed, the steps by hand say what to register and where the ID goes", () => {

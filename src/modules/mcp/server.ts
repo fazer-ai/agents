@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { getAccountIdentity } from "@/api/features/auth/auth.service";
 import { getGlobalBranding } from "@/api/features/branding/branding.service";
 import config from "@/config";
 import { CLIENT_AUDIENCES, type ClientAudience } from "@/graph/usage-sources";
@@ -593,7 +594,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     "whoami",
     {
       description:
-        "Return the authenticated MCP principal: tenant, role, and granted scopes.",
+        "Return the authenticated principal: account, tenant, role, and scopes.",
       inputSchema: {},
     },
     async () => ({
@@ -601,6 +602,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         {
           type: "text" as const,
           text: JSON.stringify({
+            account: await getAccountIdentity(principal.userId),
             tenantId: principal.tenantId?.toString() ?? null,
             role: principal.role,
             scopes: principal.scopes,

@@ -373,6 +373,16 @@ An owed row whose agent was switched off waits, by the same pace and limit, for 
 
 A marked row that fails five times in a row outside Chatwoot's answer (its deadline, a crash loop) is `DEAD` for good, with one last hand-over from the dead-letter hook.
 
+## Who answers a conversation (`src/modules/conversations/responder.ts`, issue #2207)
+
+`responderOf` answers which agent and which bot answer a conversation: today, the agent bound to its inbox (`Inbox.agentId`) and that agent's bot on the account. Every place that asks this about a conversation, a message, a delivery or a turn asks it there, so the day the answer can come from somewhere else, one file changes.
+
+- **The caller says which inbox it goes by**, because the two can differ while a transfer has reached one and not the other. `payload` is the inbox number the event or a live read of Chatwoot names (the receiver, the direct turn, arming the debounce, the media settings read on arrival). `stored` is the inbox of the mirrored conversation (the flush, the follow-ups, the re-engage, the console's commands). Swapping one for the other changes who answers: `tests/modules/conversation-responder-paths.test.ts` holds both sides.
+- **The same answer in the caller's own query.** A caller that reads the conversation anyway spreads `responderSelect` into its `select` and hands the row to `loadedResponder`. A sweep in SQL takes `RESPONDER_JOIN_SQL`. `responderBot` reads the bot alone, for a caller that needs it later than the agent.
+- **It says who answers, not who may write now.** The person, the bot of another vendor or the switch that keeps the agent quiet are decided by the gates that ask it.
+- **A question about the inbox itself reads the inbox**: binding and unbinding, provisioning the bot, the channels and agents screens, the sweep that walks the bound inboxes. The lint rule `biome-plugins/one-conversation-responder.grit` refuses every direct read under `src/`, and each of these carries its reason in a `biome-ignore`. That is the list: `grep -rn "lint/plugin/one-conversation-responder" src`. One that stops matching fails the lint as an unused suppression. What the rule cannot see is written at its top.
+- **Who answered is another question.** The analytics read it from the runs an agent left on the conversation (`ran_agents`), never from the inbox's agent of now.
+
 ## Attribution gate (`shouldBotHandle`)
 
 The bot owns a conversation only while it is `pending` **and** no human is assigned. The gate is ours to enforce: Chatwoot delivers the event even when a human is assigned. With multiple bots, Chatwoot also delivers to a conversation's `assignee_agent_bot`, so we additionally require, when `ourAgentBotId` is known, that the conversation be unassigned or assigned to **our** bot — never to a different `AgentBot`:

@@ -4551,6 +4551,7 @@ async function maybeConsumeCommandOrGate(params: {
         return false;
       }
       const instances = await runScopedOn(base, sysCtx(tenantId), (db) =>
+        // biome-ignore lint/plugin/one-conversation-responder: on how many accounts the agent is bound to an inbox.
         db.inbox.findMany({
           where: { agentId },
           select: { chatwootInstanceId: true },

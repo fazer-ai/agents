@@ -27,6 +27,35 @@ const CLIENT_STUBBED = [
   "@/client/hooks/useTenantEvents",
 ];
 
+// Every way of reading the agent of an inbox, one per file.
+const RESPONDER_ANY =
+  "declare const db: any, x: any, responderOf: any, responderSelect: any, RESPONDER_JOIN_SQL: any;\n";
+const RESPONDER_READS = {
+  select:
+    "export const a = await db.inbox.findUnique({ where: x, select: { agentId: true } });\n",
+  filter:
+    "export const a = await db.inbox.count({ where: { AND: [{ agentId: x }] } });\n",
+  "no-select":
+    "const inbox = await db.inbox.findFirst({ where: x });\nexport const a = inbox.agentId;\n",
+  include:
+    "export const a = await db.conversation.findMany({ include: { inbox: { include: { instance: true }, where: { agentId: x } } } });\n",
+  relation:
+    "export const a = await db.conversation.findUnique({ where: x, select: { id: true, inbox: { select: { id: true, agentId: true } } } });\n",
+  "relation-deep":
+    "export const a = await db.schedulerJob.findMany({ select: { conversation: { select: { inbox: { select: { agentId: true } } } } } });\n",
+  "relation-filter":
+    "export const a = await db.conversation.findMany({ where: { inbox: { agentId: x } } });\n",
+  constant: "export const INBOX_SELECT = { id: true, agentId: true };\n",
+  member: "export const a = x.conversation.inbox?.agentId;\n",
+  destructured:
+    "const { agentId: who } = x.conversation.inbox;\nexport const a = who;\n",
+  "sql-join":
+    "export const a = await db.$queryRaw`SELECT a.id FROM conversations c JOIN inboxes i ON i.id = c.inbox_id JOIN agents a ON a.id = i.agent_id`;\n",
+  "sql-table":
+    "export const a = await db.$queryRawUnsafe('SELECT agent_id FROM inboxes WHERE id = $1', x);\n",
+  "sql-fragment": "export const a = x.sql`AND bi.agent_id = 1`;\n",
+} as const;
+
 const PROBES: Record<string, string> = {
   // no-jsx-comment-note
   [P("jsx-note-after-text.tsx")]:
@@ -287,6 +316,22 @@ const PROBES: Record<string, string> = {
       readFileSync(join(ROOT, path), "utf8"),
     ]),
   ),
+
+  // one-conversation-responder
+  ...Object.fromEntries(
+    Object.entries(RESPONDER_READS).map(([name, body]) => [
+      P(`responder-${name}.ts`),
+      `${RESPONDER_ANY}${body}`,
+    ]),
+  ),
+  [P("responder-asked.ts")]:
+    `${RESPONDER_ANY}export const a = (await responderOf(db, { conversation: x, payload: 7 })).agentId;\nexport const b = await db.conversation.findUnique({ where: x, select: { id: true, ...responderSelect({ name: true }) } });\nexport const c = await db.$queryRaw\`SELECT c.id FROM conversations c ${"$"}{RESPONDER_JOIN_SQL} WHERE a.enabled\`;\n`,
+  [P("responder-other-agent.ts")]:
+    `${RESPONDER_ANY}export const a = await db.inbox.findUnique({ where: x, select: { observers: { select: { agentId: true } } } });\nexport const b = await db.inboxObserver.findMany({ where: { agentId: x } });\nexport const c = await db.$queryRaw\`SELECT o.agent_id FROM inbox_observers o JOIN inboxes i ON i.id = o.inbox_id\`;\nexport const d = await db.inbox.findUnique({ where: x, select: { name: true } });\n`,
+  [P("responder-waived.ts")]:
+    `${RESPONDER_ANY}// biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to.\nexport const a = await db.inbox.findMany({ where: { agentId: x } });\n`,
+  [P("responder-waiver-stale.ts")]:
+    `${RESPONDER_ANY}// biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to.\nexport const a = await db.inbox.findMany({ where: { name: x } });\n`,
 };
 
 const RULES = {
@@ -309,6 +354,7 @@ const RULES = {
   timer: "A recurring timer runs under a work label",
   drop: "A pool survives a dropped connection",
   cursor: "Prisma's `cursor` sends a findMany with no LIMIT",
+  responder: "Ask `responderOf`",
   tick: "A failed tick is reported through `tickFailures`",
 } as const;
 type Rule = keyof typeof RULES;
@@ -698,5 +744,25 @@ describe("no-prisma-cursor", () => {
 
   test("a column named cursor in the where, and a payload outside a findMany, pass", () => {
     expect(of(P("cursor-column.ts"), "cursor")).toBe(0);
+  });
+});
+
+describe("one-conversation-responder", () => {
+  test.each(Object.keys(RESPONDER_READS))(
+    "a direct read of the inbox's agent is refused (%s)",
+    (name) => {
+      expect(of(P(`responder-${name}.ts`), "responder")).toBeGreaterThan(0);
+    },
+  );
+
+  test("the function, and an agent that is not the inbox's responder, pass", () => {
+    expect(of(P("responder-asked.ts"), "responder")).toBe(0);
+    expect(of(P("responder-other-agent.ts"), "responder")).toBe(0);
+  });
+
+  test("a reason at the line waives it, and one that waives nothing is reported", () => {
+    expect(of(P("responder-waived.ts"), "responder")).toBe(0);
+    expect(of(P("responder-waived.ts"), "unused")).toBe(0);
+    expect(of(P("responder-waiver-stale.ts"), "unused")).toBe(1);
   });
 });

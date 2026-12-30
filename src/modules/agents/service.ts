@@ -300,7 +300,8 @@ export async function listAgentsPaged(
     // Reverse lookup of the inboxes each listed agent answers, in one batched query (no N+1).
     const ids = rows.map((r) => r.id);
     const inboxRows = ids.length
-      ? await db.inbox.findMany({
+      ? // biome-ignore lint/plugin/one-conversation-responder: the agents page lists the inboxes each agent is bound to.
+        await db.inbox.findMany({
           // A voice agent answers an inbox's calls through its own binding.
           where: {
             OR: [{ agentId: { in: ids } }, { voiceAgentId: { in: ids } }],

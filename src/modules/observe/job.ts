@@ -1310,6 +1310,7 @@ async function agentStillOnInbox(
 ): Promise<"yes" | "no" | "attaching" | "unreadable"> {
   try {
     return await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      // biome-ignore lint/plugin/one-conversation-responder: whether the agent is still bound to the inbox or observing it.
       const inbox = await db.inbox.findUnique({
         where: { id: inboxId },
         select: {
@@ -1323,6 +1324,7 @@ async function agentStillOnInbox(
       if (!inbox) return "no";
       // NOTE: the RESPONDER binding first; it is a column on the inbox, written in one statement,
       // so it is never pending.
+      // biome-ignore lint/plugin/one-conversation-responder: whether the agent is still bound to the inbox or observing it.
       if (inbox.agentId === agentId) return "yes";
       if (inbox.observers.length === 0) return "no";
       return inbox.observers.some((o) => o.attachedAt === null)

@@ -467,6 +467,16 @@
       ],
       "plugins": ["./biome-plugins/no-scheduler-row-outside-service.grit"]
     },
+    // The agent of a conversation is asked of `responderOf`. A read about the inbox itself carries its
+    // reason in a `biome-ignore` at the line, and one that stops matching fails as an unused suppression.
+    {
+      "includes": [
+        "src/**/*.ts",
+        "!src/modules/conversations/responder.ts",
+        "tests/lint/.probe-src-*/**/*.ts"
+      ],
+      "plugins": ["./biome-plugins/one-conversation-responder.grit"]
+    },
     {
       "includes": ["src/api/**/*.ts", "tests/lint/.probe-fence-*/**/*.ts"],
       "plugins": ["./biome-plugins/no-bare-tenant-id-in-api.grit"]

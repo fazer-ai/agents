@@ -98,6 +98,7 @@ export async function heldConversationsHandler(
   if (p === null || inboxId === null) return { outcome: "done" };
   const tenantId = job.tenantId;
   const state = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: the pass runs over one inbox after its binding changed.
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
@@ -395,6 +396,7 @@ async function settleInboxBot(
   // `undefined` is a Chatwoot that could not say, and another vendor's bot is not ours to touch.
   if (attached === undefined) return;
   if (
+    // biome-ignore lint/plugin/one-conversation-responder: which bot Chatwoot should have attached to the inbox.
     inbox.agentId === null
       ? attached === null || !ours.has(attached)
       : attached !== null
@@ -402,6 +404,7 @@ async function settleInboxBot(
     return;
   for (let i = 0; i < 3; i++) {
     const answering = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      // biome-ignore lint/plugin/one-conversation-responder: which bot Chatwoot should have attached to the inbox.
       const row = await db.inbox.findUnique({
         where: { id: inbox.id },
         select: { agentId: true, chatwootInstanceId: true },

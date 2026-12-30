@@ -150,6 +150,7 @@ interface HeldInbox {
   chatwootInstanceId: bigint;
 }
 
+// biome-ignore lint/plugin/one-conversation-responder: the inboxes an agent is bound to, or was.
 const HELD_INBOX = { id: true, agentId: true, chatwootInstanceId: true };
 
 // Every inbox where this agent holds something: the ones it answers, and the ones it answered before
@@ -159,6 +160,7 @@ export async function inboxesHeldByAgent(
   db: ScopedDb,
   agentId: bigint,
 ): Promise<{ bound: HeldInbox[]; former: HeldInbox[] }> {
+  // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is bound to.
   const bound = await db.inbox.findMany({
     where: { agentId, instance: { disconnectedAt: null } },
     select: HELD_INBOX,
@@ -170,6 +172,7 @@ export async function inboxesHeldByAgent(
   const former: HeldInbox[] = [];
   for (const b of bots)
     former.push(
+      // biome-ignore lint/plugin/one-conversation-responder: the inboxes the agent is not bound to any more.
       ...(await db.inbox.findMany({
         where: {
           chatwootInstanceId: b.chatwootInstanceId,

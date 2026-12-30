@@ -113,6 +113,7 @@ export function cohortWhereSql(
   const c = Prisma.raw(convAlias);
   const inbox = f.inboxId ?? null;
   const agent = f.agentId ?? null;
+  // biome-ignore lint/plugin/one-conversation-responder: a segment of the dashboard, the agent's inboxes; who answered is `agentRanSql` beside it.
   return Prisma.sql`${windowSql(Prisma.sql`${c}.created_at`, f)}
     AND NOT ${c}.sweep_only
     AND (${inbox}::bigint IS NULL OR ${c}.inbox_id = ${inbox})

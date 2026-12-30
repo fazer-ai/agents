@@ -624,6 +624,7 @@ export async function inboxRemove(
       id: inbox.id,
       name: inbox.name,
       chatwootInboxId: inbox.chatwootInboxId,
+      // biome-ignore lint/plugin/one-conversation-responder: what an inbox being removed is bound to.
       agentId: inbox.agentId,
       // NOTE: the watchers the cascade will take. `InboxObserver` cascades on the inbox's foreign
       // key, and those bindings are what refuse the agent's mode change and deletion elsewhere, so

@@ -230,6 +230,7 @@ async function boundInboxes(
   instanceId: bigint,
 ): Promise<BoundInbox[]> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    // biome-ignore lint/plugin/one-conversation-responder: the sweep walks the bound inboxes of an account, one listing in Chatwoot for each.
     const inboxes = await db.inbox.findMany({
       where: { chatwootInstanceId: instanceId, agentId: { not: null } },
       select: {
@@ -647,6 +648,7 @@ async function lineFor(
       turnId: crypto.randomUUID(),
       source: "inbox",
       conversationId: conv?.id ?? null,
+      // biome-ignore lint/plugin/one-conversation-responder: the binding the sweep is walking, which its line is filed under.
       agentId: inbox.agentId,
       inboxId: inbox.id,
       base,

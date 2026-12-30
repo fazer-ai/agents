@@ -314,6 +314,7 @@ export async function splitInboxes(
 ): Promise<{ received: string[]; swept: SweepInbox[] }> {
   if (inboxIds.length === 0) return { received: [], swept: [] };
   const rows = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: whether an inbox has anyone to receive its events, or the sweep has to list it.
     db.inbox.findMany({
       where: { tenantId, id: { in: inboxIds.map(BigInt) } },
       select: {

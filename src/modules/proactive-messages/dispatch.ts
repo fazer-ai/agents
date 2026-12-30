@@ -471,6 +471,7 @@ function standingRefusal(
 ): string | null {
   if (!agent.enabled) return "agent_disabled";
   if (isMonitoring(agent.mode)) return "agent_monitoring";
+  // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
   if (inbox && inbox.agentId !== agent.id) return "inbox_rebound";
   return null;
 }
@@ -568,6 +569,7 @@ function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
                 businessHoursId: true,
               },
             },
+            // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
             inbox: {
               select: {
                 id: true,

@@ -149,6 +149,7 @@ async function resolveTap(p: {
                 businessHoursId: true,
               },
             },
+            // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
             inbox: { select: { agentId: true } },
           },
         },
@@ -186,6 +187,7 @@ async function resolveTap(p: {
   if (!agent.enabled || isMonitoring(agent.mode)) return null;
   // The definition's inbox, still this agent's: a definition moved off it, or an inbox rebound to
   // another agent, no longer answers for taps there.
+  // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
   if (def.inboxId === null || def.inbox?.agentId !== agent.id) return null;
 
   const conv = await scoped((db) =>

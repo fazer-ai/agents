@@ -23,7 +23,7 @@ or {
     },
     JsPropertyObjectMember(name = $o, value = $v) as $site where {
         $o <: r"inbox",
-        $v <: r"\{\s*(?:select|include|is|isNot|where|agentId|OR|AND|NOT)\s*[:,}][\s\S]*",
+        $v <: r"\{[\s\S]*",
         $v <: contains or {
             JsPropertyObjectMember(name = $n) as $p,
             JsShorthandPropertyObjectMember(name = $n) as $p

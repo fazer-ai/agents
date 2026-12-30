@@ -45,6 +45,10 @@ const RESPONDER_READS = {
     "export const a = await db.schedulerJob.findMany({ select: { conversation: { select: { inbox: { select: { agentId: true } } } } } });\n",
   "relation-filter":
     "export const a = await db.conversation.findMany({ where: { inbox: { agentId: x } } });\n",
+  "relation-filter-late":
+    "export const a = await db.conversation.findMany({ where: { inbox: { chatwootInboxId: 7, agentId: x } } });\n",
+  "relation-comment":
+    "export const a = await db.conversation.findMany({ select: { inbox: { /* its agent */ ...x, select: { agentId: true } } } });\n",
   constant: "export const INBOX_SELECT = { id: true, agentId: true };\n",
   member: "export const a = x.conversation.inbox?.agentId;\n",
   destructured:

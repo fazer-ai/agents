@@ -26,7 +26,7 @@ or {
         not $site <: r"^import\s+type\s[\s\S]*$",
         $site <: r"^import\s+[\s\S]*from\s*[\"'](?:\.|@/(?:modules|graph)/)[\s\S]*$",
         or {
-            not $site <: r"^[\s\S]*from\s*[\"'](?:\./(?:action|action-limit|chatwoot-channel|definition|record|tap-claim|tap-exit)|@/graph/(?:checkpointer|ingest-job|reset-episode|time)|@/modules/(?:agents/mode|agents/test-mode|availability/resume|chatwoot/constants|chatwoot/delivery-slot|chatwoot/messages|debounce/service|memory/settings))[\"'][\s\S]*$",
+            not $site <: r"^[\s\S]*from\s*[\"'](?:\./(?:action|action-limit|chatwoot-channel|definition|record|tap-claim|tap-exit)|@/graph/(?:checkpointer|ingest-job|reset-episode|time)|@/modules/(?:agents/mode|agents/test-mode|availability/resume|chatwoot/constants|chatwoot/delivery-slot|chatwoot/messages|conversations/responder|debounce/service|memory/settings))[\"'][\s\S]*$",
             $site <: r"^[\s\S]*\b(?:runActionTool|chatwootConversationActions)\b[\s\S]*$",
             $site <: r"^import\s+\*[\s\S]*$"
         },

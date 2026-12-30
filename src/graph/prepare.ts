@@ -98,6 +98,7 @@ import {
   readConversationNotesConfig,
 } from "@/modules/conversation-notes/settings";
 import type { ObservedConversation } from "@/modules/conversations/record-resolution";
+import { responderBot } from "@/modules/conversations/responder";
 import type {
   CaseInbox,
   CustomerTextVerdict,
@@ -968,16 +969,7 @@ export async function loadAgentConfig(
     },
   });
   // The persona's own Chatwoot Agent Bot for this instance (id for the gate + token to post AS it).
-  const bot = await db.chatwootAgentBot.findUnique({
-    where: {
-      tenantId_chatwootInstanceId_agentId: {
-        tenantId: args.tenantId,
-        chatwootInstanceId: args.instanceId,
-        agentId: args.agentId,
-      },
-    },
-    select: { chatwootAgentBotId: true, accessToken: true },
-  });
+  const bot = await responderBot(db, args.instanceId, args.agentId);
   // The agent's Availability, in one scoped read when configured. It feeds the clock
   // (get_current_time tool + {{hora_atual}} var) through its timezone, and the schedule variables
   // ({{esta_aberto}}, {{proximo_atendimento}}, {{horario_atendimento}}) through the grid and its

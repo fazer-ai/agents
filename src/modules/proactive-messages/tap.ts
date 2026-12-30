@@ -26,6 +26,10 @@ import {
   type ChatwootMessageRow,
   maxIncomingId,
 } from "@/modules/chatwoot/messages";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import type { ReplyInitiator } from "@/modules/debounce/watermark";
 import { readMemoryConfig } from "@/modules/memory/settings";
@@ -149,8 +153,6 @@ async function resolveTap(p: {
                 businessHoursId: true,
               },
             },
-            // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
-            inbox: { select: { agentId: true } },
           },
         },
       },
@@ -185,10 +187,7 @@ async function resolveTap(p: {
   if (!option) return null;
   const agent = def.agent;
   if (!agent.enabled || isMonitoring(agent.mode)) return null;
-  // The definition's inbox, still this agent's: a definition moved off it, or an inbox rebound to
-  // another agent, no longer answers for taps there.
-  // biome-ignore lint/plugin/one-conversation-responder: the inbox the definition sends from is still bound to the definition's agent.
-  if (def.inboxId === null || def.inbox?.agentId !== agent.id) return null;
+  if (def.inboxId === null) return null;
 
   const conv = await scoped((db) =>
     db.conversation.findUnique({
@@ -205,12 +204,18 @@ async function resolveTap(p: {
         testActivatedAt: true,
         assigneeType: true,
         resetAtMessageId: true,
+        ...responderSelect({}),
       },
     }),
   );
   if (!conv) return null;
-  // The conversation is on the inbox the definition sends from.
-  if (conv.inboxId !== def.inboxId) return null;
+  // The conversation is on the inbox the definition sends from, and still with the definition's agent: a
+  // definition moved to another inbox, or a conversation now with another agent, takes no tap.
+  if (
+    conv.inboxId !== def.inboxId ||
+    loadedResponder(conv).agentId !== agent.id
+  )
+    return null;
   // A tap from before a `/reset` belongs to the episode it closed: no action for it, however late its
   // delivery is read. Except the run a later tap on the button, made after the `/reset`, waits for.
   if (resetLandedAfter(p.tap.messageId, conv.resetAtMessageId)) {

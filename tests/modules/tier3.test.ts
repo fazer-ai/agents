@@ -2953,6 +2953,39 @@ describe.skipIf(!dbUp)("tier-3 conversation ops (stub client)", () => {
     }
   });
 
+  // Chatwoot names no inbox and the mirror lost its own mid-way: the answer is the one it started with.
+  test("a mirror that loses its inbox mid-hand-back keeps the responder it was read with", async () => {
+    await suDb.conversation.update({
+      where: { id: convId },
+      data: { status: "open", assigneeType: "User", assigneeId: 7 },
+    });
+    try {
+      const stub = makeStub({ assigneeType: "User", assigneeId: 7 });
+      const inner = stub.makeClient;
+      const outcome = await returnConversationToAgent(
+        ctx(tenant),
+        convId,
+        {
+          makeClient: async (...a: Parameters<typeof inner>) => {
+            await suDb.conversation.update({
+              where: { id: convId },
+              data: { inboxId: null },
+            });
+            return inner(...a);
+          },
+        },
+        appDb,
+      );
+      expect(outcome).toBe("returned");
+      expect(stub.calls.assignAgentBot).toEqual([501]);
+    } finally {
+      await suDb.conversation.update({
+        where: { id: convId },
+        data: { inboxId },
+      });
+    }
+  });
+
   // Putting the status call first opened a window the other order did not have: a human claiming the
   // conversation while the hand-back runs would be removed by an unassign aimed at somebody else.
   // The live read closes it, and it fails toward LEAVING the human in place — a takeover always wins.

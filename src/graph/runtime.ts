@@ -777,8 +777,6 @@ interface AttachmentDelivery {
   // `sent: false`: the ask is one statement before the first send, and the gate is memoized, so a
   // batch that delivered anything had already won the claim.
   lostClaim: boolean;
-  // The captions that went out, each with the call that wrote it.
-  said: SentForCall[];
 }
 
 // Delivers the files the agent queued this turn after the reply's gates, best-effort per file.
@@ -788,6 +786,9 @@ async function deliverPendingAttachments(
   conversationId: number,
   turnState: TurnState,
   flow: FlowContext,
+  // Takes each caption that went out, with the call that wrote it. Filled here and not returned, so
+  // no caller can deliver a caption and lose it.
+  sentForCalls: SentForCall[],
   document?: { tenantId: bigint; base: PrismaClient },
   // Asked before each attachment: a run called off after the second file must not post the third.
   calledOff: () => Promise<boolean> = async () => false,
@@ -804,7 +805,6 @@ async function deliverPendingAttachments(
   let failed = false;
   let stopped = false;
   let lostClaim = false;
-  const said: SentForCall[] = [];
   for (const file of queued) {
     // NOTE: A queued document is bytes, so revocation is re-read right before the send. The instant
     // between this read and the HTTP call stays open on purpose: a lock across a Chatwoot call would
@@ -878,7 +878,7 @@ async function deliverPendingAttachments(
       );
       sent = true;
       if (file.callId && file.caption)
-        said.push({ callId: file.callId, text: file.caption });
+        sentForCalls.push({ callId: file.callId, text: file.caption });
       emitFlowEvent(flow, {
         stage: "tool",
         status: "ok",
@@ -904,7 +904,7 @@ async function deliverPendingAttachments(
       failed = true;
     }
   }
-  return { sent, failed, calledOff: stopped, lostClaim, said };
+  return { sent, failed, calledOff: stopped, lostClaim };
 }
 
 function describeClaimLoss(reason: ReplyClaimLoss): string {
@@ -3488,6 +3488,7 @@ async function runScopedTurnBody(
           conversationId,
           turnState,
           flow,
+          sentForCalls,
           { tenantId: params.tenantId, base },
           writeCalledOff,
           claimBeforeSend,
@@ -3606,12 +3607,12 @@ async function runScopedTurnBody(
         conversationId,
         turnState,
         flow,
+        sentForCalls,
         { tenantId: params.tenantId, base },
         writeCalledOff,
         claimBeforeSend,
       );
       sentAttachment ||= attachments.sent;
-      sentForCalls.push(...attachments.said);
       if (attachments.lostClaim) return refused("superseded");
       // NOTE: Called off mid-batch: report what was delivered, since "stale" would replay a burst whose
       // attachment the customer already has.

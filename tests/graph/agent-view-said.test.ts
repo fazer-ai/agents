@@ -212,6 +212,32 @@ describe.skipIf(!h.up)("what a call said to the customer", () => {
     expect(JSON.stringify(b.body.messages)).not.toMatch(/picture|send_image/);
   });
 
+  test("a caption is said when the picture was the whole answer, or went with a transfer", async () => {
+    const { script, ...picture } = sendsPicture(PICTURE);
+    const show = script.slice(0, 1);
+    const alone = await talk();
+    await alone.turn({ ...picture, script: [...show, { text: "" }] });
+    expect(alone.sent).toEqual(["Vista da frente"]);
+    expect(history(await readByB(alone))).toEqual([
+      ["user", "tem foto?"],
+      ["assistant", "Vista da frente"],
+      ["user", "e agora?"],
+    ]);
+
+    const transferred = await talk();
+    await transferred.turn({
+      ...picture,
+      script: [...show, ...transfers.script],
+    });
+    const sent = [...transferred.sent];
+    expect(sent.toSorted()).toEqual(["Vista da frente", "Vou chamar alguém."]);
+    await transferred.handBack();
+    const spoken = history(await readByB(transferred))
+      .filter(([role]) => role === "assistant")
+      .map(([, text]) => text);
+    expect(spoken).toEqual(["Vista da frente", "Vou chamar alguém."]);
+  });
+
   test("a refused picture and one the channel did not take leave no caption", async () => {
     const refused = await talk();
     await refused.turn(sendsPicture("https://other.example.com/x.png"));

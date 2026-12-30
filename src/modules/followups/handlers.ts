@@ -23,10 +23,7 @@ import {
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
-import {
-  agentBotChatwootId,
-  loadChatwootClient,
-} from "@/modules/chatwoot/instance";
+import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import { pendingIncoming } from "@/modules/chatwoot/messages";
 import {
   parseLiveConversation,
@@ -35,6 +32,10 @@ import {
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { STATUS_CLAIM_TTL_MS } from "@/modules/chatwoot/status-claim";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
+import {
+  RESPONDER_JOIN_SQL,
+  responderOf,
+} from "@/modules/conversations/responder";
 import {
   readSelectionState,
   selectOpenMessages,
@@ -295,8 +296,7 @@ export function followUpSweepSelectionSql(args: {
              (floor(extract(epoch from ${silenceStart}) * 1000))::bigint::text
                AS episode
       FROM conversations c
-      JOIN inboxes i ON i.id = c.inbox_id
-      JOIN agents a ON a.id = i.agent_id
+      ${RESPONDER_JOIN_SQL}
       -- The schedule the handler reads (follow-up hours, else business hours), for the configuration
       -- version a deferral is compared against below.
       LEFT JOIN business_hours h
@@ -590,19 +590,17 @@ async function ourAgentBotIdOf(
   instanceId: bigint,
   conversationId: number,
 ): Promise<number | null> {
-  const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.conversation.findFirst({
-      where: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: conversationId,
+  const { bot } = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: "mirrored",
       },
-      select: { inbox: { select: { agentId: true } } },
-    }),
+      { botOn: instanceId },
+    ),
   );
-  const agentId = conv?.inbox?.agentId;
-  if (agentId == null) return null;
-  return agentBotChatwootId(tenantId, instanceId, agentId, base);
+  return bot?.chatwootAgentBotId ?? null;
 }
 
 // How long past the hand-over's status claim the retry runs, so the claim has run out by then.
@@ -851,13 +849,17 @@ export async function followUpHandler(
       },
     });
     if (!conv?.inboxId) return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true, chatwootInboxId: true, provider: true },
-    });
-    if (!inbox?.agentId) return null;
+    const { agentId, inbox } = await responderOf(
+      db,
+      {
+        conversation: { tenantId, instanceId, conversationId },
+        stored: conv.inboxId,
+      },
+      { inbox: { chatwootInboxId: true, provider: true } },
+    );
+    if (agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: inbox.agentId },
+      where: { id: agentId },
       select: {
         enabled: true,
         mode: true,
@@ -912,7 +914,7 @@ export async function followUpHandler(
       : null;
     return {
       conv,
-      agentId: inbox.agentId,
+      agentId,
       whatsappProvider: inbox.provider,
       // Through the shared derivation: only the agent's own switch matters to a line this short.
       fullDetail: readDebugModes(agent.settings, null).fullDetail,

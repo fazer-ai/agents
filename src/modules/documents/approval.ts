@@ -9,6 +9,7 @@ import { isForeignKeyViolation, isUniqueViolation } from "@/lib/pg-error";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText, makeStorable } from "@/lib/text";
 import { auditMutation } from "@/modules/audit/service";
+import { responderOf } from "@/modules/conversations/responder";
 import { readDebugModes } from "@/modules/flowlog/debug-mode";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import { upsertJobRow, upsertJobRows } from "@/modules/scheduler/service";
@@ -368,13 +369,13 @@ async function announceRequest(
               select: { inboxId: true },
             });
             if (!conv?.inboxId) return null;
-            const inbox = await db.inbox.findUnique({
-              where: { id: conv.inboxId },
-              select: { agentId: true },
+            const { agentId } = await responderOf(db, {
+              conversation: { id: row.conversationId as bigint },
+              stored: conv.inboxId,
             });
-            if (!inbox?.agentId) return null;
+            if (agentId === null) return null;
             return db.agent.findUnique({
-              where: { id: inbox.agentId },
+              where: { id: agentId },
               select: { id: true, settings: true },
             });
           });
@@ -957,13 +958,13 @@ async function timezoneOf(
     select: { inboxId: true },
   });
   if (!conv?.inboxId) return DEFAULT_TIMEZONE;
-  const inbox = await db.inbox.findUnique({
-    where: { id: conv.inboxId },
-    select: { agentId: true },
+  const { agentId } = await responderOf(db, {
+    conversation: { id: conversationId },
+    stored: conv.inboxId,
   });
-  if (!inbox?.agentId) return DEFAULT_TIMEZONE;
+  if (agentId === null) return DEFAULT_TIMEZONE;
   const agent = await db.agent.findUnique({
-    where: { id: inbox.agentId },
+    where: { id: agentId },
     select: { businessHoursId: true },
   });
   if (!agent?.businessHoursId) return DEFAULT_TIMEZONE;

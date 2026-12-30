@@ -24,6 +24,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { settleHolder } from "@/modules/conversations/held-release";
+import { responderOf } from "@/modules/conversations/responder";
 import { readDebugModes } from "@/modules/flowlog/debug-mode";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import { assignPinnedTarget } from "@/modules/handoff/assign-pinned";
@@ -88,24 +89,16 @@ async function conversationOf(
       },
     });
     if (!conv?.inboxId) return null;
-    const inbox = await db.inbox.findUnique({
-      where: { id: conv.inboxId },
-      select: { agentId: true },
+    const { agentId, bot } = await responderOf(
+      db,
+      { conversation: { id: conversationId }, stored: conv.inboxId },
+      { botOn: conv.chatwootInstanceId },
+    );
+    if (agentId === null) return null;
+    const agent = await db.agent.findUnique({
+      where: { id: agentId },
+      select: { id: true, settings: true },
     });
-    if (!inbox?.agentId) return null;
-    const [agent, bot] = await Promise.all([
-      db.agent.findUnique({
-        where: { id: inbox.agentId },
-        select: { id: true, settings: true },
-      }),
-      db.chatwootAgentBot.findFirst({
-        where: {
-          agentId: inbox.agentId,
-          chatwootInstanceId: conv.chatwootInstanceId,
-        },
-        select: { chatwootAgentBotId: true, accessToken: true },
-      }),
-    ]);
     if (!agent || !bot) return null;
     return {
       conv,

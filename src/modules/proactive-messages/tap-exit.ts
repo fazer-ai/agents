@@ -4,6 +4,10 @@ import { resetLandedAfter } from "@/graph/reset-episode";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { type ActionRun, type ActionToolRunner, runActionTool } from "./action";
 import type { ProactiveConversationActions, TapConversation } from "./channel";
 import { chatwootConversationActions } from "./chatwoot-channel";
@@ -105,14 +109,14 @@ async function readStanding(
     select: {
       resetAtMessageId: true,
       testActivatedAt: true,
-      inbox: { select: { agentId: true } },
+      ...responderSelect({}),
     },
   });
   if (
     agent?.enabled !== true ||
     isMonitoring(agent.mode) ||
     conv === null ||
-    conv.inbox?.agentId !== p.agentId ||
+    loadedResponder(conv).agentId !== p.agentId ||
     isTestSilenced(agent.mode, conv.testActivatedAt)
   )
     return null;

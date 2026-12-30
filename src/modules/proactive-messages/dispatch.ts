@@ -20,6 +20,10 @@ import { clipText } from "@/lib/text";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
@@ -925,15 +929,16 @@ async function armRefusedRecord(
       chatwootInstanceId: row.chatwootInstanceId,
       chatwootConversationId: row.chatwootConversationId,
     },
-    select: { contactInboxId: true, inbox: { select: { agentId: true } } },
+    select: { contactInboxId: true, ...responderSelect({}) },
   });
   // A deleted definition names no agent, and the inbox still does.
+  const answering = loadedResponder(mirror).agentId;
   const agent =
     row.definition?.agent ??
-    (mirror?.inbox?.agentId == null
+    (answering === null
       ? null
       : await db.agent.findUnique({
-          where: { id: mirror.inbox.agentId },
+          where: { id: answering },
           select: { id: true, settings: true },
         }));
   if (!agent || mirror?.contactInboxId == null) {

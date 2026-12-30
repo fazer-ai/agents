@@ -20,6 +20,10 @@ import {
   type ObservedConversation,
   recordResolutionOrigin,
 } from "@/modules/conversations/record-resolution";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
 import {
   type ClaimedJob,
@@ -1241,15 +1245,16 @@ export async function deliverRedirectClosing(
         contactId: true,
         redirectOriginDisplayId: true,
         chatwootRedirectOriginAt: true,
-        inbox: { select: { agentId: true, channelType: true, provider: true } },
+        ...responderSelect({ channelType: true, provider: true }),
       },
     });
-    if (!widget?.inbox?.agentId) return null;
+    const { agentId } = loadedResponder(widget);
+    if (!widget || agentId === null) return null;
     const agent = await db.agent.findUnique({
-      where: { id: widget.inbox.agentId },
+      where: { id: agentId },
       select: { settings: true },
     });
-    return { widget, agentId: widget.inbox.agentId, settings: agent?.settings };
+    return { widget, agentId, settings: agent?.settings };
   });
   // NOTE: No agent bound to the widget inbox (shouldn't happen once redirect is live): nothing to post, and
   // now nothing claimed either — the anchor stays free for a trigger that CAN deliver.

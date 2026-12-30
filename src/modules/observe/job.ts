@@ -75,6 +75,10 @@ import {
   readContactAuthConfig,
 } from "@/modules/contact-auth/settings";
 import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
+import {
   type DecisionsConfig,
   decisionsFingerprint,
   readDecisionsConfig,
@@ -463,7 +467,7 @@ export async function attendanceNow(p: {
           status: true,
           assigneeType: true,
           assigneeId: true,
-          inbox: { select: { agentId: true } },
+          ...responderSelect({}),
         },
       });
       if (!conv) return null;
@@ -471,7 +475,9 @@ export async function attendanceNow(p: {
         return attendanceOf(conv, false);
       // A bot of ours holding it is answered by the inbox's CURRENT responder, as the receiver
       // routes it (`observerRuntimeForRoute`), and by its own agent only where the inbox has none.
-      let answerer = conv.inbox?.agentId ?? null;
+      // That last step is this reading's own: with no agent on the inbox no turn answers, and
+      // `attendedBy` still counts the bot that holds it as an AI (docs/chatwoot.md).
+      let answerer = loadedResponder(conv).agentId;
       if (conv.assigneeType === "AgentBot" && conv.assigneeId !== null) {
         const bot = await db.chatwootAgentBot.findFirst({
           where: {

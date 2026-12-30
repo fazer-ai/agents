@@ -61,6 +61,10 @@ import {
   answerAtOpening,
   type ReengageOutcome,
 } from "@/modules/conversations/reengage";
+import {
+  loadedResponder,
+  responderSelect,
+} from "@/modules/conversations/responder";
 import { readBurstPage } from "@/modules/debounce/handler";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import {
@@ -198,18 +202,16 @@ function loadState(
         lastError: true,
         lastErrorAt: true,
         statusClaimUntil: true,
-        inbox: {
-          select: {
-            id: true,
-            agentId: true,
-            chatwootInboxId: true,
-            channelType: true,
-            provider: true,
-          },
-        },
+        ...responderSelect({
+          id: true,
+          chatwootInboxId: true,
+          channelType: true,
+          provider: true,
+        }),
       },
     });
     if (!conv?.inbox) return null;
+    const { agentId } = loadedResponder(conv);
     const changing =
       (await db.schedulerJob.count({
         where: {
@@ -219,11 +221,11 @@ function loadState(
         },
       })) > 0;
     // Without an agent the pass opens it, unless the same agent is back first.
-    if (!conv.inbox.agentId && changing && conv.status === "pending")
+    if (agentId === null && changing && conv.status === "pending")
       return "no-agent-yet";
-    const bound = conv.inbox.agentId
+    const bound = agentId
       ? await db.agent.findUnique({
-          where: { id: conv.inbox.agentId },
+          where: { id: agentId },
           select: {
             id: true,
             enabled: true,

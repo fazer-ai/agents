@@ -72,6 +72,7 @@ import {
   markedRuleRedo,
   markedSaid,
   markedSetAside,
+  markedTookReply,
   pairedResults,
   stampedAgentId,
   TURN_RULE_NOTE_TAG,
@@ -94,7 +95,12 @@ import {
   skipReplyRan,
   writesJson,
 } from "./silence";
-import { callKey, inCallScope } from "./tools/call-scope";
+import {
+  type CallWords,
+  callKey,
+  inCallScope,
+  noWords,
+} from "./tools/call-scope";
 import type { NativeToolName, RagToolName } from "./tools/catalog";
 import {
   type CallReport,
@@ -1967,8 +1973,9 @@ export function buildAgentGraph({
   // marked as never run (`isSchemaRefusal`), and an MCP tool's arguments the adapter refused before
   // sending them (`isMcpArgumentRefusal`). Any other error, a server's or its response's included,
   // stays `ToolNode`'s, a result whose effect is unknown.
-  // What each call of the step being run said to the customer, by `callKey`, read once the results exist: a call that spoke and then threw is answered by `ToolNode`.
-  const saidByCall = new Map<string, string[]>();
+  // What each call of the step being run said to the customer, by `callKey`, read once the results
+  // exist: a call that spoke and then threw is answered by `ToolNode`.
+  const wordsByCall = new Map<string, CallWords>();
   const unparsedRefused = (
     t: StructuredToolInterface,
   ): StructuredToolInterface => {
@@ -1985,8 +1992,8 @@ export function buildAgentGraph({
         let declared: string | null = null;
         const callId = (input as { id?: string } | null)?.id;
         const key = callKey(callId, t.name);
-        const said = saidByCall.get(key) ?? [];
-        saidByCall.set(key, said);
+        const words = wordsByCall.get(key) ?? noWords();
+        wordsByCall.set(key, words);
         const { value, didNothing, failed, handedBack } = await inCallScope(
           (mark) =>
             t.invoke(
@@ -1997,7 +2004,7 @@ export function buildAgentGraph({
                 outer?.(r, callId);
               }),
             ),
-          { callKey: key, said },
+          { callKey: key, words },
         );
         const withFacts = <M extends BaseMessage>(m: M): M => {
           const noted = didNothing ? markedNoEffect(m) : m;
@@ -2065,13 +2072,14 @@ export function buildAgentGraph({
       if (m.getType() !== "tool") continue;
       const answer = m as ToolMessage;
       const key = callKey(answer.tool_call_id, String(answer.name));
-      const said = saidByCall.get(key) ?? [];
-      saidByCall.delete(key);
-      if (said.length > 0)
+      const words = wordsByCall.get(key) ?? noWords();
+      wordsByCall.delete(key);
+      if (words.said.length > 0)
         markedSaid(
           m,
-          said.map((text) => ({ text })),
+          words.said.map((text) => ({ text })),
         );
+      if (words.tookReply) markedTookReply(m);
     }
     return out;
   };

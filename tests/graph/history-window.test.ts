@@ -9,6 +9,9 @@ import { selectHistoryWindow } from "@/graph/history-window";
 import {
   HUMAN_HANDBACK_NOTE,
   humanHandbackMessage,
+  OTHER_AGENT_UNTOLD_NOTE,
+  otherAgentAttemptNote,
+  otherAgentUntoldNote,
   UNDELIVERED_REPLY_NOTE,
   undeliveredReplyNote,
 } from "@/graph/markers";
@@ -254,5 +257,41 @@ describe("selectHistoryWindow", () => {
       [5, 1],
     ]);
     expect(window).toEqual({ kept: history.slice(6), dropped: 6, tokens: 40 });
+  });
+
+  test("what another agent did before the input travels with it, over the ceiling too", () => {
+    const seen = (before: BaseMessage[]) => {
+      const history = [
+        new HumanMessage("velha"),
+        new AIMessage("resposta"),
+        ...before,
+        new HumanMessage("pergunta"),
+        ...build("At"),
+      ];
+      // Room for the reader's own step alone.
+      return selectHistoryWindow(history, 2 * EACH, count).kept.map(
+        (m) => String(m.content).split("\n")[0],
+      );
+    };
+    const own = ["pergunta", "", "t1"];
+    const attempt = otherAgentAttemptNote("Vou ver.");
+    const wrote = String(attempt.content).split("\n")[0] as string;
+    expect(seen([])).toEqual(own);
+    expect(seen([otherAgentUntoldNote()])).toEqual([
+      OTHER_AGENT_UNTOLD_NOTE,
+      ...own,
+    ]);
+    const all = [HUMAN_HANDBACK_NOTE, wrote, OTHER_AGENT_UNTOLD_NOTE, ...own];
+    expect(
+      seen([humanHandbackMessage(7), attempt, otherAgentUntoldNote()]),
+    ).toEqual(all);
+    expect(
+      seen([attempt, otherAgentUntoldNote(), humanHandbackMessage(7)]),
+    ).toEqual([wrote, OTHER_AGENT_UNTOLD_NOTE, HUMAN_HANDBACK_NOTE, ...own]);
+    // One hand-back note only, when no note of another agent stands between them.
+    expect(seen([humanHandbackMessage(7), humanHandbackMessage(7)])).toEqual([
+      HUMAN_HANDBACK_NOTE,
+      ...own,
+    ]);
   });
 });

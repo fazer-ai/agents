@@ -22,17 +22,21 @@ import {
   isOtherAgentNote,
   isUndeliveredReplyNote,
   markedByAgent,
+  markedNoEffect,
   markedSaid,
+  markedTookReply,
   memoryHeadMessage,
   nudgeMessage,
   OTHER_AGENT_ACTED_NOTE,
   OTHER_AGENT_ATTEMPT_NOTE,
   OTHER_AGENT_SAID_NOTE,
+  OTHER_AGENT_UNTOLD_NOTE,
   proactiveRecordMessage,
   saidInCall,
   sentInPlace,
   sourceStamp,
   stampedAgentId,
+  tookTheReply,
   turnReviewVetoToolResult,
   UNDELIVERED_REPLY_NOTE,
   undeliveredReplyNote,
@@ -192,7 +196,7 @@ describe("agentView", () => {
     const thread = [
       ...shared.slice(0, 3),
       ask("A", "a1", "", "c1"),
-      got("A", "c1"),
+      markedNoEffect(got("A", "c1")),
       ...shared.slice(3),
     ];
     const seen = agentView(thread, as("B"));
@@ -237,9 +241,10 @@ describe("agentView", () => {
         "ai:Olá.",
         note("Vou ver."),
         note("Quase lá."),
+        `human:${OTHER_AGENT_UNTOLD_NOTE}`,
         "human:quero marcar",
       ]);
-      expect(seen.filter(isOtherAgentNote)).toHaveLength(2);
+      expect(seen.filter(isOtherAgentNote)).toHaveLength(3);
     });
 
     test("stays there once the reader's own steps follow it, in this turn and the next", () => {
@@ -255,6 +260,7 @@ describe("agentView", () => {
         "ai:Olá.",
         note("Vou ver."),
         note("Quase lá."),
+        `human:${OTHER_AGENT_UNTOLD_NOTE}`,
         "human:quero marcar",
         "ai:",
         "tool:RES-c3",
@@ -273,6 +279,7 @@ describe("agentView", () => {
       ];
       expect(lines(agentView(thread, as("B")))).toEqual([
         note("Vou ver."),
+        `human:${OTHER_AGENT_UNTOLD_NOTE}`,
         "human:quero marcar",
         "ai:",
         "tool:RES-c1",
@@ -288,8 +295,14 @@ describe("agentView", () => {
         got("A", "c1"),
       ];
       const seen = agentView(thread, as("B"));
-      expect(seen.map((m) => m.id)).toEqual(["h0", undefined, undefined, "h1"]);
-      expect(isOtherAgentNote(seen[1] as BaseMessage)).toBe(true);
+      expect(seen.map((m) => m.id)).toEqual([
+        "h0",
+        undefined,
+        undefined,
+        undefined,
+        "h1",
+      ]);
+      expect(seen.slice(1, 3).every(isOtherAgentNote)).toBe(true);
     });
 
     test("leaves one copy of an input written twice, the later one", () => {
@@ -305,7 +318,11 @@ describe("agentView", () => {
         input("h2"),
       ];
       const seen = agentView(thread, as("B"));
-      expect(lines(seen)).toEqual([note("Vou ver."), "human:quero marcar"]);
+      expect(lines(seen)).toEqual([
+        note("Vou ver."),
+        `human:${OTHER_AGENT_UNTOLD_NOTE}`,
+        "human:quero marcar",
+      ]);
       expect(seen.at(-1)?.id).toBe("h2");
       // For the agent whose steps stand between them, both stay.
       expect(agentView(thread, as("A"))).toBe(thread);
@@ -404,6 +421,171 @@ describe("agentView", () => {
     });
   });
 
+  describe("another agent acted and never got to a reply", () => {
+    const UNTOLD = `human:${OTHER_AGENT_UNTOLD_NOTE}`;
+    const seen = (...turn: BaseMessage[]) =>
+      lines(agentView([h("h1", "marca"), ...turn, h("h2", "e aí?")], as("B")));
+    const act = [ask("A", "a1", "", "c1"), got("A", "c1")];
+
+    test("the next message is read with the note, right before it", () => {
+      expect(seen(...act)).toEqual(["human:marca", UNTOLD, "human:e aí?"]);
+      // Also when it had written something beside the call, or while the call ran.
+      expect(seen(ask("A", "a1", "Vou ver.", "c1"), got("A", "c1"))).toEqual([
+        "human:marca",
+        "ai:Vou ver.",
+        UNTOLD,
+        "human:e aí?",
+      ]);
+      expect(
+        seen(
+          act[0] as BaseMessage,
+          markedSaid(got("A", "c1"), [{ text: "Um instante." }]),
+        ).slice(1, -1),
+      ).toEqual(["ai:Um instante.", UNTOLD]);
+      // A turn that finished with nothing written told nobody either.
+      expect(seen(...act, say("A", "a2", ""))).toContain(UNTOLD);
+    });
+
+    test("the same message, redone by the reader, comes after it, and keeps it in later rounds", () => {
+      const thread = [h("h1", "marca"), ...act];
+      expect(lines(agentView(thread, as("B")))).toEqual([
+        UNTOLD,
+        "human:marca",
+      ]);
+      thread.push(ask("B", "b1", "", "c2"), got("B", "c2"));
+      expect(lines(agentView(thread, as("B")))).toEqual([
+        UNTOLD,
+        "human:marca",
+        "ai:",
+        "tool:RES-c2",
+      ]);
+    });
+
+    test("a repaired or refused call after it does not hide it", () => {
+      const refused = turnReviewVetoToolResult(
+        { id: "c2", name: "consulta" },
+        "não",
+      );
+      expect(seen(...act, ask("A", "a2", "Vou ver.", "c2"), refused)).toContain(
+        UNTOLD,
+      );
+    });
+
+    test("no note where the customer was told, the agent chose what to tell, or nothing was done", () => {
+      const skipped = new ToolMessage({
+        id: "r2",
+        tool_call_id: "c2",
+        name: "skip_reply",
+        content: "ok",
+        additional_kwargs: { ...by("A"), fazer_skip_reply: true },
+      });
+      const refused = turnReviewVetoToolResult(
+        { id: "c1", name: "consulta" },
+        "não",
+      );
+      const turns: Record<string, BaseMessage[]> = {
+        "a reply after it": [...act, say("A", "a2", "Marcado.")],
+        "the reply was written beside the call": [
+          ask("A", "a1", "Marcado.", "c1"),
+          got("A", "c1"),
+          say("A", "a2", ""),
+        ],
+        "said through the call, and finished": [
+          act[0] as BaseMessage,
+          markedSaid(got("A", "c1"), [{ text: "Segue." }]),
+          say("A", "a2", ""),
+        ],
+        "a silence it chose": [...act, ask("A", "a2", "", "c2"), skipped],
+        "a transfer that took the reply": [
+          ...act,
+          ask("A", "a2", "", "c2"),
+          markedTookReply(got("A", "c2")),
+        ],
+        "a call that did nothing": [
+          act[0] as BaseMessage,
+          markedNoEffect(got("A", "c1")),
+        ],
+        "a call that never ran": [act[0] as BaseMessage, refused],
+        "the thread's own note": [...act, undeliveredReplyNote(7, "u1")],
+        "the reader's own act": [ask("B", "b1", "", "c1"), got("B", "c1")],
+      };
+      // With a word of A elsewhere, so the thread always has two agents.
+      for (const [name, turn] of Object.entries(turns))
+        expect([
+          name,
+          lines(
+            agentView(
+              [
+                h("h0", "oi"),
+                say("A", "a0", "Olá."),
+                h("h1", "marca"),
+                ...turn,
+                h("h2", "e aí?"),
+              ],
+              as("B"),
+            ),
+          ).includes(UNTOLD),
+        ]).toEqual([name, false]);
+    });
+
+    test("what one turn said or chose does not answer for the act of the next", () => {
+      const before: BaseMessage[][] = [
+        [say("A", "a0", "Oi.")],
+        [ask("A", "a0", "", "c0"), markedTookReply(got("A", "c0"))],
+      ];
+      for (const turn of before)
+        expect(
+          lines(
+            agentView(
+              [
+                h("h0", "oi"),
+                ...turn,
+                h("h1", "marca"),
+                ...act,
+                say("A", "a2", ""),
+                h("h2", "e aí?"),
+              ],
+              as("B"),
+            ),
+          ).slice(-3),
+        ).toEqual(["human:marca", UNTOLD, "human:e aí?"]);
+    });
+
+    test("one turn's reply does not answer for the act of the one before it", () => {
+      expect(
+        lines(
+          agentView(
+            [
+              h("h1", "marca"),
+              ...act,
+              h("h2", "e aí?"),
+              say("A", "a2", "Oi."),
+              h("h3", "ok"),
+            ],
+            as("B"),
+          ),
+        ),
+      ).toEqual(["human:marca", UNTOLD, "human:e aí?", "ai:Oi.", "human:ok"]);
+    });
+  });
+
+  test("text after a transfer whose line did not go out is left out too", () => {
+    expect(
+      lines(
+        agentView(
+          [
+            h("h1", "oi"),
+            ask("A", "a1", "", "c1"),
+            markedTookReply(got("A", "c1")),
+            say("A", "a2", "Já vem."),
+            h("h2", "ok"),
+          ],
+          as("B"),
+        ),
+      ),
+    ).toEqual(["human:oi", "human:ok"]);
+  });
+
   test("another agent's reply still shows the message it quoted, and only that reply", () => {
     const thread = [
       h("h1", "qual?"),
@@ -421,8 +603,12 @@ describe("agentView", () => {
   });
 
   describe("words that exist only inside another agent's call", () => {
-    const said = (call: string, text: string, closing?: true) =>
-      markedSaid(got("A", call), [{ text, ...(closing ? { closing } : {}) }]);
+    const said = (call: string, text: string, closing?: true) => {
+      const result = markedSaid(got("A", call), [
+        { text, ...(closing ? { closing } : {}) },
+      ]);
+      return closing ? markedTookReply(result) : result;
+    };
 
     test("take the place of the result, after the text beside the call and in the order of the calls", () => {
       const thread = [
@@ -541,6 +727,7 @@ describe("agentView", () => {
       expect(lines(seen)).toEqual([
         `human:${OTHER_AGENT_ATTEMPT_NOTE}\n\nVou ver.`,
         `human:${OTHER_AGENT_SAID_NOTE}\n\nUm instante.`,
+        `human:${OTHER_AGENT_UNTOLD_NOTE}`,
         "human:oi",
       ]);
       expect(seen[1]?.additional_kwargs[SENSITIVE_KWARG]).toBe(true);
@@ -570,6 +757,7 @@ describe("agentView", () => {
         OTHER_AGENT_ACTED_NOTE,
         OTHER_AGENT_ATTEMPT_NOTE,
         OTHER_AGENT_SAID_NOTE,
+        OTHER_AGENT_UNTOLD_NOTE,
       ])
         expect(note).not.toMatch(/falh|erro|ferramenta/i);
     });
@@ -599,6 +787,7 @@ describe("agentView", () => {
     ];
     expect(lines(quotedHistory(agentView(past, as("B"))))).toEqual([
       "human:qual?",
+      `human:${OTHER_AGENT_UNTOLD_NOTE}`,
       "human:oi?",
       "ai:Certo.",
       "human:ok",
@@ -692,14 +881,53 @@ describe("the graph on a thread two agents wrote", () => {
       (m) => m.getType() === "tool",
     ) as ToolMessage[];
     expect(
-      results.map((m) => [m.tool_call_id, m.status, saidInCall(m)]),
+      results.map((m) => [
+        m.tool_call_id,
+        m.status,
+        saidInCall(m),
+        tookTheReply(m),
+      ]),
     ).toEqual([
-      ["k1", "success", [{ text: "Um." }]],
-      ["k2", "error", [{ text: "Dois." }]],
-      ["k3", "success", []],
+      ["k1", "success", [{ text: "Um." }], false],
+      ["k2", "error", [{ text: "Dois." }], false],
+      ["k3", "success", [], true],
     ]);
     expect(handoff.callKey as unknown).toBe("id:k3");
     expect(currentCallKey()).toBeNull();
+  });
+
+  test("a transfer takes the turn's reply with a line or a chosen silence, and not when it leaves it to the model", async () => {
+    const took = async (line: string | null, silent: boolean) => {
+      const transfers = tool(
+        async () => {
+          const claim = reserveHandoff({
+            customerMessage: null,
+            completed: false,
+          });
+          if (typeof claim !== "string")
+            claim.complete({ line, byOperator: false, silent });
+          return "feito";
+        },
+        { name: "consulta", description: "x", schema: z.object({}) },
+      );
+      const { model } = scripted([
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "k1", name: "consulta", args: {} }],
+        }),
+      ]);
+      const out = await buildAgentGraph({
+        primary: { provider: "openai", model: "m" },
+        model,
+        systemPrompt: "P",
+        tools: [transfers],
+        agentId: "A",
+      }).invoke({ messages: [h("h1", "oi")] });
+      return (out.messages as BaseMessage[]).some(tookTheReply);
+    };
+    expect(await took("Já vem.", false)).toBe(true);
+    expect(await took(null, true)).toBe(true);
+    expect(await took(null, false)).toBe(false);
   });
 
   test("a call that repeats an id of the other agent runs, and a reviewer is shown none of the other's calls", async () => {

@@ -144,6 +144,7 @@ import {
   didNothing,
   handedBack,
   type Outcome,
+  takeReplyInCall,
 } from "./call-scope";
 import {
   CONVERSATION_PRIORITY_VALUES,
@@ -329,6 +330,7 @@ export function reserveHandoff(
         own.lineByOperator = record.byOperator;
         own.declinedToSpeak = record.silent;
         own.callKey = currentCallKey();
+        if (record.line || record.silent) takeReplyInCall();
       }
       own.completed = true;
       end();

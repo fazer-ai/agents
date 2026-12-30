@@ -4,7 +4,11 @@ import {
   type BaseMessage,
   HumanMessage,
 } from "@langchain/core/messages";
-import { OTHER_AGENT_SAID_NOTE, saidInCall } from "@/graph/markers";
+import {
+  OTHER_AGENT_SAID_NOTE,
+  OTHER_AGENT_UNTOLD_NOTE,
+  saidInCall,
+} from "@/graph/markers";
 import type { AgentNudge } from "@/graph/nudge";
 import {
   agentSwitch,
@@ -162,7 +166,9 @@ describe.skipIf(!h.up)("what a call said to the customer", () => {
     c.breakSends(false);
     expect(c.sent).toEqual([]);
     await c.handBack();
-    expect((await readByB(c)).raw).not.toContain("Vou chamar alguém.");
+    const { raw } = await readByB(c);
+    // Nor what the model wrote after it, which the transfer keeps from going out.
+    expect(raw).not.toMatch(/Vou chamar alguém|Já vem/);
   });
 
   test("a closing line the check replaced is read as it went out", async () => {
@@ -333,6 +339,7 @@ describe.skipIf(!h.up)("what a call said to the customer", () => {
     });
     expect(history(requests[0])).toEqual([
       ["user", `${OTHER_AGENT_SAID_NOTE}\n\nSó um instante.`],
+      ["user", OTHER_AGENT_UNTOLD_NOTE],
       ["user", "consulta aí"],
     ]);
   });

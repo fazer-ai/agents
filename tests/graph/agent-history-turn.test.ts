@@ -5,7 +5,12 @@ import {
   HumanMessage,
   ToolMessage,
 } from "@langchain/core/messages";
-import { conversationStamp, UNDELIVERED_REPLY_NOTE } from "@/graph/markers";
+import {
+  conversationStamp,
+  OTHER_AGENT_ACTED_NOTE,
+  OTHER_AGENT_UNTOLD_NOTE,
+  UNDELIVERED_REPLY_NOTE,
+} from "@/graph/markers";
 import type { AgentNudge } from "@/graph/nudge";
 import {
   agentSwitch,
@@ -759,4 +764,72 @@ describe.skipIf(!h.up)("the history each agent of an inbox receives", () => {
     // Seven messages before the last reply, with none of A's call or its result among them.
     expect(trim?.historyDropped).toBe(7 - kept);
   });
+
+  // Every way a turn of A ends after an action with the customer told nothing, and B answering next
+  // with room in its history for its own steps alone.
+  const acts: ScriptStep = {
+    calls: [{ name: "consulta", args: { q: "secreto-a1" } }],
+  };
+  for (const [name, script, id, note] of [
+    ["failed, and B redoes it", [acts, { fail: true }], 1, "untold"],
+    [
+      "failed, and the customer wrote again",
+      [acts, { fail: true }],
+      2,
+      "untold",
+    ],
+    [
+      "finished with nothing written",
+      [acts, { text: "" }, { text: "" }, { text: "" }],
+      2,
+      "untold",
+    ],
+    [
+      "lost its reply to a new message",
+      [acts, { text: "Pronto." }],
+      2,
+      "acted",
+    ],
+  ] as const)
+    test(`an action of an agent that ${name} is known to the next one in every round`, async () => {
+      await h.configure("A", "openai");
+      await h.configure("B", "openai", { limits: { maxHistoryTokens: 2_000 } });
+      const c = await talk();
+      await c.turn({
+        agent: "A",
+        id: 1,
+        text: "marca",
+        script: [...script],
+        ...(note === "acted" ? { newer: { id: 2, content: "e aí?" } } : {}),
+      });
+      const b = await c.turn({
+        agent: "B",
+        id,
+        text: id === 1 ? "marca" : "e aí?",
+        script: [
+          {
+            calls: [
+              {
+                name: "private_note",
+                args: { content: "palavra ".repeat(3000) },
+              },
+            ],
+          },
+          { text: "Já estava marcado." },
+        ],
+      });
+      expect(b.requests).toHaveLength(2);
+      const said =
+        note === "acted" ? OTHER_AGENT_ACTED_NOTE : OTHER_AGENT_UNTOLD_NOTE;
+      for (const r of b.requests) {
+        expectAccepted(r);
+        expectNothingOfA(r);
+        const read = texts(r);
+        const at = read.indexOf(said);
+        expect(at).toBeGreaterThanOrEqual(0);
+        expect(read[at + 1]).toContain(id === 1 ? "marca" : "e aí?");
+      }
+      // The second round is over the limit, and is where the note would be lost.
+      expect(texts(request(b, 1))[0]).toBe(said);
+    });
 });

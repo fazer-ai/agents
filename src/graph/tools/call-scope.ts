@@ -6,14 +6,21 @@ import type { NoEffectReporter } from "./effect-free";
 // call's config (fence-report.ts) and the `onNoEffect` callback (effect-free.ts), which carries the
 // tool's name and no call. The scope ties either one to the invocation it happened in, so the graph
 // can keep the fact on that call's own result, whatever ids the batch carries.
+export interface CallWords {
+  // What the call says to the customer while it runs (`sayInCall`).
+  said: string[];
+  // The call took the turn's reply (`takeReplyInCall`).
+  tookReply: boolean;
+}
+export const noWords = (): CallWords => ({ said: [], tookReply: false });
+
 type CallStore = {
   didNothing: boolean;
   failed: boolean;
   handedBack: boolean;
   // Which call it is (`callKey`), null outside the graph.
   callKey: string | null;
-  // Where what the call says to the customer while it runs is kept (`sayInCall`).
-  said: string[];
+  words: CallWords;
 };
 const scope = new AsyncLocalStorage<CallStore>();
 
@@ -28,9 +35,9 @@ export function callKey(id: string | null | undefined, name: string): string {
 export async function inCallScope<T>(
   run: (didNothing: () => void) => Promise<T>,
   // Given by a caller that has to know what was said even when the call throws.
-  call: { callKey: string | null; said: string[] } = {
+  call: { callKey: string | null; words: CallWords } = {
     callKey: null,
-    said: [],
+    words: noWords(),
   },
 ): Promise<{
   value: T;
@@ -68,7 +75,7 @@ export function asThisCall(): AsCall {
     failed: false,
     handedBack: false,
     callKey: null,
-    said: [],
+    words: noWords(),
   };
   return (fn) => scope.run(store, fn);
 }
@@ -78,7 +85,14 @@ export function asThisCall(): AsCall {
 // (../agent-view.ts). Outside an invocation it is a no-op.
 export function sayInCall(text: string | undefined): void {
   const said = text?.trim();
-  if (said) scope.getStore()?.said.push(said);
+  if (said) scope.getStore()?.words.said.push(said);
+}
+
+// Called by a transfer that decided what the customer reads, its own line or nothing: what the turn's
+// model writes after it is never sent, whether or not that line goes out in the end.
+export function takeReplyInCall(): void {
+  const store = scope.getStore();
+  if (store) store.words.tookReply = true;
 }
 
 // The call being run, for text that a tool leaves for the runtime to send later: what the

@@ -8,12 +8,16 @@ import {
   otherAgentActedNote,
   otherAgentAttemptNote,
   otherAgentSaidNote,
+  otherAgentUntoldNote,
+  reportedNoEffect,
   saidInCall,
   stampedAgentId,
+  tookTheReply,
   wasSentInPlace,
 } from "./markers";
 import { contentToText } from "./message-text";
 import { QUOTE_MARK } from "./quote";
+import { skipReplyRan } from "./silence";
 import { markedSensitive, SENSITIVE_KWARG } from "./tools/sensitive";
 import { unansweredInputs } from "./unanswered-inputs";
 
@@ -77,10 +81,13 @@ function saidOnly(
       ...(said === undefined && calledSomething(m) ? besideCallStamp() : {}),
     },
   });
-  return m.additional_kwargs?.[SENSITIVE_KWARG] === true
+  return sameSecrecy(m, copy);
+}
+
+const sameSecrecy = <M extends BaseMessage>(from: BaseMessage, copy: M): M =>
+  from.additional_kwargs?.[SENSITIVE_KWARG] === true
     ? markedSensitive(copy)
     : copy;
-}
 
 export function agentView(
   messages: BaseMessage[],
@@ -112,21 +119,25 @@ export function agentView(
   // Whether the calls nearest above the point being read are another agent's.
   let actsAreForeign = false;
   let quote: string | null = null;
-  // Another agent's turn already said its reply through a call: what its model wrote after that was
-  // never sent.
+  // Another agent's turn left its reply to a call: what its model wrote after that was never sent.
   let closed = false;
   // Ahead of the input it was answering, so the request still ends on that input.
-  const noteAhead = (m: BaseMessage, note: BaseMessage) => {
-    out.splice(
-      opening,
-      0,
-      m.additional_kwargs?.[SENSITIVE_KWARG] === true
-        ? markedSensitive(note)
-        : note,
-    );
+  const noteAhead = (note: BaseMessage) => {
+    out.splice(opening, 0, note);
     opening++;
   };
+  const untold = untoldActs(messages, foreign);
   messages.forEach((m, i) => {
+    const act = untold.get(i);
+    see(m, i);
+    if (act === undefined) return;
+    if (isAttempt(messages, act, foreign, attempts))
+      noteAhead(otherAgentUntoldNote());
+    else out.push(otherAgentUntoldNote());
+  });
+  return out;
+
+  function see(m: BaseMessage, i: number): void {
     const type = m.getType();
     if (type === "human") {
       quote = null;
@@ -155,10 +166,10 @@ export function agentView(
     if (type === "tool") {
       const quoted = m.additional_kwargs?.[QUOTE_MARK];
       if (typeof quoted === "string" && quoted) quote = quoted;
+      if (tookTheReply(m)) closed = true;
       for (const said of saidInCall(m)) {
-        if (said.closing) closed = true;
         if (isAttempt(messages, i, foreign, attempts)) {
-          noteAhead(m, otherAgentSaidNote(said.text));
+          noteAhead(sameSecrecy(m, otherAgentSaidNote(said.text)));
           continue;
         }
         out.push(saidOnly(m, said.closing ? quote : null, said.text));
@@ -168,11 +179,52 @@ export function agentView(
     if (closed && !wasSentInPlace(m)) return;
     if (contentToText(m.content).trim() === "") return;
     if (isAttempt(messages, i, foreign, attempts)) {
-      noteAhead(m, otherAgentAttemptNote(contentToText(m.content)));
+      noteAhead(
+        sameSecrecy(m, otherAgentAttemptNote(contentToText(m.content))),
+      );
       return;
     }
     out.push(saidOnly(m, quote));
     quote = null;
+  }
+}
+
+// The turns of other agents that acted and never got to a reply, by the index of the last message before
+// the next person speaks, with the index of the act. A turn that finished (its last step calls nothing)
+// having said something told the customer, and one that chose silence or a transfer decided what to tell.
+// Where the thread has its own note about the lost reply, that one is reworded instead.
+function untoldActs(
+  messages: readonly BaseMessage[],
+  foreign: readonly boolean[],
+): Map<number, number> {
+  const out = new Map<number, number>();
+  let act = -1;
+  let spoke = false;
+  let chosen = false;
+  messages.forEach((m, i) => {
+    const type = m.getType();
+    if (type === "human") {
+      act = -1;
+      spoke = false;
+      chosen = false;
+      return;
+    }
+    if (foreign[i] && type === "tool") {
+      if (saidInCall(m).length > 0) spoke = true;
+      if (skipReplyRan(m) || tookTheReply(m)) chosen = true;
+      else if (!isUnranToolResult(m) && !reportedNoEffect(m)) act = i;
+    } else if (foreign[i]) {
+      if (contentToText(m.content).trim() !== "") spoke = true;
+      if (spoke && !calledSomething(m)) act = -1;
+    }
+    const next = messages[i + 1];
+    if (
+      act === -1 ||
+      chosen ||
+      (next !== undefined && next.getType() !== "human")
+    )
+      return;
+    if (next === undefined || !isUndeliveredReplyNote(next)) out.set(i, act);
   });
   return out;
 }

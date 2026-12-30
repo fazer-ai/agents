@@ -124,6 +124,19 @@ export function markedSaid<M extends BaseMessage>(
   return message;
 }
 
+// A transfer that decided what the customer reads: its own line, or nothing. What the turn's model wrote
+// after it was never sent, also when the line itself did not go out. Inert on the wire too.
+const TOOK_REPLY_KWARG = "fazerTookReply";
+export function markedTookReply<M extends BaseMessage>(message: M): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [TOOK_REPLY_KWARG]: true,
+  };
+  return message;
+}
+export const tookTheReply = (message: BaseMessage): boolean =>
+  message.additional_kwargs?.[TOOK_REPLY_KWARG] === true;
+
 // The text a check or the channel's rule stood in the draft's place, which is what the customer received
 // (./refused-turn.ts, `rememberWhatWasSent`). After a closing line it is the one text of the turn that
 // did go out. Inert on the wire, like the stamps above.
@@ -553,7 +566,7 @@ export function isUndeliveredReplyNote(message: BaseMessage): boolean {
   return hasMarker(message, "undelivered_reply");
 }
 
-// The two notes an agent reads about another agent of the same inbox. Built as the history is read
+// The notes an agent reads about another agent of the same inbox. Built as the history is read
 // (./agent-view.ts) and never stored: the agent they speak of reads the thread as it is.
 //
 // The note above, for an agent that does not see the actions it points to.
@@ -591,6 +604,21 @@ export const OTHER_AGENT_SAID_NOTE =
 export function otherAgentSaidNote(text: string): HumanMessage {
   return new HumanMessage({
     content: `${OTHER_AGENT_SAID_NOTE}\n\n${text}`,
+    additional_kwargs: {
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+// Actions of another agent whose turn ended with nothing written after them: it failed, or the process
+// died, and no note of its own says so. Without this the reader has no sign they were done, and does
+// them again. True wherever it stands, ahead of the input or where the turn ended.
+export const OTHER_AGENT_UNTOLD_NOTE =
+  "(Contexto do sistema: outro agente desta conversa já executou ações que não aparecem aqui, e o cliente pode ainda não saber o resultado delas.)";
+
+export function otherAgentUntoldNote(): HumanMessage {
+  return new HumanMessage({
+    content: OTHER_AGENT_UNTOLD_NOTE,
     additional_kwargs: {
       [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
     },

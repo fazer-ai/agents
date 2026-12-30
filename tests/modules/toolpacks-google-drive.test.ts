@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import type { PrismaClient } from "@/../generated/prisma/client";
-import { inCallScope } from "@/graph/tools/call-scope";
+import { inCallScope, noWords } from "@/graph/tools/call-scope";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { googleDriveToolpack } from "@/modules/integrations/toolpacks/google-drive";
 import {
@@ -307,12 +307,12 @@ describe("google drive toolpack — send file", () => {
       const tool = sendTool(
         baseCtx({ fetchImpl: impl, chatwoot: cw.chatwoot }),
       );
-      const said: string[] = [];
+      const words = noWords();
       await inCallScope(async () => tool?.invoke({ fileId: "f1", caption }), {
         callKey: "id:c1",
-        said,
+        words,
       });
-      return said;
+      return words.said;
     };
     expect(await sendsWith(false, "Manual de {{contact.name}}")).toEqual([
       "Manual de {{contact.name}}",

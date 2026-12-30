@@ -76,6 +76,7 @@ import {
 } from "@/modules/conversations/decision-trail";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import {
+  answeredBy,
   loadedResponder,
   type Responder,
   responderBot,
@@ -220,8 +221,11 @@ function buildConversationsWhere(
   const where: Prisma.ConversationWhereInput = { sweepOnly: false };
   if (status) where.status = status;
   if (agentId !== undefined) {
-    where.inbox = {
-      OR: [{ agentId }, { observers: { some: { agentId } } }],
+    where.AND = {
+      OR: [
+        answeredBy(agentId),
+        { inbox: { observers: { some: { agentId } } } },
+      ],
     };
   }
   const term = q?.trim();

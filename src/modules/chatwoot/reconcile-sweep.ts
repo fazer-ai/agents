@@ -654,7 +654,8 @@ async function lineFor(
       turnId: crypto.randomUUID(),
       source: "inbox",
       conversationId: found?.conversationDbId ?? null,
-      agentId: found?.agentId ?? null,
+      // biome-ignore lint/plugin/one-conversation-responder: only when the read above failed, the agent this pass found on the inbox.
+      agentId: found === null ? inbox.agentId : found.agentId,
       inboxId: inbox.id,
       base,
     },

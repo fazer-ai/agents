@@ -4,7 +4,7 @@
 // `biome-ignore` at the line: those lines are the list (docs/chatwoot.md, "Who answers a conversation").
 //
 // Caught: `inbox.find*/count/groupBy/aggregate(...)` naming `agentId`, an `inbox: { ... }` selection or
-// filter naming it, a constant named `...INBOX...` holding one, `<something>Inbox.agentId`,
+// filter naming it, written in place or assigned (`where.inbox = ...`), a constant named `...INBOX...` holding one, `<something>Inbox.agentId`,
 // `const { agentId } = inbox`, SQL naming `inboxes` beside a bare `agent_id`, and `agent_id` through an
 // inbox alias (`i`, `bi`, `ib`, `inb`, `inbox`). Also `chatwootAgentBot.find*/count` whose `where` names
 // `agentId`: a bot looked up by its Chatwoot id or its route is another question. An `agentId` under `observers` is the watcher's, and passes.
@@ -35,7 +35,13 @@ or {
     },
     JsPropertyObjectMember(name = $o, value = $v) as $site where {
         $o <: r"inbox",
-        $v <: r"\{[\s\S]*",
+        $v <: contains or {
+            JsPropertyObjectMember(name = $n) as $p,
+            JsShorthandPropertyObjectMember(name = $n) as $p
+        } where { $n <: r"agentId", not $p <: within `observers: $x` }
+    },
+    JsAssignmentExpression(left = $l, right = $v) as $site where {
+        $l <: r"[\s\S]*\.\s*inbox",
         $v <: contains or {
             JsPropertyObjectMember(name = $n) as $p,
             JsShorthandPropertyObjectMember(name = $n) as $p

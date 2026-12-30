@@ -1556,6 +1556,34 @@ describe.skipIf(!dbUp)(
         expect(l.agentId).toBe(agentOf.get(FREE_WATCHER_BOT) as bigint);
     });
 
+    // With no agent on the inbox there is no responder's path to be delivered down: the watcher whose
+    // bot holds the conversation is delivered as a watcher, and reads.
+    test("a watcher whose bot holds a conversation of an inbox with no agent is its reader", async () => {
+      const inboxId = inboxRow.get(INBOX_HELD_WATCHER) as bigint;
+      await suDb.inbox.update({
+        where: { id: inboxId },
+        data: { agentId: null },
+      });
+      try {
+        await deliver({
+          convId: 961,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: HOLDING_WATCHER_BOT,
+          heldByBot: HOLDING_WATCHER_BOT,
+        });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        const lines = await readingLines(961);
+        expect(lines.length).toBeGreaterThan(0);
+        for (const l of lines)
+          expect(l.agentId).toBe(agentOf.get(HOLDING_WATCHER_BOT) as bigint);
+      } finally {
+        await suDb.inbox.update({
+          where: { id: inboxId },
+          data: { agentId: agentOf.get(OFF_RESPONDER_BOT) as bigint },
+        });
+      }
+    });
+
     // The delivery's own holder decides which watcher is held, as it decides which path the route
     // takes: a stored row that has not caught up does not leave the media unread.
     test.each([

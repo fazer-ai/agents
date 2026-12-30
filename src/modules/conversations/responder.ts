@@ -125,6 +125,11 @@ export async function responderBot(
   });
 }
 
+// The question the other way round, as a filter: the conversations this agent answers.
+export function answeredBy(agentId: bigint): Prisma.ConversationWhereInput {
+  return { inbox: { agentId } };
+}
+
 // The same question inside a sweep over conversations `c`: joins `i`, the conversation's inbox, and `a`,
 // the agent that answers it. A conversation nobody answers drops out.
 export const RESPONDER_JOIN_SQL =

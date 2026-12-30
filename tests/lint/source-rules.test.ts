@@ -47,6 +47,10 @@ const RESPONDER_READS = {
     "export const a = await db.conversation.findMany({ where: { inbox: { agentId: x } } });\n",
   "relation-filter-late":
     "export const a = await db.conversation.findMany({ where: { inbox: { chatwootInboxId: 7, agentId: x } } });\n",
+  "relation-assigned":
+    "export const w: any = {};\nw.inbox = { OR: [{ agentId: x }, { observers: { some: { agentId: x } } }] };\n",
+  "relation-conditional":
+    "export const a = await db.conversation.findMany({ where: { inbox: x ? { agentId: x } : undefined } });\n",
   "relation-comment":
     "export const a = await db.conversation.findMany({ select: { inbox: { /* its agent */ ...x, select: { agentId: true } } } });\n",
   constant: "export const INBOX_SELECT = { id: true, agentId: true };\n",

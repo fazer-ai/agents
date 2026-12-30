@@ -81,7 +81,7 @@ export async function mediaReaderFor(
   },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const { agentId, inbox } = await responderOf(
+    const { agentId: answering, inbox } = await responderOf(
       db,
       {
         conversation: { tenantId, conversationId: at.chatwootConversationId },
@@ -102,9 +102,9 @@ export async function mediaReaderFor(
       },
     );
     if (!inbox) return null;
-    const bound = agentId
+    const bound = answering
       ? await db.agent.findUnique({
-          where: { id: agentId },
+          where: { id: answering },
           select: { id: true, enabled: true, settings: true, mode: true },
         })
       : null;
@@ -156,7 +156,7 @@ export async function mediaReaderFor(
       : at.live.mirror
     : conv;
   const heldAsResponder = (agentId: bigint) =>
-    agentId !== null &&
+    bound !== null &&
     routing?.assigneeType === "AgentBot" &&
     routing.assigneeId != null &&
     routing.assigneeId === botOf(agentId);

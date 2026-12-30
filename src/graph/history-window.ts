@@ -1,5 +1,9 @@
 import type { BaseMessage } from "@langchain/core/messages";
-import { isHumanHandback, isUndeliveredReplyNote } from "./markers";
+import {
+  isHumanHandback,
+  isOtherAgentNote,
+  isUndeliveredReplyNote,
+} from "./markers";
 
 // Which slice of the persisted history travels to the model this turn. The thread is keyed per
 // contact-inbox, so it spans every conversation the contact had on that channel and nothing prunes
@@ -80,6 +84,17 @@ export function selectHistoryWindow(
     if (start > 0 && isHumanHandback(history[start - 1] as BaseMessage)) {
       start--;
     }
+    // What another agent did or wrote for the input being answered (./agent-view.ts) travels with it
+    // too: dropped, the reader does the same thing again. A hand-back note may stand before those.
+    const beforeNotes = start;
+    while (start > 0 && isOtherAgentNote(history[start - 1] as BaseMessage))
+      start--;
+    if (
+      start > 0 &&
+      start < beforeNotes &&
+      isHumanHandback(history[start - 1] as BaseMessage)
+    )
+      start--;
     // An undelivered-reply note at the edge, as the opener or right before it, brings back the
     // act it speaks of, from the message that act answered: the note says "the actions above", and
     // without them it names nothing the next turn can report. Over the ceiling when it has to be, for

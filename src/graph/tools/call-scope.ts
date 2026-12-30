@@ -6,14 +6,39 @@ import type { NoEffectReporter } from "./effect-free";
 // call's config (fence-report.ts) and the `onNoEffect` callback (effect-free.ts), which carries the
 // tool's name and no call. The scope ties either one to the invocation it happened in, so the graph
 // can keep the fact on that call's own result, whatever ids the batch carries.
-type CallStore = { didNothing: boolean; failed: boolean; handedBack: boolean };
+export interface CallWords {
+  // What the call says to the customer while it runs (`sayInCall`).
+  said: string[];
+  // The call took the turn's reply (`takeReplyInCall`).
+  tookReply: boolean;
+}
+export const noWords = (): CallWords => ({ said: [], tookReply: false });
+
+type CallStore = {
+  didNothing: boolean;
+  failed: boolean;
+  handedBack: boolean;
+  // Which call it is (`callKey`), null outside the graph.
+  callKey: string | null;
+  words: CallWords;
+};
 const scope = new AsyncLocalStorage<CallStore>();
+
+// What ties a call to its result: its id, or its tool's name when the provider gave none.
+export function callKey(id: string | null | undefined, name: string): string {
+  return id ? `id:${id}` : `name:${name}`;
+}
 
 // Runs one invocation and says whether the call was reported as having done nothing. `run` gets
 // the invocation's own marker, for a report that names its call (the reporter on the call's config):
 // that one is true wherever it fires, also from another call's context.
 export async function inCallScope<T>(
   run: (didNothing: () => void) => Promise<T>,
+  // Given by a caller that has to know what was said even when the call throws.
+  call: { callKey: string | null; words: CallWords } = {
+    callKey: null,
+    words: noWords(),
+  },
 ): Promise<{
   value: T;
   didNothing: boolean;
@@ -24,6 +49,7 @@ export async function inCallScope<T>(
     didNothing: false,
     failed: false,
     handedBack: false,
+    ...call,
   };
   const value = await scope.run(store, () =>
     run(() => {
@@ -48,8 +74,31 @@ export function asThisCall(): AsCall {
     didNothing: false,
     failed: false,
     handedBack: false,
+    callKey: null,
+    words: noWords(),
   };
   return (fn) => scope.run(store, fn);
+}
+
+// Called by a tool once a message it sent into THIS conversation has landed: the words exist nowhere
+// but in the call, and an agent that does not see the call still has to know they were said
+// (../agent-view.ts). Outside an invocation it is a no-op.
+export function sayInCall(text: string | undefined): void {
+  const said = text?.trim();
+  if (said) scope.getStore()?.words.said.push(said);
+}
+
+// Called by a transfer that decided what the customer reads, its own line or nothing: what the turn's
+// model writes after it is never sent, whether or not that line goes out in the end.
+export function takeReplyInCall(): void {
+  const store = scope.getStore();
+  if (store) store.words.tookReply = true;
+}
+
+// The call being run, for text that a tool leaves for the runtime to send later: what the
+// runtime sent is kept on that call's result (../refused-turn.ts, `rememberSaidInCalls`).
+export function currentCallKey(): string | null {
+  return scope.getStore()?.callKey ?? null;
 }
 
 // Called where a handler reports that the call did nothing. Outside an invocation it is a no-op.

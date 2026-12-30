@@ -68,8 +68,9 @@ export function findQuoteTarget(
   return hit ? { id: hit.id, snippet: quoteSnippet(hit.text) } : null;
 }
 
+// On the tool's result, or on the reply itself when the reader does not see the call
+// (./agent-view.ts).
 function quoteOf(m: BaseMessage): string | null {
-  if (m.getType() !== "tool") return null;
   const v = m.additional_kwargs?.[QUOTE_MARK];
   return typeof v === "string" && v ? v : null;
 }
@@ -146,10 +147,7 @@ export function quotedHistory(messages: BaseMessage[]): BaseMessage[] {
       return m;
     }
     const quoted = quoteOf(m);
-    if (quoted) {
-      pending = quoted;
-      return m;
-    }
+    if (quoted) pending = quoted;
     if (type !== "ai") return m;
     const text = textOf(m.content);
     if (!text.trim()) return m;

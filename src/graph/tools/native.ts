@@ -140,9 +140,11 @@ import {
   type AsCall,
   acted,
   asThisCall,
+  currentCallKey,
   didNothing,
   handedBack,
   type Outcome,
+  takeReplyInCall,
 } from "./call-scope";
 import {
   CONVERSATION_PRIORITY_VALUES,
@@ -253,6 +255,9 @@ export interface HandoffTurnState {
   // `customerMessage` is the operator's hand-over message, set by an output check that handed the
   // conversation over, not a line the model wrote: it keeps Chatwoot's Liquid instead of being escaped.
   readonly lineByOperator?: boolean;
+  // The call that made the transfer, null when no call did (a guardrail's, the turn limit's). Its
+  // result keeps the line once it is sent (../refused-turn.ts, `rememberSaidInCalls`).
+  readonly callKey?: string | null;
   // THIS turn changed the conversation's owner itself: its transfer, or the nudge's IMMEDIATE close
   // (the reactive turn defers its close past the graph). Two marks, because they answer different
   // things: `ownerChanged` is set when a change LANDED and never cleared, and `ownerChangesInFlight`
@@ -324,6 +329,8 @@ export function reserveHandoff(
         own.customerMessage = record.line;
         own.lineByOperator = record.byOperator;
         own.declinedToSpeak = record.silent;
+        own.callKey = currentCallKey();
+        if (record.line || record.silent) takeReplyInCall();
       }
       own.completed = true;
       end();
@@ -497,6 +504,8 @@ export interface PendingAttachment {
   mime: string;
   fileName: string;
   caption?: string;
+  // The call that queued it, whose result keeps the caption once it is sent (`rememberSaidInCalls`).
+  callKey?: string | null;
   // Position in the model's tool-call order, not in download-completion order.
   order: number;
   // Which tool queued it. Read by the delivery loop for the flow line and for the failure message:
@@ -3687,6 +3696,7 @@ function sendImageTool(ctx: ToolCtx) {
           mime: res.mime,
           fileName: res.fileName,
           caption: caption?.trim() || undefined,
+          callKey: currentCallKey(),
           order,
           tool: "send_image",
           kind: "image",

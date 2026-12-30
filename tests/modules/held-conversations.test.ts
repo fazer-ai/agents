@@ -2745,8 +2745,8 @@ describe.skipIf(!dbUp)(
       ["with another tool asked for", true, WAIT],
       ["with another tool asked for", false, WAIT],
     ] as const) {
-      // The next agent reads the wait message as somebody's reply, so its retry would answer nothing.
-      const team = swaps && ack !== null;
+      // The next agent does not read what this one did, so its retry could do it again.
+      const team = swaps;
       test(`an agent acts outside${ack ? " and says it will look" : ""}${swaps ? ", the inbox changes agents" : ""}, and the deadline comes ${what}: ${team ? "the team gets it, with a note" : "the retry reads the result and answers, once"}`, async () => {
         const id = await caughtTurn(1901);
         const tool = await toolThenFailure(ack, {});

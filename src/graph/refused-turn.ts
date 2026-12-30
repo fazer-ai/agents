@@ -1,7 +1,8 @@
 import {
-  AIMessage,
+  type AIMessage,
   type BaseMessage,
   RemoveMessage,
+  type ToolMessage,
 } from "@langchain/core/messages";
 import type { ToolCall } from "@langchain/core/messages/tool";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
@@ -18,7 +19,12 @@ import {
   isCalledOffToolResult,
   isNudgeTurn,
   isUnranToolResult,
+  markedByAgent,
+  markedSaid,
   pairedResults,
+  type SaidInCall,
+  sentInPlace,
+  stampedAgentId,
 } from "./markers";
 import {
   claimIngestWrite,
@@ -27,6 +33,7 @@ import {
   type ThreadOwner,
 } from "./thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "./thread-state";
+import { callKey } from "./tools/call-scope";
 import { carriesSensitiveTool, markedSensitive } from "./tools/sensitive";
 
 // What a proactive turn leaves behind when it is refused after it was generated. The graph
@@ -388,6 +395,12 @@ export async function undoRefusedTurn(params: {
                   turnActedBeforeItsReply(produced, params.inertTools)
                 ? params.undeliveredNote(first)
                 : null;
+        // Words in the reply's place are the agent's that wrote it. The run can open on a step an
+        // earlier attempt left, so it is read off the reply, the last of it.
+        const author = current.find((m) => m.id === decided.ids.at(-1));
+        const owner = author ? stampedAgentId(author) : null;
+        if (written?.getType() === "ai" && owner !== null)
+          markedByAgent(written, owner);
         // What takes a removed message's place keeps its sensitive mark: a screening's replacement can
         // repeat what a draft that asked for a sensitive tool said, and nothing else in the thread
         // may carry the sign (an unparsed call has no result to carry it).
@@ -482,6 +495,77 @@ export async function writeUnwrittenReplacements(params: {
   });
 }
 
+// A text a call left for the runtime to send, once it was sent.
+export interface SentForCall extends SaidInCall {
+  callKey: string;
+}
+
+// Keeps on each call's result what the runtime sent for it: a caption, the closing line of a
+// transfer. The graph had finished when they went out, so the results are already in the thread and are
+// written again under their own ids, with the same content. `held`: the caller still holds the
+// thread, so no other write can be under way and there is nothing to wait for or to lose to; without
+// it the write goes under `exclusiveChannelWrite`. Best-effort and loud: the customer has the message,
+// and what a miss costs is another agent not knowing it was said.
+export async function rememberSaidInCalls(params: {
+  checkpointer: BaseCheckpointSaver | Promise<BaseCheckpointSaver>;
+  graphThreadId: string;
+  sent: readonly SentForCall[];
+  held?: boolean;
+  owner?: ThreadOwner | null;
+  base?: PrismaClient;
+  reservation?: TurnReservation;
+  logPrefix: "turn" | "agentNudge";
+}): Promise<void> {
+  if (params.sent.length === 0) return;
+  const { graphThreadId, logPrefix } = params;
+  const threadCfg = { configurable: { thread_id: graphThreadId } };
+  const write = async (): Promise<"written" | "gone"> => {
+    const graph = buildThreadStateGraph(await params.checkpointer);
+    const current = ((
+      (await graph.getState(threadCfg)).values as
+        | { messages?: BaseMessage[] }
+        | undefined
+    )?.messages ?? []) as BaseMessage[];
+    const results = new Set<BaseMessage>();
+    for (const { callKey: key, ...said } of params.sent) {
+      // The last one: a provider may number its calls again on every turn.
+      const result = current.findLast(
+        (m) =>
+          m.getType() === "tool" &&
+          callKey((m as ToolMessage).tool_call_id, String(m.name)) === key,
+      );
+      if (result) results.add(markedSaid(result, [said]));
+    }
+    if (results.size === 0) return "gone";
+    await graph.updateState(
+      threadCfg,
+      { messages: [...results] },
+      THREAD_STATE_NODE,
+    );
+    return "written";
+  };
+  try {
+    const done = params.held
+      ? await write()
+      : await exclusiveChannelWrite<"written" | "gone" | "busy">(
+          params,
+          "busy",
+          write,
+        );
+    if (done !== "written")
+      logger.warn(
+        `${logPrefix} could not keep what a call said to the customer: thread=%s reason=%s`,
+        graphThreadId,
+        done,
+      );
+  } catch (err) {
+    logger.warn(
+      { err, thread: graphThreadId },
+      `${logPrefix}: could not keep what a call said to the customer`,
+    );
+  }
+}
+
 // How a post-generation stretch ended: `undo` says the generated text never reached the customer
 // and has to leave the checkpoint. Built only through `settlement`, never as a literal.
 export interface Settled<O extends string> {
@@ -566,7 +650,7 @@ export async function rememberWhatWasSent(params: {
     // NOTE: nothing sent still leaves an empty assistant message on the draft's id: the prompt drops
     // it, and the turn keeps its terminal message, which is what a transcript rebuilt from the
     // thread reads as "no reply" instead of falling back to text written beside a tool call.
-    replacement: (id: string) => new AIMessage({ content: sent, id }),
+    replacement: (id: string) => sentInPlace(sent, id),
   }).catch((err) => {
     logger.warn(
       { err, thread: params.graphThreadId },

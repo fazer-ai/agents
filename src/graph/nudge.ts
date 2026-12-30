@@ -1,4 +1,4 @@
-import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import type { BaseMessage } from "@langchain/core/messages";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
@@ -102,6 +102,7 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { recordTurnDelivery } from "@/modules/turn-limit/service";
+import { ownTurnView } from "./agent-view";
 import {
   hiddenNotesDetail,
   hiddenNotesThisTurn,
@@ -127,6 +128,7 @@ import {
   humanHandbackMessage,
   isNudgeTurn,
   nudgeMessage,
+  sentInPlace,
   turnWasCalledOff,
   type UndeliveredProactiveReason,
   undeliveredProactiveNote,
@@ -142,7 +144,9 @@ import {
   loadAgentConfig,
 } from "./prepare";
 import {
+  rememberSaidInCalls,
   rollBackRefusedTurn,
+  type SentForCall,
   type Settled,
   settlement,
   undoRefusedTurn,
@@ -2389,6 +2393,23 @@ async function runAgentNudgeBody(
     return { name: payload.name, content: payload.content };
   };
 
+  // The line as it went out, for the result of the call that wrote it. The thread is released by the time
+  // the line is delivered, except when the graph threw, so the write waits for the release.
+  const sentForCalls: SentForCall[] = [];
+  const saidForTransfer = (text: string) => {
+    if (handoffState.callKey)
+      sentForCalls.push({ callKey: handoffState.callKey, text, closing: true });
+  };
+  const rememberSaid = () =>
+    rememberSaidInCalls({
+      checkpointer,
+      graphThreadId,
+      sent: sentForCalls.splice(0),
+      owner: graphOwner,
+      base,
+      logPrefix: "agentNudge",
+    });
+
   // What the transfer promised the customer, delivered on the way OUT of the turn, whatever
   // the way out is: the tool can complete the transfer and the model's next step then throw, and no
   // later attempt could deliver the line (the conversation reads `open` from the moment the tool set
@@ -2412,6 +2433,7 @@ async function runAgentNudgeBody(
       const sent = await sendHandoffTemplate();
       if (sent === "stale") return "stale" as const;
       delivered = true;
+      if (sent) saidForTransfer(sent.content);
       await client.sendPrivateNote(
         conversationId,
         `${sent ? outsideWindowHandoffSentNotePrefix(sent.name) : OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}${handoffState.lineByOperator ? line : literalForChatwoot(line)}`,
@@ -2444,6 +2466,7 @@ async function runAgentNudgeBody(
       const signedLine = sign(line2, !line2ByOperator);
       delivered = true;
       keepSentId(await client.sendMessage(conversationId, signedLine));
+      saidForTransfer(line2);
       await recordProactiveSpeech();
       logger.info(
         "agentNudge handed off: conv=%s source=%s",
@@ -2923,6 +2946,7 @@ async function runAgentNudgeBody(
         );
       }
     } else if (claimedGraphThread) clearTurnInFlight(graphThreadId);
+    await rememberSaid();
   }
   // The rollback of a refused stretch. It never decides WHETHER to roll back: `undoRefusedTurn`
   // reads the channel, so a turn that ran a tool, or whose messages another writer already took,
@@ -3027,7 +3051,7 @@ async function runAgentNudgeBody(
     }
   };
   const rememberTemplateSent = (sent: string) =>
-    replaceDraft((id) => new AIMessage({ content: sent, id }), "template");
+    replaceDraft((id) => sentInPlace(sent, id), "template");
   const rememberDraftNoted = (
     reason: UndeliveredProactiveReason,
     draft: string,
@@ -3058,8 +3082,13 @@ async function runAgentNudgeBody(
     // Silence via the explicit sentinel / narrated-emptiness guard (never post that), else strip any
     // stray sentinel occurrence from a real reply so it can't leak into the customer message.
     const drafted = proactiveReply(lastAssistantText(result.messages));
+    // What this turn's agent wrote and did (runtime.ts gives the reason).
+    const ownMessages = ownTurnView(
+      result.messages as BaseMessage[],
+      cfg.agentId,
+    );
     turnValues.read(result.messages);
-    const hiddenNotes = hiddenNotesThisTurn(result.messages as BaseMessage[]);
+    const hiddenNotes = hiddenNotesThisTurn(ownMessages);
     if (hiddenNotes.length > 0)
       emitFlowEvent(flow, {
         stage: "generate",
@@ -3151,7 +3180,7 @@ async function runAgentNudgeBody(
     const restored =
       heldDraft !== null &&
       !(canMessagePre && canMessagePost && sendModeNow() === "freeform") &&
-      chosenSilence(result.messages as BaseMessage[]) === null
+      chosenSilence(ownMessages) === null
         ? proactiveReply(heldDraft).text
         : "";
     const jsonRestored = restored !== "" && !saysNothing(restored);
@@ -3173,6 +3202,7 @@ async function runAgentNudgeBody(
     // transfer spoke for this turn) and no ownership to protect (we just handed it over). It does
     // respect the 24h service window.
     const promised = await deliverPromisedLine();
+    await rememberSaid();
     // NOTE: "stale" leaves through its own door, the difference between ending the episode and
     // continuing it: `followUpHandler` stamps `lastFollowUpAt` on a silent turn AND arms the next step,
     // so a retired run reporting silence would write its watermark onto the conversation /reset
@@ -3220,7 +3250,7 @@ async function runAgentNudgeBody(
         canMessagePost &&
         !handoffState.completed &&
         !resolvedThisTurn(result.messages as BaseMessage[])
-          ? chosenSilence(result.messages as BaseMessage[])
+          ? chosenSilence(ownMessages)
           : null;
       const handover = chosen ? skipHandoverKind(chosen, true) : null;
       if (handover && (await stillWanted())) {
@@ -3450,7 +3480,7 @@ async function runAgentNudgeBody(
         // thread, so the next turn builds on what the customer read.
         if (screened !== reply)
           await replaceDraft(
-            (id) => new AIMessage({ content: screened, id }),
+            (id) => sentInPlace(screened, id),
             "screened reply",
           );
         logger.info(

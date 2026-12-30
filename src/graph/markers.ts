@@ -22,6 +22,7 @@ type SystemMarker =
   | "human_agent"
   | "human_handback"
   | "undelivered_reply"
+  | "other_agent"
   | "undelivered_proactive"
   | "called_off"
   | "turn_review_veto"
@@ -67,6 +68,102 @@ export function conversationStamp(
 export function stampedConversationId(message: BaseMessage): number | null {
   const raw = message.additional_kwargs?.[CONVERSATION_KWARG];
   return typeof raw === "number" ? raw : null;
+}
+
+// The agent that wrote an assistant message, made its calls or got a tool result: the one the turn
+// started with, whoever answers the inbox when it ends (src/graph/graph.ts). A message without it is
+// the inbox's agent's (./agent-view.ts). A string, since the id is a bigint. Inert on the wire, like
+// the stamp above.
+const AGENT_KWARG = "fazerAgentId";
+
+export function agentStamp(agentId: string): Record<string, unknown> {
+  return { [AGENT_KWARG]: agentId };
+}
+
+export function stampedAgentId(message: BaseMessage): string | null {
+  const raw = message.additional_kwargs?.[AGENT_KWARG];
+  return typeof raw === "string" && raw.length > 0 ? raw : null;
+}
+
+// In place, as the other marks of a message the graph just built.
+export function markedByAgent<M extends BaseMessage>(
+  message: M,
+  agentId: string,
+): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    ...agentStamp(agentId),
+  };
+  return message;
+}
+
+// What a call said to the customer in this conversation, kept on its result: a holding message, a
+// caption, the closing line of a transfer. The thread has those words only inside the call, which
+// another agent does not receive (./agent-view.ts). The text is what went out, after the checks, and
+// a send that did not land leaves nothing. `closing`: it was the turn's reply, so nothing the
+// model wrote after it was sent. Inert on the wire, like the stamps above.
+export interface SaidInCall {
+  text: string;
+  closing?: true;
+}
+const SAID_KWARG = "fazerSaid";
+
+export function saidInCall(message: BaseMessage): SaidInCall[] {
+  const raw = message.additional_kwargs?.[SAID_KWARG];
+  return Array.isArray(raw) ? (raw as SaidInCall[]) : [];
+}
+
+export function markedSaid<M extends BaseMessage>(
+  message: M,
+  said: readonly SaidInCall[],
+): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [SAID_KWARG]: [...saidInCall(message), ...said],
+  };
+  return message;
+}
+
+// A transfer that decided what the customer reads: its own line, or nothing. What the turn's model wrote
+// after it was never sent, also when the line itself did not go out. Inert on the wire too.
+const TOOK_REPLY_KWARG = "fazerTookReply";
+export function markedTookReply<M extends BaseMessage>(message: M): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [TOOK_REPLY_KWARG]: true,
+  };
+  return message;
+}
+export const tookTheReply = (message: BaseMessage): boolean =>
+  message.additional_kwargs?.[TOOK_REPLY_KWARG] === true;
+
+// The text a check or the channel's rule stood in the draft's place, which is what the customer received
+// (./refused-turn.ts, `rememberWhatWasSent`). After a closing line it is the one text of the turn that
+// did go out. Inert on the wire, like the stamps above.
+const SENT_IN_PLACE_KWARG = "fazerSentInPlace";
+
+export function sentInPlace(content: string, id: string): AIMessage {
+  return new AIMessage({
+    content,
+    id,
+    additional_kwargs: { [SENT_IN_PLACE_KWARG]: true },
+  });
+}
+
+export function wasSentInPlace(message: BaseMessage): boolean {
+  return message.additional_kwargs?.[SENT_IN_PLACE_KWARG] === true;
+}
+
+// On the copy another agent reads of a step whose calls were left out: the text stood beside a call, so
+// nothing proves the customer received it, as `contextWindow` holds for a step with its calls.
+const BESIDE_CALL_KWARG = "fazerBesideCall";
+
+export function besideCallStamp(): Record<string, unknown> {
+  return { [BESIDE_CALL_KWARG]: true };
+}
+
+export function wasBesideCall(message: BaseMessage): boolean {
+  return message.additional_kwargs?.[BESIDE_CALL_KWARG] === true;
 }
 
 // When a message was sent, stamped on it as the instant Chatwoot recorded. The model sees it rendered
@@ -467,6 +564,69 @@ export function undeliveredReplyNote(
 
 export function isUndeliveredReplyNote(message: BaseMessage): boolean {
   return hasMarker(message, "undelivered_reply");
+}
+
+// The notes an agent reads about another agent of the same inbox. Built as the history is read
+// (./agent-view.ts) and never stored: the agent they speak of reads the thread as it is.
+//
+// The note above, for an agent that does not see the actions it points to.
+export const OTHER_AGENT_ACTED_NOTE =
+  "(Contexto do sistema: outro agente desta conversa executou ações neste ponto, que não aparecem aqui, e a resposta sobre elas não chegou ao cliente, porque uma mensagem nova dele chegou antes do envio. O cliente ainda não sabe o resultado dessas ações.)";
+
+export function otherAgentActedNote(note: BaseMessage): HumanMessage {
+  return new HumanMessage({
+    ...(note.id === undefined ? {} : { id: note.id }),
+    content: OTHER_AGENT_ACTED_NOTE,
+    additional_kwargs: {
+      ...note.additional_kwargs,
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+// What another agent wrote while it tried to answer the message this one is answering now.
+export const OTHER_AGENT_ATTEMPT_NOTE =
+  "(Contexto do sistema: outro agente desta conversa escreveu o texto abaixo ao tentar responder à mensagem seguinte. O cliente pode não ter recebido esse texto.)";
+
+export function otherAgentAttemptNote(text: string): HumanMessage {
+  return new HumanMessage({
+    content: `${OTHER_AGENT_ATTEMPT_NOTE}\n\n${text}`,
+    additional_kwargs: {
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+// What another agent did send while it tried to answer that message: a holding message, a caption.
+export const OTHER_AGENT_SAID_NOTE =
+  "(Contexto do sistema: outro agente desta conversa enviou o texto abaixo ao cliente ao tentar responder à mensagem seguinte.)";
+
+export function otherAgentSaidNote(text: string): HumanMessage {
+  return new HumanMessage({
+    content: `${OTHER_AGENT_SAID_NOTE}\n\n${text}`,
+    additional_kwargs: {
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+// Actions of another agent whose turn ended with nothing written after them: it failed, or the process
+// died, and no note of its own says so. Without this the reader has no sign they were done, and does
+// them again. True wherever it stands, ahead of the input or where the turn ended.
+export const OTHER_AGENT_UNTOLD_NOTE =
+  "(Contexto do sistema: outro agente desta conversa já executou ações que não aparecem aqui, e o cliente pode ainda não saber o resultado delas.)";
+
+export function otherAgentUntoldNote(): HumanMessage {
+  return new HumanMessage({
+    content: OTHER_AGENT_UNTOLD_NOTE,
+    additional_kwargs: {
+      [MARKER_KWARG]: "other_agent" satisfies SystemMarker,
+    },
+  });
+}
+
+export function isOtherAgentNote(message: BaseMessage): boolean {
+  return hasMarker(message, "other_agent");
 }
 
 // What stands where a proactive turn's draft was, when the draft became a private note instead of

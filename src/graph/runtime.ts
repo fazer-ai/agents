@@ -134,6 +134,7 @@ import {
   turnLimitSettingsUrl,
   turnLimitVerdict,
 } from "@/modules/turn-limit/service";
+import { ownTurnView } from "./agent-view";
 import {
   hiddenNotesDetail,
   hiddenNotesThisTurn,
@@ -195,8 +196,10 @@ import {
 } from "./prepare";
 import {
   actedToolNames,
+  rememberSaidInCalls,
   rememberWhatWasSent,
   rollBackRefusedTurn,
+  type SentForCall,
   type Settled,
   settlement,
   turnActed,
@@ -783,6 +786,9 @@ async function deliverPendingAttachments(
   conversationId: number,
   turnState: TurnState,
   flow: FlowContext,
+  // Takes each caption that went out, with the call that wrote it. Filled here and not returned, so
+  // no caller can deliver a caption and lose it.
+  sentForCalls: SentForCall[],
   document?: { tenantId: bigint; base: PrismaClient },
   // Asked before each attachment: a run called off after the second file must not post the third.
   calledOff: () => Promise<boolean> = async () => false,
@@ -871,6 +877,8 @@ async function deliverPendingAttachments(
         },
       );
       sent = true;
+      if (file.callKey && file.caption)
+        sentForCalls.push({ callKey: file.callKey, text: file.caption });
       emitFlowEvent(flow, {
         stage: "tool",
         status: "ok",
@@ -2199,6 +2207,8 @@ async function runScopedTurnBody(
   let deliveredBalloons: number | null = null;
   // Whether a file reached the customer; an attachment-only turn leaves the balloons null.
   let sentAttachment = false;
+  // What went out for a call of this turn, kept on its result before the thread is released.
+  const sentForCalls: SentForCall[] = [];
   // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
   let sendUnconfirmed = false;
   // What this turn handed to Chatwoot, by which a send in doubt is settled later.
@@ -2293,6 +2303,12 @@ async function runScopedTurnBody(
         return;
       }
       deliveredBalloons = delivered.delivered;
+      if (handoffState.callKey)
+        sentForCalls.push({
+          callKey: handoffState.callKey,
+          text: screened,
+          closing: true,
+        });
     } catch (e) {
       // NOTE: Best-effort: the transfer succeeded, so an error would stamp lastError on a thread a
       // human already owns, and on the failure path would mask the error that ended the turn.
@@ -3057,6 +3073,12 @@ async function runScopedTurnBody(
       await deliverHandoffPromise();
       throw e;
     });
+    // What this turn's agent wrote and did, for every reader below that sends or decides something of
+    // it. The rollbacks read `result.messages`, the thread itself.
+    const ownMessages = ownTurnView(
+      result.messages as BaseMessage[],
+      loaded.agentId,
+    );
     // NOTE: The model is done calling tools, so a tool that failed on every call is now the turn's
     // outcome and gets its one `warn`.
     toolLogger.settle();
@@ -3068,7 +3090,7 @@ async function runScopedTurnBody(
     if (silenceRetryOutcome) {
       const outcome =
         silenceRetryOutcome === "skip_reply" || silenceRetryOutcome === "tools"
-          ? silenceWasChosen(result.messages as BaseMessage[])
+          ? silenceWasChosen(ownMessages)
             ? "skip_reply"
             : "tools"
           : silenceRetryOutcome;
@@ -3078,9 +3100,7 @@ async function runScopedTurnBody(
         detail: { silenceRetry: outcome },
       });
     }
-    const thinkingDropped = thinkingDroppedThisTurn(
-      result.messages as BaseMessage[],
-    );
+    const thinkingDropped = thinkingDroppedThisTurn(ownMessages);
     if (thinkingDropped > 0)
       emitFlowEvent(flow, {
         stage: "generate",
@@ -3088,7 +3108,7 @@ async function runScopedTurnBody(
         detail: { thinkingDropped },
       });
     turnValues.read(result.messages);
-    const hiddenNotes = hiddenNotesThisTurn(result.messages as BaseMessage[]);
+    const hiddenNotes = hiddenNotesThisTurn(ownMessages);
     if (hiddenNotes.length > 0)
       emitFlowEvent(flow, {
         stage: "generate",
@@ -3108,9 +3128,7 @@ async function runScopedTurnBody(
         produced: result.messages,
         kind: "reactive",
         inertTools,
-        draftBeside: draftWasRecovered
-          ? recoveredDraftOf(result.messages as BaseMessage[])
-          : null,
+        draftBeside: draftWasRecovered ? recoveredDraftOf(ownMessages) : null,
         after: claimsReleased,
         reservation: params.reservation,
         // NOTE: Run once the claims are released, when a turn on another replica may start, so it
@@ -3230,7 +3248,7 @@ async function runScopedTurnBody(
         // The same filter as any reply: a line that reduces to the silence token is silence, and one
         // carrying JSON the agent may not send is no reply (the graph already reported it).
         const recovered = customerFacingReply(
-          replyWrittenThisTurn(result.messages as BaseMessage[], {
+          replyWrittenThisTurn(ownMessages, {
             blockJson: !loaded.allowJsonReply,
           }),
         );
@@ -3240,7 +3258,7 @@ async function runScopedTurnBody(
           draftWasRecovered = true;
         }
       }
-      await deliverHandoffPromise(result.messages as BaseMessage[]);
+      await deliverHandoffPromise(ownMessages);
 
       // Re-check the live assignee before posting. A small TOCTOU remains between this read and the
       // POST, which is a network call and cannot share a transaction with the read; single-replica
@@ -3406,7 +3424,7 @@ async function runScopedTurnBody(
           attachments: outgoingFiles,
           model: fallbackAnswered ? "fallback" : "primary",
           toolCalls: turnToolCalls(
-            result.messages,
+            ownMessages,
             loaded.guardrails.external.sendToolValues,
           ),
         });
@@ -3434,7 +3452,7 @@ async function runScopedTurnBody(
         const handOverIfOwed = async (closed: boolean): Promise<void> => {
           if (closed || handoffState?.completed === true) return;
           if (await writeCalledOff()) return;
-          const msgs = result.messages as BaseMessage[];
+          const msgs = ownMessages;
           const row = await handoverRow(
             base,
             tenantId,
@@ -3470,6 +3488,7 @@ async function runScopedTurnBody(
           conversationId,
           turnState,
           flow,
+          sentForCalls,
           { tenantId: params.tenantId, base },
           writeCalledOff,
           claimBeforeSend,
@@ -3497,9 +3516,7 @@ async function runScopedTurnBody(
         // An empty completion looks like a declared silence here, and must not let the deferred
         // resolve close an unanswered conversation. Read from the tool's mark, bounded at this turn
         // (`silenceWasChosen`): an earlier `skip_reply` in the shared thread authorises nothing now.
-        const silenceChosen = silenceWasChosen(
-          result.messages as BaseMessage[],
-        );
+        const silenceChosen = silenceWasChosen(ownMessages);
         if (silenceChosen) await rememberSilence();
         const unexplained = silenceIsUnexplained({
           delivered: sent,
@@ -3531,8 +3548,7 @@ async function runScopedTurnBody(
         if (
           handoffState?.completed !== true &&
           silenceChosen &&
-          chosenSilence(result.messages as BaseMessage[])?.reason ===
-            "acknowledged" &&
+          chosenSilence(ownMessages)?.reason === "acknowledged" &&
           (await answersTheReopen(
             client,
             conversationId,
@@ -3591,6 +3607,7 @@ async function runScopedTurnBody(
         conversationId,
         turnState,
         flow,
+        sentForCalls,
         { tenantId: params.tenantId, base },
         writeCalledOff,
         claimBeforeSend,
@@ -3726,16 +3743,20 @@ async function runScopedTurnBody(
         ? refused("agent-changed")
         : reached;
     // A turn the deadline ended with no error is answered by its retry, which reads what it did. Not when
-    // it had told the customer to wait: the next agent reads that as the reply.
+    // it had told the customer to wait: the next agent reads that as the reply. Nor when the retry is
+    // another agent's, which does not read what this one did (./agent-view.ts).
+    const cutByDeadline = ended.outcome === "stale" && pastDeadline();
     if (
       acted &&
-      ((ended.outcome === "stale" &&
-        pastDeadline() &&
-        turnState.spokeOutsideTheReply === true) ||
+      (cutByDeadline ||
         ((ended.outcome === "empty" || ended.outcome === "blocked") &&
-          !silenceWasChosen(result.messages as BaseMessage[])))
+          !silenceWasChosen(ownMessages)))
     )
-      await settleCutTurn(true, false, true);
+      await settleCutTurn(
+        true,
+        false,
+        !cutByDeadline || turnState.spokeOutsideTheReply === true,
+      );
     if (!ended.undo && sentInDraftsPlace !== null)
       replacedProduced = result.messages as BaseMessage[];
     // NOTE: A record for whoever reads the conversation, at `info`: the next turn tells the customer
@@ -3784,6 +3805,16 @@ async function runScopedTurnBody(
       );
     throw err;
   } finally {
+    // NOTE: Before anything is released: the next turn on this thread is waiting for it, and may be
+    // another agent's.
+    if (sentForCalls.length > 0)
+      await rememberSaidInCalls({
+        checkpointer: params.deps?.checkpointer ?? getCheckpointer(),
+        graphThreadId,
+        sent: sentForCalls,
+        held: true,
+        logPrefix: "turn",
+      });
     clearTurnInFlight(threadId);
     // NOTE: With no durable claim there is nothing left to release, and a next turn on this thread
     // waits on neither the queue nor a claim, so the rollback must not wait on the delivery record.
@@ -3872,7 +3903,7 @@ async function runScopedTurnBody(
         produced: replacedProduced,
         sent: sentInDraftsPlace,
         draftBeside: draftWasRecovered
-          ? recoveredDraftOf(replacedProduced)
+          ? recoveredDraftOf(ownTurnView(replacedProduced, loaded.agentId))
           : null,
         owner: graphOwner,
         base,

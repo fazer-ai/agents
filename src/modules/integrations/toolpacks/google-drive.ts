@@ -1,7 +1,7 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { z } from "zod";
 import logger from "@/api/lib/logger";
-import { acted, didNothing } from "@/graph/tools/call-scope";
+import { acted, didNothing, sayInCall } from "@/graph/tools/call-scope";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fetchBounded, fetchBoundedBytes } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
@@ -325,6 +325,7 @@ function buildSendFileTool(
           input.caption ? { caption: literalForChatwoot(input.caption) } : {},
         );
         ctx.chatwoot.onSent?.();
+        sayInCall(input.caption);
       } catch (err) {
         logger.warn({ err }, "drive: send file delivery failed");
         return toolFailure(

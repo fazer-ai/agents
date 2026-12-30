@@ -16,6 +16,7 @@ import {
   isHumanAgentTurn,
   isHumanHandback,
   isNudgeTurn,
+  isOtherAgentNote,
   isProactiveRecord,
   isUndeliveredProactiveNote,
   isUndeliveredReplyNote,
@@ -674,6 +675,7 @@ export function customerTurn(turn: readonly BaseMessage[]): CustomerMessages {
       isProactiveRecord(m) ||
       isHumanHandback(m) ||
       isUndeliveredReplyNote(m) ||
+      isOtherAgentNote(m) ||
       isUndeliveredProactiveNote(m)
     )
       continue;

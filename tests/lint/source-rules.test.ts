@@ -62,6 +62,10 @@ const RESPONDER_READS = {
   "sql-table":
     "export const a = await db.$queryRawUnsafe('SELECT agent_id FROM inboxes WHERE id = $1', x);\n",
   bot: "export const a = await db.chatwootAgentBot.findFirst({ where: { chatwootInstanceId: x, agentId: x } });\n",
+  "bot-where-variable":
+    "export const a = await db.chatwootAgentBot.findUnique({ where: x });\n",
+  "bot-where-shorthand":
+    "const where = x;\nexport const a = await db.chatwootAgentBot.findFirst({ where, select: { id: true } });\n",
   "bot-composite":
     "export const a = await db.chatwootAgentBot.findUnique({ where: { tenantId_chatwootInstanceId_agentId: { tenantId: x, chatwootInstanceId: x, agentId: x } } });\n",
   "sql-fragment": "export const a = x.sql`AND bi.agent_id = 1`;\n",

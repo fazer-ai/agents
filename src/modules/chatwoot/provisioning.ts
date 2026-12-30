@@ -201,6 +201,7 @@ export async function ensureAgentBot(
   };
 
   const existing = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    // biome-ignore lint/plugin/one-conversation-responder: provisioning the agent's bot on the account.
     db.chatwootAgentBot.findUnique({
       where: key,
       select: {
@@ -354,6 +355,7 @@ export async function ensureAgentBot(
       created.id,
     );
     const winner = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      // biome-ignore lint/plugin/one-conversation-responder: provisioning the agent's bot on the account.
       db.chatwootAgentBot.findUniqueOrThrow({
         where: key,
         select: { chatwootAgentBotId: true, accessToken: true },
@@ -429,6 +431,7 @@ async function repointOnce(
     );
   for (let attempt = 0; attempt < REPOINT_ATTEMPTS; attempt++) {
     const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      // biome-ignore lint/plugin/one-conversation-responder: rotating the route of this bot row, whatever it answers.
       db.chatwootAgentBot.findFirst({
         where,
         select: { webhookRouteTokenHash: true },

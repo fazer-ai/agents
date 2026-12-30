@@ -7,10 +7,10 @@
 // filter naming it, written in place or assigned (`where.inbox = ...`), a constant named `...INBOX...` holding one, `<something>Inbox.agentId`,
 // `const { agentId } = inbox`, SQL naming `inboxes` beside a bare `agent_id`, and `agent_id` through an
 // inbox alias (`i`, `bi`, `ib`, `inb`, `inbox`). Also `chatwootAgentBot.find*/count` whose `where` names
-// `agentId`: a bot looked up by its Chatwoot id or its route is another question. An `agentId` under `observers` is the watcher's, and passes.
+// `agentId` or is a variable: a bot looked up by its Chatwoot id or its route is another question. An `agentId` under `observers` is the watcher's, and passes.
 // Not caught: a selection built in a constant of another name, or a `find` with no `select`, when the
 // row is read through a name that does not end in `inbox`; SQL that hides the table or the column in an
-// interpolation, or gives the inbox another alias; a bot read whose `where` is a variable, or in SQL; whether
+// interpolation, or gives the inbox another alias; a bot read in SQL; whether
 // the reason on a listed line is true, which only a reader can tell; and Chatwoot's own answer (`inboxAgentBotId`), which
 // is not this column.
 language js;
@@ -25,12 +25,18 @@ or {
     },
     JsCallExpression(callee = $c) as $site where {
         $c <: r"(?:[\s\S]*[^A-Za-z0-9_$])?chatwootAgentBot\s*\.\s*(?:find[A-Za-z]*|count)",
-        $site <: contains JsPropertyObjectMember(name = $w, value = $by) where {
-            $w <: r"where",
-            $by <: contains or {
-                JsPropertyObjectMember(name = $n),
-                JsShorthandPropertyObjectMember(name = $n)
-            } where { $n <: r"agentId" }
+        $site <: contains or {
+            JsPropertyObjectMember(name = $w, value = $by) where {
+                $w <: r"where",
+                $by <: or {
+                    r"[A-Za-z_$][A-Za-z0-9_$.]*",
+                    contains or {
+                        JsPropertyObjectMember(name = $n),
+                        JsShorthandPropertyObjectMember(name = $n)
+                    } where { $n <: r"agentId" }
+                }
+            },
+            JsShorthandPropertyObjectMember(name = $w) where { $w <: r"where" }
         }
     },
     JsPropertyObjectMember(name = $o, value = $v) as $site where {

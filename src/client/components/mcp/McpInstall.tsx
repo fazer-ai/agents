@@ -243,7 +243,7 @@ export function McpInstall({
                     )
                   : t(
                       "mcp.my.redirectUriOwn",
-                      "The super admin also needs your client's redirect URI, which its documentation gives.",
+                      "The super admin also needs your client's redirect URI, which its documentation gives. If it gives none, connect with an API key instead.",
                     )}
               </p>
             </div>

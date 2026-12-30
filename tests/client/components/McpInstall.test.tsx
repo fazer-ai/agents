@@ -112,6 +112,8 @@ test("a terminal client is reopened on the same conversation, by its own command
   expect(codex).toContain("codex resume --last");
   expect(codex).toContain("codex mcp login fazer-ai");
   expect(codex).not.toContain("claude");
+  // The command itself listens for the browser to come back, so an ended one has to run again.
+  expect(codex).toContain("ended before I approved, run codex mcp login");
   expect(await copyFor("hermes")).toContain("hermes mcp login fazer-ai");
   expect(await copyFor("cursor")).not.toMatch(/claude|codex|hermes/i);
 });
@@ -146,7 +148,9 @@ test("with self-registration closed, the message names the redirect URI of each 
   expect(codex).toContain(
     `printf %s '${URL}' | openssl dgst -sha256 -binary | head -c 9 | base64 | tr '+/' '-_'`,
   );
-  expect(await copyFor("copilot")).toContain("the one GitHub Copilot uses");
+  expect(await copyFor("copilot")).toMatch(
+    /the one GitHub Copilot uses.*the way in is an API key/,
+  );
 });
 
 test("the message follows the language of the screen, and Copied does not outlive the change", async () => {

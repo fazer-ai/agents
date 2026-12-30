@@ -177,7 +177,7 @@ With registration closed, a client signs in only with an ID a super admin regist
 | Cursor (desktop) | `http://localhost:8787/callback` | fixed by the client |
 | Antigravity | `https://antigravity.google/oauth-callback` | fixed by the client |
 
-GitHub Copilot CLI takes a client ID (`oauthClientId` in `~/.copilot/mcp-config.json`) but documents no redirect URI, so its message has the agent find it.
+GitHub Copilot CLI takes a client ID (`oauthClientId` in `~/.copilot/mcp-config.json`) but documents no redirect URI, so its message has the agent look for it and, finding none, point to an API key.
 
 **Provenance, not trust.** A self-registered client is persisted with `McpOAuthClient.dynamicallyRegistered = true` and `firstParty = false`. The accepted DCR threat (a malicious app self-registering under a known name with its own redirect_uri) is mitigated, not eliminated, by: the **"unverified" consent warning** (above) with the redirect host shown, the **RFC 8707 resource validation** (above), a **dedicated rate limit** on `/register` (`registerRateLimitMiddleware`, 10/min/IP), and the rule that a DCR client **never auto-skips consent**. An admin can promote a client it trusts by setting `firstParty` (which then skips consent); provenance (`dynamicallyRegistered`) stays a fact and is shown as an "Unverified" badge in the admin client list until promoted.
 
@@ -198,10 +198,10 @@ The MCP UI is a single top-level page `/mcp` (in the nav for every role), not un
 The main action of the page copies a message for the person to paste into their agent's conversation, in the language of the screen (`src/client/lib/agentInstructions.ts`). The command or configuration entry alone (`src/client/lib/mcpInstall.ts`), the endpoint and the OAuth and API key details wait in "Set it up by hand", closed.
 
 - **It carries the client's own command or entry**, with the address the server reports. A client added to `MCP_CLIENTS` gets the general sign-in step until it has one of its own.
-- **Every step the person does by hand ends with sending "continue"**, since doing it does not give the agent its turn back. Claude Code and Codex are restarted with the command that reopens the same conversation, because a plain restart opens one without the message.
+- **Every restart or sign-in the person does by hand ends with sending "continue"**, since doing it does not give the agent its turn back. Claude Code and Codex are restarted with the command that reopens the same conversation, because a plain restart opens one without the message. Both commands open the folder's latest conversation, so the message names `/resume` for when that is another one.
 - **It never carries a secret and never asks for one.** An API key, which only an admin creates, is named only as the way in for a machine with no browser, and the person puts it in the client's configuration.
 - **With registration closed, it asks for the client ID first**, and says who registers it, where and with which redirect URI (the table above). "Set it up by hand" says the same for whoever does it alone. The snippet then has `YOUR_CLIENT_ID` where the ID goes.
-- **Its last step is `whoami`**, so the person sees which account the agent acts as.
+- **Its last step is `whoami`**, so the person sees that the agent is connected and with which tenant, role and scopes. The tool returns no name or email, and the message says so by pointing to the account that approved the access.
 - **A refused clipboard shows it on the screen**, to be selected and copied, since a page served over plain HTTP has no clipboard.
 
 ## Checkpointer tenant fence (related)

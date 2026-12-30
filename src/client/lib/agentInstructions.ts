@@ -56,7 +56,7 @@ function clientIdSteps(
     redirectUriText(t, client) ??
     t(
       "mcp.agent.ownCallback",
-      "the one {{client}} uses, which you find in its documentation and tell me",
+      "the one {{client}} uses, which you find in its documentation and tell me (if it gives none, stop and tell me the way in is an API key)",
       { client: clientName },
     );
   steps.push(
@@ -118,7 +118,7 @@ function signInSteps(
       return [
         t(
           "mcp.agent.claudeSignIn",
-          'Ask me to restart Claude Code in this same folder with {{command}}, which reopens this conversation, then run /mcp, pick {{id}} and choose Authenticate: the browser opens, and I sign in and approve your access. Then I send you "continue".',
+          'Ask me to restart Claude Code in this same folder with {{command}}, which reopens this conversation (if another one opens, I pick this one with /resume), then run /mcp, pick {{id}} and choose Authenticate: the browser opens, and I sign in and approve your access. Then I send you "continue".',
           { command: "claude --continue", id: MCP_SERVER_ID },
         ),
       ];
@@ -126,12 +126,12 @@ function signInSteps(
       return [
         t(
           "mcp.agent.codexSignIn",
-          'Adding it opens the browser, where I sign in and approve your access. If it did not open, run {{command}}. If the command ends before I finish, I send you "continue" when I am done.',
+          "Adding it opens the browser, where I sign in and approve your access. If it did not open, or if the command ended before I approved, run {{command}} and wait for it to say the login worked before going on.",
           { command: `codex mcp login ${MCP_SERVER_ID}` },
         ),
         t(
           "mcp.agent.codexRestart",
-          'Ask me to restart Codex in this same folder with {{command}}, which reopens this conversation with the server loaded, and to send you "continue".',
+          'Ask me to restart Codex in this same folder with {{command}}, which reopens this conversation with the server loaded (if another one opens, I pick this one with /resume), and to send you "continue".',
           { command: "codex resume --last" },
         ),
       ];
@@ -168,7 +168,7 @@ export function agentInstructions(
     ...signInSteps(t, input),
     t(
       "mcp.agent.whoami",
-      "Once connected, call the whoami tool of this server and tell me which account you act as and what you may do. If I say it is the wrong account, stop.",
+      "Once connected, call the whoami tool of this server and tell me the tenant, the role and the scopes you act with. The account is the one I approved the access with. If I say something is wrong, stop.",
     ),
   ];
   return `${[

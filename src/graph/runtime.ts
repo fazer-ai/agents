@@ -3743,16 +3743,20 @@ async function runScopedTurnBody(
         ? refused("agent-changed")
         : reached;
     // A turn the deadline ended with no error is answered by its retry, which reads what it did. Not when
-    // it had told the customer to wait: the next agent reads that as the reply.
+    // it had told the customer to wait: the next agent reads that as the reply. Nor when the retry is
+    // another agent's, which does not read what this one did (./agent-view.ts).
+    const cutByDeadline = ended.outcome === "stale" && pastDeadline();
     if (
       acted &&
-      ((ended.outcome === "stale" &&
-        pastDeadline() &&
-        turnState.spokeOutsideTheReply === true) ||
+      (cutByDeadline ||
         ((ended.outcome === "empty" || ended.outcome === "blocked") &&
           !silenceWasChosen(ownMessages)))
     )
-      await settleCutTurn(true, false, true);
+      await settleCutTurn(
+        true,
+        false,
+        !cutByDeadline || turnState.spokeOutsideTheReply === true,
+      );
     if (!ended.undo && sentInDraftsPlace !== null)
       replacedProduced = result.messages as BaseMessage[];
     // NOTE: A record for whoever reads the conversation, at `info`: the next turn tells the customer

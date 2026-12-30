@@ -1,10 +1,12 @@
 import type { TFunction } from "i18next";
 import {
   CLIENT_ID_PLACEHOLDER,
-  MCP_CALLBACK_PORT,
+  CODEX_CALLBACK_SETTING,
+  codexCallbackCode,
   MCP_SERVER_ID,
   type McpClientKind,
   mcpInstallSnippet,
+  redirectUriOf,
 } from "./mcpInstall";
 
 export interface AgentInstructionsInput {
@@ -18,28 +20,26 @@ export interface AgentInstructionsInput {
 
 const fence = (code: string) => `\`\`\`\n${code}\n\`\`\``;
 
-// Codex ends its callback path in the first 9 bytes of the SHA-256 of the server's URL, in URL-safe
-// base64, for a server that does not advertise RFC 9207 (oauth/metadata.ts says why ours does not).
-// It prints the address only once it has the ID, which the super admin gives after registering the
-// address, so the agent works the code out first.
-const codexCallbackCode = (url: string) =>
-  `printf %s '${url}' | openssl dgst -sha256 -binary | head -c 9 | base64 | tr '+/' '-_'`;
+// The two texts below also stand in "Set it up by hand", which needs the same facts.
+export function codexCallbackPortText(t: TFunction): string {
+  return t(
+    "mcp.agent.codexCallbackPort",
+    "Codex's return address changes at every sign-in, and this server needs a fixed one. Put {{setting}} at the top of ~/.codex/config.toml, before any [section], and run this, which prints the CODE that ends the address:",
+    { setting: CODEX_CALLBACK_SETTING },
+  );
+}
 
-// The redirect URI each client sends when it has a registered ID. Null when the client publishes
-// none, and the agent has to find it.
-function callbackOf(client: McpClientKind): string | null {
-  switch (client) {
-    case "claude":
-      return `http://localhost:${MCP_CALLBACK_PORT}/callback`;
-    case "hermes":
-      return `http://127.0.0.1:${MCP_CALLBACK_PORT}/callback`;
-    case "cursor":
-      return "http://localhost:8787/callback";
-    case "antigravity":
-      return "https://antigravity.google/oauth-callback";
-    default:
-      return null;
-  }
+export function redirectUriText(
+  t: TFunction,
+  client: McpClientKind,
+): string | null {
+  const address = redirectUriOf(client);
+  if (client !== "codex") return address;
+  return t(
+    "mcp.agent.codexCallback",
+    "{{address}}, with the code in place of CODE",
+    { address },
+  );
 }
 
 function clientIdSteps(
@@ -47,26 +47,18 @@ function clientIdSteps(
   { client, clientName, url }: AgentInstructionsInput,
 ): string[] {
   const steps: string[] = [];
-  let callback = callbackOf(client);
   if (client === "codex") {
     steps.push(
-      `${t(
-        "mcp.agent.codexCallbackPort",
-        "Codex's return address changes at every sign-in, and this server needs a fixed one. Put {{setting}} at the top of ~/.codex/config.toml, before any [section], and run this, which prints the CODE that ends the address:",
-        { setting: `mcp_oauth_callback_port = ${MCP_CALLBACK_PORT}` },
-      )}\n\n${fence(codexCallbackCode(url))}`,
-    );
-    callback = t(
-      "mcp.agent.codexCallback",
-      "{{address}}, with the code in place of CODE",
-      { address: `http://127.0.0.1:${MCP_CALLBACK_PORT}/callback/CODE` },
+      `${codexCallbackPortText(t)}\n\n${fence(codexCallbackCode(url))}`,
     );
   }
-  callback ??= t(
-    "mcp.agent.ownCallback",
-    "the one {{client}} uses, which you find in its documentation and tell me",
-    { client: clientName },
-  );
+  const callback =
+    redirectUriText(t, client) ??
+    t(
+      "mcp.agent.ownCallback",
+      "the one {{client}} uses, which you find in its documentation and tell me",
+      { client: clientName },
+    );
   steps.push(
     t(
       "mcp.agent.askClientId",
@@ -192,7 +184,7 @@ export function agentInstructions(
     ),
     t(
       "mcp.agent.noBrowser",
-      "If this machine has no browser for me to sign in, stop and tell me. The other way in is an API key, created at {{page}}, which I put in the client's configuration myself, as the header {{header}}.",
+      "If this machine has no browser for me to sign in, stop and tell me. The other way in is an API key, which an admin creates at {{page}} and I put in the client's configuration myself, as the header {{header}}.",
       { page: `${origin}/api-keys`, header: "Authorization: Bearer" },
     ),
   ].join("\n\n")}\n`;

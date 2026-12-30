@@ -199,9 +199,10 @@ The main action of the page copies a message for the person to paste into their 
 
 - **It carries the client's own command or entry**, with the address the server reports. A client added to `MCP_CLIENTS` gets the general sign-in step until it has one of its own.
 - **Every step the person does by hand ends with sending "continue"**, since doing it does not give the agent its turn back. Claude Code and Codex are restarted with the command that reopens the same conversation, because a plain restart opens one without the message.
-- **It never carries a secret and never asks for one.** An API key is named only as the way in for a machine with no browser, and the person puts it in the client's configuration.
-- **With registration closed, it asks for the client ID first**, and says who registers it, where and with which redirect URI (the table above). The snippet then has `YOUR_CLIENT_ID` where the ID goes.
+- **It never carries a secret and never asks for one.** An API key, which only an admin creates, is named only as the way in for a machine with no browser, and the person puts it in the client's configuration.
+- **With registration closed, it asks for the client ID first**, and says who registers it, where and with which redirect URI (the table above). "Set it up by hand" says the same for whoever does it alone. The snippet then has `YOUR_CLIENT_ID` where the ID goes.
 - **Its last step is `whoami`**, so the person sees which account the agent acts as.
+- **A refused clipboard shows it on the screen**, to be selected and copied, since a page served over plain HTTP has no clipboard.
 
 ## Checkpointer tenant fence (related)
 

@@ -100,3 +100,31 @@ export function mcpInstallSnippet(
       return { location: "mcp.json", code: jsonEntry({ url }) };
   }
 }
+
+// Codex ends its callback path in the first 9 bytes of the SHA-256 of the server's URL, in URL-safe
+// base64, for a server that does not advertise RFC 9207 (oauth/metadata.ts says why ours does not).
+// It prints the address only once it has the ID, which the super admin gives after registering the
+// address, so the agent works the code out first.
+export const codexCallbackCode = (url: string) =>
+  `printf %s '${url}' | openssl dgst -sha256 -binary | head -c 9 | base64 | tr '+/' '-_'`;
+
+export const CODEX_CALLBACK_SETTING = `mcp_oauth_callback_port = ${MCP_CALLBACK_PORT}`;
+
+// The redirect URI each client sends when it has a registered ID. Null when the client publishes
+// none.
+export function redirectUriOf(client: McpClientKind): string | null {
+  switch (client) {
+    case "claude":
+      return `http://localhost:${MCP_CALLBACK_PORT}/callback`;
+    case "codex":
+      return `http://127.0.0.1:${MCP_CALLBACK_PORT}/callback/CODE`;
+    case "hermes":
+      return `http://127.0.0.1:${MCP_CALLBACK_PORT}/callback`;
+    case "cursor":
+      return "http://localhost:8787/callback";
+    case "antigravity":
+      return "https://antigravity.google/oauth-callback";
+    default:
+      return null;
+  }
+}

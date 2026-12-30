@@ -95,6 +95,9 @@ test("the message carries the chosen client's own command or entry, and ends its
     expect(text).toContain('"continue"');
     const lastStep = text.match(/^\d+\. .*/gm)?.at(-1);
     expect(lastStep).toContain("whoami");
+    expect(text).toContain(
+      "which an admin creates at https://agents.example.test/api-keys",
+    );
     expect(text).toContain("Never ask me for a password or an API key");
     expect(text).not.toContain("YOUR_CLIENT_ID");
     expect(text).not.toContain(PAGE);
@@ -186,6 +189,36 @@ test("a browser that refuses the clipboard says so instead of Copied", async () 
   });
   expect(screen.getByText("Could not copy to the clipboard")).toBeTruthy();
   expect(mainButton().textContent).toBe("Copy instructions");
+  // Nowhere else on the screen has the message, so it shows up to be selected.
+  expect(
+    screen.getByText(/^Connect yourself to the app at/).textContent,
+  ).toContain("whoami");
+});
+
+test("with self-registration closed, the steps by hand say what to register and where the ID goes", () => {
+  show(false);
+  const manual = screen.getByText("Set it up by hand").closest("details");
+  const pick = (name: string) => {
+    fireEvent.click(screen.getByRole("button", { name }));
+    return manual?.textContent ?? "";
+  };
+  expect(pick("Claude Code")).toContain("http://localhost:3118/callback");
+  const codex = pick("Codex");
+  expect(codex).toContain("mcp_oauth_callback_port = 3118");
+  expect(codex).toContain("openssl dgst -sha256");
+  expect(codex).toContain("http://127.0.0.1:3118/callback/CODE");
+  fireEvent.click(
+    screen.getByLabelText("Copy the command that prints the CODE"),
+  );
+  expect(copied.at(-1)).toMatch(/^printf .*openssl/);
+  expect(pick("Cursor")).not.toContain("openssl");
+  expect(pick("GitHub Copilot")).toContain("its documentation gives");
+  expect(pick("Other")).toContain("Add the client ID to this entry");
+  cleanup();
+  show(true);
+  expect(document.querySelector("details")?.textContent).not.toMatch(
+    /redirect URI|client ID/i,
+  );
 });
 
 test("the steps by hand wait in a closed section, with the snippet of the chosen client", async () => {

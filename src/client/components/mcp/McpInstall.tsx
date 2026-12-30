@@ -7,8 +7,13 @@ import { CodexIcon } from "@/client/components/icons/CodexIcon";
 import { CopilotIcon } from "@/client/components/icons/CopilotIcon";
 import { CursorIcon } from "@/client/components/icons/CursorIcon";
 import { HermesIcon } from "@/client/components/icons/HermesIcon";
-import { agentInstructions } from "@/client/lib/agentInstructions";
 import {
+  agentInstructions,
+  codexCallbackPortText,
+  redirectUriText,
+} from "@/client/lib/agentInstructions";
+import {
+  codexCallbackCode,
   MCP_CLIENTS,
   MCP_SERVER_ID,
   type McpClientKind,
@@ -63,6 +68,8 @@ export function McpInstall({
 }: McpInstallProps) {
   const { t, i18n } = useTranslation();
   const [selected, setSelected] = useState<McpClientKind>("claude");
+  // Once the browser refuses the clipboard it refuses it on this page for good, so the text stays.
+  const [clipboardRefused, setClipboardRefused] = useState(false);
 
   // Proper nouns stay literal; only the generic "Other" tile is translated.
   const labels: Record<McpClientKind, string> = {
@@ -104,6 +111,11 @@ export function McpInstall({
       "mcp.my.installCodexPost",
       "Then run codex mcp login fazer-ai to sign in.",
     );
+  } else if (isOther && !selfRegistration) {
+    postNote = t(
+      "mcp.my.installOtherClientId",
+      "Add the client ID to this entry, in the field your client has for it.",
+    );
   } else if (selected === "hermes") {
     postNote = t(
       "mcp.my.installHermesLoginPost",
@@ -111,6 +123,8 @@ export function McpInstall({
       { command: `hermes mcp login ${MCP_SERVER_ID}` },
     );
   }
+
+  const redirectUri = redirectUriText(t, selected);
 
   return (
     <div className="space-y-4">
@@ -169,8 +183,23 @@ export function McpInstall({
           variant="primary"
           value={instructions}
           text={t("mcp.my.copyInstructions", "Copy instructions")}
+          onRefused={() => setClipboardRefused(true)}
         />
       </div>
+
+      {clipboardRefused && (
+        <div className="space-y-1.5">
+          <p className="text-text-secondary text-sm">
+            {t(
+              "mcp.my.copyByHand",
+              "The browser did not allow the copy. Select the instructions and copy them:",
+            )}
+          </p>
+          <pre className="border-border bg-bg-tertiary text-text-primary max-h-80 overflow-y-auto rounded-lg border px-3 py-2 font-mono text-xs break-words whitespace-pre-wrap select-all">
+            {instructions}
+          </pre>
+        </div>
+      )}
 
       {!selfRegistration && (
         <p className="text-warning text-sm">
@@ -186,6 +215,39 @@ export function McpInstall({
           {t("mcp.my.manual", "Set it up by hand")}
         </summary>
         <div className="mt-3 space-y-5">
+          {!selfRegistration && (
+            <div className="text-text-secondary space-y-1.5 text-sm">
+              {selected === "codex" && (
+                <>
+                  <p>{codexCallbackPortText(t)}</p>
+                  <div className="flex items-start gap-2">
+                    <pre className="border-border bg-bg-tertiary text-text-primary min-w-0 flex-1 overflow-x-auto rounded-lg border px-3 py-2 font-mono text-xs">
+                      <code>{codexCallbackCode(url)}</code>
+                    </pre>
+                    <McpCopyButton
+                      value={codexCallbackCode(url)}
+                      label={t(
+                        "mcp.my.copyCodeCommand",
+                        "Copy the command that prints the CODE",
+                      )}
+                    />
+                  </div>
+                </>
+              )}
+              <p className="break-words">
+                {redirectUri
+                  ? t(
+                      "mcp.my.redirectUri",
+                      "Redirect URI for the super admin to register: {{address}}",
+                      { address: redirectUri },
+                    )
+                  : t(
+                      "mcp.my.redirectUriOwn",
+                      "The super admin also needs your client's redirect URI, which its documentation gives.",
+                    )}
+              </p>
+            </div>
+          )}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-text-muted text-xs">{locationLabel}</span>

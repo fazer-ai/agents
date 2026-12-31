@@ -65,6 +65,9 @@ type Props = {
   baseURL?: string;
   capability?: ModelCapability;
   placeholder?: string;
+  // The field may be left blank for the provider's default, so a chosen model can be taken back: while
+  // one is chosen, the list opens with the default.
+  offersDefault?: boolean;
   disabled?: boolean;
   "aria-label"?: string;
 };
@@ -79,6 +82,7 @@ export function ModelPicker({
   baseURL,
   capability = "chat",
   placeholder,
+  offersDefault,
   disabled,
   "aria-label": ariaLabel,
 }: Props) {
@@ -132,6 +136,11 @@ export function ModelPicker({
     <ComboBox
       value={value}
       onChange={onChange}
+      items={
+        offersDefault && value && shown
+          ? [{ id: "", label: providerDefault, hint: shown }]
+          : undefined
+      }
       loader={loader}
       loaderKey={key}
       eager

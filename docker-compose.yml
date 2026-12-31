@@ -1,3 +1,11 @@
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   postgres:
     # pgvector image (NOT plain postgres): the schema needs CREATE EXTENSION vector. pg17 matches
@@ -15,6 +23,7 @@ services:
       - -c
       - pg_stat_statements.track_utility=off
     restart: unless-stopped
+    logging: *logging
     ports:
       - '${POSTGRES_PORT:-5432}:5432'
     environment:

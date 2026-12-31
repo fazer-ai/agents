@@ -23,10 +23,19 @@
 # SINGLE replica by construction (scheduler / debounce / webhook / alert workers + realtime pub/sub are
 # single-process). Do NOT scale agents to >1 here.
 
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   caddy:
     image: 'caddy:2'
     restart: always
+    logging: *logging
     depends_on:
       - agents
     ports:
@@ -71,6 +80,7 @@ services:
     image: ${AGENTS_IMAGE:-ghcr.io/fazer-ai/agents:latest}
     pull_policy: always
     restart: always
+    logging: *logging
     # NOTE: no `command` here on purpose — the image entrypoint runs, in order: db-bootstrap.ts (idempotent
     # runtime-role provisioning) → prisma migrate deploy → serve. Overriding risks drifting from that contract.
     environment:
@@ -217,6 +227,7 @@ services:
     # validated isolation spike. Not published to the host — only the app reaches it over the network.
     image: 'pgvector/pgvector:pg17'
     restart: always
+    logging: *logging
     # The Database screen's query statistics (docs/logs.md, "Database"): pg_stat_statements has to be
     # preloaded, and changing these restarts Postgres. Without them the screen still works and says so.
     command:

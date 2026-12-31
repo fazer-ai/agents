@@ -7,6 +7,14 @@
 # Set the service Domain in Coolify to your Chatwoot FQDN (fills SERVICE_URL_CHATWOOT).
 # This is the compose validated in the RUN 2 Coolify deploy; the generic/Portainer flavor is ./docker-compose.yml.
 
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   chatwoot:
     image: '${CHATWOOT_IMAGE:-harbor.fazer.ai/chatwoot/fazer-ai/chatwoot-pro:latest}'
@@ -43,6 +51,7 @@ services:
       - '-c'
       - 'bundle exec rails db:chatwoot_prepare && bundle exec rails branding:update && exec bundle exec rails s -p 3000 -b 0.0.0.0'
     restart: always
+    logging: *logging
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- --header="Accept: text/html" http://127.0.0.1:3000/']
       interval: 20s
@@ -81,6 +90,7 @@ services:
     # sessions back before exiting. Docker's default of 10 s cuts that short.
     stop_grace_period: 30s
     restart: always
+    logging: *logging
     healthcheck:
       # The entrypoint scripts carry the word sidekiq in their argv too; drop them from the match.
       test: ['CMD-SHELL', 'ps aux | grep "[s]idekiq" | grep -qv entrypoints']
@@ -90,6 +100,7 @@ services:
   postgres:
     image: 'ghcr.io/fazer-ai/pgvector:16'
     restart: always
+    logging: *logging
     volumes:
       - 'postgres:/var/lib/postgresql/data'
     environment:
@@ -104,6 +115,7 @@ services:
   redis:
     image: 'redis:alpine'
     restart: always
+    logging: *logging
     command: ['sh', '-c', 'redis-server --requirepass "${SERVICE_PASSWORD_REDIS}"']
     volumes:
       - 'redis:/data'

@@ -65,6 +65,14 @@ x-langfuse-env: &langfuse-env
   EMAIL_FROM_ADDRESS: '${LANGFUSE_EMAIL_FROM:-admin@example.com}'
   SMTP_CONNECTION_URL: '${LANGFUSE_SMTP_URL:-}'
 
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   langfuse:
     image: 'langfuse/langfuse:3'
@@ -99,6 +107,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
   langfuse-worker:
     image: 'langfuse/langfuse-worker:3'
@@ -110,6 +119,7 @@ services:
       clickhouse: { condition: service_healthy }
       minio: { condition: service_healthy }
     restart: unless-stopped
+    logging: *logging
 
   minio:
     # The image upstream Langfuse ships (`minio/minio` is no longer on Docker Hub). It runs as uid
@@ -117,7 +127,27 @@ services:
     image: 'cgr.dev/chainguard/minio'
     user: 'root'
     entrypoint: sh
-    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    # Langfuse stores the raw body of every ingestion request under `events/` and never deletes it. The
+    # part in the background gives that prefix a 30-day expiration, once MinIO answers and only if the
+    # bucket has no rule for it yet, so a restart adds nothing and a rule the operator changed stays.
+    # The bucket also holds `media/`, which Langfuse says not to expire: never widen the prefix.
+    command:
+      - '-c'
+      - |
+        mkdir -p /data/langfuse
+        (
+          until mc alias set langfuse http://127.0.0.1:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" >/dev/null 2>&1; do sleep 1; done
+          while true; do
+            rules=$$(mc ilm rule ls --json langfuse/langfuse 2>&1)
+            case "$$rules" in
+              *'"events/"'*) break ;;
+              *'"status":"success"'* | *NoSuchLifecycleConfiguration*)
+                mc ilm rule add --prefix events/ --expire-days 30 langfuse/langfuse && break ;;
+            esac
+            sleep 5
+          done
+        ) &
+        exec minio server --address ":9000" --console-address ":9001" /data
     environment:
       MINIO_ROOT_USER: '${MINIO_ROOT_USER}'
       MINIO_ROOT_PASSWORD: '${MINIO_ROOT_PASSWORD}'
@@ -133,6 +163,7 @@ services:
       retries: 10
       start_period: 5s
     restart: unless-stopped
+    logging: *logging
 
   postgres:
     image: 'postgres:17-alpine'
@@ -148,6 +179,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
   redis:
     image: 'redis:8'
@@ -163,6 +195,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
   clickhouse:
     image: 'clickhouse/clickhouse-server:26.2.4.23'
@@ -182,6 +215,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   minio-data:

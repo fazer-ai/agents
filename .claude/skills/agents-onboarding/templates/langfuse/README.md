@@ -158,13 +158,17 @@ Updating the compose does not free the disk by itself. When the definition of a 
 ClickHouse renames the old one to `<table>_0` (then `_1`, ...) and starts an empty one, and a table that
 was turned off just stops receiving rows. Both keep their data until someone drops them.
 
+Any route below that recreates the `minio` container too also starts the 30-day expiration of the raw
+events. Do "Raw events and container logs of an existing install", below, first.
+
 1. Update the compose and recreate the `clickhouse` container. The volumes and the `.env` stay as they are.
 
    - **Plain Docker Compose**, in the folder the install runs from, where `<template>` is this folder. If
-     you edited the old compose, carry your edits over to the new one before the last command:
+     you edited the old compose, carry your edits over to the new one before the last command. Each run
+     keeps a backup of its own, so repeating the step never replaces the first one:
 
      ```sh
-     cp docker-compose.yml docker-compose.yml.bak
+     cp docker-compose.yml "docker-compose.yml.$(date +%Y%m%d-%H%M%S).bak"
      cp <template>/docker-compose.yml docker-compose.yml
      docker compose config -q && docker compose up -d --wait clickhouse
      ```
@@ -220,6 +224,61 @@ was turned off just stops receiving rows. Both keep their data until someone dro
    ```sh
    docker exec <clickhouse> sh -c 'ls -lh /var/log/clickhouse-server'
    docker exec <clickhouse> sh -c 'rm -f /var/log/clickhouse-server/clickhouse-server.log.*.gz /var/log/clickhouse-server/clickhouse-server.err.log.*.gz'
+   ```
+
+## Raw events and container logs: what the template limits
+
+- **Raw events: 30 days.** Langfuse stores the raw body of every ingestion request in the bucket, under
+  `events/`, and then writes the trace to ClickHouse. It never deletes the raw file. The `minio` service
+  adds one expiration rule for that prefix when it starts, and leaves an existing rule for `events/` as it
+  is. Traces stay on the screen after the raw file is gone. What is lost is replaying an old trace from it.
+  30 days is what the [Langfuse docs](https://langfuse.com/self-hosting/configuration/scaling#s3--blob-storage-disk-usage)
+  suggest for most installs.
+- **`media/` never expires.** It is in the same bucket, and expiring it breaks the traces that show those
+  files.
+- **Another application** that sends to this Langfuse through the legacy `/api/public/ingestion` endpoint
+  uses the raw files to join late updates to a record. fazer.ai agents sends OpenTelemetry, which does not.
+- **Container logs:** 3 files of 10 MB per service. `docker logs` shows what still fits.
+
+To see the rule, or to change the number of days (a restart keeps your number):
+
+```sh
+docker exec <minio> mc ilm rule ls langfuse/langfuse
+docker exec <minio> mc ilm rule edit --id <id> --expire-days 60 langfuse/langfuse
+```
+
+### Raw events and container logs of an existing install
+
+Both limits start when the containers are recreated from the new compose. From then on MinIO deletes, in
+the background, the raw events that are already older than 30 days, and that cannot be undone.
+
+1. Before updating, see how much there is. This only reads. The first number is everything under `events/`,
+   the second is how many files are already older than 30 days:
+
+   ```sh
+   docker exec <minio> sh -c 'mc alias set langfuse http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && mc du langfuse/langfuse/events/ && mc find langfuse/langfuse/events/ --older-than 30d | wc -l'
+   ```
+
+   And the size of each container log on the server, largest last:
+
+   ```sh
+   sudo sh -c 'du -h /var/lib/docker/containers/*/*-json.log | sort -h'
+   ```
+
+2. Get the operator's OK. To keep the raw events for longer, change `--expire-days 30` in the `minio`
+   service of the new compose before the next step.
+3. Update the compose as in step 1 of "Limit the ClickHouse logs of an existing install", but recreate every
+   service. This replaces the last command of that block:
+
+   ```sh
+   docker compose config -q && docker compose up -d --wait
+   ```
+
+   The containers are new, so the old log files go away with the old containers.
+4. Check that there is one rule, for `events/`:
+
+   ```sh
+   docker exec <minio> mc ilm rule ls langfuse/langfuse
    ```
 
 ## Wire into fazer.ai agents

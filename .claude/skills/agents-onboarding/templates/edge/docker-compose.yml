@@ -6,10 +6,19 @@
 #   host     it publishes a loopback port for the proxy already on the machine.
 # Only this container ever joins another network. The app containers stay on `fazer-ai`, because the
 # `coolify` network answers `redis` and `postgres` with Coolify's own.
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   edge:
     image: 'caddy:2'
     restart: always
+    logging: *logging
     volumes:
       - './Caddyfile:/etc/caddy/Caddyfile:ro'
       - 'caddy_data:/data'

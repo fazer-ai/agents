@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "yaml";
+
+const ROOT = join(import.meta.dir, "../..");
+const LANGFUSE = ".claude/skills/agents-onboarding/templates/langfuse";
+
+// Every compose file of the repository, found rather than listed, so a new one is held to the limit too.
+const files = [
+  ...new Bun.Glob("**/*compose*.{yml,yaml}").scanSync({ cwd: ROOT, dot: true }),
+].filter((f) => !/(^|\/)(node_modules|dist|\.git)\//.test(f));
+
+const load = (file: string) =>
+  parse(readFileSync(join(ROOT, file), "utf8"), { merge: true });
+
+type Service = {
+  logging?: { driver?: string; options?: Record<string, string> };
+};
+
+function unlimited(services: Record<string, Service>) {
+  return Object.entries(services)
+    .filter(([, { logging }]) => {
+      const size = /^([1-9]\d*)m$/.exec(logging?.options?.["max-size"] ?? "");
+      const count = Number(logging?.options?.["max-file"]);
+      const total = Number(size?.[1]) * count;
+      return !(logging?.driver === "json-file" && total > 0 && total <= 100);
+    })
+    .map(([name]) => name);
+}
+
+describe("container logs", () => {
+  test("the compose files of the app and of the templates are all found", () => {
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "docker-compose.yml",
+        "docker-compose.prod.yml",
+        `${LANGFUSE}/docker-compose.yml`,
+        `${LANGFUSE}/docker-compose.coolify.yml`,
+      ]),
+    );
+  });
+
+  test.each(files)("every service of %s has a log limit", (file) => {
+    expect(unlimited(load(file).services)).toEqual([]);
+  });
+
+  test("a service without one is reported", () => {
+    const capped = {
+      driver: "json-file",
+      options: { "max-size": "10m", "max-file": "3" },
+    };
+    expect(
+      unlimited({
+        ok: { logging: capped },
+        none: {},
+        noSize: { logging: { ...capped, options: { "max-file": "3" } } },
+        noDriver: { logging: { options: capped.options } },
+      }),
+    ).toEqual(["none", "noSize", "noDriver"]);
+  });
+});
+
+// The `minio` service runs its own start script: here it runs whole against a fake `mc` and `minio`.
+describe.each([
+  `${LANGFUSE}/docker-compose.yml`,
+  `${LANGFUSE}/docker-compose.coolify.yml`,
+])("raw events in %s", (file) => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "compose-limits-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const NONE = `{"status":"error","error":{"cause":{"error":{"Code":"NoSuchLifecycleConfiguration"}}}}`;
+  const rule = (prefix: string) =>
+    `{"status":"success","config":{"Rules":[{"Expiration":{"Days":30},"Filter":{"Prefix":"${prefix}"},"Status":"Enabled"}]}}`;
+  const DOWN = `{"status":"error","error":{"message":"connection refused"}}`;
+
+  /** Starts the service with `mc ilm rule ls` answering `lists` in turn (the last one repeats). */
+  async function start(...lists: string[]) {
+    const bin = (name: string, body: string) => {
+      writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`);
+      chmodSync(join(dir, name), 0o755);
+    };
+    lists.forEach((l, i) => {
+      writeFileSync(join(dir, `list.${i}`), l);
+    });
+    bin("sleep", "exec /bin/sleep 0.01");
+    bin("mkdir", "");
+    // MinIO refuses the first login, and stops once the background part is done with it.
+    bin(
+      "mc",
+      `cd "${dir}"
+case "$*" in
+  "alias set"*) [ -e tried ] && { touch logged; exit 0; }; touch tried; exit 1 ;;
+esac
+[ -e logged ] || { echo "no such alias"; exit 1; }
+case "$*" in
+  "ilm rule ls"*)
+    n=$(cat n 2>/dev/null || echo 0); echo $((n + 1)) > n
+    [ -e list.$n ] || n=${lists.length - 1}
+    cat list.$n; grep -q success list.$n ;;
+  *) echo "$*" >> calls ;;
+esac`,
+    );
+    bin("minio", `echo "$*" > "${dir}/server"; exec /bin/sleep 0.6`);
+    const script = load(file).services.minio.command[1].replaceAll("$$", "$");
+    const proc = Bun.spawn(["sh", "-c", script], {
+      env: {
+        PATH: `${dir}:/usr/bin:/bin`,
+        MINIO_ROOT_USER: "u",
+        MINIO_ROOT_PASSWORD: "p",
+      },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    expect(await proc.exited).toBe(0);
+    expect(readFileSync(join(dir, "server"), "utf8")).toStartWith("server ");
+    return existsSync(join(dir, "calls"))
+      ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n")
+      : [];
+  }
+  const ADD =
+    "ilm rule add --prefix events/ --expire-days 30 langfuse/langfuse";
+
+  test("a new bucket gets one 30-day rule, on events/ only", async () => {
+    expect(await start(NONE)).toEqual([ADD]);
+  });
+
+  test("a bucket that has the rule is left alone", async () => {
+    expect(await start(rule("events/"))).toEqual([]);
+  });
+
+  test("a rule for another prefix does not count as this one", async () => {
+    expect(await start(rule("exports/"))).toEqual([ADD]);
+  });
+
+  test("a failed listing is asked again, not taken for a bucket with no rule", async () => {
+    expect(await start(DOWN, DOWN, rule("events/"))).toEqual([]);
+  });
+});

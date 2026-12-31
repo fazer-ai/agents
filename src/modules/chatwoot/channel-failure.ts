@@ -241,9 +241,9 @@ export function channelFailureOf(
   };
 }
 
-// Whose refused message this route acts on: its own bot's. Of a conversation once handed over, also that of
-// another agent of ours, whose events come to the inbox's route, and to its own only while Chatwoot has that
-// bot holding the conversation. Best-effort, like what it is asked for.
+// Whose refused message this route acts on: its own bot's. Also that of an agent the conversation was once
+// handed to, whose events come to the inbox's route, and to its own only while Chatwoot has that bot holding
+// the conversation. Best-effort, like what it is asked for.
 export async function failedBotOf(
   n: NormalizedChatwootEvent,
   p: {
@@ -281,7 +281,9 @@ export async function failedBotOf(
           JOIN chatwoot_agent_bots sender
             ON sender.chatwoot_instance_id = c.chatwoot_instance_id
            AND sender.chatwoot_agent_bot_id = ${from}
-         WHERE c.id = ${conversationRowId} AND c.handover_id IS NOT NULL`,
+         WHERE c.id = ${conversationRowId} AND c.handover_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM conversation_handovers h
+                        WHERE h.conversation_id = c.id AND h.to_agent_id = sender.agent_id)`,
     );
     return its === undefined ? agentBotId : from;
   } catch (e) {

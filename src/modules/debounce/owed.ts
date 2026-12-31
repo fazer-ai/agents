@@ -81,6 +81,7 @@ export async function owedNow(
 
 // Whether the conversation went on to another agent since this one took its turn, by a handover, by giving it
 // back, or with a message that one owes. Closing it, or calling a person to it, is not this turn's to do any more.
+// A handover that came and went since, with nothing left owed, changed nothing for it.
 export async function passedOn(
   db: ScopedDb,
   p: { conversationDbId: bigint; as: ReplyingAs },
@@ -90,7 +91,11 @@ export async function passedOn(
     select: { handoverId: true, handover: { select: { endReason: true } } },
   });
   if (conv === null || conv.handoverId === null) return false;
-  if (conv.handoverId !== p.as.handoverId) return true;
+  if (conv.handoverId !== p.as.handoverId)
+    return (
+      !(await answeredBy(db, p.conversationDbId, p.as.agentId)) ||
+      (await owedNow(db, p)) !== null
+    );
   // Given back, the last handover is still this one.
   if (
     conv.handover?.endReason === "RETURNED" &&

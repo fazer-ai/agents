@@ -73,8 +73,8 @@ const JOBS: Record<
     flushDebounceJob({ job, base, deps, signal }),
   HELD_CONVERSATIONS: heldConversationsHandler,
   FOLLOWUP: (job, base, deps) => followUpHandler(job, base, deps),
-  RESUME_AT_OPENING: (job, base, deps) =>
-    resumeAtOpeningHandler(job, base, deps),
+  RESUME_AT_OPENING: (job, base, deps, now) =>
+    resumeAtOpeningHandler(job, base, { ...(deps as object), now }),
   MEDIA_TEXT_FALLBACK: (job, base, deps) =>
     mediaFallbackHandler(job, base, (deps as { makeClient: never }).makeClient),
   DELIVERY_RECOVERY: (job, base, deps) => runRecoveryJob(job, base, deps),
@@ -624,8 +624,13 @@ export async function handoverWorld(p: {
                   status: "PENDING",
                   runAt: res.runAt,
                   attempts: 0,
-                  ...(res.payload
-                    ? { payload: res.payload as Prisma.InputJsonValue }
+                  ...(res.payload || res.payloadPatch
+                    ? {
+                        payload: {
+                          ...((res.payload ?? claimed.payload) as object),
+                          ...res.payloadPatch,
+                        } as Prisma.InputJsonValue,
+                      }
                     : {}),
                 }
               : { status: "DONE" },

@@ -158,8 +158,10 @@ Updating the compose does not free the disk by itself. When the definition of a 
 ClickHouse renames the old one to `<table>_0` (then `_1`, ...) and starts an empty one, and a table that
 was turned off just stops receiving rows. Both keep their data until someone drops them.
 
-Any route below that recreates the `minio` container too also starts the 30-day expiration of the raw
-events. Do "Raw events and container logs of an existing install", below, first.
+**Do "Raw events and container logs of an existing install", below, first, whichever route you take.** The
+new compose also makes MinIO delete raw events older than 30 days. In the plain Docker Compose route the
+last command only recreates `clickhouse`, but the new `minio` is already in the file, and the next
+`docker compose up -d` in that folder applies it.
 
 1. Update the compose and recreate the `clickhouse` container. The volumes and the `.env` stay as they are.
 
@@ -230,9 +232,10 @@ events. Do "Raw events and container logs of an existing install", below, first.
 
 - **Raw events: 30 days.** Langfuse stores the raw body of every ingestion request in the bucket, under
   `events/`, and then writes the trace to ClickHouse. It never deletes the raw file. The `minio` service
-  adds one expiration rule for that prefix when it starts, and leaves an existing rule for `events/` as it
-  is. Traces stay on the screen after the raw file is gone. What is lost is replaying an old trace from it.
-  30 days is what the [Langfuse docs](https://langfuse.com/self-hosting/configuration/scaling#s3--blob-storage-disk-usage)
+  adds one expiration rule for that prefix the first time it starts, unless the bucket already has a rule
+  that covers it, and never touches the rules again. Traces stay on the screen after the raw file is gone.
+  What is lost is replaying an old trace from it. 30 days is what the
+  [Langfuse docs](https://langfuse.com/self-hosting/configuration/scaling#s3--blob-storage-disk-usage)
   suggest for most installs.
 - **`media/` never expires.** It is in the same bucket, and expiring it breaks the traces that show those
   files.
@@ -240,11 +243,14 @@ events. Do "Raw events and container logs of an existing install", below, first.
   uses the raw files to join late updates to a record. fazer.ai agents sends OpenTelemetry, which does not.
 - **Container logs:** 3 files of 10 MB per service. `docker logs` shows what still fits.
 
-To see the rule, or to change the number of days (a restart keeps your number):
+To choose another number of days before the first start, set `LANGFUSE_RAW_EVENTS_DAYS` in the service's
+env. `0` keeps the raw events forever. After the first start the rule in the bucket is what counts, and a
+restart or a redeploy keeps what you did to it:
 
 ```sh
 docker exec <minio> mc ilm rule ls langfuse/langfuse
 docker exec <minio> mc ilm rule edit --id <id> --expire-days 60 langfuse/langfuse
+docker exec <minio> mc ilm rule rm --id <id> langfuse/langfuse
 ```
 
 ### Raw events and container logs of an existing install
@@ -265,8 +271,8 @@ the background, the raw events that are already older than 30 days, and that can
    sudo sh -c 'du -h /var/lib/docker/containers/*/*-json.log | sort -h'
    ```
 
-2. Get the operator's OK. To keep the raw events for longer, change `--expire-days 30` in the `minio`
-   service of the new compose before the next step.
+2. Get the operator's OK. To keep the raw events for longer, or forever (`0`), set
+   `LANGFUSE_RAW_EVENTS_DAYS` in the `.env`, or in the panel's env editor, before the next step.
 3. Update the compose as in step 1 of "Limit the ClickHouse logs of an existing install", but recreate every
    service. This replaces the last command of that block:
 
@@ -275,7 +281,7 @@ the background, the raw events that are already older than 30 days, and that can
    ```
 
    The containers are new, so the old log files go away with the old containers.
-4. Check that there is one rule, for `events/`:
+4. Check that there is one rule, for `events/` (none if you chose `0`):
 
    ```sh
    docker exec <minio> mc ilm rule ls langfuse/langfuse

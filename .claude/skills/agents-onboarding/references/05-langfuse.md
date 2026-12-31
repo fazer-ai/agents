@@ -37,7 +37,7 @@ O template já nasce com os logs internos do ClickHouse desligados ou com prazo 
 
 ## Eventos brutos no MinIO: 30 dias
 
-O Langfuse guarda no MinIO o corpo bruto de cada ingestão (`events/`), além do que grava no ClickHouse. O próprio serviço `minio` do template cria a regra que apaga esses arquivos com 30 dias, sem tocar em `media/`. Os traces continuam na tela. Numa instalação **anterior a isso**, a regra nasce quando o container `minio` é recriado com o compose novo, e os arquivos com mais de 30 dias começam a sair logo depois. Por isso, **antes de atualizar**, siga "Raw events and container logs of an existing install" em `templates/langfuse/README.md`: mostrar o tamanho e pedir o OK do operador.
+O Langfuse guarda no MinIO o corpo bruto de cada ingestão (`events/`), além do que grava no ClickHouse. O próprio serviço `minio` do template cria a regra que apaga esses arquivos com 30 dias, sem tocar em `media/`. Os traces continuam na tela. Numa instalação **anterior a isso**, a regra nasce quando o container `minio` é recriado com o compose novo, e os arquivos com mais de 30 dias começam a sair logo depois. Para outro prazo, ou `0` para guardar sempre, defina `LANGFUSE_RAW_EVENTS_DAYS` na env antes disso. Por isso, **antes de atualizar por qualquer caminho**, siga "Raw events and container logs of an existing install" em `templates/langfuse/README.md`: mostrar o tamanho e pedir o OK do operador.
 
 ## Verifique a ingestion (health verde NÃO basta)
 

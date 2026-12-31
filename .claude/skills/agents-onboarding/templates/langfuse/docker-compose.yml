@@ -128,21 +128,30 @@ services:
     user: 'root'
     entrypoint: sh
     # Langfuse stores the raw body of every ingestion request under `events/` and never deletes it. The
-    # part in the background gives that prefix a 30-day expiration, once MinIO answers and only if the
-    # bucket has no rule for it yet, so a restart adds nothing and a rule the operator changed stays.
-    # The bucket also holds `media/`, which Langfuse says not to expire: never widen the prefix.
+    # part in the background gives that prefix an expiration, once per bucket: the marker file is what
+    # keeps a restart from undoing a rule the operator changed or removed later. LANGFUSE_RAW_EVENTS_DAYS
+    # is only read until then, and 0 adds no rule. The bucket also holds `media/`, which Langfuse says not
+    # to expire: never widen the prefix.
     command:
       - '-c'
       - |
         mkdir -p /data/langfuse
         (
-          until mc alias set langfuse http://127.0.0.1:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" >/dev/null 2>&1; do sleep 1; done
+          # Every start: the container is new after a redeploy, and the README commands use this alias.
+          until mc alias set langfuse http://127.0.0.1:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do sleep 1; done
+          done=/data/.langfuse-events-rule
+          [ -e "$$done" ] && exit
+          case "$$RAW_EVENTS_DAYS" in
+            0) exit ;;
+            '' | 0* | *[!0-9]*) echo "LANGFUSE_RAW_EVENTS_DAYS must be a number of days: no expiration was set"; exit ;;
+          esac
           while true; do
-            rules=$$(mc ilm rule ls --json langfuse/langfuse 2>&1)
-            case "$$rules" in
-              *'"events/"'*) break ;;
+            case "$$(mc ilm rule ls --json langfuse/langfuse 2>&1)" in
+              # A rule that already covers events/: that prefix, "events", or the whole bucket.
+              *'"Prefix":"events/"'* | *'"Prefix":"events"'* | *'"Prefix":""'* | *'","Status"'*)
+                touch "$$done" && exit ;;
               *'"status":"success"'* | *NoSuchLifecycleConfiguration*)
-                mc ilm rule add --prefix events/ --expire-days 30 langfuse/langfuse && break ;;
+                mc ilm rule add --prefix events/ --expire-days "$$RAW_EVENTS_DAYS" langfuse/langfuse && touch "$$done" && exit ;;
             esac
             sleep 5
           done
@@ -151,6 +160,7 @@ services:
     environment:
       MINIO_ROOT_USER: '${MINIO_ROOT_USER}'
       MINIO_ROOT_PASSWORD: '${MINIO_ROOT_PASSWORD}'
+      RAW_EVENTS_DAYS: '${LANGFUSE_RAW_EVENTS_DAYS:-30}'
     volumes:
       - 'minio-data:/data'
     # Uncomment to reach the MinIO console at http://<host>:9001 (optional; keep internal in prod).

@@ -86,11 +86,13 @@ describe.each([
   const DOWN = `{"status":"error","error":{"message":"connection refused"}}`;
 
   /** Starts the service with `mc ilm rule ls` answering `lists` in turn (the last one repeats). */
-  async function start(...lists: string[]) {
+  async function start(lists: string[], days = "30") {
     const bin = (name: string, body: string) => {
       writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`);
       chmodSync(join(dir, name), 0o755);
     };
+    rmSync(join(dir, "n"), { force: true });
+    rmSync(join(dir, "calls"), { force: true });
     lists.forEach((l, i) => {
       writeFileSync(join(dir, `list.${i}`), l);
     });
@@ -113,12 +115,15 @@ case "$*" in
 esac`,
     );
     bin("minio", `echo "$*" > "${dir}/server"; exec /bin/sleep 0.6`);
-    const script = load(file).services.minio.command[1].replaceAll("$$", "$");
+    const script = load(file)
+      .services.minio.command[1].replaceAll("$$", "$")
+      .replaceAll("/data/", `${dir}/data-`);
     const proc = Bun.spawn(["sh", "-c", script], {
       env: {
         PATH: `${dir}:/usr/bin:/bin`,
         MINIO_ROOT_USER: "u",
         MINIO_ROOT_PASSWORD: "p",
+        RAW_EVENTS_DAYS: days,
       },
       stdout: "ignore",
       stderr: "ignore",
@@ -132,19 +137,44 @@ esac`,
   const ADD =
     "ilm rule add --prefix events/ --expire-days 30 langfuse/langfuse";
 
-  test("a new bucket gets one 30-day rule, on events/ only", async () => {
-    expect(await start(NONE)).toEqual([ADD]);
+  test("the number of days defaults to 30 and reaches the script", () => {
+    expect(load(file).services.minio.environment.RAW_EVENTS_DAYS).toBe(
+      `\${LANGFUSE_RAW_EVENTS_DAYS:-30}`,
+    );
   });
 
-  test("a bucket that has the rule is left alone", async () => {
-    expect(await start(rule("events/"))).toEqual([]);
+  test("a new bucket gets one 30-day rule, on events/ only", async () => {
+    expect(await start([NONE])).toEqual([ADD]);
+  });
+
+  test("a rule the operator removed does not come back", async () => {
+    expect(await start([NONE])).toEqual([ADD]);
+    expect(await start([NONE])).toEqual([]);
+  });
+
+  test.each([
+    ["events/", rule("events/")],
+    ["events", rule("events")],
+    [
+      "the whole bucket",
+      `{"status":"success","config":{"Rules":[{"Expiration":{"Days":90},"ID":"x","Status":"Enabled"}]}}`,
+    ],
+  ])("an existing rule on %s is left alone, for good", async (_, listing) => {
+    expect(await start([listing])).toEqual([]);
+    expect(await start([NONE])).toEqual([]);
   });
 
   test("a rule for another prefix does not count as this one", async () => {
-    expect(await start(rule("exports/"))).toEqual([ADD]);
+    expect(await start([rule("exports/")])).toEqual([ADD]);
   });
 
   test("a failed listing is asked again, not taken for a bucket with no rule", async () => {
-    expect(await start(DOWN, DOWN, rule("events/"))).toEqual([]);
+    expect(await start([DOWN, DOWN, rule("events/")])).toEqual([]);
+  });
+
+  test("the operator picks another number of days, or none", async () => {
+    expect(await start([NONE], "0")).toEqual([]);
+    expect(await start([NONE], "x")).toEqual([]);
+    expect(await start([NONE], "60")).toEqual([ADD.replace("30", "60")]);
   });
 });

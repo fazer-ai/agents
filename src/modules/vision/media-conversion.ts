@@ -126,6 +126,9 @@ export const IMAGE_LIMITS: Readonly<Record<string, ImageLimits>> = {
   },
 };
 
+// OpenRouter has no entry: it resizes before the model. openai/gpt-6-sol read a 4536x8064 photo sent
+// as is, at about 12,000 input tokens, that the same model refuses on api.openai.com with the 400
+// above (measured).
 export function imageLimitsFor(provider: string): ImageLimits {
   return IMAGE_LIMITS[provider] ?? NO_IMAGE_LIMITS;
 }

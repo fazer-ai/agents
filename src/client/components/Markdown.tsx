@@ -8,9 +8,8 @@ import { cn } from "@/client/lib/utils";
 // app CSP (markdown becomes DOM, never an inline script). Element styling uses theme tokens, not a
 // hardcoded `prose` palette, so it follows light/dark like everything else.
 //
-// `rehypePlugins` is optional and off by default; the prompt preview passes one that wraps resolved
-// variable values in <span class="prompt-var"> so the dynamic text is colored (see promptPreview.ts).
-// Without it, no spans are produced and the `span` renderer below is never invoked.
+// `remarkPlugins` and `rehypePlugins` are off by default; the prompt preview passes one of each (see
+// promptPreview.ts). Without them no span is produced and the `span` renderer below is never invoked.
 export function isConsoleLink(href: string | undefined): boolean {
   if (!href || typeof window === "undefined") return false;
   return href.startsWith(`${window.location.origin}/`);
@@ -19,12 +18,20 @@ export function isConsoleLink(href: string | undefined): boolean {
 export function Markdown({
   children,
   className,
+  remarkPlugins = [],
   rehypePlugins,
+  keepListStart = false,
   tone = "default",
 }: {
   children: string;
   className?: string;
+  remarkPlugins?: NonNullable<
+    ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+  >;
   rehypePlugins?: ComponentProps<typeof ReactMarkdown>["rehypePlugins"];
+  // A numbered list shows the number it was written with, and not always 1: the preview of a prompt,
+  // whose steps can be split by a section tag, turns it on.
+  keepListStart?: boolean;
   // "onAccent" recolors the palette for a bubble on the accent background (the conversation view's
   // outgoing messages): text + links become accent-foreground, code/quote get a translucent overlay,
   // so links stay legible instead of vanishing into the accent fill.
@@ -40,7 +47,7 @@ export function Markdown({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, ...remarkPlugins]}
         rehypePlugins={rehypePlugins}
         components={{
           span: ({ className: spanClass, children }) =>
@@ -73,8 +80,11 @@ export function Markdown({
           ul: ({ children }) => (
             <ul className="flex list-disc flex-col gap-1 pl-5">{children}</ul>
           ),
-          ol: ({ children }) => (
-            <ol className="flex list-decimal flex-col gap-1 pl-5">
+          ol: ({ children, start }) => (
+            <ol
+              start={keepListStart ? start : undefined}
+              className="flex list-decimal flex-col gap-1 pl-5"
+            >
               {children}
             </ol>
           ),

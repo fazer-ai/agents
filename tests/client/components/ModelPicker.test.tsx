@@ -68,6 +68,54 @@ describe("ModelPicker placeholder", () => {
   });
 });
 
+// The bug it catches: the field says to leave it blank for the provider's default, and once a model was
+// chosen nothing in the list brought the blank back.
+describe("ModelPicker back to the default", () => {
+  afterEach(() => cleanup());
+
+  const open = (
+    value: string,
+    placeholder: string,
+    chosen: string[],
+    offersDefault = true,
+  ) => {
+    render(
+      <ModelPicker
+        value={value}
+        onChange={(v) => chosen.push(v)}
+        provider="anthropic"
+        capability="vision"
+        placeholder={placeholder}
+        offersDefault={offersDefault}
+        aria-label="model"
+      />,
+    );
+    fireEvent.pointerDown(screen.getByLabelText("model"), {
+      button: 0,
+      pointerType: "mouse",
+    });
+    return screen
+      .queryAllByRole("menuitem")
+      .find((i) => i.textContent?.startsWith("Provider default"));
+  };
+
+  test("a chosen model is taken back, and the row names the default", () => {
+    const chosen: string[] = [];
+    const row = open("claude-sonnet-4-6", "claude-sonnet-5-5", chosen);
+    expect(row?.textContent).toContain("claude-sonnet-5-5");
+    if (row) fireEvent.click(row);
+    expect(chosen).toEqual([""]);
+  });
+
+  test("no row with the field blank, with no default, or where a model is required", () => {
+    expect(open("", "claude-sonnet-5-5", [])).toBeUndefined();
+    cleanup();
+    expect(open("qwen-vl", "", [])).toBeUndefined();
+    cleanup();
+    expect(open("gpt-4o", "gpt-6-luna", [], false)).toBeUndefined();
+  });
+});
+
 // The bug it catches: a keyless OpenAI-compatible endpoint asked for a list under a capability the
 // listing does not serve it under (vision), which the server refuses, so a selectable configuration
 // shows a failed model list.

@@ -181,7 +181,7 @@ describe("vision request: output ceiling", () => {
 });
 
 describe("vision request: reasoning effort", () => {
-  test("anthropic sends output_config.effort, and `none` turns thinking off", async () => {
+  test("anthropic sends output_config.effort, and `none` the lowest thinking the default model takes", async () => {
     const low = await extractWith(
       { provider: "anthropic", reasoningEffort: "low" },
       "document",
@@ -193,7 +193,7 @@ describe("vision request: reasoning effort", () => {
       { provider: "anthropic", reasoningEffort: "none" },
       "document",
     );
-    expect(none.body.thinking).toEqual({ type: "disabled" });
+    expect(none.body.thinking).toEqual({ type: "between_tools" });
     expect(none.body).not.toHaveProperty("output_config");
   });
 

@@ -2896,6 +2896,7 @@ export function BehaviorTab({
                     credentialRef={vision.credentialRef || undefined}
                     baseURL={visionCredBaseUrl ?? (vision.baseURL || undefined)}
                     placeholder={VISION_DEFAULT_MODEL[vision.provider] ?? ""}
+                    offersDefault
                     aria-label={t("editor.visionModel", "Model")}
                   />
                 </FormField>

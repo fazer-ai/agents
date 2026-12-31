@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { HelpPopover, Markdown } from "@/client/components";
 import {
   rehypeHighlightVars,
+  remarkSectionTags,
   wrapPreviewVar,
 } from "@/client/lib/promptPreview";
 import { cn } from "@/client/lib/utils";
@@ -428,7 +429,11 @@ export function PromptPanel({
             )}
           >
             {value.trim() ? (
-              <Markdown rehypePlugins={[rehypeHighlightVars]}>
+              <Markdown
+                remarkPlugins={[remarkSectionTags]}
+                rehypePlugins={[rehypeHighlightVars]}
+                keepListStart
+              >
                 {interpolatePromptVars(
                   value,
                   buildPromptVars({

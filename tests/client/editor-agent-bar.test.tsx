@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { invalidateVault } from "@/client/lib/vaultCache";
+import { invalidateVault, loadVault } from "@/client/lib/vaultCache";
 import { nativeToolAnchor } from "@/client/pages/agents/editorTabs";
 import {
   editTab,
@@ -492,7 +492,10 @@ describe("the editor's bar covers the whole agent", () => {
     await waitFor(() => expect(save().disabled).toBe(false));
     await goTo("Tools");
     answer();
-    for (let i = 0; i < 5; i++) await act(async () => {});
+    // The read the editor is waiting for, joined rather than guessed at in ticks.
+    await act(async () => {
+      await loadVault();
+    });
     fireEvent.click(save());
     await screen.findByText(/Fix the Behavior tab before saving/);
     expect(

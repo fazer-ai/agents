@@ -16,6 +16,7 @@ import {
 } from "@/graph/prepare";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import {
+  closingOwedAs,
   type PostVerdict,
   type RunAgentTurnOutcome,
   type RuntimeDeps,
@@ -93,7 +94,11 @@ import {
   oweLostTurn,
 } from "@/modules/conversations/failure-note";
 import { endHandoverOfUnable } from "@/modules/conversations/handover";
-import { armHeldConversations, botsOn } from "@/modules/conversations/held";
+import {
+  armHeldConversations,
+  botsOn,
+  NOT_SERVED_NOTE,
+} from "@/modules/conversations/held";
 import { customerWaitingOn } from "@/modules/conversations/held-evidence";
 import {
   agentCannotAnswer,
@@ -148,6 +153,7 @@ import {
 } from "@/modules/vision/extract-message";
 import { readVisionConfig } from "@/modules/vision/settings";
 import {
+  type ClosingOwed,
   dispenseOwed,
   newestOwed,
   owedClaims,
@@ -189,6 +195,9 @@ import {
 // continuous ingestion uses: nothing is gained by coming back sooner than the next tick, and unlike
 // an ingestion nobody is waiting on, there is a customer at the other end of this one.
 const DEFER_ON_TURN_MS = 2_000;
+
+// How long before a contact check that did not answer is asked again, over a message owed after a handover.
+const AUTH_RETRY_MS = 30_000;
 
 // The total a burst may spend waiting for a busy thread, measured from when the burst opened. Past
 // it the flush answers anyway: an unanswered customer is worse than a duplicated line in memory.
@@ -655,7 +664,8 @@ export async function selectAnswerableBurst(
       dispensed: { kind: "messages", messageIds: pending.map((m) => m.id) },
       spared: [...taps],
       toMessageId: targetWatermark,
-      as: ctx.loaded,
+      as: ctx.loaded ?? null,
+      knows: "nothing_in_it",
       base,
     });
     ctx.onEmptyBurst?.(messages);
@@ -1488,7 +1498,7 @@ export async function coalesceAndRunTurn(
             : [...pending, ...dropped].map((m) => m.id),
       },
       spared,
-      as: ctx.loaded,
+      ...closingOwedAs(ctx.loaded, outcome),
       base,
     });
     // NOTE: Retire the ledger rows of the burst's messages: a re-fetched burst can carry a message
@@ -1639,12 +1649,12 @@ async function closeSpanAtGate(params: {
   // Where the span begins, exclusive: below it sits what earlier decisions already closed.
   afterMessageId: number | null;
   upToMessageId: number;
-  // Who decided, since only the agent that answers closes a message owed to it.
-  as: ReplyingAs | null;
   heldByAnotherBot: boolean;
   base: PrismaClient;
   makeClient?: RuntimeDeps["makeClient"];
   label: string;
+  // Who decided, since only the agent that answers closes a message owed to it, and who knows.
+  owed: ClosingOwed;
 }): Promise<void> {
   const taps = await tapsBelow(params).catch((e): null => {
     logger.warn(
@@ -1661,7 +1671,7 @@ async function closeSpanAtGate(params: {
     toMessageId: params.upToMessageId,
     dispensed: { kind: "range", afterMessageId: params.afterMessageId },
     spared: taps?.taps,
-    as: params.as,
+    ...params.owed,
     base: params.base,
   });
   if (taps !== null)
@@ -2261,6 +2271,8 @@ async function openOwedForTeam(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   agentBotId: number | null;
+  // Said to the team with it.
+  note?: string;
   base: PrismaClient;
   deps?: RuntimeDeps;
 }): Promise<"sending" | "nothing" | null> {
@@ -2281,7 +2293,7 @@ async function openOwedForTeam(p: {
   await releaseHeldConversation({
     ...at,
     announceAs: p.agentBotId,
-    unanswered: { messageId, late: false, owed: true },
+    unanswered: { messageId, late: false, owed: true, note: p.note },
   });
   return null;
 }
@@ -2385,6 +2397,18 @@ async function flushAs(
         { ourAgentBotId: ourBots },
       )
     ) {
+      // Still owed with the conversation open here, Chatwoot has not said it is: it may come back. Looked at
+      // again, by the run's end (`flushDebounceJob`).
+      const as = replyingAs(responder);
+      if (
+        handover &&
+        as !== null &&
+        conv.status === "open" &&
+        (await stillOwes(db, conv.id, false))
+      ) {
+        ran.as = { conversationDbId: conv.id, as, agentBotId };
+        return null;
+      }
       return {
         // Tagged with a literal, like the unbound exit below, rather than left to be told apart by
         // the presence of `gateClosed`. TypeScript gives every sibling of a union of object literals
@@ -2402,7 +2426,7 @@ async function flushAs(
         convDbId: conv.id,
         inboxDbId: conv.inboxId,
         agentId,
-        as: replyingAs(responder),
+        as,
         // Carried on this branch too, and it is not decoration: the exit below retires the ledger
         // rows of the burst it consumed, and this is that burst's LOWER bound. Missing, the range is
         // open at the bottom and reaches back over a strand an earlier message left behind.
@@ -2645,7 +2669,10 @@ async function flushAs(
         afterMessageId: gateExitFrom,
         upToMessageId: last,
         heldByAnotherBot: ctx.heldByAnotherBot,
-        as: ctx.as,
+        owed: {
+          as: ctx.as,
+          knows: ctx.heldByAnotherBot ? "other_bot" : "person",
+        },
         base,
         makeClient: params.deps?.makeClient,
         label: "debounce flush",
@@ -2775,6 +2802,7 @@ async function flushAs(
           conversationDbId: ctx.convDbId,
           last: ctx.loaded.handoverId,
           as: ctx.loaded,
+          knows: "answered",
           closes: { messageIds: closed },
         }),
       );
@@ -2882,6 +2910,19 @@ async function flushAs(
           source: "inbox",
           base,
         });
+  // What a handover left owed goes to the team, when this run closes the burst with nobody told. Past the
+  // deadline it is the retry's to do, and one whose reply is being sent brings the run back (`flushDebounceJob`).
+  const giveOwedToTeam = async (note?: string): Promise<void> => {
+    if (ctx.loaded.handoverId === null || pastDeadline()) return;
+    await openOwedForTeam({
+      tenantId,
+      conversationDbId: ctx.convDbId,
+      agentBotId,
+      note,
+      base,
+      deps,
+    });
+  };
   // Every ceiling write, the flow line included (it pages alerts and spends the notice window),
   // first asks whether `/reset` retired the burst; a retired burst refused nobody and keeps its
   // watermark. Lenient `jobRetired`: an unreadable row costs a sentence sent once too often.
@@ -3087,6 +3128,10 @@ async function flushAs(
         }
       },
     });
+    // With nothing said to the customer, what a handover left is the team's, below.
+    const owed: ClosingOwed = ceilingActed
+      ? { as: ctx.loaded, knows: "customer" }
+      : {};
     const last = readLastMessageId(job.payload);
     // NOTE: Asked again before the last write, after three network round trips: a retired burst was
     // withdrawn, not answered, so the watermark stays where it was.
@@ -3116,7 +3161,7 @@ async function flushAs(
           toMessageId: last,
           dispensed: { kind: "messages", messageIds: refused },
           spared: ceilingBurst.spared,
-          as: ctx.loaded,
+          ...owed,
           base,
         });
         await settleGateExit({
@@ -3128,18 +3173,20 @@ async function flushAs(
         await closeSpanAtGate({
           ...span,
           afterMessageId: gateExitFrom,
-          as: ctx.loaded,
+          owed,
           makeClient: params.deps?.makeClient,
         });
     }
-    retryFlushOnFailedHandOver(await handOverIfObserving(), conversationId);
+    const observed = await handOverIfObserving();
+    retryFlushOnFailedHandOver(observed, conversationId);
+    if (observed === "not-observing") await giveOwedToTeam();
     return { outcome: "done" };
   }
 
   // The contact-authorization gate again, where the turn begins: a refused message can ride
   // into a flush an earlier message armed, and a revocation can land inside the window. A refusal
   // ends the flush like a takeover (burst handled, nothing posted); the customer copy and handoff
-  // belong to the webhook's refused delivery.
+  // belong to the webhook's refused delivery. A message owed after a handover had none, so the team gets it.
   let authContext: AuthContext | null = null;
   if (ctx.loaded.contactAuthConfig.enabled) {
     const auth =
@@ -3160,6 +3207,25 @@ async function flushAs(
     // NOTE: The authorization call is the long wait here, and a verdict it returns after the job's
     // deadline is the retry's to act on.
     if (pastDeadline()) return { outcome: "done" };
+    // A check that did not answer refuses nobody: with a message owed, which no other delivery brings back,
+    // it is asked again for as long as a burst waits.
+    if (
+      auth.outcome === "error" &&
+      owedHere.length > 0 &&
+      !pastDeferralCeiling
+    ) {
+      await stampDeferral({
+        job,
+        tenantId,
+        threadId,
+        since: deferringSince,
+        base,
+      });
+      return {
+        outcome: "reschedule",
+        runAt: new Date(Date.now() + AUTH_RETRY_MS),
+      };
+    }
     if (auth.outcome !== "allowed") {
       logger.info(
         "debounce flush: contact not authorized (conv=%s outcome=%s), dropping the burst",
@@ -3168,6 +3234,7 @@ async function flushAs(
       );
       const handed = await handOverIfObserving();
       retryFlushOnFailedHandOver(handed, conversationId);
+      if (handed === "not-observing") await giveOwedToTeam(NOT_SERVED_NOTE);
       const last = readLastMessageId(job.payload);
       if (last !== null && handed !== "unread" && handed !== "failed") {
         // NOTE: A span: this exit decides before any fetch, over everything in it.
@@ -3182,7 +3249,7 @@ async function flushAs(
           // conversation, and what closed THIS exit is a decision about the CONTACT. That decision
           // holds for whichever route carried the message, so the wide scope is the honest one.
           heldByAnotherBot: false,
-          as: ctx.loaded,
+          owed: {},
           base,
           makeClient: params.deps?.makeClient,
           label: "debounce flush",
@@ -3258,7 +3325,10 @@ async function flushAs(
           afterMessageId: gateExitFrom,
           upToMessageId: last,
           heldByAnotherBot: recheck.heldByAnotherBot,
-          as: ctx.loaded,
+          owed: {
+            as: ctx.loaded,
+            knows: recheck.heldByAnotherBot ? "other_bot" : "person",
+          },
           base,
           makeClient: params.deps?.makeClient,
           label: "debounce flush",

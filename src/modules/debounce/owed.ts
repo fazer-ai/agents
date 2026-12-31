@@ -1,4 +1,5 @@
 import type { Prisma } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
 import { claimingProcessId, LEASE_TTL_MS } from "@/lib/process-lease";
 import type { ScopedDb } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
@@ -198,14 +199,37 @@ export async function settleClaimed(
        AND state = 'CLAIMED'`;
 }
 
-// This agent chose not to answer these. Their claim becomes a dispensal, which is what the silence over any
-// other message leaves, so a person can still ask for the answer.
+// Who knows of an owed message that is closed with no reply to it. There is no value for nobody: such a
+// message stays owed, and the run that leaves it so gives it to the team (`flushDebounceJob`).
+export type OwedEnd =
+  // Something else answered it, or a reply to the burst it came in did.
+  | "answered"
+  // Its agent read it, and chose not to answer.
+  | "agent"
+  // The customer was told something else, such as the notice of the month's ceiling.
+  | "customer"
+  // A person has the conversation, or a bot that is not ours.
+  | "person"
+  | "other_bot"
+  // It has nothing anybody could answer.
+  | "nothing_in_it";
+
+// Closing a message owed after a handover takes saying who knows of it. Without this, nothing owed is seen,
+// opened or closed.
+export type ClosingOwed =
+  | { as?: undefined; knows?: undefined }
+  | { as: ReplyingAs | null; knows: OwedEnd };
+
+// Nobody answers these: their claim becomes a dispensal, which is what the silence over any other message
+// leaves, so a person can still ask for the answer. An open conversation closes none: one Chatwoot has open
+// owes nothing already (`conversation_handover_follow_conversation`), and one opened only here may go back.
 export async function dispenseOwed(
   db: ScopedDb,
   p: {
     conversationDbId: bigint;
     last: bigint | null;
     as: ReplyingAs | null | undefined;
+    knows: OwedEnd;
     closes:
       | { messageIds: readonly number[] }
       | {
@@ -216,6 +240,11 @@ export async function dispenseOwed(
   },
 ): Promise<void> {
   if (!answersNow(p)) return;
+  const conv = await db.conversation.findUnique({
+    where: { id: p.conversationDbId },
+    select: { status: true },
+  });
+  if (conv === null || conv.status === "open") return;
   const { closes } = p;
   const ids =
     "messageIds" in closes
@@ -234,7 +263,14 @@ export async function dispenseOwed(
           })
         ).map((m) => m.messageId);
   const owed = [...(await owedAmong(db, { ...p, messageIds: ids }))];
-  if (owed.length > 0) await dispense(db, p.conversationDbId, owed);
+  if (owed.length === 0) return;
+  await dispense(db, p.conversationDbId, owed);
+  logger.info(
+    "messages a handover left were closed with no reply to them (conversation %s, messages %s): %s",
+    String(p.conversationDbId),
+    owed.join(","),
+    p.knows,
+  );
 }
 
 async function dispense(

@@ -103,19 +103,23 @@ END $$;
 --
 -- `open` is written before Chatwoot is asked (`claimOpenForHumanQueue`), and goes back to `pending` when it
 -- refuses. That write, the one that sets the deadline of the claim, ends nothing: the version Chatwoot gives
--- the change does, or its own event stating `open`.
+-- the change does, or its own event stating `open`. So the status counts only in a write that states it
+-- (`conversations_end_handover_a`), since any other event that lands in between rewrites the other columns
+-- of a row that says `open` already.
 CREATE FUNCTION conversation_handover_follow_conversation() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_reason text;
 BEGIN
-  IF NEW.status = 'open' AND OLD.status = 'pending' AND NEW.status_claim_from = 'pending'
+  IF TG_ARGV[0] = 'status' AND NEW.status = 'open' AND OLD.status = 'pending'
+     AND NEW.status_claim_from = 'pending'
      AND NEW.status_claim_stamped_at IS NULL
      AND NEW.status_claim_until IS DISTINCT FROM OLD.status_claim_until THEN
     RETURN NULL;
   END IF;
   v_reason := CASE
-    WHEN NEW.status = 'resolved' THEN 'RESOLVED'
-    WHEN NEW.status = 'open' OR (NEW.assignee_type IS NOT NULL AND NEW.assignee_type <> 'AgentBot') THEN 'TAKEN_BY_PERSON'
+    WHEN TG_ARGV[0] = 'status' AND NEW.status = 'resolved' THEN 'RESOLVED'
+    WHEN (TG_ARGV[0] = 'status' AND NEW.status = 'open')
+      OR (NEW.assignee_type IS NOT NULL AND NEW.assignee_type <> 'AgentBot') THEN 'TAKEN_BY_PERSON'
     WHEN NEW.reset_at_message_id IS DISTINCT FROM OLD.reset_at_message_id THEN 'RESET'
     WHEN NEW.inbox_id IS DISTINCT FROM OLD.inbox_id THEN 'INBOX_CHANGED'
   END;
@@ -136,10 +140,15 @@ BEGIN
   RETURN NULL;
 END $$;
 
-CREATE TRIGGER conversations_end_handover
-  AFTER UPDATE OF status, assignee_type, inbox_id, reset_at_message_id, status_claim_stamped_at ON "conversations"
+-- Two, fired in the order of their names, so a write of both kinds ends it for what the status says.
+CREATE TRIGGER conversations_end_handover_a
+  AFTER UPDATE OF status, status_claim_stamped_at ON "conversations"
   FOR EACH ROW WHEN (NEW.handover_id IS NOT NULL)
-  EXECUTE FUNCTION conversation_handover_follow_conversation();
+  EXECUTE FUNCTION conversation_handover_follow_conversation('status');
+CREATE TRIGGER conversations_end_handover_b
+  AFTER UPDATE OF assignee_type, inbox_id, reset_at_message_id ON "conversations"
+  FOR EACH ROW WHEN (NEW.handover_id IS NOT NULL)
+  EXECUTE FUNCTION conversation_handover_follow_conversation('rest');
 
 CREATE FUNCTION conversation_handover_follow_inbox() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

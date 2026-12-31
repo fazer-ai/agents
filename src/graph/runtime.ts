@@ -66,8 +66,11 @@ import {
 import { responderOf } from "@/modules/conversations/responder";
 import { handedOverHere, inTurnOf } from "@/modules/conversations/turn-scope";
 import {
+  type ClosingOwed,
+  type OwedEnd,
   passedOn,
   passedOnToAnother,
+  type ReplyingAs,
   settleClaimed,
 } from "@/modules/debounce/owed";
 import {
@@ -330,6 +333,34 @@ export type RunAgentTurnOutcome =
   // `answered`.
   | "answered-elsewhere"
   | "blocked";
+
+// Who knows of an owed message (../modules/debounce/owed.ts) when its turn ends in each word. Null is a word
+// that decided nothing about it, so it stays owed. A person who took the conversation settles it in the
+// database, and one that was only being opened here may come back.
+const OWED_END: Record<RunAgentTurnOutcome, OwedEnd | null> = {
+  posted: "answered",
+  "posted-partial": "answered",
+  "answered-elsewhere": "answered",
+  empty: "agent",
+  blocked: "agent",
+  "taken-over": null,
+  "taken-over-unread": null,
+  "agent-changed": null,
+  "agent-unavailable": null,
+  "no-agent": null,
+  skipped: null,
+  stale: null,
+  superseded: null,
+  "thread-busy": null,
+};
+
+export function closingOwedAs(
+  as: ReplyingAs,
+  outcome: RunAgentTurnOutcome,
+): ClosingOwed {
+  const knows = OWED_END[outcome];
+  return knows === null ? {} : { as, knows };
+}
 
 // The words that, after the model call, can only mean the generated reply never reached the
 // customer, so `settled` refuses them at compile time. `empty` is not one: an empty turn with nothing
@@ -4528,7 +4559,7 @@ export async function runAgentTurn(
           outcome === "posted" || outcome === "posted-partial"
             ? { kind: "claimed" }
             : { kind: "messages", messageIds: [n.message.id] },
-        as: loaded,
+        ...closingOwedAs(loaded, outcome),
         base,
       });
     } catch (e) {

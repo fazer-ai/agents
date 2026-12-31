@@ -257,9 +257,13 @@ export async function handoverWorld(p: {
   // The conversations whose messages cannot be read.
   const deaf = new Set<number>();
 
+  // The endpoint that says whether a contact is served.
+  let authFetch: typeof fetch | null = null;
+
   const deps = () =>
     ({
       makeClient,
+      ...(authFetch ? { contactAuthFetch: authFetch } : {}),
       makeModel: () => new Voice(),
       checkpointer: memory,
       sleep: async () => {},
@@ -300,6 +304,9 @@ export async function handoverWorld(p: {
     says: (fn: typeof says) => {
       says = fn;
     },
+    authFetch: (fn: typeof authFetch) => {
+      authFetch = fn;
+    },
     say,
     page,
     silence,
@@ -336,6 +343,7 @@ export async function handoverWorld(p: {
       ids = [];
       deaf.clear();
       duringModel = duringListing = duringReading = onSend = says = null;
+      authFetch = null;
       for (const table of [
         "scheduler_jobs",
         "conversations",

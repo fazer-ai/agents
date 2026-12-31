@@ -6904,7 +6904,6 @@ async function processDelivery(
       tenantId: params.tenantId,
       conversationDbId,
       messageIds: [messageId],
-      as: closesAs,
       base,
     }).catch((err) => {
       logger.warn(
@@ -7749,7 +7748,6 @@ async function processDelivery(
           toMessageId: messageId,
           // NOTE: One message, by id: a webhook delivery carries exactly one, so this exit names its dispensal.
           dispensed: { kind: "messages", messageIds: [messageId] },
-          as: closesAs,
           base,
         });
       } catch (err) {

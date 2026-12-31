@@ -337,7 +337,12 @@ export async function releaseHeldConversation(p: {
   // from it: it goes to the team all the same, unless Chatwoot shows it settled by the time of the write.
   // `late`, because nobody answered in time, with a note saying so. `owed`: it is one a handover left to
   // whoever answers now, which Chatwoot may show answered by the last words of the agent that handed it.
-  unanswered?: { messageId: number; late: boolean; owed?: true };
+  unanswered?: {
+    messageId: number;
+    late: boolean;
+    owed?: true;
+    note?: string;
+  };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
@@ -455,7 +460,7 @@ export async function releaseHeldConversation(p: {
         ? CUT_TURN_NOTE
         : p.unanswered?.late
           ? OVERDUE_NOTE
-          : null;
+          : (p.unanswered?.note ?? null);
       if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {

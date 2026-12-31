@@ -257,6 +257,10 @@ export const CUT_TURN_NOTE =
 export const OVERDUE_NOTE =
   "⏰ O agente desta caixa foi trocado, ligado ou desligado há pouco, e a última mensagem do cliente ficou mais de dez minutos sem resposta. A conversa foi aberta para a equipe responder.";
 
+// The private note of a conversation handed to an agent that does not serve its contact.
+export const NOT_SERVED_NOTE =
+  "🔒 Esta conversa foi passada a um agente cuja autorização de contato não confirmou este contato, e ele não respondeu. A conversa foi aberta para a equipe responder.";
+
 // Asked by a turn (or a gate before one) that stood down because the conversation is no longer its
 // agent's, or its agent was silenced. "owed": the inbox changed agents, and the message is now owed by
 // the pass armed here, so the caller must not mark it as handled. "opened": the team already has it, and

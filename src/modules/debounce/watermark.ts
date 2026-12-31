@@ -11,6 +11,7 @@ import {
 import { isOurBot, type OurBots } from "@/modules/chatwoot/our-bots";
 import { handedOverHere } from "@/modules/conversations/turn-scope";
 import {
+  type ClosingOwed,
   claimBeside,
   claimOwed,
   dispenseOwed,
@@ -53,7 +54,7 @@ export type WatermarkDispensal =
 // answer over a dispensal, and only the operator over a fixed action that already ran.
 export type ReplyInitiator = "automatic" | "operator" | "opening";
 
-export interface AdvanceHandledWatermarkParams {
+export type AdvanceHandledWatermarkParams = {
   tenantId: bigint;
   conversationDbId: bigint;
   // Chatwoot id of the newest message now considered handled.
@@ -62,21 +63,18 @@ export interface AdvanceHandledWatermarkParams {
   // Messages at or below the mark this decision left alone: they stay open to a later burst. The mark
   // alone would close them, and so would a range that spans them.
   spared?: readonly number[];
-  // Who decides, which matters only for a message a handover left owed (./owed.ts). Every caller in `src`
-  // names it: without it nothing owed is seen, opened or closed.
-  as?: ReplyingAs | null;
   base?: PrismaClient;
-}
+} & ClosingOwed;
 
 // Refuses the reply to these messages without moving the watermark. The conversation stays the
 // bot's, so the flush that runs later would coalesce from the mark and answer what the gate
 // silenced; but the memory of the message is still owed, so the mark must not cover it. A separate
 // function rather than a flag on `advanceHandledWatermark`, whose result means "the CAS won".
+// It closes nothing owed after a handover: the job of the agent that owes it decides that.
 export async function dispenseMessagesFromReply(params: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: readonly number[];
-  as?: ReplyingAs | null;
   base?: PrismaClient;
 }): Promise<void> {
   const wanted = [...new Set(params.messageIds)].sort((a, b) => a - b);
@@ -92,12 +90,10 @@ export async function dispenseMessagesFromReply(params: {
         claimed: number | null;
         handled: number | null;
         floor: number | null;
-        last: bigint | null;
       }>
     >`SELECT "last_replied_message_id" AS "claimed",
              "last_handled_message_id" AS "handled",
-             "reply_claim_floor_message_id" AS "floor",
-             "handover_id" AS "last"
+             "reply_claim_floor_message_id" AS "floor"
         FROM "conversations"
        WHERE "id" = ${params.conversationDbId}
          FOR UPDATE`;
@@ -105,13 +101,6 @@ export async function dispenseMessagesFromReply(params: {
     // NOTE: conversation deleted under the gate, nothing to attach the dispensal to (same exit as
     // `claimReplyBurst`).
     if (row === undefined) return;
-    await dispenseOwed(db, {
-      conversationDbId: params.conversationDbId,
-      last: row.last,
-      as: params.as,
-      closes: { messageIds: wanted },
-    });
-
     // The dispensal opens the per-message era when it has not begun. This is the only writer
     // of a `DISPENSED` row that does not move the mark, so without a floor the row would be invisible
     // to `readSelectionState` yet still hit by the unique index in `claimReplyBurst`, which would
@@ -166,8 +155,9 @@ export async function advanceHandledWatermark(
          WHERE "id" = ${params.conversationDbId}
            FOR UPDATE`;
       const { dispensed: d } = params;
-      if (row && d.kind !== "claimed")
+      if (row && d.kind !== "claimed" && params.knows !== undefined)
         await dispenseOwed(db, {
+          knows: params.knows,
           conversationDbId: params.conversationDbId,
           last: row.last,
           as: params.as,

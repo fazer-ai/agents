@@ -136,25 +136,36 @@ services:
       - '-c'
       - |
         mkdir -p /data/langfuse
-        (
+        # Fails when it has to be tried again, and prints what the operator should read in the log.
+        expire_raw_events() {
           # Every start: the container is new after a redeploy, and the README commands use this alias.
-          until mc alias set langfuse http://127.0.0.1:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do sleep 1; done
-          done=/data/.langfuse-events-rule
-          [ -e "$$done" ] && exit
+          mc alias set langfuse http://127.0.0.1:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || { echo "MinIO refused the login"; return 1; }
+          [ -e /data/.langfuse-events-rule ] && return
           case "$$RAW_EVENTS_DAYS" in
-            0) exit ;;
-            '' | 0* | *[!0-9]*) echo "LANGFUSE_RAW_EVENTS_DAYS must be a number of days: no expiration was set"; exit ;;
+            0) return ;;
+            '' | 0* | *[!0-9]*) echo "LANGFUSE_RAW_EVENTS_DAYS must be a number of days: no expiration was set"; return ;;
           esac
-          while true; do
-            case "$$(mc ilm rule ls --json langfuse/langfuse 2>&1)" in
-              # A rule that already covers events/: that prefix, "events", or the whole bucket.
-              *'"Prefix":"events/"'* | *'"Prefix":"events"'* | *'"Prefix":""'* | *'","Status"'*)
-                touch "$$done" && exit ;;
-              *'"status":"success"'* | *NoSuchLifecycleConfiguration*)
-                mc ilm rule add --prefix events/ --expire-days "$$RAW_EVENTS_DAYS" langfuse/langfuse && touch "$$done" && exit ;;
-            esac
-            sleep 5
+          rules=$$(mc ilm rule ls --json langfuse/langfuse 2>&1)
+          # A rule somebody already wrote that covers events/, even a disabled one, is their choice: the
+          # whole bucket (no prefix at all, or an empty one) or any prefix that events/ starts with.
+          for prefix in '' e ev eve even event events events/; do
+            case "$$rules" in *'","Status"'* | *"\"Prefix\":\"$$prefix\""*) touch /data/.langfuse-events-rule; return ;; esac
           done
+          case "$$rules" in
+            *'"status":"success"'* | *NoSuchLifecycleConfiguration*) ;;
+            *) echo "$$rules"; return 1 ;;
+          esac
+          mc ilm rule add --prefix events/ --expire-days "$$RAW_EVENTS_DAYS" langfuse/langfuse 2>&1 && touch /data/.langfuse-events-rule
+        }
+        # Never in the way of MinIO: about 8 minutes of tries, then it waits for the next start.
+        (
+          try=1
+          until out=$$(expire_raw_events); do
+            [ "$$try" -ge 30 ] && { echo "No expiration was set for the raw events, the next start tries again: $$out"; exit; }
+            sleep "$$try"
+            try=$$((try + 1))
+          done
+          [ -z "$$out" ] || echo "$$out"
         ) &
         exec minio server --address ":9000" --console-address ":9001" /data
     environment:

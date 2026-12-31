@@ -257,7 +257,9 @@ docker exec <minio> mc ilm rule rm --id <id> langfuse/langfuse
 ### Raw events and container logs of an existing install
 
 Both limits start when the containers are recreated from the new compose. From then on MinIO deletes, in
-the background, the raw events that are already older than 30 days, and that cannot be undone.
+the background, the raw events that are already older than 30 days, and that cannot be undone. The traces
+stay. What is lost is reprocessing an old trace from its raw file. A bucket that already has a rule covering
+`events/`, even a disabled one, is left as it is.
 
 1. Before updating, see how much there is. This only reads. The first number is everything under `events/`,
    the second is how many files are already older than 30 days:
@@ -282,7 +284,8 @@ the background, the raw events that are already older than 30 days, and that can
    ```
 
    The containers are new, so the old log files go away with the old containers.
-4. Check that there is one rule, for `events/` (none if you chose `0`):
+4. Check that there is one rule, for `events/` (none if you chose `0`). If it is missing, `docker logs <minio>`
+   says why, and the next start of the container tries again:
 
    ```sh
    docker exec <minio> mc ilm rule ls langfuse/langfuse

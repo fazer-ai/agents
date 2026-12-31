@@ -90,18 +90,19 @@ describe.each([
   `${LANGFUSE}/docker-compose.coolify.yml`,
 ])("raw events in %s", (file) => {
   let dir: string;
+  let log: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "compose-limits-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const NONE = `{"status":"error","error":{"cause":{"error":{"Code":"NoSuchLifecycleConfiguration"}}}}`;
-  const rule = (prefix: string) =>
-    `{"status":"success","config":{"Rules":[{"Expiration":{"Days":30},"Filter":{"Prefix":"${prefix}"},"Status":"Enabled"}]}}`;
+  const rule = (prefix: string, status = "Enabled") =>
+    `{"status":"success","config":{"Rules":[{"Expiration":{"Days":30},"Filter":{"Prefix":"${prefix}"},"Status":"${status}"}]}}`;
   const DOWN = `{"status":"error","error":{"message":"connection refused"}}`;
 
   /** Starts the service with `mc ilm rule ls` answering `lists` in turn (the last one repeats). */
-  async function start(lists: string[], days = "30") {
+  async function start(lists: string[], days = "30", add = "ok") {
     const bin = (name: string, body: string) => {
       writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`);
       chmodSync(join(dir, name), 0o755);
@@ -109,6 +110,7 @@ describe.each([
     rmSync(join(dir, "n"), { force: true });
     rmSync(join(dir, "sleeps"), { force: true });
     rmSync(join(dir, "calls"), { force: true });
+    rmSync(join(dir, "server"), { force: true });
     lists.forEach((l, i) => {
       writeFileSync(join(dir, `list.${i}`), l);
     });
@@ -118,12 +120,12 @@ describe.each([
       `echo >> "${dir}/sleeps"; [ $(wc -l < "${dir}/sleeps") -gt 50 ] && kill -9 $PPID; exec /bin/sleep 0.01`,
     );
     bin("mkdir", "");
-    // MinIO refuses the first login.
+    // MinIO refuses the first login, and any login before it is up.
     bin(
       "mc",
       `cd "${dir}"
 case "$*" in
-  "alias set"*) [ -e tried ] && { touch logged; exit 0; }; touch tried; exit 1 ;;
+  "alias set"*) [ -e tried ] && [ -e server ] && { touch logged; exit 0; }; touch tried; exit 1 ;;
 esac
 [ -e logged ] || { echo "no such alias"; exit 1; }
 case "$*" in
@@ -131,7 +133,7 @@ case "$*" in
     n=$(cat n 2>/dev/null || echo 0); echo $((n + 1)) > n
     [ -e list.$n ] || n=${lists.length - 1}
     cat list.$n; grep -q success list.$n ;;
-  *) echo "$*" >> calls ;;
+  *) echo "$*" >> calls; [ ${add} = ok ] || { echo "disk full"; exit 1; } ;;
 esac`,
     );
     bin("minio", `echo "$*" > "${dir}/server"`);
@@ -149,7 +151,7 @@ esac`,
       stderr: "ignore",
     });
     // The background part holds stdout too, so the end of the stream is the end of both.
-    await new Response(proc.stdout).text();
+    log = await new Response(proc.stdout).text();
     expect(await proc.exited).toBe(0);
     expect(readFileSync(join(dir, "server"), "utf8")).toStartWith("server ");
     return existsSync(join(dir, "calls"))
@@ -177,6 +179,9 @@ esac`,
   test.each([
     ["events/", rule("events/")],
     ["events", rule("events")],
+    ["a shorter prefix", rule("ev")],
+    ["an empty prefix", rule("")],
+    ["events/, disabled", rule("events/", "Disabled")],
     [
       "the whole bucket",
       `{"status":"success","config":{"Rules":[{"Expiration":{"Days":90},"ID":"x","Status":"Enabled"}]}}`,
@@ -192,6 +197,15 @@ esac`,
 
   test("a failed listing is asked again, not taken for a bucket with no rule", async () => {
     expect(await start([DOWN, DOWN, rule("events/")])).toEqual([]);
+  });
+
+  test("a rule that cannot be created is logged, and the next start tries again", async () => {
+    const tries = await start([NONE], "30", "fails");
+    expect(tries.length).toBeGreaterThan(1);
+    expect(new Set(tries)).toEqual(new Set([ADD]));
+    expect(log).toContain("No expiration was set for the raw events");
+    expect(log).toContain("disk full");
+    expect(await start([NONE])).toEqual([ADD]);
   });
 
   test("the operator picks another number of days, or none", async () => {

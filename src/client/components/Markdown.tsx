@@ -8,9 +8,8 @@ import { cn } from "@/client/lib/utils";
 // app CSP (markdown becomes DOM, never an inline script). Element styling uses theme tokens, not a
 // hardcoded `prose` palette, so it follows light/dark like everything else.
 //
-// `rehypePlugins` is optional and off by default; the prompt preview passes one that wraps resolved
-// variable values in <span class="prompt-var"> so the dynamic text is colored (see promptPreview.ts).
-// Without it, no spans are produced and the `span` renderer below is never invoked.
+// `remarkPlugins` and `rehypePlugins` are off by default; the prompt preview passes one of each (see
+// promptPreview.ts). Without them no span is produced and the `span` renderer below is never invoked.
 export function isConsoleLink(href: string | undefined): boolean {
   if (!href || typeof window === "undefined") return false;
   return href.startsWith(`${window.location.origin}/`);
@@ -19,11 +18,15 @@ export function isConsoleLink(href: string | undefined): boolean {
 export function Markdown({
   children,
   className,
+  remarkPlugins = [],
   rehypePlugins,
   tone = "default",
 }: {
   children: string;
   className?: string;
+  remarkPlugins?: NonNullable<
+    ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+  >;
   rehypePlugins?: ComponentProps<typeof ReactMarkdown>["rehypePlugins"];
   // "onAccent" recolors the palette for a bubble on the accent background (the conversation view's
   // outgoing messages): text + links become accent-foreground, code/quote get a translucent overlay,
@@ -40,7 +43,7 @@ export function Markdown({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, ...remarkPlugins]}
         rehypePlugins={rehypePlugins}
         components={{
           span: ({ className: spanClass, children }) =>

@@ -1,9 +1,9 @@
-// Preview-only highlighting of interpolated prompt variables. `interpolatePromptVars(..., { wrap })`
-// wraps each resolved variable value in a private-use sentinel pair; the rehype plugin below turns
-// those runs into <span class="prompt-var"> nodes so the live preview colors the dynamic text
-// (mirroring the editor's {{token}} highlighting). Private-use code points are used as delimiters so
-// ordinary prompt text can never collide with them. The sentinels never reach the runtime prompt —
-// only the preview passes `wrap`.
+// What only the prompt preview does to its Markdown: it shows section tags as text (remarkSectionTags)
+// and highlights the interpolated variables. `interpolatePromptVars(..., { wrap })` wraps each resolved
+// value in a private-use sentinel pair, and the rehype plugin turns those runs into
+// <span class="prompt-var"> nodes, colored like the editor's {{token}}. Ordinary prompt text cannot
+// collide with private-use code points, and the sentinels never reach the runtime prompt: only the
+// preview passes `wrap`.
 
 const VAR_START = "\uE000";
 const VAR_END = "\uE001";
@@ -64,4 +64,119 @@ export function rehypeHighlightVars() {
   return (tree: HastNode): void => {
     walk(tree);
   };
+}
+
+// Minimal micromark shapes, local for the same reason as HastNode.
+type Code = number | null;
+type State = (code: Code) => State | undefined;
+type Effects = {
+  enter: (type: string) => void;
+  exit: (type: string) => void;
+  consume: (code: Code) => void;
+};
+type Token = object;
+type CompileContext = {
+  enter: (node: object, token: Token) => void;
+  exit: (token: Token) => void;
+  sliceSerialize: (token: Token) => string;
+  stack: { children?: object[] }[];
+};
+
+const char = (code: Code) =>
+  code === null || code < 0 ? "" : String.fromCharCode(code);
+const isLineEnd = (code: Code) => code === null || (code < -2 && code > -6);
+const isSpace = (code: Code) => code === -2 || code === -1 || code === 32;
+const isNameStart = (code: Code) => /[\p{L}_]/u.test(char(code));
+// No ":", so `<https://example.com>` stays the autolink it is.
+const isNamePart = (code: Code) => /[\p{L}\p{M}\p{N}_.-]/u.test(char(code));
+
+// A line made only of tags (`<regras>`, `</tom></regras>`, `<exemplo tipo="bom">`). It is a block of
+// its own, as a heading is: it ends the paragraph or the list above it, and the next line starts a new
+// block.
+function tokenizeTagLine(effects: Effects, ok: State, nok: State): State {
+  let quote: Code = null;
+  let previous: Code = null;
+  const to =
+    (next: State): State =>
+    (code) => {
+      effects.consume(code);
+      previous = code;
+      return next;
+    };
+  const start: State = (code) => {
+    effects.enter("sectionTagLine");
+    return to(open)(code);
+  };
+  const open: State = (code) =>
+    char(code) === "/" ? to(nameStart)(code) : nameStart(code);
+  const nameStart: State = (code) =>
+    isNameStart(code) ? to(name)(code) : nok(code);
+  const name: State = (code) => {
+    if (isNamePart(code)) return to(name)(code);
+    return isSpace(code) ? to(attributes)(code) : close(code);
+  };
+  const attributes: State = (code) => {
+    if (isLineEnd(code)) return nok(code);
+    if (/["']/.test(char(code)) && char(previous) === "=") {
+      quote = code;
+      return to(quoted)(code);
+    }
+    return /[/>]/.test(char(code)) ? close(code) : to(attributes)(code);
+  };
+  const quoted: State = (code) => {
+    if (isLineEnd(code)) return nok(code);
+    return to(code === quote ? attributes : quoted)(code);
+  };
+  const close: State = (code) => {
+    if (char(code) === "/") return to(selfClose)(code);
+    return char(code) === ">" ? to(after)(code) : nok(code);
+  };
+  // An unquoted value may hold a slash (`<a href=/x/y>`).
+  const selfClose: State = (code) =>
+    char(code) === ">" ? to(after)(code) : attributes(code);
+  const after: State = (code) => {
+    if (isLineEnd(code)) {
+      effects.exit("sectionTagLine");
+      return ok(code);
+    }
+    if (isSpace(code)) return to(after)(code);
+    return char(code) === "<" ? to(open)(code) : nok(code);
+  };
+  return start;
+}
+
+// Prompts are organised with tags on their own lines, and CommonMark reads such a line as the start of
+// raw HTML up to the next blank line, so the Markdown under it was not rendered. Here no line starts an
+// HTML block, and a line of tags is a paragraph with its text as written. Done in the parser rather
+// than on the text, which knows what is inside a code block and changes nothing in the prompt.
+export function remarkSectionTags(this: unknown): void {
+  const data = (
+    this as { data: () => Record<string, unknown[] | undefined> }
+  ).data();
+  data.micromarkExtensions = [
+    ...(data.micromarkExtensions ?? []),
+    {
+      disable: { null: ["htmlFlow"] },
+      flow: { 60: { name: "sectionTagLine", tokenize: tokenizeTagLine } },
+    },
+  ];
+  data.fromMarkdownExtensions = [
+    ...(data.fromMarkdownExtensions ?? []),
+    {
+      enter: {
+        sectionTagLine(this: CompileContext, token: Token) {
+          this.enter({ type: "paragraph", children: [] }, token);
+        },
+      },
+      exit: {
+        sectionTagLine(this: CompileContext, token: Token) {
+          this.stack.at(-1)?.children?.push({
+            type: "text",
+            value: this.sliceSerialize(token),
+          });
+          this.exit(token);
+        },
+      },
+    },
+  ];
 }

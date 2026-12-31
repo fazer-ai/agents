@@ -15,7 +15,10 @@ import { resolveGraphThreadId } from "@/graph/checkpointer";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { TURN_POLL_MS } from "@/graph/thread-claim";
 import { runScopedOn } from "@/lib/tenancy";
-import { armHeldConversations } from "@/modules/conversations/held";
+import {
+  armHeldConversations,
+  passCutTurnOn,
+} from "@/modules/conversations/held";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { until } from "@/tests/utils/poll";
 import {
@@ -37,6 +40,8 @@ let app: PrismaClient | undefined;
 let vaultDown = false;
 // The next read of one fails, alone.
 let blip = false;
+// The next read of whether a conversation went to another agent fails.
+let lostRead = false;
 if (appUrl && suUrl) {
   try {
     su = new PrismaClient({
@@ -47,6 +52,18 @@ if (appUrl && suUrl) {
       adapter: new PrismaPg({ connectionString: appUrl }),
     }).$extends({
       query: {
+        conversation: {
+          findUnique: async ({ args, query }) => {
+            if (
+              lostRead &&
+              Object.keys(args.select ?? {})[0] === "handoverId"
+            ) {
+              lostRead = false;
+              throw new Error("the database went away");
+            }
+            return query(args);
+          },
+        },
         vaultEntry: {
           findFirst: async ({ args, query }) => {
             if (vaultDown || blip) {
@@ -79,7 +96,7 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
     });
   });
   beforeEach(async () => {
-    vaultDown = false;
+    vaultDown = blip = lostRead = false;
     await w.reset();
   });
   afterAll(async () => {
@@ -475,10 +492,14 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
       });
   });
 
-  for (const owes of [true, false])
-    test(`debounce off, a message waiting for the turn that hands the conversation over${owes ? "" : ", which owes nothing"}: B answers it`, async () => {
-      await suDb.agent.update({
-        where: { id: w.agent.A },
+  describe("debounce off, a message waiting for the turn that hands the conversation over", () => {
+    // A's turn on one message; another comes and waits for it, and then `meanwhile` runs.
+    const waiting = async (
+      meanwhile: (c: { id: bigint; number: number }, m1: number) => unknown,
+      o: { audio?: true } = {},
+    ) => {
+      await suDb.agent.updateMany({
+        where: { tenantId: w.tenantId },
         data: { settings: { debounce: { enabled: false } } },
       });
       const c = await w.conversation();
@@ -488,11 +509,13 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
         if (who !== "A") return;
         w.duringModel(null);
         const m1 = Number(w.page(c.number).at(-1)?.id);
-        second = w.write(c, "E aceita boleto?");
+        second = o.audio
+          ? w.write(c, "", undefined, [{ id: 9, file_type: "audio" }])
+          : w.write(c, "E aceita boleto?");
         await until("the second turn to wait for this one", () =>
           naps.mock.calls.some(([ms]) => ms === TURN_POLL_MS),
         );
-        await w.handOver(c, "A", "B", owes ? [m1] : []);
+        await meanwhile(c, m1);
       });
       w.says(w.silence("A"));
       await w.write(c, "Qual o preço do plano anual?");
@@ -500,9 +523,65 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
       naps.mockRestore();
       w.says(null);
       await w.settle();
+      return c;
+    };
+
+    for (const owes of [true, false])
+      test(`${owes ? "it leaves its own message owed" : "it owes nothing"}: B answers the one that waited`, async () => {
+        const c = await waiting((at, m1) =>
+          w.handOver(at, "A", "B", owes ? [m1] : []),
+        );
+        expect(new Set(w.answers(c.number))).toEqual(new Set(["B"]));
+        expect(w.asked.at(-1)?.text).toContain("E aceita boleto?");
+        expect((await last(c))?.toAgentId).toBe(w.agent.B);
+      });
+
+    test("a voice note nobody transcribed: B answers it", async () => {
+      const c = await waiting((at) => w.handOver(at, "A", "B"), {
+        audio: true,
+      });
       expect(new Set(w.answers(c.number))).toEqual(new Set(["B"]));
-      const seen = w.asked.at(-1)?.text ?? "";
-      expect(seen).toContain("E aceita boleto?");
-      expect((await last(c))?.toAgentId).toBe(w.agent.B);
     });
+
+    test("B answered it before the turn that waited stood down: it is not answered again", async () => {
+      const c = await owedToB();
+      await w.settle();
+      const cut = () =>
+        runScopedOn(appDb, w.ctx, (db) =>
+          passCutTurnOn(db, {
+            tenantId: w.tenantId,
+            instanceId: w.instanceId,
+            conversationId: c.number,
+            agentId: w.agent.A,
+            acted: false,
+            silenced: false,
+          }),
+        );
+      expect(await cut()).toBe("owed");
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+    });
+
+    test("B in test and never activated there: the team gets it", async () => {
+      const c = await waiting(async (at) => {
+        await suDb.agent.update({
+          where: { id: w.agent.B },
+          data: { mode: "test" },
+        });
+        await w.handOver(at, "A", "B");
+      });
+      answeredByTeam(c);
+    });
+
+    test("whether it was handed over could not be read: the one who has it answers", async () => {
+      const c = await waiting(() => {
+        w.says(null);
+        lostRead = true;
+      });
+      expect(lostRead).toBe(false);
+      expect(new Set(w.answers(c.number))).toEqual(new Set(["A"]));
+      expect(w.asked.at(-1)?.text).toContain("E aceita boleto?");
+      expect(w.cw.at(c.number).status).toBe("pending");
+    });
+  });
 });

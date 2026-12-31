@@ -48,6 +48,7 @@ export const PERSON: Holder = { type: "User", id: 5 };
 export const botOf = (who: Who): Holder => ({ type: "AgentBot", id: BOT[who] });
 
 interface Message {
+  attachments?: object[];
   id: number;
   content: string;
   message_type: number;
@@ -483,6 +484,7 @@ export async function handoverWorld(p: {
               private: false,
               content: m.content,
               message_type: "incoming",
+              attachments: m.attachments ?? [],
               created_at: m.created_at,
               sender: { id: 77, name: "Cliente", type: null },
               conversation,
@@ -516,9 +518,15 @@ export async function handoverWorld(p: {
       }
     },
     // The customer writes: Chatwoot tells the inbox's bot, and the bot that holds the conversation.
-    async write(c: { number: number }, content: string, routes?: Who[]) {
+    async write(
+      c: { number: number },
+      content: string,
+      routes?: Who[],
+      attachments?: object[],
+    ) {
       const id = say(c.number, {
         content,
+        ...(attachments ? { attachments } : {}),
         message_type: 0,
         sender: { id: 77, type: "contact" },
       });

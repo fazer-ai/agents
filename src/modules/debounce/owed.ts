@@ -79,20 +79,27 @@ export async function owedNow(
   return row?.owed ? "own" : null;
 }
 
-// Whether the conversation went on to another agent since this one took its turn, by a handover or with a
-// message that one owes. Closing it, or calling a person to it, is not this turn's to do any more.
+// Whether the conversation went on to another agent since this one took its turn, by a handover, by giving it
+// back, or with a message that one owes. Closing it, or calling a person to it, is not this turn's to do any more.
 export async function passedOn(
   db: ScopedDb,
   p: { conversationDbId: bigint; as: ReplyingAs },
 ): Promise<boolean> {
   const conv = await db.conversation.findUnique({
     where: { id: p.conversationDbId },
-    select: { handoverId: true },
+    select: { handoverId: true, handover: { select: { endReason: true } } },
   });
   if (conv === null || conv.handoverId === null) return false;
-  return (
-    conv.handoverId !== p.as.handoverId || (await owedNow(db, p)) === "another"
-  );
+  if (conv.handoverId !== p.as.handoverId) return true;
+  // Given back, the last handover is still this one.
+  if (conv.handover?.endReason === "RETURNED") {
+    const [still] = await db.$queryRaw<Array<{ id: bigint }>>`
+      SELECT c.id FROM conversations c
+      ${RESPONDER_JOIN_SQL}
+       WHERE c.id = ${p.conversationDbId} AND a.id = ${p.as.agentId}`;
+    if (!still) return true;
+  }
+  return (await owedNow(db, p)) === "another";
 }
 
 type Asked<P> = P & { as: ReplyingAs & { handoverId: bigint } };

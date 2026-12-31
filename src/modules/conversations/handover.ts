@@ -130,7 +130,11 @@ export async function handOverConversation(p: {
         where: { id: conversationDbId },
         data: { handoverId },
       });
-      const owed = await owe(db, { ...p, handoverId });
+      const owed = await owe(db, {
+        ...p,
+        handoverId,
+        fromItsTurn: runsInTurnOf(conversationDbId),
+      });
       if (owed.length > 0)
         await armDebounceOn(db, {
           tenantId,
@@ -162,19 +166,21 @@ export async function endHandoverOfUnable(
 // Under the conversation's lock. The turn that hands over knows what it leaves, whatever it has already
 // said. From anywhere else, a message whose reply was claimed is answered or being answered, and stays so:
 // only one nobody closed, or closed by choosing silence, is owed.
-async function owe(
+export async function owe(
   db: ScopedDb,
   p: {
     tenantId: bigint;
     conversationDbId: bigint;
     handoverId: bigint;
     messageIds: readonly number[];
+    // Whether the turn that handed it over is the one asking.
+    fromItsTurn: boolean;
   },
 ): Promise<number[]> {
   const { tenantId, conversationDbId, handoverId } = p;
   let ids = [...new Set(p.messageIds)].sort((a, b) => a - b);
   if (ids.length === 0) return [];
-  if (!runsInTurnOf(conversationDbId)) {
+  if (!p.fromItsTurn) {
     const taken = await db.$queryRaw<Array<{ id: number }>>`
       SELECT r.message_id AS id
         FROM message_reply_claims r

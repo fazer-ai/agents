@@ -12,6 +12,7 @@ import {
 } from "@/modules/conversations/responder";
 import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { upsertJobRow } from "@/modules/scheduler/service";
+import { owe } from "./handover";
 import { handedOverHere } from "./turn-scope";
 
 // The conversations an inbox's bot is holding for an agent that will not answer them.
@@ -325,8 +326,8 @@ export async function passCutTurnOn(
     !(await ourBotIds(db, params.instanceId)).has(conv.assigneeId)
   )
     return null;
-  // Handed over while this turn waited, before its model: the pass leaves these alone, and the message goes
-  // to the flush of the agent that has the conversation, like every other of one handed over.
+  // Handed over while this turn waited, before its model: the pass leaves these alone. The other agent owes the
+  // message, unless it closed it already, so its schedule and its mode are asked of it, as nothing else did.
   if (
     changed &&
     !params.acted &&
@@ -334,6 +335,14 @@ export async function passCutTurnOn(
     responder.agentId !== null &&
     conv.lastInboundMessageId !== null
   ) {
+    await db.$queryRaw`SELECT id FROM conversations WHERE id = ${conv.id} FOR UPDATE`;
+    await owe(db, {
+      tenantId: params.tenantId,
+      conversationDbId: conv.id,
+      handoverId: responder.handover.id,
+      messageIds: [conv.lastInboundMessageId],
+      fromItsTurn: false,
+    });
     const to = await db.agent.findUnique({
       where: { id: responder.agentId },
       select: { settings: true },

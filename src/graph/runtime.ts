@@ -2609,11 +2609,21 @@ async function runScopedTurnBody(
                 takenOverUnread = true;
                 return null;
               }
-              // Handed over by the turn it waited for: the message is the new agent's to answer.
-              if (await wentToAnother(params)) {
-                takenOverUnread = true;
-                return null;
-              }
+            }
+            // NOTE: Handed over by the turn it waited for, the message is the new agent's to answer, with
+            // its words or, a voice note, without them. Fail-open, as above.
+            if (
+              (turnWaitUntil !== null || params.waitedBeforeInvoke === true) &&
+              (await wentToAnother(params).catch((err: unknown) => {
+                logger.warn(
+                  { err, conv: conversationId },
+                  "turn: whether the conversation was handed over during the wait could not be read; carrying on",
+                );
+                return false;
+              }))
+            ) {
+              takenOverUnread = true;
+              return null;
             }
             // NOTE: After the wait and the setup, where the turn this one waited for has claimed by now,
             // and before the attendance writes below: a duplicate of a message another conversation's

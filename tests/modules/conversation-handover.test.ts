@@ -749,6 +749,40 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       expect((await w.row(c.id)).handover?.endedAt).toBeNull();
     });
 
+    for (const again of [false, true])
+      test(`B asked to close it, and somebody else gave it back before its last line${again ? ", the inbox being B's by then" : ""}: ${again ? "it closes" : "it stays open for A"}`, async () => {
+        const c = await w.conversation();
+        await w.handOver(c, "A", "B");
+        const outside = AsyncLocalStorage.snapshot();
+        let step = 0;
+        w.says((who) =>
+          who !== "B"
+            ? null
+            : step++ === 0
+              ? new AIMessage({
+                  content: "",
+                  tool_calls: [
+                    { name: "resolve_conversation", args: {}, id: "r" },
+                  ],
+                })
+              : new AIMessage("Tudo certo."),
+        );
+        w.onSend(async (who) => {
+          if (who !== "B") return;
+          w.onSend(null);
+          await outside(() => w.handOver(c, "B", "A"));
+          if (again)
+            await suDb.inbox.update({
+              where: { id: w.inbox.X },
+              data: { agentId: w.agent.B },
+            });
+        });
+        await w.write(c, "obrigado");
+        await w.settle();
+        expect((await w.row(c.id)).handover?.endReason).toBe("RETURNED");
+        expect(w.cw.at(c.number).status).toBe(again ? "resolved" : "pending");
+      });
+
     test("A's direct turn failing after it: the team is not called, and B answers", async () => {
       const { c, m1 } = await owedToB();
       const failed = (aboutMessageId: number) =>
@@ -1945,6 +1979,20 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       expect(w.answers(c.number)).toEqual(["A"]);
       expect(w.cw.at(c.number).status).toBe("pending");
       expect((await w.row(c.id)).handover?.endedAt).toBeNull();
+    });
+
+    test("the follow-up: B's last step closes the conversation, and it gives it back instead", async () => {
+      const { c } = await followUpDue({ resolve: true });
+      await w.handOver(c, "A", "B");
+      w.duringModel(async (who) => {
+        if (who !== "B") return;
+        w.duringModel(null);
+        expect(await w.handOver(c, "B", "A")).toMatchObject({ ok: true });
+      });
+      await w.settle1();
+      expect(w.answers(c.number)).toEqual(["B"]);
+      expect(w.cw.at(c.number).status).toBe("pending");
+      expect((await w.row(c.id)).handover?.endReason).toBe("RETURNED");
     });
 
     test("the mode: a command works while B, in test, has the conversation, and is text to A", async () => {

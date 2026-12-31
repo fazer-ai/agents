@@ -1,6 +1,6 @@
 import logger from "@/api/lib/logger";
 import { createChatModel } from "@/graph/models";
-import { loadAgentConfig } from "@/graph/prepare";
+import { type AgentConfig, loadAgentConfig } from "@/graph/prepare";
 import { AppError } from "@/lib/errors";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isOutOfHoursNow, parseSchedule } from "@/modules/business-hours/hours";
@@ -29,6 +29,11 @@ export async function whyNotRunnable(
       throw err;
     },
   );
+  return whyCannotRun(cfg);
+}
+
+// The same of a config already loaded, null for one that did not load.
+export function whyCannotRun(cfg: AgentConfig | null): string | null {
   if (cfg === null) return "config did not load";
   // A key where the provider needs one, which the constructor does not check for every provider (the
   // `ChatOpenAI`-based ones accept `apiKey: ""` and fail on the first request). The rule is

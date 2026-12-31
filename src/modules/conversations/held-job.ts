@@ -482,6 +482,20 @@ async function look(pass: Pass): Promise<{
     silences.set(agent.agentId, silent);
     return silent;
   };
+  // Of the agents this inbox's conversations were handed to.
+  const unable = new Map<bigint, boolean>();
+  const cannotRun = async (
+    agentId: bigint,
+    conversationDbId: bigint,
+  ): Promise<boolean> => {
+    const known = unable.get(agentId);
+    if (known !== undefined) return known;
+    const answer = await agentCannotAnswer(tenantId, conversationDbId, base, {
+      runs: true,
+    });
+    unable.set(agentId, answer);
+    return answer;
+  };
   const { since, until } = spanOf(p);
   const from = new Date(since.getTime() - ANSWER_LOOKBACK_MS);
   const to = new Date(
@@ -495,14 +509,14 @@ async function look(pass: Pass): Promise<{
         status: "pending",
         cutAfterAction: false,
         AND: [
-          // Handed to another agent, it is that one's to answer, and its job's.
-          { NOT: HANDED_OVER },
-          // What `heldDestination` says stays with this agent: its own, and the ones nobody holds.
+          // What `heldDestination` says stays with this agent: its own, and the ones nobody holds. Handed
+          // to another agent, it is that one's to answer, and its job's, while that one can.
           {
             OR: [
               { assigneeType: null },
               { assigneeType: "AgentBot", assigneeId: null },
               { assigneeType: "AgentBot", assigneeId: responder.botId },
+              { assigneeType: "AgentBot", ...HANDED_OVER },
             ],
           },
           {
@@ -567,6 +581,19 @@ async function look(pass: Pass): Promise<{
         : (await customerWaitingOn(at)) === null);
     const due = answerDeadline(conv.lastInboundAt, since);
     try {
+      const { handover, agentId: handedToId } = loadedResponder(conv);
+      if (handover?.open && handedToId !== null) {
+        if (!(await cannotRun(handedToId, conv.id))) continue;
+        // Its flush gives the conversation to who answers, or to the team.
+        const left =
+          (await runScopedOn(base, sysCtx(tenantId), (db) =>
+            newestOwed(db, conv.id),
+          )) ?? (await customerWaitingOn(at));
+        const to = await answeringOf(pass, conv);
+        if (left !== null && to !== null)
+          await armOwed(pass, conv.threadId, to, left);
+        continue;
+      }
       // One a handover left to whoever answers now reads as answered everywhere else.
       const owes =
         conv.handoverId === null

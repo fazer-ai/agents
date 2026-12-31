@@ -491,12 +491,14 @@ export async function settleHolder(p: {
   return responder.botId;
 }
 
-// Whether the inbox's agent would refuse THIS conversation for a reason that waiting does not change: a
-// model that does not build, or test mode never activated here.
+// Whether the agent that answers THIS conversation, or `agentId`, would refuse it for a reason that waiting
+// does not change: a model that does not build, or test mode never activated here. With `runs`, only what
+// is of the agent itself, whatever the conversation: test mode is left out.
 export async function agentCannotAnswer(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
+  o: { agentId?: bigint | null; runs?: true } = {},
 ): Promise<boolean> {
   const ctx = sysCtx(tenantId);
   const conv = await runScopedOn(base, ctx, (db) =>
@@ -515,7 +517,7 @@ export async function agentCannotAnswer(
   try {
     await requireAnsweringResponder(
       ctx,
-      loadedResponder(conv),
+      o.agentId === undefined ? loadedResponder(conv) : { agentId: o.agentId },
       conv.chatwootInstanceId,
       base,
       {
@@ -532,7 +534,7 @@ export async function agentCannotAnswer(
       err instanceof ConflictError &&
       CANNOT_ANSWER.has(err.translationKey ?? "")
     )
-      return true;
+      return !(o.runs && err.translationKey === "errors.returnAgentTestSilent");
     throw err;
   }
 }

@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   setDefaultTimeout,
+  spyOn,
   test,
 } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -44,6 +45,7 @@ import {
   PERSON,
   type Who,
 } from "../utils/handover-world";
+import { outboundUrl } from "../utils/outbound";
 
 // A conversation handed from the agent of its inbox to another one, end to end: the webhook and the jobs
 // run as they do, and what is asserted is what the customer got and from which bot. Inbox X is A's, Y is
@@ -571,6 +573,74 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       expect(w.answers(quiet.number)).toEqual(["B"]);
     });
 
+    test("asked from outside A's turn, what the customer wrote after A's answer is still owed", async () => {
+      const c = await w.conversation();
+      const m1 = await w.write(c, "oi");
+      await w.settle();
+      const m2 = await w.write(c, "e o preço?");
+      expect(await w.handOver(c, "A", "B", [m1, m2])).toMatchObject({
+        owed: [m2],
+      });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A", "B"]);
+    });
+
+    for (const moved of [true, false])
+      test(`B looked something up and its job's deadline came${moved ? ", the conversation in C's inbox by then" : ""}: one answer`, async () => {
+        const { c } = await owedToB();
+        const tool = await suDb.toolDefinition.create({
+          data: {
+            tenantId: w.tenantId,
+            name: "consulta",
+            label: "Consulta",
+            method: "GET",
+            urlTemplate: outboundUrl("/v1/consulta"),
+            allowedHosts: [new URL(outboundUrl()).hostname],
+          },
+        });
+        await suDb.agentToolSelection.create({
+          data: {
+            tenantId: w.tenantId,
+            agentId: w.agent.B,
+            source: "HTTP",
+            toolDefinitionId: tool.id,
+            enabledTools: [],
+            knowledgeBaseIds: [],
+          },
+        });
+        const fetched = spyOn(globalThis, "fetch").mockImplementation(
+          (async () => Response.json({ ok: true })) as never,
+        );
+        const deadline = new AbortController();
+        let step = 0;
+        w.says((who) =>
+          who === "B" && step === 1
+            ? new AIMessage({
+                content: "",
+                tool_calls: [{ name: "consulta", args: {}, id: "look" }],
+              })
+            : null,
+        );
+        w.duringModel(async (who) => {
+          if (who !== "B") return;
+          step += 1;
+          if (step !== 2) return;
+          if (moved) await w.move(c, { inbox: "Y" });
+          deadline.abort();
+        });
+        try {
+          await w.settle1(deadline.signal);
+          expect(fetched).toHaveBeenCalledTimes(1);
+          expect(w.answers(c.number)).toEqual([]);
+          await w.settle();
+          expect(w.answers(c.number)).toEqual([moved ? "C" : "B"]);
+          expect(w.cw.at(c.number).status).toBe("pending");
+        } finally {
+          fetched.mockRestore();
+          await suDb.toolDefinition.delete({ where: { id: tool.id } });
+        }
+      });
+
     for (const quiet of [false, true])
       test(`moved to C's inbox while B's model runs, B ${quiet ? "choosing silence" : "answering"}: C answers`, async () => {
         const { c } = await owedToB();
@@ -1001,6 +1071,35 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
         expect(w.cw.at(c.number).status).toBe("pending");
         expect(await states(c.id)).toEqual(["SETTLED"]);
         expect(w.answers(c.number).at(-1)).toBe("B");
+      });
+
+      for (const [found, answers, status] of [
+        ["with the reply there", [], "pending"],
+        ["with no trace of it", ["C"], "pending"],
+        ["with a message that may be it", [], "open"],
+      ] as const)
+        test(`moved to C's inbox since, ${found}: ${status === "open" ? "the team gets it" : answers.length ? "C answers" : "C does not answer it again"}`, async () => {
+          const { c, reply } = await died();
+          if (found === "with the reply there")
+            botSays(c.number, replySendId(newReplyKey(reply)));
+          if (found === "with a message that may be it")
+            botSays(c.number, null);
+          await w.move(c, { inbox: "Y" });
+          await w.settle();
+          expect(w.answers(c.number)).toEqual([...answers]);
+          expect(w.cw.at(c.number).status).toBe(status);
+        });
+
+      test("moved to C's inbox while B's reply is being sent: B's is the one answer", async () => {
+        const { c } = await owedToB();
+        w.onSend(async (who) => {
+          if (who !== "B") return;
+          w.onSend(null);
+          await w.move(c, { inbox: "Y" });
+        });
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B"]);
+        expect(w.cw.at(c.number).status).toBe("pending");
       });
 
       test("every message of the reply carries the name", async () => {
@@ -1600,6 +1699,56 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
         expect(w.cw.at(c.number).status).toBe("open");
         expect(w.answers(c.number)).toEqual([]);
       });
+
+    test("the schedule and the mode are B's as they are when it answers, not at the handover", async () => {
+      const open = await closed("B");
+      try {
+        const { c } = await owedToB();
+        await open();
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B"]);
+      } finally {
+        await open().catch(() => {});
+      }
+      await suDb.agent.update({
+        where: { id: w.agent.B },
+        data: { mode: "test" },
+      });
+      const { c } = await owedToB();
+      await suDb.conversation.update({
+        where: { id: c.id },
+        data: { testActivatedAt: new Date() },
+      });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+      expect(w.cw.at(c.number).status).toBe("pending");
+    });
+
+    for (const why of ["its schedule closed", "in test, never activated here"])
+      for (const when of ["before B's job runs", "while B's model runs"])
+        test(`moved ${when} to the inbox of an agent with ${why}: the team gets it`, async () => {
+          const { c } = await owedToB();
+          const open = why === "its schedule closed" ? await closed("C") : null;
+          if (open === null)
+            await suDb.agent.update({
+              where: { id: w.agent.C },
+              data: { mode: "test" },
+            });
+          try {
+            if (when === "before B's job runs") await w.move(c, { inbox: "Y" });
+            else
+              w.duringModel(async (who) => {
+                if (who !== "B") return;
+                w.duringModel(null);
+                await w.move(c, { inbox: "Y" });
+              });
+            await w.settle();
+            expect(w.answers(c.number)).toEqual([]);
+            expect(w.cw.at(c.number).status).toBe("open");
+          } finally {
+            await open?.();
+          }
+        });
 
     test("the mode: activated in the other half of a channel redirect, B answers what is owed", async () => {
       const { c } = await owedToB();

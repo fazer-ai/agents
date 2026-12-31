@@ -10,6 +10,7 @@ import {
   responderBot,
   responderSelect,
 } from "@/modules/conversations/responder";
+import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { upsertJobRow } from "@/modules/scheduler/service";
 import { handedOverHere } from "./turn-scope";
 
@@ -287,6 +288,8 @@ export async function passCutTurnOn(
       status: true,
       assigneeType: true,
       assigneeId: true,
+      threadId: true,
+      lastInboundMessageId: true,
       ...responderSelect({ id: true }),
     },
   });
@@ -322,6 +325,29 @@ export async function passCutTurnOn(
     !(await ourBotIds(db, params.instanceId)).has(conv.assigneeId)
   )
     return null;
+  // Handed over while this turn waited, before its model: the pass leaves these alone, and the message goes
+  // to the flush of the agent that has the conversation, like every other of one handed over.
+  if (
+    changed &&
+    !params.acted &&
+    responder.handover?.open &&
+    responder.agentId !== null &&
+    conv.lastInboundMessageId !== null
+  ) {
+    const to = await db.agent.findUnique({
+      where: { id: responder.agentId },
+      select: { settings: true },
+    });
+    const bot = await responderBot(db, params.instanceId, responder.agentId);
+    await armDebounceOn(db, {
+      tenantId: params.tenantId,
+      threadId: conv.threadId,
+      agentBotId: bot?.chatwootAgentBotId ?? null,
+      cfg: owedArmConfig(to?.settings),
+      lastMessageId: conv.lastInboundMessageId,
+    });
+    return "owed";
+  }
   if (params.acted)
     await db.conversation.update({
       where: { id: conv.id },

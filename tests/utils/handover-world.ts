@@ -64,9 +64,11 @@ const JOBS: Record<
     base: PrismaClient,
     deps: never,
     now: () => Date,
+    signal?: AbortSignal,
   ) => Promise<JobResult | undefined>
 > = {
-  DEBOUNCE: (job, base, deps) => flushDebounceJob({ job, base, deps }),
+  DEBOUNCE: (job, base, deps, _now, signal) =>
+    flushDebounceJob({ job, base, deps, signal }),
   HELD_CONVERSATIONS: heldConversationsHandler,
   FOLLOWUP: (job, base, deps) => followUpHandler(job, base, deps),
   RESUME_AT_OPENING: (job, base, deps) =>
@@ -552,8 +554,8 @@ export async function handoverWorld(p: {
       for (let i = 0; i < max; i++) if (!(await world.settle1())) return;
       throw new Error("the jobs did not end");
     },
-    // The next of them alone. False when there is none.
-    async settle1(): Promise<boolean> {
+    // The next of them alone, failed when its deadline (`signal`) ended it. False when there is none.
+    async settle1(signal?: AbortSignal): Promise<boolean> {
       {
         const job = await su.schedulerJob.findFirst({
           where: {
@@ -588,7 +590,9 @@ export async function handoverWorld(p: {
             app,
             deps(),
             () => new Date(clock),
+            signal,
           );
+          if (signal?.aborted) throw new Error("past its deadline");
           await write(
             res?.outcome === "reschedule"
               ? {

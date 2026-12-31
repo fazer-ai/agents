@@ -5,6 +5,7 @@ import { isMonitoring } from "@/modules/agents/mode";
 import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { ourBotIds } from "./held";
 import { loadedResponder, responderBot, responderSelect } from "./responder";
+import { whyNotRunnable } from "./runnable";
 import { noteHandedOver, runsInTurnOf } from "./turn-scope";
 
 // HANDS A CONVERSATION FROM THE AGENT THAT ANSWERS IT TO ANOTHER (docs/chatwoot.md, "A conversation handed
@@ -20,7 +21,7 @@ export type HandoverRefusal =
   | "not-the-responder"
   | "not-held-by-us"
   // The agent it would go to is the same one, or does not exist here, is off, only watches, answers calls
-  // and not messages, or has no bot on this account.
+  // and not messages, has no bot on this account, or its model cannot be built (its credential was deleted).
   | "same-agent"
   | "cannot-answer";
 
@@ -65,6 +66,7 @@ export async function handOverConversation(p: {
           assigneeId: true,
           threadId: true,
           chatwootInstanceId: true,
+          chatwootConversationId: true,
           ...responderSelect({ id: true }),
         },
       });
@@ -89,7 +91,14 @@ export async function handOverConversation(p: {
         !to?.enabled ||
         isMonitoring(to.mode) ||
         to.kind !== "text" ||
-        bot === null
+        bot === null ||
+        (await whyNotRunnable(db, {
+          tenantId,
+          instanceId: conv.chatwootInstanceId,
+          conversationId: conv.chatwootConversationId,
+          agentId: toAgentId,
+          threadId: conv.threadId,
+        })) !== null
       )
         return { ok: false, reason: "cannot-answer" };
 
@@ -136,6 +145,18 @@ export async function handOverConversation(p: {
   // Past the commit: a turn whose handover was rolled back still answers its own messages.
   if (done.ok) noteHandedOver(conversationDbId, p.messageIds, ourBots);
   return done;
+}
+
+// The agent it was handed to cannot run at all, which no trigger sees: its credential is not in its row. What
+// it owed is owed by the inbox's agent from here on, as when the agent stops.
+export async function endHandoverOfUnable(
+  db: ScopedDb,
+  handoverId: bigint,
+): Promise<void> {
+  await db.conversationHandover.updateMany({
+    where: { id: handoverId, endedAt: null },
+    data: { endedAt: new Date(), endReason: "AGENT_CANNOT_RUN" },
+  });
 }
 
 // Under the conversation's lock. The turn that hands over knows what it leaves, whatever it has already

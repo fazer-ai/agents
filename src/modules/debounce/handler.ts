@@ -23,7 +23,8 @@ import {
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { AppError } from "@/lib/errors";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
 import { isTestSilenced } from "@/modules/agents/test-mode";
@@ -91,18 +92,25 @@ import {
   announceFailedTurn,
   oweLostTurn,
 } from "@/modules/conversations/failure-note";
+import { endHandoverOfUnable } from "@/modules/conversations/handover";
 import { armHeldConversations, botsOn } from "@/modules/conversations/held";
+import { customerWaitingOn } from "@/modules/conversations/held-evidence";
 import {
+  agentCannotAnswer,
   releaseHeldConversation,
   settleHolder,
 } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
+import { turnRunning } from "@/modules/conversations/reengage";
 import {
   loadedResponder,
   responderOf,
   responderSelect,
 } from "@/modules/conversations/responder";
-import { answersNothingNow } from "@/modules/conversations/runnable";
+import {
+  answersNothingNow,
+  whyCannotRun,
+} from "@/modules/conversations/runnable";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
@@ -2145,14 +2153,18 @@ export async function flushDebounceJob(
   // Who answers changed while it ran with nothing arming a job, as when the conversation is moved to another
   // inbox: this run spoke for its own agent, and closed none of it.
   if (left === "another") return { outcome: "reschedule", runAt: new Date() };
+  // Never while a turn has the thread, or a reply is being sent, however long it takes: it may still answer.
   if (
     left === "claimed" ||
-    Date.now() < deferringSinceOf(job) + DEFER_CEILING_MS
+    Date.now() < deferringSinceOf(job) + DEFER_CEILING_MS ||
+    (await turnRunning(job.tenantId, as.conversationDbId, base))
   )
     return {
       outcome: "reschedule",
       runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
     };
+  // Another run took this job over: it speaks for the conversation.
+  if (await jobRetired(job, base)) return result;
   // Its own agent went on not answering it, for a reason no exit names: people do.
   await openOwedForTeam({
     tenantId: job.tenantId,
@@ -2162,6 +2174,71 @@ export async function flushDebounceJob(
     deps,
   });
   return result;
+}
+
+// Asked after its config was refused, since a flip can land in between. The config refuses an agent that is
+// off or only watches as well, and what is left by those is the pass's and the observer's.
+async function isOn(db: ScopedDb, agentId: bigint): Promise<boolean> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    select: { enabled: true, mode: true },
+  });
+  return agent?.enabled === true && !isMonitoring(agent.mode);
+}
+
+// The agent that answers a conversation handed over cannot run. The inbox's agent has it back, and this job
+// runs again as it, with the owed message and any other that came since. When that one cannot answer
+// either, the team gets the conversation, which ends the handover.
+async function passFromUnable(p: {
+  params: FlushDebounceParams;
+  convDbId: bigint;
+  inboxDbId: bigint;
+  handover: { id: bigint; open: boolean };
+  inboxAgentId: bigint | null;
+  agentBotId: number | null;
+}): Promise<JobResult> {
+  const { convDbId, handover, inboxAgentId } = p;
+  const { job, base, deps } = p.params;
+  const { tenantId } = job;
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>) =>
+    runScopedOn(base, sysCtx(tenantId), fn);
+  // A turn it started while it could may still answer.
+  if (await turnRunning(tenantId, convDbId, base))
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+    };
+  if (
+    handover.open &&
+    inboxAgentId !== null &&
+    !(await agentCannotAnswer(tenantId, convDbId, base, {
+      agentId: inboxAgentId,
+    })) &&
+    !(await scoped((db) =>
+      answersNothingNow(db, inboxAgentId, p.inboxDbId, new Date()),
+    ))
+  ) {
+    await scoped((db) => endHandoverOfUnable(db, handover.id));
+    return { outcome: "reschedule", runAt: new Date() };
+  }
+  const at = {
+    tenantId,
+    conversationDbId: convDbId,
+    base,
+    makeClient: deps?.makeClient,
+  };
+  if (await scoped((db) => stillOwes(db, convDbId, false)))
+    await openOwedForTeam({ ...at, agentBotId: p.agentBotId, deps });
+  else {
+    const messageId = await customerWaitingOn(at);
+    if (messageId !== null)
+      await releaseHeldConversation({
+        ...at,
+        announceAs: p.agentBotId,
+        unanswered: { messageId, late: false },
+      });
+  }
+  return { outcome: "done" };
 }
 
 function deferringSinceOf(job: ClaimedJob): number {
@@ -2350,10 +2427,29 @@ async function flushAs(
       conversationId,
       agentId,
       threadId,
+    }).catch((e: unknown) => {
+      // Settings it refuses are refused again on a retry. What cannot be read now is tried again.
+      if (handover && e instanceof AppError && e.statusCode < 500) return null;
+      throw e;
     });
+    // Of a conversation handed over, the agent that answers it now cannot run, whatever is tried again: its
+    // credential is gone, its settings build no model, or it has no bot here to answer with.
+    if (
+      handover &&
+      (whyCannotRun(loaded) !== null || !loaded?.agentBotToken) &&
+      (await isOn(db, agentId)) &&
+      (handover.open || (await stillOwes(db, conv.id, false)))
+    )
+      return {
+        unable: true as const,
+        convDbId: conv.id,
+        inboxDbId: conv.inboxId,
+        handover,
+        inboxAgentId: responder.inboxAgentId,
+      };
     if (!loaded) {
-      // What a handover left owed is waiting on an agent that does not answer: the pass over the inbox
-      // finds who does, or opens the conversation for the team.
+      // What a handover left owed is waiting on an agent that was stopped: the pass over the inbox finds
+      // who answers, or opens the conversation for the team.
       if (handover && (await stillOwes(db, conv.id)))
         await armHeldConversations(db, {
           tenantId,
@@ -2432,6 +2528,7 @@ async function flushAs(
   // watermark: an open message can sit below the mark, and below the floor the scalars decide.
   const gateExitFrom = ctx.perMessageFloor ?? ctx.watermark ?? null;
 
+  if (ctx.unable) return passFromUnable({ ...ctx, params, agentBotId });
   if ("owedToTeam" in ctx) {
     await openOwedForTeam({
       tenantId,

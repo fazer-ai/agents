@@ -103,11 +103,11 @@ The turn that hands over knows what it leaves, so any message it names is owed, 
 
 A person taking the conversation settles what is owed, and its claim becomes `DISPENSED`, as for a chosen silence, so the manual re-engage can still answer it. If the agent stopped before its turn, the handover ended and the inbox's agent owes the message. If that one cannot answer either, or ten minutes went by, the pass over held conversations opens the conversation for the team.
 
-An owed message never went through the webhook as the agent that owes it, so the flush asks what the webhook would have: an agent outside its schedule, that only sends customers to another channel, or in test and never activated in that conversation does not answer, and the flush opens the conversation for the team. An inbox left with no agent ends the same way.
+An owed message never went through the webhook as the agent that owes it, so the flush asks what the webhook would have: an agent outside its schedule, that only sends customers to another channel, or in test and never activated in that conversation does not answer, and the flush opens the conversation for the team. An inbox left with no agent ends the same way. An agent that cannot run at all gives the conversation back to the inbox's agent first (docs/chatwoot.md, "A conversation handed to another agent"). With the debounce off, a message that waited for the turn that handed the conversation over is not answered by the agent that had it: it goes to the new agent's flush.
 
 Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That run closes none of it, wherever it stops.
 
-So no exit of the flush is trusted to have settled it: one that would end as done with something still owed runs again instead (`flushDebounceJob`, `owedNow`), at once when somebody else owes it now, and in two seconds otherwise. Five minutes into the burst, what its own agent still has not answered goes to the team.
+So no exit of the flush is trusted to have settled it: one that would end as done with something still owed runs again instead (`flushDebounceJob`, `owedNow`), at once when somebody else owes it now, and in two seconds otherwise. Five minutes into the burst, what its own agent still has not answered goes to the team, but never while a turn has the thread or a reply is being sent, however long that takes, and never from a run whose job another one took over.
 
 A person who answers without taking the conversation leaves no row of ours. The selection closes what is below that reply, and so does the opening for the team before it calls anybody (`settleAnsweredByOthers`).
 

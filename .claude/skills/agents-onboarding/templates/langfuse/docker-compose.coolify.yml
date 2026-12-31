@@ -149,7 +149,7 @@ services:
           mc alias set langfuse http://127.0.0.1:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || { echo "MinIO refused the login"; return 1; }
           [ -e /data/.langfuse-events-rule ] && return
           case "$$RAW_EVENTS_DAYS" in
-            0) return ;;
+            0) return 0 ;;
             '' | 0* | *[!0-9]*) echo "LANGFUSE_RAW_EVENTS_DAYS must be a number of days: no expiration was set"; return ;;
           esac
           rules=$$(mc ilm rule ls --json langfuse/langfuse 2>&1)

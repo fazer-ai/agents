@@ -188,7 +188,9 @@ esac`,
     ],
   ])("an existing rule on %s is left alone, for good", async (_, listing) => {
     expect(await start([listing])).toEqual([]);
+    expect(log).toBe("");
     expect(await start([NONE])).toEqual([]);
+    expect(log).toBe("");
   });
 
   test("a rule for another prefix does not count as this one", async () => {
@@ -210,7 +212,11 @@ esac`,
 
   test("the operator picks another number of days, or none", async () => {
     expect(await start([NONE], "0")).toEqual([]);
+    expect(log).toBe("");
     expect(await start([NONE], "x")).toEqual([]);
+    expect(log).toBe(
+      "LANGFUSE_RAW_EVENTS_DAYS must be a number of days: no expiration was set\n",
+    );
     expect(await start([NONE], "60")).toEqual([ADD.replace("30", "60")]);
   });
 });

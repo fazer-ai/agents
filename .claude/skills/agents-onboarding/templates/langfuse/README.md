@@ -123,6 +123,105 @@ curl -s -u "$PK:$SK" "$BASE/api/public/traces?limit=5"
 A `500` here means blob storage is still misconfigured: check the `langfuse` (web) container logs
 for `Failed to upload events to blob storage`.
 
+## ClickHouse logs: what the template limits
+
+ClickHouse writes logs about itself into `system.*_log` tables and into `/var/log/clickhouse-server`. By
+default the file log is at `trace` level (10 files of 1000 MB) and 18 of the 23 configured tables never
+expire, so on a small server they can take far more disk than the traces. Langfuse reads none of them.
+
+Both composes carry the same inline config (`configs: clickhouse-logs`), mounted as one extra file in
+`config.d`, beside the ones the image already has there:
+
+- **Off:** `trace_log`, `text_log`, `metric_log`, `asynchronous_metric_log`, `opentelemetry_span_log`
+  (the tables the [Langfuse docs](https://langfuse.com/self-hosting/configuration/scaling#clickhouse-system-log-tables)
+  suggest turning off).
+- **Kept, with an expiration:** every other one, from 3 days (`query_metric_log`) to 30 (`crash_log`), the longest any
+  table is kept.
+- **File log:** `information` level, 3 files of 100 MB.
+
+The inline config needs Docker Compose 2.23.1 or newer (`docker compose version`).
+
+This query lists the log tables that would grow forever. On a new install it returns nothing, and it is the check to repeat after changing the ClickHouse image:
+
+```sh
+docker exec -i <clickhouse> sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"' <<'SQL'
+SELECT name, formatReadableSize(total_bytes) AS size FROM system.tables
+WHERE database = 'system' AND engine LIKE '%MergeTree' AND match(name, '_log(_[0-9]+)?$')
+  AND NOT match(engine_full, '\\bTTL\\b')
+ORDER BY total_bytes DESC
+SQL
+```
+
+### Limit the ClickHouse logs of an existing install
+
+Updating the compose does not free the disk by itself. When the definition of a log table changes,
+ClickHouse renames the old one to `<table>_0` (then `_1`, ...) and starts an empty one, and a table that
+was turned off just stops receiving rows. Both keep their data until someone drops them.
+
+1. Update the compose and recreate the `clickhouse` container. The volumes and the `.env` stay as they are.
+
+   - **Plain Docker Compose**, in the folder the install runs from, where `<template>` is this folder. If
+     you edited the old compose, carry your edits over to the new one before the last command:
+
+     ```sh
+     cp docker-compose.yml docker-compose.yml.bak
+     cp <template>/docker-compose.yml docker-compose.yml
+     docker compose config -q && docker compose up -d --wait clickhouse
+     ```
+
+   - **`scripts/stack.py`:** repeat `prepare langfuse` with the same arguments, then `up langfuse`.
+   - **Coolify:** on the service's page, replace the compose with `docker-compose.coolify.yml`, save and
+     redeploy. The generated `SERVICE_*` values stay.
+   - **Portainer and other panels:** replace the compose in the stack's editor and redeploy it.
+
+   Then check that the new file is in place. This prints its path:
+
+   ```sh
+   docker exec <clickhouse> ls /etc/clickhouse-server/config.d/zz-langfuse-logs.xml
+   ```
+
+2. See what is left over and how much it holds. This only reads:
+
+   ```sh
+   cat > leftover.sql <<'SQL'
+   SELECT name, formatReadableSize(total_bytes) AS size FROM system.tables
+   WHERE database = 'system' AND engine LIKE '%MergeTree'
+     AND (match(name, '_log_[0-9]+$') OR name IN
+       ('trace_log', 'text_log', 'metric_log', 'asynchronous_metric_log', 'opentelemetry_span_log'))
+   ORDER BY total_bytes DESC
+   SQL
+   docker exec -i <clickhouse> sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"' < leftover.sql
+   ```
+
+3. With the operator's OK, drop each table of that list, and nothing else. Traces live in the `default`
+   database, never in `system`. `crash_log_0` and `error_log_0` hold the history from before the change:
+   look at them first if this server is being investigated.
+
+   ```sql
+   DROP TABLE system.trace_log SYNC SETTINGS max_table_size_to_drop = 0;
+   ```
+
+   `SYNC` gives the disk back before the command returns, usually in seconds. Without it ClickHouse keeps
+   the files for 8 more minutes. The setting is what lets it drop a table above 50 GB, which it refuses
+   by default (code 359).
+4. Each remaining table is only renamed when ClickHouse next writes to it. Make it go through all of them
+   now, then repeat steps 2 and 3 until the list comes back empty:
+
+   ```sh
+   docker exec <clickhouse> sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SYSTEM FLUSH LOGS"'
+   ```
+
+   Keep this order when the disk is full: with no space left this command waits 3 minutes and fails, while
+   the drops of step 3 still work.
+5. Old files in `/var/log/clickhouse-server` beyond the new limit are removed by ClickHouse at the next
+   rotation, which can take long at this level. To free that space now, list the rotated files and
+   delete them. The logs in use end in `.log` and are not touched:
+
+   ```sh
+   docker exec <clickhouse> sh -c 'ls -lh /var/log/clickhouse-server'
+   docker exec <clickhouse> sh -c 'rm -f /var/log/clickhouse-server/clickhouse-server.log.*.gz /var/log/clickhouse-server/clickhouse-server.err.log.*.gz'
+   ```
+
 ## Wire into fazer.ai agents
 
 Tracing is per-tenant. The agent uses the MCP **`langfuse_connect`** tool: it takes the public key +

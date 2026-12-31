@@ -196,6 +196,45 @@ describe("prepare", () => {
     expect(envOf("langfuse").LANGFUSE_PORT).toBe("127.0.0.1:");
   });
 
+  const oldCompose = (version: string) =>
+    writeFileSync(
+      join(dir, "docker"),
+      `#!/bin/bash\n[ "$*" = "compose version --short" ] && echo ${version}\nexit 0\n`,
+    );
+  const prepareLangfuse = () =>
+    prepare(
+      "langfuse",
+      "own",
+      "--email",
+      "me@example.com",
+      "--keys-out",
+      join(dir, "keys.json"),
+    );
+
+  test("langfuse on an old Docker Compose is refused before any file changes", async () => {
+    await prepareLangfuse();
+    writeFileSync(join(root, "langfuse/docker-compose.yml"), "the old one");
+    for (const version of ["v2.23.0", "2.9.0"]) {
+      oldCompose(version);
+      const { code, out } = await prepareLangfuse();
+      expect(code).toBe(1);
+      expect(out).toContain("needs Docker Compose 2.23.1 or newer");
+      expect(read("langfuse/docker-compose.yml")).toBe("the old one");
+    }
+  });
+
+  test("the first Docker Compose that reads it, or a newer one, goes through", async () => {
+    for (const version of ["2.23.1", "v2.23.1-desktop.1", "5.0.0"]) {
+      oldCompose(version);
+      expect((await prepareLangfuse()).code).toBe(0);
+    }
+  });
+
+  test("the other services do not ask for that version", async () => {
+    oldCompose("2.9.0");
+    expect((await prepare("chatwoot")).code).toBe(0);
+  });
+
   test("repeating it keeps the secrets, and only the image moves", async () => {
     await prepare("chatwoot");
     const before = envOf("chatwoot");

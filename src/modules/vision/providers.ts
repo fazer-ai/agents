@@ -519,7 +519,7 @@ async function anthropicExtract(req: VisionRequest): Promise<VisionResult> {
 
 const PROVIDERS: Record<string, VisionProvider> = {
   openai: {
-    defaultModel: "gpt-6-luna",
+    defaultModel: "gpt-6-sol",
     extract: openaiExtract,
   },
   gemini: {
@@ -534,7 +534,7 @@ const PROVIDERS: Record<string, VisionProvider> = {
     // Vendor-prefixed OpenRouter model id. A router in front of many vendors, so whether a `file`
     // part is understood depends on the model behind the id — and OpenRouter charges PDF parsing as
     // its own plugin. `./document-support` is where that answer lives, for every provider.
-    defaultModel: "openai/gpt-6-luna",
+    defaultModel: "openai/gpt-6-sol",
     extract: openrouterExtract,
   },
   "openai-compatible": {

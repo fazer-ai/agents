@@ -35,9 +35,9 @@ describe("provider defaults mirror", () => {
   // An agent with the vision model blank reads with these, so an id the price table does not know is
   // spend nobody sees, and one that is not multimodal is a file left unread.
   test.each([
-    ["openai", "gpt-6-luna"],
+    ["openai", "gpt-6-sol"],
     ["anthropic", "claude-sonnet-5-5"],
-    ["openrouter", "openai/gpt-6-luna"],
+    ["openrouter", "openai/gpt-6-sol"],
   ])(
     "a blank vision model on %s reads with %s, at a known price",
     (provider, model) => {

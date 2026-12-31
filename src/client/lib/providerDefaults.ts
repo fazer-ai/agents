@@ -12,11 +12,11 @@ export const STT_DEFAULT_MODEL: Record<string, string> = {
 };
 
 export const VISION_DEFAULT_MODEL: Record<string, string> = {
-  openai: "gpt-6-luna",
+  openai: "gpt-6-sol",
   "openai-compatible": "",
   gemini: "gemini-3.5-flash",
   anthropic: "claude-sonnet-5-5",
-  openrouter: "openai/gpt-6-luna",
+  openrouter: "openai/gpt-6-sol",
 };
 
 export const TTS_DEFAULT_MODEL: Record<string, string> = {

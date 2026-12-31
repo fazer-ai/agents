@@ -502,10 +502,19 @@ export async function handoverWorld(p: {
       if (!normalized) throw new Error("payload did not normalize");
       for (const route of routes) {
         deliveries += 1;
+        const at = await su.inbox.findFirst({
+          where: {
+            chatwootInstanceId: instanceId,
+            chatwootInboxId: cw.at(c.number).inboxId,
+          },
+          select: { bindingGeneration: true },
+        });
         const row = await su.chatwootWebhookDelivery.create({
           data: {
             tenantId,
             chatwootInstanceId: instanceId,
+            routeAgentBotId: BOT[route],
+            bindingGeneration: at?.bindingGeneration ?? null,
             deliveryId: o.deliveryId ?? `${p.slug}-${deliveries}`,
             event: normalized.event,
             status: "PENDING",

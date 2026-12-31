@@ -328,6 +328,9 @@ async function handOver(
   tenantId: bigint,
   instanceId: bigint,
   route: AnsweringRoute,
+  // The bots of our other agents. The one that holds a conversation in this inbox gets its messages too
+  // and leaves them to the inbox's own delivery, so a row of its route says nothing of that one.
+  otherBotIds: number[],
   conversationId: number,
   message: ChatwootMessageRow,
 ): Promise<boolean> {
@@ -346,7 +349,15 @@ async function handOver(
         // A transcription's `message_updated` names the same message and runs no turn.
         event: "message_created",
         OR: [
-          { routeObserved: false },
+          {
+            routeObserved: false,
+            OR: [
+              { routeAgentBotId: null },
+              { routeAgentBotId: { notIn: otherBotIds } },
+              { bindingGeneration: null },
+              { bindingGeneration: { not: route.bindingGeneration } },
+            ],
+          },
           { routeObserved: null, routeAgentBotId: null },
           { routeObserved: null, routeAgentBotId: { in: route.routeBotIds } },
           { routeObserved: null, bindingGeneration: null },
@@ -631,6 +642,11 @@ async function judgeConversation(
         tenantId,
         instanceId,
         route,
+        inbox.route.routeBotIds.length === 0
+          ? []
+          : [...inbox.managedBotIds].filter(
+              (id) => !inbox.route.routeBotIds.includes(id),
+            ),
         conversationId,
         message,
       ))

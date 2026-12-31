@@ -2649,6 +2649,22 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
           expect(w.answers(c.number)).toEqual(["B"]);
         });
 
+    for (const passed of [true, false])
+      test(`it reached only the route of B, who holds the conversation, ${passed ? "handed over" : "with no handover"}`, async () => {
+        const c = await w.conversation(botOf("B"));
+        if (passed) await w.handOver(c, "A", "B");
+        const id = await w.write(c, "oi", ["B"]);
+        await w.settle();
+        expect(w.answers(c.number)).toEqual([]);
+        for (const m of w.cw.messages.get(c.number) ?? [])
+          if (m.id === id)
+            m.created_at = Math.floor(Date.now() / 1000) - 15 * 60;
+        for (let pass = 0; pass < 2; pass++) {
+          await recover();
+          expect(w.answers(c.number)).toEqual([passed ? "B" : "A"]);
+        }
+      });
+
     test("with no handover, or an ended one, it goes by the inbox's agent", async () => {
       const { c } = await lost();
       const ended = await lost();

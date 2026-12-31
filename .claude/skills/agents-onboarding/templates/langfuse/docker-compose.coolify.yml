@@ -177,6 +177,9 @@ services:
     volumes:
       - 'langfuse-clickhouse-data:/var/lib/clickhouse'
       - 'langfuse-clickhouse-logs:/var/log/clickhouse-server'
+    configs:
+      - source: clickhouse-logs
+        target: /etc/clickhouse-server/config.d/zz-langfuse-logs.xml
     healthcheck:
       test: 'wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1'
       interval: 5s
@@ -190,3 +193,47 @@ volumes:
   langfuse-redis-data:
   langfuse-clickhouse-data:
   langfuse-clickhouse-logs:
+
+# ClickHouse logs about itself into `system.*_log` tables and a trace-level log file. Most of those
+# tables never expire by default, so on a small server they outgrow the traces. This file is merged
+# over the image's config.xml: Langfuse reads none of these tables, so the high-volume ones are off
+# and every other one expires. It is inline so this compose stays a single file (needs Docker Compose
+# 2.23.1+). An install that already has data keeps the old tables on disk until they are dropped: see
+# "Limit the ClickHouse logs of an existing install" in README.md.
+configs:
+  clickhouse-logs:
+    content: |
+      <clickhouse>
+        <logger>
+          <level>information</level>
+          <size>100M</size>
+          <count>3</count>
+        </logger>
+
+        <!-- Off: continuous, high volume, only useful to debug ClickHouse itself. -->
+        <trace_log remove="1"/>
+        <text_log remove="1"/>
+        <metric_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <opentelemetry_span_log remove="1"/>
+
+        <!-- One row or more per query, part or background task: long enough to look into last week. -->
+        <query_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></query_log>
+        <part_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></part_log>
+        <query_thread_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_thread_log>
+        <query_views_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_views_log>
+        <query_metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_metric_log>
+        <background_schedule_pool_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></background_schedule_pool_log>
+        <processors_profile_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></processors_profile_log>
+        <instrumentation_trace_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></instrumentation_trace_log>
+
+        <!-- Few rows, and what a support case asks for. -->
+        <error_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></error_log>
+        <crash_log><ttl>event_date + INTERVAL 180 DAY DELETE</ttl></crash_log>
+        <backup_log><ttl>event_date + INTERVAL 90 DAY DELETE</ttl></backup_log>
+
+        <!-- Features this stack does not use: capped in case one gets turned on. -->
+        <s3queue_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></s3queue_log>
+        <iceberg_metadata_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></iceberg_metadata_log>
+        <delta_lake_metadata_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></delta_lake_metadata_log>
+      </clickhouse>

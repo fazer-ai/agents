@@ -1,0 +1,97 @@
+{
+  "image": "clickhouse/clickhouse-server:26.2.4.23",
+  "systemLogs": {
+    "query_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "trace_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "query_thread_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "query_views_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "part_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "background_schedule_pool_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "text_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "metric_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "error_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "instrumentation_trace_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "query_metric_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "asynchronous_metric_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "iceberg_metadata_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "delta_lake_metadata_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "opentelemetry_span_log": {
+      "ttl": null,
+      "ownEngine": true
+    },
+    "crash_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "processors_profile_log": {
+      "ttl": "event_date + INTERVAL 30 DAY DELETE",
+      "ownEngine": false
+    },
+    "asynchronous_insert_log": {
+      "ttl": "event_date + INTERVAL 3 DAY",
+      "ownEngine": false
+    },
+    "backup_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "s3queue_log": {
+      "ttl": null,
+      "ownEngine": false
+    },
+    "blob_storage_log": {
+      "ttl": "event_date + INTERVAL 30 DAY",
+      "ownEngine": false
+    },
+    "aggregated_zookeeper_log": {
+      "ttl": "event_date + INTERVAL 30 DAY",
+      "ownEngine": false
+    },
+    "zookeeper_connection_log": {
+      "ttl": "event_date + INTERVAL 30 DAY",
+      "ownEngine": false
+    }
+  }
+}

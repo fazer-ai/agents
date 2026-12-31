@@ -31,6 +31,10 @@ Como **você gerou** as keys no passo 1, elas já estão na sua mão pra ligar n
 
 `scripts/coolify.py set-fqdn --ssh root@<VPS_IP> --app-id <id> --fqdn https://langfuse.<seu-dominio>:3000` (ache o id com `list-apps`). O template mapeia o FQDN pra porta 3000 do container; **dropar o `:3000` quebra o routing**. Ver `gotchas.md`.
 
+## Logs internos do ClickHouse (instalação que já existe)
+
+O template já nasce com os logs internos do ClickHouse desligados ou com prazo de expiração. Numa instalação **anterior a isso**, trocar o compose não devolve o disco: o ClickHouse renomeia a tabela antiga para `<tabela>_0` e a deixa parada, e a tabela desligada também fica. Se o disco do servidor estiver enchendo, siga "Limit the ClickHouse logs of an existing install" em `templates/langfuse/README.md`: listar o tamanho primeiro, pedir o OK do operador e apagar **só** as tabelas `system.*_log` da lista.
+
 ## Verifique a ingestion (health verde NÃO basta)
 
 `scripts/langfuse-verify.py` POSTa um span OTLP em `/api/public/otel/v1/traces`, o mesmo endpoint para onde o app exporta os traces, e exige **200** (não 500); as chaves são o par que você semeou, lidas de um arquivo `0600` (a secret key fora do argv):

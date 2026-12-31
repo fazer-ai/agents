@@ -21,8 +21,15 @@ const files = [
   (f) => !/(^|\/)(node_modules|dist|\.git|\.claude\/worktrees)\//.test(f),
 );
 
+// An optional service ships commented out, and its block is read as if someone had turned it on.
 const load = (file: string) =>
-  parse(readFileSync(join(ROOT, file), "utf8"), { merge: true });
+  parse(
+    readFileSync(join(ROOT, file), "utf8").replace(
+      /^ {2}# [\w-]+:\n(?: {2}# {3}.*\n)+/gm,
+      (block) => block.replace(/^ {2}# /gm, "  "),
+    ),
+    { merge: true },
+  );
 
 type Service = {
   logging?: { driver?: string; options?: Record<string, string> };
@@ -48,6 +55,12 @@ describe("container logs", () => {
         `${LANGFUSE}/docker-compose.yml`,
         `${LANGFUSE}/docker-compose.coolify.yml`,
       ]),
+    );
+  });
+
+  test("the services that ship commented out are read too", () => {
+    expect(Object.keys(load("docker-compose.prod.yml").services)).toContain(
+      "audio-check",
     );
   });
 
@@ -94,13 +107,18 @@ describe.each([
       chmodSync(join(dir, name), 0o755);
     };
     rmSync(join(dir, "n"), { force: true });
+    rmSync(join(dir, "sleeps"), { force: true });
     rmSync(join(dir, "calls"), { force: true });
     lists.forEach((l, i) => {
       writeFileSync(join(dir, `list.${i}`), l);
     });
-    bin("sleep", "exec /bin/sleep 0.01");
+    // A script that never settles is stopped here, so it fails the test instead of outliving it.
+    bin(
+      "sleep",
+      `echo >> "${dir}/sleeps"; [ $(wc -l < "${dir}/sleeps") -gt 50 ] && kill -9 $PPID; exec /bin/sleep 0.01`,
+    );
     bin("mkdir", "");
-    // MinIO refuses the first login, and stops once the background part is done with it.
+    // MinIO refuses the first login.
     bin(
       "mc",
       `cd "${dir}"
@@ -116,7 +134,7 @@ case "$*" in
   *) echo "$*" >> calls ;;
 esac`,
     );
-    bin("minio", `echo "$*" > "${dir}/server"; exec /bin/sleep 0.6`);
+    bin("minio", `echo "$*" > "${dir}/server"`);
     const script = load(file)
       .services.minio.command[1].replaceAll("$$", "$")
       .replaceAll("/data/", `${dir}/data-`);
@@ -127,9 +145,11 @@ esac`,
         MINIO_ROOT_PASSWORD: "p",
         RAW_EVENTS_DAYS: days,
       },
-      stdout: "ignore",
+      stdout: "pipe",
       stderr: "ignore",
     });
+    // The background part holds stdout too, so the end of the stream is the end of both.
+    await new Response(proc.stdout).text();
     expect(await proc.exited).toBe(0);
     expect(readFileSync(join(dir, "server"), "utf8")).toStartWith("server ");
     return existsSync(join(dir, "calls"))

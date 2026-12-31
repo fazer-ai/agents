@@ -167,11 +167,12 @@ last command only recreates `clickhouse`, but the new `minio` is already in the 
 
    - **Plain Docker Compose**, in the folder the install runs from, where `<template>` is this folder. If
      you edited the old compose, carry your edits over to the new one before the last command. Each run
-     keeps a backup of its own, so repeating the step never replaces the first one:
+     keeps a backup of its own, so repeating the step never replaces the first one. If the backup fails, on
+     a full disk for example, the compose is not replaced: free some space and repeat:
 
      ```sh
-     cp docker-compose.yml "docker-compose.yml.$(date +%Y%m%d-%H%M%S).bak"
-     cp <template>/docker-compose.yml docker-compose.yml
+     cp docker-compose.yml "docker-compose.yml.$(date +%Y%m%d-%H%M%S).bak" &&
+       cp <template>/docker-compose.yml docker-compose.yml
      docker compose config -q && docker compose up -d --wait clickhouse
      ```
 

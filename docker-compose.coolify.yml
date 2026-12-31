@@ -201,6 +201,12 @@ services:
   #   image: ${TTS_CHECK_IMAGE}
   #   restart: always
   #   mem_limit: 3g
+  #   # Written out, not `*logging`, so the block also works copied into another file.
+  #   logging:
+  #     driver: json-file
+  #     options:
+  #       max-size: 10m
+  #       max-file: '3'
 
 volumes:
   storage:

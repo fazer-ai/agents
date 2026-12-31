@@ -341,7 +341,7 @@ export async function passCutTurnOn(
       conversationDbId: conv.id,
       handoverId: responder.handover.id,
       messageIds: [conv.lastInboundMessageId],
-      fromItsTurn: false,
+      reopens: "none",
     });
     const to = await db.agent.findUnique({
       where: { id: responder.agentId },

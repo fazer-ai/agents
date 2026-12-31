@@ -65,7 +65,11 @@ import {
 } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
 import { handedOverHere, inTurnOf } from "@/modules/conversations/turn-scope";
-import { passedOn, settleClaimed } from "@/modules/debounce/owed";
+import {
+  passedOn,
+  passedOnToAnother,
+  settleClaimed,
+} from "@/modules/debounce/owed";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
@@ -1184,15 +1188,18 @@ async function runTurnBody(
 }
 
 // Whether the conversation is another agent's by now, handed over by this turn or since it began.
-async function wentToAnother({
-  base,
-  tenantId,
-  loaded: { conversationDbId, handoverId, agentId },
-}: RunTurnBodyParams): Promise<boolean> {
+async function wentToAnother(
+  {
+    base,
+    tenantId,
+    loaded: { conversationDbId, handoverId, agentId },
+  }: RunTurnBodyParams,
+  ask = passedOn,
+): Promise<boolean> {
   if (conversationDbId === null) return false;
   if (handedOverHere(conversationDbId) !== null) return true;
   return runScopedOn(base ?? basePrisma, sysCtx(tenantId), (db) =>
-    passedOn(db, { conversationDbId, as: { agentId, handoverId } }),
+    ask(db, { conversationDbId, as: { agentId, handoverId } }),
   );
 }
 
@@ -2614,13 +2621,15 @@ async function runScopedTurnBody(
             // its words or, a voice note, without them. Fail-open, as above.
             if (
               (turnWaitUntil !== null || params.waitedBeforeInvoke === true) &&
-              (await wentToAnother(params).catch((err: unknown) => {
-                logger.warn(
-                  { err, conv: conversationId },
-                  "turn: whether the conversation was handed over during the wait could not be read; carrying on",
-                );
-                return false;
-              }))
+              (await wentToAnother(params, passedOnToAnother).catch(
+                (err: unknown) => {
+                  logger.warn(
+                    { err, conv: conversationId },
+                    "turn: whether the conversation was handed over during the wait could not be read; carrying on",
+                  );
+                  return false;
+                },
+              ))
             ) {
               takenOverUnread = true;
               return null;

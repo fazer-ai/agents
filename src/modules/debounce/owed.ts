@@ -92,14 +92,35 @@ export async function passedOn(
   if (conv === null || conv.handoverId === null) return false;
   if (conv.handoverId !== p.as.handoverId) return true;
   // Given back, the last handover is still this one.
-  if (conv.handover?.endReason === "RETURNED") {
-    const [still] = await db.$queryRaw<Array<{ id: bigint }>>`
-      SELECT c.id FROM conversations c
-      ${RESPONDER_JOIN_SQL}
-       WHERE c.id = ${p.conversationDbId} AND a.id = ${p.as.agentId}`;
-    if (!still) return true;
-  }
+  if (
+    conv.handover?.endReason === "RETURNED" &&
+    !(await answeredBy(db, p.conversationDbId, p.as.agentId))
+  )
+    return true;
   return (await owedNow(db, p)) === "another";
+}
+
+async function answeredBy(
+  db: ScopedDb,
+  conversationDbId: bigint,
+  agentId: bigint,
+): Promise<boolean> {
+  const rows = await db.$queryRaw<Array<{ id: bigint }>>`
+    SELECT c.id FROM conversations c
+    ${RESPONDER_JOIN_SQL}
+     WHERE c.id = ${conversationDbId} AND a.id = ${agentId}`;
+  return rows.length > 0;
+}
+
+// The same for a turn that has done nothing yet: with the conversation its agent's again, it goes on.
+export async function passedOnToAnother(
+  db: ScopedDb,
+  p: { conversationDbId: bigint; as: ReplyingAs },
+): Promise<boolean> {
+  return (
+    (await passedOn(db, p)) &&
+    !(await answeredBy(db, p.conversationDbId, p.as.agentId))
+  );
 }
 
 type Asked<P> = P & { as: ReplyingAs & { handoverId: bigint } };

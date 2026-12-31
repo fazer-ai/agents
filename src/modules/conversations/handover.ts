@@ -133,7 +133,7 @@ export async function handOverConversation(p: {
       const owed = await owe(db, {
         ...p,
         handoverId,
-        fromItsTurn: runsInTurnOf(conversationDbId),
+        reopens: runsInTurnOf(conversationDbId) ? "any" : "silence",
       });
       if (owed.length > 0)
         await armDebounceOn(db, {
@@ -173,14 +173,16 @@ export async function owe(
     conversationDbId: bigint;
     handoverId: bigint;
     messageIds: readonly number[];
-    // Whether the turn that handed it over is the one asking.
-    fromItsTurn: boolean;
+    // Which closed messages are owed again: any, by the turn that handed them over, or the ones closed by
+    // silence, or none.
+    reopens: "any" | "silence" | "none";
   },
 ): Promise<number[]> {
   const { tenantId, conversationDbId, handoverId } = p;
   let ids = [...new Set(p.messageIds)].sort((a, b) => a - b);
   if (ids.length === 0) return [];
-  if (!p.fromItsTurn) {
+  if (p.reopens !== "any") {
+    const none = p.reopens === "none";
     const taken = await db.$queryRaw<Array<{ id: number }>>`
       SELECT r.message_id AS id
         FROM message_reply_claims r
@@ -188,8 +190,15 @@ export async function owe(
                ON m.conversation_id = r.conversation_id AND m.message_id = r.message_id
        WHERE r.conversation_id = ${conversationDbId}
          AND r.message_id = ANY(${ids}::int[])
-         AND r.reason = 'CLAIMED'
-         AND m.state IS DISTINCT FROM 'OWED'`;
+         AND (r.reason = 'CLAIMED' OR ${none})
+         AND m.state IS DISTINCT FROM 'OWED'
+      UNION
+      SELECT x AS id
+        FROM unnest(${ids}::int[]) AS x
+        JOIN reply_dispensals d ON d.conversation_id = ${conversationDbId}
+                               AND x <= d.to_message_id
+                               AND (d.from_message_id IS NULL OR x > d.from_message_id)
+       WHERE ${none}`;
     const theirs = new Set(taken.map((r) => r.id));
     ids = ids.filter((id) => !theirs.has(id));
     if (ids.length === 0) return [];

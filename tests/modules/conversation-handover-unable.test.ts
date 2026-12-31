@@ -543,24 +543,65 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
       expect(new Set(w.answers(c.number))).toEqual(new Set(["B"]));
     });
 
-    test("B answered it before the turn that waited stood down: it is not answered again", async () => {
-      const c = await owedToB();
-      await w.settle();
-      const cut = () =>
-        runScopedOn(appDb, w.ctx, (db) =>
-          passCutTurnOn(db, {
-            tenantId: w.tenantId,
-            instanceId: w.instanceId,
-            conversationId: c.number,
-            agentId: w.agent.A,
-            acted: false,
-            silenced: false,
-          }),
-        );
-      expect(await cut()).toBe("owed");
-      await w.settle();
-      expect(w.answers(c.number)).toEqual(["B"]);
-    });
+    for (const how of ["answered", "chose silence on", "was refused"])
+      test(`B ${how} it before the turn that waited stood down: B is not asked again`, async () => {
+        const c =
+          how === "was refused" ? await w.conversation() : await owedToB();
+        if (how === "was refused") {
+          // A gate closes what it refuses as a range, without naming each message.
+          await w.handOver(c, "A", "B");
+          const m = await w.write(c, "oi");
+          await noFlush();
+          await suDb.conversation.update({
+            where: { id: c.id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          await suDb.replyDispensal.create({
+            data: {
+              tenantId: w.tenantId,
+              conversationId: c.id,
+              fromMessageId: null,
+              toMessageId: m,
+            },
+          });
+        }
+        if (how !== "answered") w.says(w.silence("B"));
+        await w.settle();
+        w.says(null);
+        const cut = () =>
+          runScopedOn(appDb, w.ctx, (db) =>
+            passCutTurnOn(db, {
+              tenantId: w.tenantId,
+              instanceId: w.instanceId,
+              conversationId: c.number,
+              agentId: w.agent.A,
+              acted: false,
+              silenced: false,
+            }),
+          );
+        const asked = w.asked.length;
+        expect(await cut()).toBe("owed");
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(how === "answered" ? ["B"] : []);
+        expect(w.asked).toHaveLength(asked);
+      });
+
+    for (const how of ["given back", "B unable to run"])
+      test(`and A has it again by then, ${how}: A answers`, async () => {
+        const c = await waiting(async (at) => {
+          await w.handOver(at, "A", "B");
+          if (how === "given back") await w.handOver(at, "B", "A");
+          else
+            await suDb.conversationHandover.updateMany({
+              where: { conversationId: at.id },
+              data: { endedAt: new Date(), endReason: "AGENT_CANNOT_RUN" },
+            });
+          w.says(null);
+        });
+        expect(new Set(w.answers(c.number))).toEqual(new Set(["A"]));
+        expect(w.asked.at(-1)?.text).toContain("E aceita boleto?");
+        expect(w.cw.at(c.number).status).toBe("pending");
+      });
 
     test("B in test and never activated there: the team gets it", async () => {
       const c = await waiting(async (at) => {

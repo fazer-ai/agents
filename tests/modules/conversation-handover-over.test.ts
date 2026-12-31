@@ -158,7 +158,7 @@ describe.skipIf(!dbUp)("a handover that is over", () => {
       },
       leaves: [[], "open"],
     },
-    // Nobody answers it either way (#2221): only that the two are the same is asserted.
+    // Nobody answers it either way: only that the two are the same is asserted.
     "A's credential deleted": {
       run: async (c) => {
         await agentA({

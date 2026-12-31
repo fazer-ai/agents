@@ -1157,6 +1157,7 @@ async function runClaimingTurn(
         settleClaimed(db, {
           conversationDbId: target.conversationDbId,
           messageIds: [...target.messageIds, ...also],
+          reply: replyClaim,
         }),
       ).catch((err) => {
         logger.warn(

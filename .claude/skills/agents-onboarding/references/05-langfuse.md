@@ -33,7 +33,7 @@ Como **você gerou** as keys no passo 1, elas já estão na sua mão pra ligar n
 
 ## Logs internos do ClickHouse (instalação que já existe)
 
-O template já nasce com os logs internos do ClickHouse desligados ou com prazo de expiração. Numa instalação **anterior a isso**, trocar o compose não devolve o disco: o ClickHouse renomeia a tabela antiga para `<tabela>_0` e a deixa parada, e a tabela desligada também fica. Se o disco do servidor estiver enchendo, siga "Limit the ClickHouse logs of an existing install" em `templates/langfuse/README.md`: listar o tamanho primeiro, pedir o OK do operador e apagar **só** as tabelas `system.*_log` da lista.
+O template já nasce com os logs internos do ClickHouse desligados ou com prazo de expiração. Numa instalação **anterior a isso**, trocar o compose não devolve o disco: o ClickHouse renomeia a tabela antiga para `<tabela>_0` e a deixa parada, e a tabela desligada também fica. Se o disco do servidor estiver enchendo, siga "Limit the ClickHouse logs of an existing install" em `templates/langfuse/README.md`: listar o tamanho primeiro, pedir o OK do operador e apagar **só** as tabelas `system.*_log` da lista. No tier C, atualizar o compose é repetir o `stack.py prepare langfuse` com os mesmos argumentos (o `.env` fica) e depois o `up`. O template pede Docker Compose 2.23.1 ou mais novo, e o `prepare` recusa um mais antigo sem mexer em nada.
 
 ## Verifique a ingestion (health verde NÃO basta)
 

@@ -157,14 +157,7 @@ Updating the compose does not free the disk by itself. When the definition of a 
 ClickHouse renames the old one to `<table>_0` (then `_1`, ...) and starts an empty one, and a table that
 was turned off just stops receiving rows. Both keep their data until someone drops them.
 
-1. Update the compose and redeploy, so the `clickhouse` container is recreated. Each table is only
-   renamed when ClickHouse next writes to it, so make it go through all of them now, or the list in the
-   next step comes out incomplete:
-
-   ```sh
-   docker exec <clickhouse> sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SYSTEM FLUSH LOGS"'
-   ```
-
+1. Update the compose and redeploy, so the `clickhouse` container is recreated.
 2. See what is left over and how much it holds. This only reads:
 
    ```sh
@@ -183,12 +176,24 @@ was turned off just stops receiving rows. Both keep their data until someone dro
    look at them first if this server is being investigated.
 
    ```sql
-   DROP TABLE system.trace_log_0 SYNC SETTINGS max_table_size_to_drop = 0;
+   DROP TABLE system.trace_log SYNC SETTINGS max_table_size_to_drop = 0;
    ```
 
-4. Run step 2 again: it must return nothing. Old files in `/var/log/clickhouse-server` beyond the new
-   limit are removed by ClickHouse at the next rotation, which can take long at this level. To free that
-   space now, delete the rotated `*.gz` files there.
+   `SYNC` gives the disk back before the command returns, usually in seconds. Without it ClickHouse keeps
+   the files for 8 more minutes. The setting is what lets it drop a table above 50 GB, which it refuses
+   by default (code 359).
+4. Each remaining table is only renamed when ClickHouse next writes to it. Make it go through all of them
+   now, then repeat steps 2 and 3 until the list comes back empty:
+
+   ```sh
+   docker exec <clickhouse> sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SYSTEM FLUSH LOGS"'
+   ```
+
+   Keep this order when the disk is full: with no space left this command waits 3 minutes and fails, while
+   the drops of step 3 still work.
+5. Old files in `/var/log/clickhouse-server` beyond the new limit are removed by ClickHouse at the next
+   rotation, which can take long at this level. To free that space now, delete the rotated `*.gz` files
+   there.
 
 ## Wire into fazer.ai agents
 

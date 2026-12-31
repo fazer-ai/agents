@@ -367,6 +367,9 @@ interface FailedTurn {
   // The Chatwoot id of the customer message the failed turn was answering (the newest of its burst),
   // when the caller knows it. A message mirrored past it is a turn still owed, whenever it landed.
   aboutMessageId?: number | null;
+  // A reply to that message was made and did not reach the customer. The turn that lost it had the message,
+  // so one a handover left is another agent's only while it is still owed.
+  replyLost?: boolean;
   // The bot the delivery arrived on, for a conversation the mirror has no row for (see `personaOf`).
   routeAgentBotId?: number | null;
   // The delivery row a recovery gave up on: a doubtful-send mark on it, read with the mirror's claim,
@@ -467,7 +470,11 @@ export async function oweLostTurn(
 async function leftByHandover(
   p: Pick<
     FailedTurn,
-    "tenantId" | "instanceId" | "chatwootConversationId" | "aboutMessageId"
+    | "tenantId"
+    | "instanceId"
+    | "chatwootConversationId"
+    | "aboutMessageId"
+    | "replyLost"
   >,
   base: PrismaClient,
 ): Promise<boolean> {
@@ -477,6 +484,7 @@ async function leftByHandover(
     db.handoverMessage.count({
       where: {
         messageId,
+        ...(p.replyLost ? { state: { not: "SETTLED" } } : {}),
         conversation: {
           chatwootInstanceId: p.instanceId,
           chatwootConversationId: p.chatwootConversationId,

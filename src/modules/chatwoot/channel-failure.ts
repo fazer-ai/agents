@@ -241,6 +241,59 @@ export function channelFailureOf(
   };
 }
 
+// Whose refused message this route acts on: its own bot's. Of a conversation once handed over, also that of
+// another agent of ours, whose events come to the inbox's route, and to its own only while Chatwoot has that
+// bot holding the conversation. Best-effort, like what it is asked for.
+export async function failedBotOf(
+  n: NormalizedChatwootEvent,
+  p: {
+    tenantId: bigint;
+    agentBotId: number | null;
+    conversationRowId: bigint | null;
+    base: PrismaClient;
+  },
+): Promise<number | null> {
+  const sender = n.message?.sender;
+  const from = sender?.type === "agent_bot" ? sender.id : null;
+  if (
+    from == null ||
+    from === p.agentBotId ||
+    p.agentBotId === null ||
+    p.conversationRowId === null ||
+    channelFailureOf(n, from) === null ||
+    (n.assigneeType === "AgentBot" && n.assigneeId === from)
+  )
+    return p.agentBotId;
+  const { agentBotId, conversationRowId } = p;
+  try {
+    const [its] = await runScopedOn(
+      p.base,
+      sysCtx(p.tenantId),
+      // biome-ignore lint/plugin: which bot the inbox itself routes to, whoever answers the conversation.
+      (db) => db.$queryRaw<Array<{ id: bigint }>>`
+        SELECT c.id
+          FROM conversations c
+          JOIN inboxes i ON i.id = c.inbox_id
+          JOIN chatwoot_agent_bots route
+            ON route.agent_id = i.agent_id
+           AND route.chatwoot_instance_id = c.chatwoot_instance_id
+           AND route.chatwoot_agent_bot_id = ${agentBotId}
+          JOIN chatwoot_agent_bots sender
+            ON sender.chatwoot_instance_id = c.chatwoot_instance_id
+           AND sender.chatwoot_agent_bot_id = ${from}
+         WHERE c.id = ${conversationRowId} AND c.handover_id IS NOT NULL`,
+    );
+    return its === undefined ? agentBotId : from;
+  } catch (e) {
+    logger.warn(
+      "chatwoot: could not tell whose refused message this is (conv=%s): %s",
+      String(conversationRowId),
+      e instanceof Error ? e.message : String(e),
+    );
+    return agentBotId;
+  }
+}
+
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }

@@ -13,6 +13,7 @@ import { chatwootThreadId, resolveGraphThreadId } from "@/graph/checkpointer";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import type { TenantContext } from "@/lib/tenancy";
 import { resumeAtOpeningHandler } from "@/modules/availability/resume-job";
+import { mediaFallbackHandler } from "@/modules/chatwoot/channel-failure";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { reconcileFromChatwoot } from "@/modules/chatwoot/reconcile-sweep";
 import { runRecoveryJob } from "@/modules/chatwoot/recover-delivery";
@@ -74,6 +75,8 @@ const JOBS: Record<
   FOLLOWUP: (job, base, deps) => followUpHandler(job, base, deps),
   RESUME_AT_OPENING: (job, base, deps) =>
     resumeAtOpeningHandler(job, base, deps),
+  MEDIA_TEXT_FALLBACK: (job, base, deps) =>
+    mediaFallbackHandler(job, base, (deps as { makeClient: never }).makeClient),
   DELIVERY_RECOVERY: (job, base, deps) => runRecoveryJob(job, base, deps),
 };
 
@@ -457,6 +460,7 @@ export async function handoverWorld(p: {
       o: { deliveryId?: string } = {},
     ) {
       const at = cw.at(c.number);
+      const outgoing = (x: Message) => x.message_type === 1;
       const conversation = {
         id: c.number,
         inbox_id: at.inboxId,
@@ -479,14 +483,18 @@ export async function handoverWorld(p: {
       const normalized = normalizeChatwootEvent(
         m
           ? {
-              event: "message_created",
+              // One of ours is only heard of again when the channel says what became of it.
+              event: outgoing(m) ? "message_updated" : "message_created",
               id: m.id,
               private: false,
               content: m.content,
-              message_type: "incoming",
+              message_type: outgoing(m) ? "outgoing" : "incoming",
+              content_attributes: m.content_attributes ?? {},
               attachments: m.attachments ?? [],
               created_at: m.created_at,
-              sender: { id: 77, name: "Cliente", type: null },
+              sender: outgoing(m)
+                ? { id: m.sender?.id, name: "Agente", type: "agent_bot" }
+                : { id: 77, name: "Cliente", type: null },
               conversation,
             }
           : { event: "conversation_updated", ...conversation },
@@ -502,7 +510,7 @@ export async function handoverWorld(p: {
             event: normalized.event,
             status: "PENDING",
             conversationId: c.number,
-            inboundMessageId: m?.id ?? null,
+            inboundMessageId: m && !outgoing(m) ? m.id : null,
           },
           select: { id: true },
         });

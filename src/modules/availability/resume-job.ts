@@ -957,6 +957,7 @@ async function runResume(
           fence: (await jobRetired(job, base)) ? "superseded" : "clear",
         }),
         aboutMessageId: newest,
+        replyLost: true,
         error: conv.lastError ?? "the reply was interrupted before it was sent",
         base,
         deps: { makeClient: deps.makeClient },

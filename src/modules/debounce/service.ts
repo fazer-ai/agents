@@ -71,9 +71,10 @@ export async function resolveArmConfig(params: {
     // Of a conversation handed over, every message goes through the flush, whatever the agent's own
     // debounce: it is what answers the owed ones too, in one turn, and moves the conversation to the bot
     // that answers. Armed also by a process that runs no worker, like the job the handover itself armed.
-    if (handover && !params.mediaArriving && (await isHandedOver(db, handover)))
+    const handed = handover !== null && (await isHandedOver(db, handover));
+    if (handed && !params.mediaArriving)
       return { ...cfg, enabled: true, windowSeconds: 0 };
-    if (!config.debounceWorker.enabled) return null;
+    if (!handed && !config.debounceWorker.enabled) return null;
     if (!params.mediaArriving) {
       const live = await db.schedulerJob.findFirst({
         where: {

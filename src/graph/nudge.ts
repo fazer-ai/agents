@@ -49,10 +49,7 @@ import {
 } from "@/modules/conversation-notes/turn-errors";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
-import {
-  handedOverHere,
-  inTurnBoundLater,
-} from "@/modules/conversations/turn-scope";
+import { inTurnBoundLater } from "@/modules/conversations/turn-scope";
 import { openCaseFor } from "@/modules/cross-inbox-case/service";
 import { passedOn } from "@/modules/debounce/owed";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
@@ -2022,6 +2019,7 @@ async function runAgentNudgeBody(
               checkpointer: params.deps?.checkpointer,
               // NOTE: the slow-tool ack's own ask, after its send.
               stillWanted: toolFence,
+              wentToAnother,
               onCustomerSend: () => {
                 toolSpoke = true;
               },
@@ -3272,12 +3270,12 @@ async function runAgentNudgeBody(
       const chosen =
         canMessagePost &&
         !handoffState.completed &&
-        handedOverHere(cfg.conversationDbId) === null &&
         !resolvedThisTurn(result.messages as BaseMessage[])
           ? chosenSilence(ownMessages)
           : null;
       const handover = chosen ? skipHandoverKind(chosen, true) : null;
-      if (handover && (await stillWanted())) {
+      // Nor one that went to another agent since, which the call for a person would take it from.
+      if (handover && (await stillWanted()) && !(await wentToAnother())) {
         await applySkipHandover({
           client,
           conversationId,

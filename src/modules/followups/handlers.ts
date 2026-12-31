@@ -1254,6 +1254,7 @@ export async function followUpHandler(
       // NOTE: pinned to the customer message the reply answered: a newer one mirrored meanwhile is a
       // turn still owed, and the hand-over stands down for it.
       aboutMessageId: lost.assessedThrough,
+      replyLost: true,
       retriesItself: true,
       error: new Error(
         `the channel refused the agent's last reply (code ${lost.code ?? "unknown"}) and it was not resent`,

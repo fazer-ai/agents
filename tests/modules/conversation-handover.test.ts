@@ -37,12 +37,15 @@ import {
   listConversations,
 } from "@/modules/conversations/service";
 import { owedAmong } from "@/modules/debounce/owed";
+import { resolveArmConfig } from "@/modules/debounce/service";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { flowLogRows } from "../utils/flowlog";
 import {
   BOT,
   botOf,
   FOREIGN_BOT,
   handoverWorld,
+  INBOX,
   NOBODY,
   PERSON,
   type Who,
@@ -1946,6 +1949,34 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       expect(w.asked.at(-1)?.text).toContain("boleto");
     });
 
+    test("a process that runs no debounce worker, and a file still arriving: the flush has it too", async () => {
+      await debounce("B", false);
+      const { c } = await owedToB();
+      const saved = config.debounceWorker.enabled;
+      config.debounceWorker.enabled = false;
+      const armOf = (conversationId: number, threadId: string) =>
+        resolveArmConfig({
+          tenantId: w.tenantId,
+          instanceId: w.instanceId,
+          conversationId,
+          chatwootInboxId: INBOX.X,
+          threadId,
+          mediaArriving: true,
+          base: appDb,
+        });
+      try {
+        expect(await armOf(c.number, "t")).toMatchObject({
+          enabled: true,
+          lateMedia: true,
+        });
+        await debounce("A", false);
+        const never = await w.conversation();
+        expect(await armOf(never.number, "t")).toBeNull();
+      } finally {
+        config.debounceWorker.enabled = saved;
+      }
+    });
+
     test("the schedule: A's being closed holds nothing of B", async () => {
       const open = await closed("A");
       try {
@@ -2021,55 +2052,165 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       expect(JSON.stringify(w.asked)).not.toContain("RETOMADA-A");
     });
 
-    test("the follow-up: A's hands the conversation over and asks for a person in its silence: B has it, not the team", async () => {
-      const { c } = await followUpDue();
-      let called = false;
-      w.says((who) => {
-        if (who !== "A") return null;
-        if (called) return new AIMessage("");
-        called = true;
-        return new AIMessage({
-          content: "",
-          tool_calls: [
-            { name: "skip_reply", args: { reason: "needs_human" }, id: "s" },
-          ],
-        });
-      });
-      w.duringModel(async (who) => {
-        if (who !== "A") return;
-        w.duringModel(null);
-        expect(await w.handOver(c, "A", "B")).toMatchObject({ ok: true });
-      });
-      await w.settle1();
-      expect(called).toBe(true);
-      expect(w.cw.at(c.number).status).toBe("pending");
-      expect((await w.row(c.id)).handover?.endedAt).toBeNull();
-    });
+    // By the turn itself, or by somebody else while it runs.
+    const HANDS_OVER = [
+      ["A's hands the conversation over", (run: () => unknown) => run()],
+      ["handed over from outside A's", AsyncLocalStorage.snapshot()],
+    ] as const;
 
-    test("the follow-up: A's hands it over and asks to close it: B has it", async () => {
-      const { c } = await followUpDue();
-      let step = 0;
-      w.says((who) =>
-        who !== "A"
-          ? null
-          : step++ === 0
-            ? new AIMessage({
-                content: "",
-                tool_calls: [
-                  { name: "resolve_conversation", args: {}, id: "r" },
-                ],
-              })
-            : new AIMessage(""),
-      );
-      w.duringModel(async (who) => {
-        if (who !== "A") return;
-        w.duringModel(null);
-        expect(await w.handOver(c, "A", "B")).toMatchObject({ ok: true });
+    for (const [name, from] of HANDS_OVER)
+      test(`the follow-up: ${name}, which asks for a person in its silence: B has it, not the team`, async () => {
+        const { c } = await followUpDue();
+        let called = false;
+        w.says((who) => {
+          if (who !== "A") return null;
+          if (called) return new AIMessage("");
+          called = true;
+          return new AIMessage({
+            content: "",
+            tool_calls: [
+              { name: "skip_reply", args: { reason: "needs_human" }, id: "s" },
+            ],
+          });
+        });
+        w.duringModel(async (who) => {
+          if (who !== "A") return;
+          w.duringModel(null);
+          expect(await from(() => w.handOver(c, "A", "B"))).toMatchObject({
+            ok: true,
+          });
+        });
+        await w.settle1();
+        expect(called).toBe(true);
+        expect(w.cw.at(c.number).status).toBe("pending");
+        expect((await w.row(c.id)).handover?.endedAt).toBeNull();
       });
-      await w.settle1();
-      expect(step).toBeGreaterThan(1);
-      expect(w.cw.at(c.number).status).toBe("pending");
-      expect((await w.row(c.id)).handover?.endedAt).toBeNull();
+
+    for (const [name, from] of HANDS_OVER)
+      test(`the follow-up: ${name}, which asks to close it: B has it`, async () => {
+        const { c } = await followUpDue();
+        let step = 0;
+        w.says((who) =>
+          who !== "A"
+            ? null
+            : step++ === 0
+              ? new AIMessage({
+                  content: "",
+                  tool_calls: [
+                    { name: "resolve_conversation", args: {}, id: "r" },
+                  ],
+                })
+              : new AIMessage(""),
+        );
+        w.duringModel(async (who) => {
+          if (who !== "A") return;
+          w.duringModel(null);
+          expect(await from(() => w.handOver(c, "A", "B"))).toMatchObject({
+            ok: true,
+          });
+        });
+        await w.settle1();
+        expect(step).toBeGreaterThan(1);
+        expect(w.cw.at(c.number).status).toBe("pending");
+        expect((await w.row(c.id)).handover?.endedAt).toBeNull();
+      });
+
+    // The channel refuses the last message of the conversation, and Chatwoot tells these bots.
+    const refuse = async (
+      c: { number: number },
+      code: string,
+      routes: Who[],
+    ) => {
+      const last = w.page(c.number).at(-1);
+      if (!last) throw new Error("nothing was sent");
+      last.content_attributes = {
+        ...last.content_attributes,
+        external_error: `${code}: refused`,
+      };
+      await w.deliver(c, { message: last.id }, routes);
+    };
+
+    for (const handed of [true, false])
+      test(`the follow-up: the channel refused ${handed ? "B's answer to the message it was left" : "A's answer, with nothing handed over"}: the team gets the conversation`, async () => {
+        const { c, jobId } = await followUpDue();
+        const m1 = w.say(c.number, {
+          content: "Qual o preço?",
+          message_type: 0,
+          sender: { id: 77, type: "contact" },
+        });
+        const who = handed ? "B" : "A";
+        if (handed) {
+          await w.handOver(c, "A", "B", [m1]);
+          await suDb.schedulerJob.update({
+            where: { id: jobId },
+            data: { runAt: new Date(Date.now() + 3_600_000) },
+          });
+          await w.settle1();
+        } else {
+          w.say(c.number, {
+            content: "resposta de A",
+            message_type: 1,
+            sender: { id: BOT.A, type: "agent_bot" },
+            content_attributes: {
+              fazer_ai_send_id: replySendId(newReplyKey(crypto.randomUUID())),
+            },
+          });
+        }
+        expect(w.page(c.number).at(-1)?.sender?.id).toBe(BOT[who]);
+        await refuse(c, "131026", ["A"]);
+        const past = new Date(Date.now() - 5 * 60_000);
+        for (const m of w.page(c.number))
+          m.created_at = Math.floor(past.getTime() / 1000);
+        await suDb.conversation.update({
+          where: { id: c.id },
+          data: {
+            lastEventAt: past,
+            lastInboundAt: past,
+            lastInboundMessageId: m1,
+            lastRepliedMessageId: m1,
+            lastRepliedAt: past,
+            lastHandledMessageId: m1,
+          },
+        });
+        await suDb.schedulerJob.update({
+          where: { id: jobId },
+          data: { runAt: new Date() },
+        });
+        await w.settle1();
+        expect(w.cw.at(c.number).status).toBe("open");
+      });
+
+    for (const holder of ["nobody", "B"] as const)
+      test(`the channel refuses B's answer, held by ${holder}: it goes out again, once`, async () => {
+        const { c } = await owedToB();
+        await w.settle();
+        if (holder === "B") await w.move(c, { holder: botOf("B") });
+        expect(w.answers(c.number)).toEqual(["B"]);
+        await refuse(c, "131000", holder === "B" ? ["A", "B"] : ["A"]);
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B", "B"]);
+        const refusals = await flowLogRows(suDb, {
+          where: { conversationId: c.id, stage: "channel_error" },
+          orderBy: { id: "asc" },
+        });
+        expect(refusals).toHaveLength(1);
+        expect(w.cw.at(c.number).status).toBe("pending");
+      });
+
+    test("the channel refuses a message of B in a conversation never handed over: A's route leaves it", async () => {
+      const c = await w.conversation();
+      w.say(c.number, {
+        content: "de B",
+        message_type: 1,
+        sender: { id: BOT.B, type: "agent_bot" },
+        content_attributes: { fazer_ai_send_id: "engine:1" },
+      });
+      await refuse(c, "131000", ["A"]);
+      expect(
+        await suDb.schedulerJob.count({
+          where: { tenantId: w.tenantId, kind: "MEDIA_TEXT_FALLBACK" },
+        }),
+      ).toBe(0);
     });
 
     test("the follow-up: A's last step closes the conversation, and it hands it over instead", async () => {

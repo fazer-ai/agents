@@ -1458,6 +1458,8 @@ export interface ToolsetCtx {
   // that send, before the typing indicator and before the tool runs; absent, both proceed.
   // `afterOwnTransfer`: a structural mirror of `StillWanted` in tools/native.ts.
   stillWanted?: (asked?: { afterOwnTransfer?: boolean }) => Promise<boolean>;
+  // As in tools/native.ts.
+  wentToAnother?: () => Promise<boolean>;
   // Awaited right before a message a tool sends the customer mid-turn (the slow-tool ack, a Drive
   // file, a reaction).
   // Absent when there is nothing to do first. See docs/graph.md, "The read receipt".
@@ -1654,6 +1656,7 @@ export interface ToolBuildDeps {
       vocabUnavailable?: boolean;
       expiresOn?: AbortSignal;
       beforeCustomerSend?: () => Promise<void>;
+      wentToAnother?: () => Promise<boolean>;
       stillWanted?: (asked?: {
         afterOwnTransfer?: boolean;
       }) => Promise<boolean>;
@@ -2233,6 +2236,7 @@ export async function buildToolset(
       // NOTE: The same fence the ack above asks, handed on to set_labels: its write waits for a queue
       // that `/reset` also uses, and that wait is after the graph's ask at the tool boundary.
       stillWanted: ctx.stillWanted,
+      wentToAnother: ctx.wentToAnother,
       beforeCustomerSend: ctx.beforeCustomerSend,
       onNoEffect: ctx.onNoEffect,
       // NOTE: A caller with its own record of the turn (the observation tick) keeps it. Every other

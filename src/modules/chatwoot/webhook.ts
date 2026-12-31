@@ -280,6 +280,7 @@ import { resolveVisionConfig } from "@/modules/vision/service";
 import { hashRouteToken } from "@/modules/webhooks/inbound/route-token";
 import {
   channelFailureOf,
+  failedBotOf,
   forgetMediaFallbacks,
   handleChannelFailure,
 } from "./channel-failure";
@@ -5846,16 +5847,21 @@ async function processDelivery(
       );
     }
   }
+  const failedBotId = await failedBotOf(n, {
+    ...params,
+    conversationRowId: mirror.conversationRowId,
+    base,
+  });
   const channelFailure = proactiveTemplate
     ? null
-    : channelFailureOf(n, params.agentBotId);
-  if (channelFailure && params.agentBotId !== null) {
+    : channelFailureOf(n, failedBotId);
+  if (channelFailure && failedBotId !== null) {
     try {
       await handleChannelFailure({
         failure: channelFailure,
         tenantId: params.tenantId,
         instanceId: params.instanceId,
-        agentBotId: params.agentBotId,
+        agentBotId: failedBotId,
         flow: {
           tenantId: params.tenantId,
           turnId: crypto.randomUUID(),

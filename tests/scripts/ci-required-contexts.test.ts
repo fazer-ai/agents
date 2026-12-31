@@ -281,6 +281,21 @@ describe("what counts as documentation", () => {
     }
   });
 
+  test("the onboarding templates and scripts run the suite", () => {
+    // The sweep above cannot see them: their tests reach them through computed paths.
+    const inputs = [
+      ...new Bun.Glob("{templates,scripts}/**/*.{yml,yaml,py}").scanSync({
+        cwd: ".claude/skills/agents-onboarding",
+      }),
+    ];
+    expect(inputs).toContain("templates/langfuse/docker-compose.yml");
+    expect(inputs).toContain("scripts/stack.py");
+    const skipped = inputs.filter(
+      (f) => !classify(`.claude/skills/agents-onboarding/${f}`),
+    );
+    expect(skipped).toEqual([]);
+  });
+
   test("the sweep reads the shapes the tree uses, and refuses the ones it cannot resolve", () => {
     // Fixtures rather than the tree, so each rule is exercised on its own: every real read in the
     // tree is a plain literal, so dropping the comment strip or the const lookup would pass unnoticed.
@@ -337,6 +352,7 @@ describe("what counts as documentation", () => {
       "docs/mcp.md",
       "docs/ui.md",
       ".claude/rules/prisma.md",
+      ".claude/skills/agents-onboarding/templates/langfuse/README.md",
       "README.md",
     ]) {
       expect(`${doc} runs the suite: ${classify(doc)}`).toBe(

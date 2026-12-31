@@ -17,7 +17,9 @@ const LANGFUSE = ".claude/skills/agents-onboarding/templates/langfuse";
 // Every compose file of the repository, found rather than listed, so a new one is held to the limit too.
 const files = [
   ...new Bun.Glob("**/*compose*.{yml,yaml}").scanSync({ cwd: ROOT, dot: true }),
-].filter((f) => !/(^|\/)(node_modules|dist|\.git)\//.test(f));
+].filter(
+  (f) => !/(^|\/)(node_modules|dist|\.git|\.claude\/worktrees)\//.test(f),
+);
 
 const load = (file: string) =>
   parse(readFileSync(join(ROOT, file), "utf8"), { merge: true });

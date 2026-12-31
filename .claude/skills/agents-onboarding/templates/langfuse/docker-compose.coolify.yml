@@ -219,7 +219,7 @@ configs:
 
         <!-- One row or more per query, part or background task: long enough to look into last week. -->
         <query_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></query_log>
-        <part_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></part_log>
+        <part_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></part_log>
         <query_thread_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_thread_log>
         <query_views_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_views_log>
         <query_metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_metric_log>
@@ -227,10 +227,10 @@ configs:
         <processors_profile_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></processors_profile_log>
         <instrumentation_trace_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></instrumentation_trace_log>
 
-        <!-- Few rows, and what a support case asks for. -->
+        <!-- Few rows, and what a support case asks for: 30 days, the longest any table is kept. -->
         <error_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></error_log>
-        <crash_log><ttl>event_date + INTERVAL 180 DAY DELETE</ttl></crash_log>
-        <backup_log><ttl>event_date + INTERVAL 90 DAY DELETE</ttl></backup_log>
+        <crash_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></crash_log>
+        <backup_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></backup_log>
 
         <!-- Features this stack does not use: capped in case one gets turned on. -->
         <s3queue_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></s3queue_log>

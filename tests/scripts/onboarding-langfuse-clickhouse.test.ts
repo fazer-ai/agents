@@ -57,6 +57,17 @@ describe.each(["docker-compose.yml", "docker-compose.coolify.yml"])(
       expect(neverExpire(xml, logs)).toEqual([]);
     });
 
+    test("no system log table is kept for more than 30 days", () => {
+      const days = Object.entries(logs)
+        .filter(([name]) => !removed(xml, name))
+        .map(([name, log]) => {
+          const ttl =
+            section(xml, name).match(/<ttl>(.*?)<\/ttl>/)?.[1] ?? log.ttl;
+          return [name, Number(ttl?.match(/INTERVAL (\d+) DAY/)?.[1])] as const;
+        });
+      expect(days.filter(([, n]) => !(n >= 1 && n <= 30))).toEqual([]);
+    });
+
     test("a system log this config does not know is reported", () => {
       expect(
         neverExpire(xml, { ...logs, new_log: { ttl: null, ownEngine: false } }),

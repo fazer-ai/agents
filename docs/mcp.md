@@ -55,7 +55,7 @@ Clients fetch `GET /.well-known/oauth-authorization-server` and `.../oauth-prote
 
 The server is **built per request, bound to the verified principal** — there is no shared mutable state across requests. Tools are registered conditionally on the token's scopes:
 
-- `whoami` (always) — tenant (`null` for a fleet-level SUPER_ADMIN), role, scopes.
+- `whoami` (always) — account (`email`, `name`; for an API key, the account that created it), tenant (`null` for a fleet-level SUPER_ADMIN), role, scopes.
 - `list_conversations` (`mcp:read`) — metadata only, no message bodies; fenced to the token's tenant.
 - `branding_get` (`mcp:read`) — the GLOBAL app identity (brand name + colors + which logo/favicon/mark variants exist); fleet-level, no tenant.
 - `agent_list` (`mcp:read`) — the tenant's agents (id, name, enabled); fenced to the token's tenant. Discovers the `agent_id` the settings tools target.
@@ -158,16 +158,26 @@ The transport `/api/v1/mcp` gets its **own looser per-IP bucket** (`mcpTransport
 
 ## Dynamic Client Registration (RFC 7591, `oauth/dcr.ts`)
 
-**Open by default, because closing it makes the transport unreachable.** `POST /api/v1/mcp/oauth/register` registers a **public PKCE client** (`token_endpoint_auth_method: "none"`); `redirect_uris` pass `validateRedirectUris` (exact https, or http loopback for native/dev clients per RFC 8252 — no wildcard, no fragment). Requested scopes are intersected with `MCP_SCOPES`, but the **effective grant is still role-gated at `/authorize`**, so an open-registration client cannot escalate privilege. With `MCP_DCR_ENABLED=false` the route returns **404** (no signal it exists) and the metadata drops `registration_endpoint`.
+**Open by default, because with it closed no client signs in until a super admin registers it by hand (below).** `POST /api/v1/mcp/oauth/register` registers a **public PKCE client** (`token_endpoint_auth_method: "none"`); `redirect_uris` pass `validateRedirectUris` (exact https, or http loopback for native/dev clients per RFC 8252 — no wildcard, no fragment). Requested scopes are intersected with `MCP_SCOPES`, but the **effective grant is still role-gated at `/authorize`**, so an open-registration client cannot escalate privilege. With `MCP_DCR_ENABLED=false` the route returns **404** (no signal it exists) and the metadata drops `registration_endpoint`.
 
-**Why the default flipped (measured 2026-08-10, against a server replaying our discovery):** no MCP client we support has a fallback for a missing `registration_endpoint` — they abort *before* any login screen.
+**Why the default flipped (measured 2026-08-10, against a server replaying our discovery):** an MCP client with no registered ID has no fallback for a missing `registration_endpoint`: it aborts *before* any login screen.
 
 | client | `registration_endpoint` absent | present |
 | --- | --- | --- |
 | Codex 0.145 (`codex mcp login`) | `Registration failed: Dynamic registration failed: Registration failed: Dynamic client registration not supported` | registers, opens the browser |
 | Claude Code (`claude mcp list`) | `✘ Incompatible auth server: does not support dynamic client registration` | `! Needs authentication` |
 
-Pre-registering a client by hand (`POST /v1/mcp/admin/clients`) does **not** rescue Codex: its loopback callback is `http://127.0.0.1:<random port>/callback/<random>`, while `/authorize` matches `redirect_uri` exactly (RFC 8252 §7.3 would have us ignore the port for loopback; we deliberately do not). Claude Code's callback is the fixed `http://localhost:3118/callback`, so only it could be pre-registered.
+With registration closed, a client signs in only with an ID a super admin registered by hand (`POST /v1/mcp/admin/clients`), and only when its redirect URI is fixed: `/authorize` matches `redirect_uri` exactly, port included (RFC 8252 §7.3 would have us ignore the port for loopback; we deliberately do not). The redirect URIs the copied instructions name are these; the first three were signed in with against a server with registration closed, the last two come from the client's documentation:
+
+| client | redirect URI to register | what fixes it |
+| --- | --- | --- |
+| Claude Code 2.1.358 | `http://localhost:3118/callback` | `--callback-port 3118` |
+| Codex 0.177.3 | `http://127.0.0.1:3118/callback/<code>` | `mcp_oauth_callback_port = 3118` at the top of `~/.codex/config.toml`; the code is the first 9 bytes of the SHA-256 of the server's URL, in URL-safe base64 |
+| Hermes 0.19.0 | `http://127.0.0.1:3118/callback` | `oauth.redirect_port: 3118` |
+| Cursor (desktop) | `http://localhost:8787/callback` | fixed by the client |
+| Antigravity | `https://antigravity.google/oauth-callback` | fixed by the client |
+
+GitHub Copilot CLI takes a client ID (`oauthClientId` in `~/.copilot/mcp-config.json`) but documents no redirect URI, so its message has the agent look for it and, finding none, point to an API key.
 
 **Provenance, not trust.** A self-registered client is persisted with `McpOAuthClient.dynamicallyRegistered = true` and `firstParty = false`. The accepted DCR threat (a malicious app self-registering under a known name with its own redirect_uri) is mitigated, not eliminated, by: the **"unverified" consent warning** (above) with the redirect host shown, the **RFC 8707 resource validation** (above), a **dedicated rate limit** on `/register` (`registerRateLimitMiddleware`, 10/min/IP), and the rule that a DCR client **never auto-skips consent**. An admin can promote a client it trusts by setting `firstParty` (which then skips consent); provenance (`dynamicallyRegistered`) stays a fact and is shown as an "Unverified" badge in the admin client list until promoted.
 
@@ -182,6 +192,17 @@ Any authenticated role can authorize an MCP client (`/authorize` is only `requir
 ## One page for everyone (`/mcp`, role-aware)
 
 The MCP UI is a single top-level page `/mcp` (in the nav for every role), not under `/admin`. `McpPage` always renders the user's own connections (with disconnect) + how-to-connect (from `/v1/mcp/me/*`). A SUPER_ADMIN additionally sees `<McpAdminSections>`: the fleet-wide Clients / Active tokens / Approvals management (from `/v1/mcp/admin/*`), with the "Unverified" badge on DCR clients. There is no `/admin/mcp` route anymore.
+
+### The copied instructions
+
+The main action of the page copies a message for the person to paste into their agent's conversation, in the language of the screen (`src/client/lib/agentInstructions.ts`). The command or configuration entry alone (`src/client/lib/mcpInstall.ts`), the endpoint and the OAuth and API key details wait in "Set it up by hand", closed.
+
+- **It carries the client's own command or entry**, with the address the server reports. A client added to `MCP_CLIENTS` gets the general sign-in step until it has one of its own.
+- **Every restart or sign-in the person does by hand ends with sending "continue"**, since doing it does not give the agent its turn back. Claude Code and Codex are restarted with the command that reopens the same conversation, because a plain restart opens one without the message. Both commands open the folder's latest conversation, so the message names `/resume` for when that is another one.
+- **It never carries a secret and never asks for one.** An API key, which only an admin creates, is named only as the way in for a machine with no browser, and the person puts it in the client's configuration.
+- **With registration closed, it asks for the client ID first**, and says who registers it, where and with which redirect URI (the table above). "Set it up by hand" says the same for whoever does it alone. The snippet then has `YOUR_CLIENT_ID` where the ID goes.
+- **Its last step is `whoami`**, so the person sees which account the agent acts as.
+- **A refused clipboard shows it on the screen**, to be selected and copied, since a page served over plain HTTP has no clipboard.
 
 ## Checkpointer tenant fence (related)
 

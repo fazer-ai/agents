@@ -123,6 +123,14 @@ export async function getUserById(id: bigint) {
   });
 }
 
+// Who an account is, for a caller that has to say it back to its owner.
+export async function getAccountIdentity(id: bigint) {
+  return prisma.user.findUnique({
+    where: { id },
+    select: { email: true, name: true },
+  });
+}
+
 export async function getUserByGoogleId(googleId: string) {
   return prisma.user.findUnique({
     where: { googleId },

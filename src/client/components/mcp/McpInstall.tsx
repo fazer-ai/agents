@@ -1,70 +1,36 @@
-import { Check, Copy, MoreHorizontal } from "lucide-react";
-import { useState } from "react";
+import { MoreHorizontal } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/client/components";
 import { AntigravityIcon } from "@/client/components/icons/AntigravityIcon";
 import { ClaudeIcon } from "@/client/components/icons/ClaudeIcon";
 import { CodexIcon } from "@/client/components/icons/CodexIcon";
 import { CopilotIcon } from "@/client/components/icons/CopilotIcon";
 import { CursorIcon } from "@/client/components/icons/CursorIcon";
 import { HermesIcon } from "@/client/components/icons/HermesIcon";
+import {
+  agentInstructions,
+  codexCallbackPortText,
+  redirectUriText,
+} from "@/client/lib/agentInstructions";
+import {
+  codexCallbackCode,
+  MCP_CLIENTS,
+  MCP_SERVER_ID,
+  type McpClientKind,
+  mcpInstallSnippet,
+} from "@/client/lib/mcpInstall";
 import { cn } from "@/client/lib/utils";
-
-// MCP server id shown in the client config; arbitrary, surfaces as the tool namespace prefix.
-const SERVER_ID = "fazer-ai";
-
-// Where a snippet goes: a shell command ("terminal") or a literal config-file path.
-type Snippet = { location: string; code: string };
-
-// Builds the per-client install snippet from the live MCP endpoint URL. Auth is OAuth-only: the
-// client discovers the login from the endpoint, so no secret is ever embedded in the command.
-function buildSnippet(clientId: string, url: string): Snippet {
-  switch (clientId) {
-    case "claude":
-      return {
-        location: "terminal",
-        code: `claude mcp add --transport http ${SERVER_ID} ${url}`,
-      };
-    case "codex":
-      return {
-        location: "terminal",
-        code: `codex mcp add ${SERVER_ID} --url ${url}`,
-      };
-    case "cursor":
-      return {
-        location: "~/.cursor/mcp.json",
-        code: JSON.stringify({ mcpServers: { [SERVER_ID]: { url } } }, null, 2),
-      };
-    case "hermes":
-      return {
-        location: "~/.hermes/config.yaml",
-        code: `mcp_servers:\n  ${SERVER_ID}:\n    url: "${url}"\n    auth: oauth`,
-      };
-    case "copilot":
-      return {
-        location: "terminal",
-        code: `copilot mcp add --transport http ${SERVER_ID} ${url}`,
-      };
-    case "antigravity":
-      return {
-        location: "~/.gemini/config/mcp_config.json",
-        code: JSON.stringify(
-          { mcpServers: { [SERVER_ID]: { serverUrl: url } } },
-          null,
-          2,
-        ),
-      };
-    default:
-      return {
-        location: "mcp.json",
-        code: JSON.stringify({ mcpServers: { [SERVER_ID]: { url } } }, null, 2),
-      };
-  }
-}
+import { McpCopyButton } from "./McpCopyButton";
 
 // Brand mark per client; the generic "Other" tile and Hermes (no public brand mark) fall back to
 // neutral lucide glyphs. Sizing/color come from the className the tile passes in.
-function ClientTileIcon({ id, className }: { id: string; className: string }) {
+function ClientTileIcon({
+  id,
+  className,
+}: {
+  id: McpClientKind;
+  className: string;
+}) {
   switch (id) {
     case "claude":
       return <ClaudeIcon className={className} aria-hidden="true" />;
@@ -83,27 +49,48 @@ function ClientTileIcon({ id, className }: { id: string; className: string }) {
   }
 }
 
-// CLI/client selector that turns the MCP endpoint URL into a ready-to-paste install snippet. Pure
-// projection over `url` (from /v1/mcp/me/info); no backend call, no secret. Used in McpPage's
-// "How to connect" section. Tiles are opacity-selected (active = full, idle = dimmed) like the hub.
-export function McpInstall({ url }: { url: string }) {
-  const { t } = useTranslation();
-  const [selected, setSelected] = useState("claude");
-  const [copied, setCopied] = useState(false);
+interface McpInstallProps {
+  // The MCP endpoint, from /v1/mcp/me/info.
+  url: string;
+  // `dcrEnabled` of the same answer.
+  selfRegistration: boolean;
+  // What else belongs to setting it up by hand, shown under the snippet in the closed section.
+  children?: ReactNode;
+}
 
-  // Proper nouns stay literal; only the generic "Other" tile is translated. Built here so the tile
-  // labels live in expressions (noJsxLiterals only flags bare JSX text children, not expressions).
-  const clients: { id: string; label: string }[] = [
-    { id: "claude", label: "Claude Code" },
-    { id: "codex", label: "Codex" },
-    { id: "cursor", label: "Cursor" },
-    { id: "hermes", label: "Hermes" },
-    { id: "copilot", label: "GitHub Copilot" },
-    { id: "antigravity", label: "Antigravity" },
-    { id: "other", label: t("mcp.my.installOther", "Other") },
-  ];
+// The client picker of Settings > MCP. The main action copies a message the person pastes into the
+// chosen agent's conversation, so the agent connects itself; the command or entry alone waits in
+// "Set it up by hand". Pure projection over `url`: no backend call, no secret.
+export function McpInstall({
+  url,
+  selfRegistration,
+  children,
+}: McpInstallProps) {
+  const { t, i18n } = useTranslation();
+  const [selected, setSelected] = useState<McpClientKind>("claude");
+  const [clipboardRefused, setClipboardRefused] = useState(false);
 
-  const snippet = buildSnippet(selected, url);
+  // Proper nouns stay literal; only the generic "Other" tile is translated.
+  const labels: Record<McpClientKind, string> = {
+    claude: "Claude Code",
+    codex: "Codex",
+    cursor: "Cursor",
+    hermes: "Hermes",
+    copilot: "GitHub Copilot",
+    antigravity: "Antigravity",
+    other: t("mcp.my.installOther", "Other"),
+  };
+  const isOther = selected === "other";
+  const instructions = agentInstructions(t, {
+    client: selected,
+    clientName: isOther
+      ? t("mcp.my.yourClient", "your MCP client")
+      : labels[selected],
+    url,
+    selfRegistration,
+  });
+
+  const snippet = mcpInstallSnippet(selected, url, !selfRegistration);
   const locationLabel =
     snippet.location === "terminal"
       ? t("mcp.my.installRunInTerminal", "Run in your terminal")
@@ -111,7 +98,7 @@ export function McpInstall({ url }: { url: string }) {
           file: snippet.location,
         });
 
-  // Static t() per client (no dynamic key) so i18n:extract keeps them and the lint plugin is happy.
+  // Static t() per client (no dynamic key), so i18n:extract keeps them.
   let postNote: string | null = null;
   if (selected === "claude") {
     postNote = t(
@@ -123,81 +110,160 @@ export function McpInstall({ url }: { url: string }) {
       "mcp.my.installCodexPost",
       "Then run codex mcp login fazer-ai to sign in.",
     );
+  } else if (isOther && !selfRegistration) {
+    postNote = t(
+      "mcp.my.installOtherClientId",
+      "Add the client ID to this entry, in the field your client has for it.",
+    );
   } else if (selected === "hermes") {
-    postNote = t("mcp.my.installHermesPost", "Then run /reload-mcp in Hermes.");
+    postNote = t(
+      "mcp.my.installHermesLoginPost",
+      "Then run {{command}} in a new terminal to sign in, and /reload-mcp in Hermes.",
+      { command: `hermes mcp login ${MCP_SERVER_ID}` },
+    );
   }
 
-  const select = (id: string) => {
-    setSelected(id);
-    setCopied(false);
-  };
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(snippet.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard may be unavailable (insecure context); the snippet stays selectable.
-    }
-  };
+  const redirectUri = redirectUriText(t, selected);
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1.5">
-        <span className="text-text-secondary text-sm font-medium">
-          {t("mcp.my.installTitle", "Install in your client")}
-        </span>
-        <p className="text-text-muted text-sm">
-          {t(
-            "mcp.my.installHint",
-            "Pick your tool and copy the snippet. Sign-in happens in your browser via OAuth, with no token to paste.",
-          )}
-        </p>
-      </div>
+      <p className="text-text-muted text-sm">
+        {t("mcp.my.installPick", "Pick the client you use.")}
+      </p>
 
       <div className="flex flex-wrap items-end justify-center gap-4 sm:gap-6">
-        {clients.map((c) => (
+        {MCP_CLIENTS.map((kind) => (
           <button
-            key={c.id}
+            key={kind}
             type="button"
-            onClick={() => select(c.id)}
-            aria-pressed={selected === c.id}
+            onClick={() => setSelected(kind)}
+            aria-pressed={selected === kind}
             className={cn(
               "group focus-visible:ring-accent rounded-lg p-2 transition-[transform,opacity] duration-150 ease-out hover:scale-110 focus:outline-none focus-visible:ring-2 motion-reduce:transition-none",
               {
-                "opacity-100": selected === c.id,
-                "opacity-40 hover:opacity-70": selected !== c.id,
+                "opacity-100": selected === kind,
+                "opacity-40 hover:opacity-70": selected !== kind,
               },
             )}
           >
             <span className="flex flex-col items-center gap-2 transition-transform duration-150 ease-out group-active:scale-95 motion-reduce:transition-none">
-              <ClientTileIcon id={c.id} className="text-text-primary h-9 w-9" />
+              <ClientTileIcon id={kind} className="text-text-primary h-9 w-9" />
               <span className="text-text-primary text-center text-xs font-medium">
-                {c.label}
+                {labels[kind]}
               </span>
             </span>
           </button>
         ))}
       </div>
 
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-text-muted text-xs">{locationLabel}</span>
-          <Button size="sm" variant="secondary" onClick={copy}>
-            {copied ? (
-              <Check className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Copy className="h-4 w-4" aria-hidden="true" />
+      <div className="border-border bg-bg-secondary flex flex-col items-start gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <p className="text-text-primary text-sm font-medium">
+            {isOther
+              ? t(
+                  "mcp.my.pasteTitleOther",
+                  "Paste the instructions into your conversation with your agent",
+                )
+              : t(
+                  "mcp.my.pasteTitle",
+                  "Paste the instructions into your conversation with {{client}}",
+                  { client: labels[selected] },
+                )}
+          </p>
+          <p className="text-text-secondary text-sm">
+            {t(
+              "mcp.my.pasteHint",
+              "It connects by itself and asks you only for what needs you, like signing in through the browser.",
             )}
-            {copied ? t("common.copied", "Copied") : t("common.copy", "Copy")}
-          </Button>
+          </p>
         </div>
-        <pre className="border-border bg-bg-tertiary text-text-primary overflow-x-auto rounded-lg border px-3 py-2 font-mono text-xs">
-          <code>{snippet.code}</code>
-        </pre>
-        {postNote && <p className="text-text-muted text-xs">{postNote}</p>}
+        <McpCopyButton
+          key={`${selected}-${i18n.language}`}
+          variant="primary"
+          value={instructions}
+          text={t("mcp.my.copyInstructions", "Copy instructions")}
+          onResult={(copied) => setClipboardRefused(!copied)}
+        />
       </div>
+
+      {clipboardRefused && (
+        <div className="space-y-1.5">
+          <p className="text-text-secondary text-sm">
+            {t(
+              "mcp.my.copyByHand",
+              "The browser did not allow the copy. Select the instructions and copy them:",
+            )}
+          </p>
+          <pre className="border-border bg-bg-tertiary text-text-primary max-h-80 overflow-y-auto rounded-lg border px-3 py-2 font-mono text-xs break-words whitespace-pre-wrap select-all">
+            {instructions}
+          </pre>
+        </div>
+      )}
+
+      {!selfRegistration && (
+        <p className="text-warning text-sm">
+          {t(
+            "mcp.my.selfRegistrationClosed",
+            "Clients cannot register themselves on this installation. A super admin has to register yours on this page and give you its client ID. The instructions already ask for it.",
+          )}
+        </p>
+      )}
+
+      <details>
+        <summary className="text-text-primary focus-visible:ring-accent w-fit cursor-pointer rounded-sm text-sm font-medium focus:outline-none focus-visible:ring-2">
+          {t("mcp.my.manual", "Set it up by hand")}
+        </summary>
+        <div className="mt-3 space-y-5">
+          {!selfRegistration && (
+            <div className="text-text-secondary space-y-1.5 text-sm">
+              {selected === "codex" && (
+                <>
+                  <p>{codexCallbackPortText(t)}</p>
+                  <div className="flex items-start gap-2">
+                    <pre className="border-border bg-bg-tertiary text-text-primary min-w-0 flex-1 overflow-x-auto rounded-lg border px-3 py-2 font-mono text-xs">
+                      <code>{codexCallbackCode(url)}</code>
+                    </pre>
+                    <McpCopyButton
+                      value={codexCallbackCode(url)}
+                      label={t(
+                        "mcp.my.copyCodeCommand",
+                        "Copy the command that prints the CODE",
+                      )}
+                    />
+                  </div>
+                </>
+              )}
+              <p className="break-words">
+                {redirectUri
+                  ? t(
+                      "mcp.my.redirectUri",
+                      "Redirect URI for the super admin to register: {{address}}",
+                      { address: redirectUri },
+                    )
+                  : t(
+                      "mcp.my.redirectUriOwn",
+                      "The super admin also needs your client's redirect URI, which its documentation gives. If it gives none, connect with an API key instead.",
+                    )}
+              </p>
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-text-muted text-xs">{locationLabel}</span>
+              <McpCopyButton
+                key={selected}
+                value={snippet.code}
+                label={t("mcp.my.copySnippet", "Copy the command or entry")}
+              />
+            </div>
+            <pre className="border-border bg-bg-tertiary text-text-primary overflow-x-auto rounded-lg border px-3 py-2 font-mono text-xs">
+              <code>{snippet.code}</code>
+            </pre>
+            {postNote && <p className="text-text-muted text-xs">{postNote}</p>}
+          </div>
+          {children}
+        </div>
+      </details>
     </div>
   );
 }

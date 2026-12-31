@@ -83,7 +83,7 @@ export const mcpOAuthController = new Elysia({
 })
   .use(tenancyPlugin)
   // NOTE: RFC 7591 Dynamic Client Registration. OPEN by default (every supported MCP client self-registers
-  // and none has a fallback); MCP_DCR_ENABLED=false closes it and the route then returns 404 (no
+  // unless it was given the ID of a client registered by hand); MCP_DCR_ENABLED=false closes it and the route then returns 404 (no
   // signal that it exists). It registers a PUBLIC PKCE client (token_endpoint_auth_method "none");
   // redirect_uris pass the strict allowlist; requested scopes are intersected with MCP_SCOPES (the
   // effective grant is still role-gated at /authorize).

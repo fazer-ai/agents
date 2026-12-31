@@ -6,7 +6,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { invalidateVault } from "@/client/lib/vaultCache";
 import { nativeToolAnchor } from "@/client/pages/agents/editorTabs";
 import {
   editTab,
@@ -456,7 +455,6 @@ describe("the editor's bar covers the whole agent", () => {
   // fallback's credential send an endpoint Anthropic never dials: the save goes back to Behavior to
   // judge it again, and stops there.
   test("a hold the vault's late answer creates on a tab left before it is caught", async () => {
-    invalidateVault();
     let answer: () => void = () => {};
     const vaultAnswered = new Promise<void>((r) => {
       answer = r;
@@ -498,7 +496,6 @@ describe("the editor's bar covers the whole agent", () => {
     expect(
       stub.writes.filter((w) => w.method === "PATCH" || w.method === "PUT"),
     ).toEqual([]);
-    invalidateVault();
   });
 
   // A hold on a tab edited before Save keeps every section back, General included, even when General

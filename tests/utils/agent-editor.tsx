@@ -16,6 +16,9 @@ const { AgentEditorPage } = await import(
   "@/client/pages/agents/AgentEditorPage"
 );
 const { ToastProvider } = await import("@/client/components/Toast");
+// Taken here, beside the page: under `bun test --shard`, once a file has used `mock.module`, a test
+// file's own import of the cache can be a second copy, and clearing that one leaves the page's as is.
+const { invalidateVault } = await import("@/client/lib/vaultCache");
 const { AuthProvider } = await import("@/client/contexts/AuthContext");
 const { ThemeProvider } = await import("@/client/contexts/ThemeContext");
 
@@ -73,9 +76,10 @@ export function stubEditorApi(
   opts: { catalog?: Record<string, unknown>; grants?: unknown[] } = {},
 ): EditorStub {
   // NOTE: every editor opens in a fresh tab: what another file left in storage (a tenant, a remembered
-  // choice) would otherwise change what this one renders.
+  // choice, the vault's list) would otherwise change what this one renders.
   sessionStorage.clear();
   localStorage.clear();
+  invalidateVault();
   const id = seed.id ?? "41";
   const stub: EditorStub = {
     writes: [],

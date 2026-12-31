@@ -49,7 +49,8 @@ function walk(node: HastNode): void {
   if (!node.children) return;
   const next: HastNode[] = [];
   for (const child of node.children) {
-    if (child.type === "text" && child.value?.includes(VAR_START)) {
+    // `raw` is a tag inside a line of text, which react-markdown turns into text after this plugin.
+    if (/^(text|raw)$/.test(child.type) && child.value?.includes(VAR_START)) {
       next.push(...splitVarText(child.value));
     } else {
       walk(child);
@@ -79,7 +80,6 @@ type CompileContext = {
   enter: (node: object, token: Token) => void;
   exit: (token: Token) => void;
   sliceSerialize: (token: Token) => string;
-  stack: { children?: object[] }[];
 };
 
 const char = (code: Code) =>
@@ -90,7 +90,7 @@ const isNameStart = (code: Code) => /[\p{L}_]/u.test(char(code));
 // No ":", so `<https://example.com>` stays the autolink it is.
 const isNamePart = (code: Code) => /[\p{L}\p{M}\p{N}_.-]/u.test(char(code));
 
-// A line made only of tags (`<regras>`, `</tom></regras>`, `<exemplo tipo="bom">`). It is a block of
+// A line made only of tags (`<regras>`, `</tom></regras>`, `<exemplo tipo="bom">`) or a comment. It is a block of
 // its own, as a heading is: it ends the paragraph or the list above it, and the next line starts a new
 // block.
 function tokenizeTagLine(effects: Effects, ok: State, nok: State): State {
@@ -107,8 +107,15 @@ function tokenizeTagLine(effects: Effects, ok: State, nok: State): State {
     effects.enter("sectionTagLine");
     return to(open)(code);
   };
-  const open: State = (code) =>
-    char(code) === "/" ? to(nameStart)(code) : nameStart(code);
+  const open: State = (code) => {
+    if (char(code) === "!") return to(comment)(code);
+    return char(code) === "/" ? to(nameStart)(code) : nameStart(code);
+  };
+  // `<!--` up to the end of the line, whatever it holds.
+  const comment: State = (code) =>
+    char(code) === "-" ? to(commentText)(code) : nok(code);
+  const commentText: State = (code) =>
+    isLineEnd(code) ? after(code) : to(commentText)(code);
   const nameStart: State = (code) =>
     isNameStart(code) ? to(name)(code) : nok(code);
   const name: State = (code) => {
@@ -145,10 +152,22 @@ function tokenizeTagLine(effects: Effects, ok: State, nok: State): State {
   return start;
 }
 
+// Not a paragraph, which a list item without blank lines unwraps, running the tag into the text beside
+// it. The text is out of the Markdown tree, where a URL in an attribute would become a link.
+const tagLineNode = (value: string) => ({
+  type: "sectionTagLine",
+  data: {
+    hName: "div",
+    hProperties: { className: ["whitespace-pre-wrap"] },
+    hChildren: [{ type: "text", value }],
+  },
+});
+
 // Prompts are organised with tags on their own lines, and CommonMark reads such a line as the start of
 // raw HTML up to the next blank line, so the Markdown under it was not rendered. Here no line starts an
-// HTML block, and a line of tags is a paragraph with its text as written. Done in the parser rather
-// than on the text, which knows what is inside a code block and changes nothing in the prompt.
+// HTML block, and a line of tags is a block with its text as written. Done in the parser rather
+// than on the text, which knows what is inside a code block and changes nothing in the prompt. Indented
+// lines are not code either, as in MDX: in a prompt they are the inside of a nested tag.
 export function remarkSectionTags(this: unknown): void {
   const data = (
     this as { data: () => Record<string, unknown[] | undefined> }
@@ -156,7 +175,7 @@ export function remarkSectionTags(this: unknown): void {
   data.micromarkExtensions = [
     ...(data.micromarkExtensions ?? []),
     {
-      disable: { null: ["htmlFlow"] },
+      disable: { null: ["htmlFlow", "codeIndented"] },
       flow: { 60: { name: "sectionTagLine", tokenize: tokenizeTagLine } },
     },
   ];
@@ -165,15 +184,11 @@ export function remarkSectionTags(this: unknown): void {
     {
       enter: {
         sectionTagLine(this: CompileContext, token: Token) {
-          this.enter({ type: "paragraph", children: [] }, token);
+          this.enter(tagLineNode(this.sliceSerialize(token)), token);
         },
       },
       exit: {
         sectionTagLine(this: CompileContext, token: Token) {
-          this.stack.at(-1)?.children?.push({
-            type: "text",
-            value: this.sliceSerialize(token),
-          });
           this.exit(token);
         },
       },

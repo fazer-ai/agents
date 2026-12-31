@@ -37,11 +37,11 @@ test("the Markdown inside a section renders the same with or without blank lines
   const drawn = blocks(tight);
   expect(drawn.map((b) => b.replace(/\n/g, ""))).toEqual([
     "p:Antes",
-    "p:<regras>",
+    "div:<regras>",
     "h2:Preço",
     "p:Texto com negrito.",
     "ol:UmDois",
-    "p:</regras>",
+    "div:</regras>",
     "p:Depois",
   ]);
   expect(
@@ -61,10 +61,11 @@ test.each([
   ["two tags", "</agente> <tom>"],
   ["a slash in an unquoted value, self-closed", "<ver href=/a/b />"],
   ["a space at the end", "</regras> "],
+  ["a comment", "<!-- revisar - depois -->"],
 ])("a line with %s is a block, shown as written", (_, line) => {
   expect(blocks(preview(`- a\n${line}\n- **um**`))).toEqual([
     "ul:\na\n",
-    `p:${line}`,
+    `div:${line}`,
     "ul:\num\n",
   ]);
 });
@@ -74,22 +75,51 @@ test("text between tags on one line does not hold back the Markdown under it", (
   expect(blocks(el)).toEqual(["p:<title>Loja</title>", "ul:\num\n"]);
 });
 
-test("a tag inside a list item stays in it, and one after the list ends it", () => {
-  const el = preview("- a\n  <x>\n  - b\n  </x>\n</y>");
-  expect(blocks(el)[1]).toBe("p:</y>");
-  expect(el.querySelectorAll("ul ul > li")).toHaveLength(1);
+test("a tag inside a list item keeps its own line there, and one after the list ends it", () => {
+  const el = preview("- a\n  <x>\n  oi\n  - b\n  </x>\n</y>");
+  expect(blocks(el)[1]).toBe("div:</y>");
+  const item = el.querySelector("li") as HTMLElement;
+  expect(blocks(item)).toEqual(["div:<x>", "ul:\nb\n", "div:</x>"]);
 });
 
-test("a variable is highlighted in a tag's attribute and in the section", () => {
-  const el = preview('<cliente nome="{{nome_agente}}">\n- **{{nome_agente}}**');
+test("a section nested by four spaces or a tab is not code", () => {
+  const el = preview("<a>\n    <b>\n\t- **um**\n    </b>\n</a>");
+  expect(blocks(el)).toEqual([
+    "div:<a>",
+    "div:<b>",
+    "ul:\num\n",
+    "div:</b>",
+    "div:</a>",
+  ]);
+});
+
+test("a numbered list goes on with its number after a tag", () => {
+  const el = preview("1. a\n<x>\noi\n</x>\n2. b");
+  expect([...el.querySelectorAll("ol")].map((ol) => ol.start)).toEqual([1, 2]);
+});
+
+test("a URL or an email in an attribute is not a link", () => {
+  const line = '<fonte url="https://example.com/a" email="oi@example.com">';
+  const el = preview(`${line}\nhttps://example.com/b`);
+  expect(blocks(el)[0]).toBe(`div:${line}`);
+  expect([...el.querySelectorAll("a")].map((a) => a.textContent)).toEqual([
+    "https://example.com/b",
+  ]);
+});
+
+test("a variable is highlighted in a tag's attribute, on its own line or not, and in the section", () => {
+  const el = preview(
+    '<cliente nome="{{nome_agente}}">\n- **{{nome_agente}}**\n\n<b id="{{nome_agente}}">oi</b>',
+  );
   expect(
     [...el.querySelectorAll("span")].map((s) => [
       s.textContent,
       s.parentElement?.tagName,
     ]),
   ).toEqual([
-    ["Ana", "P"],
+    ["Ana", "DIV"],
     ["Ana", "STRONG"],
+    ["Ana", "P"],
   ]);
 });
 
@@ -113,7 +143,8 @@ test("HTML in the prompt is text, never an element", () => {
   expect(el.textContent).toContain('<img src="x" onerror="x()">');
 });
 
-test("elsewhere, Markdown still reads the block as raw HTML", () => {
-  const { container } = render(<Markdown>{"<regras>\n- um"}</Markdown>);
-  expect(container.querySelector("li")).toBeNull();
+test("elsewhere, Markdown still reads the block as raw HTML and counts a list from 1", () => {
+  const { container } = render(<Markdown>{"2. a\n\n<regras>\n- um"}</Markdown>);
+  expect(container.querySelectorAll("li")).toHaveLength(1);
+  expect(container.querySelector("ol")?.start).toBe(1);
 });

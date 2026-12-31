@@ -432,6 +432,7 @@ export function PromptPanel({
               <Markdown
                 remarkPlugins={[remarkSectionTags]}
                 rehypePlugins={[rehypeHighlightVars]}
+                keepListStart
               >
                 {interpolatePromptVars(
                   value,

@@ -98,6 +98,7 @@ import { customerWaitingOn } from "@/modules/conversations/held-evidence";
 import {
   agentCannotAnswer,
   releaseHeldConversation,
+  settleDeadReplies,
   settleHolder,
 } from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
@@ -2227,9 +2228,9 @@ async function passFromUnable(p: {
     base,
     makeClient: deps?.makeClient,
   };
-  if (await scoped((db) => stillOwes(db, convDbId, false)))
-    await openOwedForTeam({ ...at, agentBotId: p.agentBotId, deps });
-  else {
+  const owed = await openOwedForTeam({ ...at, agentBotId: p.agentBotId, deps });
+  if (owed === "sending") return whileSending();
+  if (owed === "nothing") {
     const messageId = await customerWaitingOn(at);
     if (messageId !== null)
       await releaseHeldConversation({
@@ -2241,33 +2242,48 @@ async function passFromUnable(p: {
   return { outcome: "done" };
 }
 
+function whileSending(): JobResult {
+  return {
+    outcome: "reschedule",
+    runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+  };
+}
+
 function deferringSinceOf(job: ClaimedJob): number {
   return (
     readDeferringSince(job.payload) ?? readBurstStart(job.payload) ?? Date.now()
   );
 }
 
+// Gives the team what is owed. `sending` when a reply to it may still be going out, which is looked at again,
+// and `nothing` when none is owed after all.
 async function openOwedForTeam(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   agentBotId: number | null;
   base: PrismaClient;
   deps?: RuntimeDeps;
-}): Promise<void> {
+}): Promise<"sending" | "nothing" | null> {
   const { tenantId, conversationDbId, base } = p;
+  const at = {
+    tenantId,
+    conversationDbId,
+    base,
+    makeClient: p.deps?.makeClient,
+  };
+  // Before anything opens: a reply still going out may be the answer.
+  if ((await settleDeadReplies(at)) === "sending") return "sending";
   const messageId = await runScopedOn(base, sysCtx(tenantId), (db) =>
     newestOwed(db, conversationDbId),
   );
+  if (messageId === null) return "nothing";
   // Chatwoot refusing it throws, so the job tries again.
-  if (messageId !== null)
-    await releaseHeldConversation({
-      tenantId,
-      conversationDbId,
-      base,
-      makeClient: p.deps?.makeClient,
-      announceAs: p.agentBotId,
-      unanswered: { messageId, late: false, owed: true },
-    });
+  await releaseHeldConversation({
+    ...at,
+    announceAs: p.agentBotId,
+    unanswered: { messageId, late: false, owed: true },
+  });
+  return null;
 }
 
 // Of a conversation once handed over, the agent the run answers as.
@@ -2408,7 +2424,7 @@ async function flushAs(
     if (agentId === null) {
       // NOTE: The inbox has no agent (never had one, or lost it after the arm). The watermark is
       // deliberately NOT advanced: the burst has to survive a later rebind.
-      if (handover && (await stillOwes(db, conv.id, false)))
+      if (handover && (await stillOwes(db, conv.id)))
         return { owedToTeam: true as const, convDbId: conv.id };
       return {
         unbound: true as const,
@@ -2530,14 +2546,14 @@ async function flushAs(
 
   if (ctx.unable) return passFromUnable({ ...ctx, params, agentBotId });
   if ("owedToTeam" in ctx) {
-    await openOwedForTeam({
+    const owed = await openOwedForTeam({
       tenantId,
       conversationDbId: ctx.convDbId,
       agentBotId,
       base,
       deps,
     });
-    return { outcome: "done" };
+    return owed === "sending" ? whileSending() : { outcome: "done" };
   }
   // NOTE: An unbound inbox is a state an operator has to repair, so it leaves the same line the
   // webhook's direct path leaves rather than ending as a silent "done".

@@ -13,6 +13,8 @@ import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import config from "@/config";
+import { resolveGraphThreadId } from "@/graph/checkpointer";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { loadAgentConfig } from "@/graph/prepare";
 import { runScopedOn } from "@/lib/tenancy";
 import { deleteAgent, updateAgent } from "@/modules/agents/service";
@@ -1123,6 +1125,108 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
           expect(w.answers(c.number)).toEqual([...answers]);
           expect(w.cw.at(c.number).status).toBe(status);
         });
+
+      // With nobody to answer no turn comes, and what the process left is decided all the same.
+      const breakKey = (who: Who) =>
+        suDb.agent.update({
+          where: { id: w.agent[who] },
+          data: { modelConfig: { provider: "openai", model: "gpt-4o-mini" } },
+        });
+      const watching = (who: Who) =>
+        updateAgent(w.ctx, w.agent[who], { mode: "monitoring" }, appDb);
+      const off = (who: Who) =>
+        updateAgent(w.ctx, w.agent[who], { enabled: false }, appDb);
+      const NOBODY_LEFT: Record<string, (c: { number: number }) => unknown> = {
+        "B off, and A only watching": async () => {
+          await off("B");
+          await watching("A");
+        },
+        "B off, and A unable to run": async () => {
+          await off("B");
+          await breakKey("A");
+        },
+        "B and A unable to run": async () => {
+          await breakKey("B");
+          await breakKey("A");
+        },
+        "in an inbox with no agent": async (c) => {
+          await suDb.inbox.update({
+            where: { id: w.inbox.Y },
+            data: { agentId: null },
+          });
+          await w.move(c, { inbox: "Y" });
+        },
+      };
+      for (const [name, leaves] of Object.entries(NOBODY_LEFT)) {
+        for (const found of ["the reply", "no trace", "one that may be it"])
+          test(`${name}, ${found} there: ${found === "the reply" ? "it is over" : "the team gets it"}`, async () => {
+            const { c, reply } = await died();
+            if (found === "the reply")
+              botSays(c.number, replySendId(newReplyKey(reply)));
+            if (found === "one that may be it") botSays(c.number, null);
+            await leaves(c);
+            await w.settle();
+            expect(w.answers(c.number)).toEqual([]);
+            expect(await states(c.id)).toEqual(["SETTLED"]);
+            expect(w.cw.at(c.number).status).toBe(
+              found === "the reply" ? "pending" : "open",
+            );
+          });
+        test(`${name}, the claim just taken: it is waited for`, async () => {
+          const { c } = await died(new Date());
+          await leaves(c);
+          for (let i = 0; i < 4; i++) await w.settle1();
+          expect(w.cw.at(c.number).status).toBe("pending");
+          expect(await states(c.id)).toEqual(["CLAIMED"]);
+          await suDb.$executeRaw`
+            UPDATE handover_messages SET claimed_at = claimed_at - interval '3 minutes'
+             WHERE conversation_id = ${c.id}`;
+          await w.settle();
+          expect(w.cw.at(c.number).status).toBe("open");
+          expect(w.answers(c.number)).toEqual([]);
+        });
+      }
+
+      for (const alive of [true, false])
+        test(`nobody left, a turn on the thread and the process that claimed it ${alive ? "alive: it is waited for, however long" : "dead: the team gets it"}`, async () => {
+          const { c } = await died();
+          const { claimedBy } = await suDb.handoverMessage.findFirstOrThrow({
+            where: { conversationId: c.id },
+          });
+          if (alive)
+            await suDb.processLease.create({ data: { id: String(claimedBy) } });
+          const thread = resolveGraphThreadId(
+            w.tenantId,
+            w.instanceId,
+            c.number,
+            410_000 + c.number,
+          );
+          await NOBODY_LEFT["in an inbox with no agent"]?.(c);
+          markTurnInFlight(thread);
+          try {
+            for (let i = 0; i < 4; i++) await w.settle1();
+            expect(w.cw.at(c.number).status).toBe(alive ? "pending" : "open");
+          } finally {
+            clearTurnInFlight(thread);
+            await suDb.processLease.deleteMany({
+              where: { id: String(claimedBy) },
+            });
+          }
+          await w.settle();
+          expect(w.cw.at(c.number).status).toBe("open");
+          expect(w.answers(c.number)).toEqual([]);
+        });
+
+      test("nobody left, the reply there, and the customer wrote since: the team gets that one", async () => {
+        const { c, reply } = await died();
+        botSays(c.number, replySendId(newReplyKey(reply)));
+        await breakKey("B");
+        await breakKey("A");
+        await w.write(c, "E aceita boleto?");
+        await w.settle();
+        expect(w.answers(c.number)).toEqual([]);
+        expect(w.cw.at(c.number).status).toBe("open");
+      });
 
       test("moved to C's inbox while B's reply is being sent: B's is the one answer", async () => {
         const { c } = await owedToB();

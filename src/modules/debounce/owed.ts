@@ -326,7 +326,7 @@ export async function settleDeadClaims(p: {
   return owedAgain;
 }
 
-class OwedReplyInDoubt extends Error {
+export class OwedReplyInDoubt extends Error {
   constructor(conversationId: number) {
     super(
       `could not tell whether the reply to a message handed to this agent was sent (conversation ${conversationId})`,

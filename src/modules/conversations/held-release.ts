@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { ConflictError } from "@/lib/errors";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { threadsOwedByOthers } from "@/modules/availability/resume";
 import { ChatwootStatusConflictError } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
@@ -16,7 +16,12 @@ import {
   loadedResponder,
   responderSelect,
 } from "@/modules/conversations/responder";
-import { stillOwes } from "@/modules/debounce/owed";
+import {
+  OwedReplyInDoubt,
+  owedClaims,
+  settleDeadClaims,
+  stillOwes,
+} from "@/modules/debounce/owed";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import {
   CUT_TURN_NOTE,
@@ -30,6 +35,7 @@ import {
   unansweredSince,
 } from "./held";
 import { customerWaitingOn, settleAnsweredByOthers } from "./held-evidence";
+import { turnRunning } from "./reengage";
 import {
   handoffConversation,
   requireAnsweringResponder,
@@ -270,6 +276,52 @@ export async function forgetIfGone(p: {
   }
 }
 
+// The replies to an owed message that a process died sending, decided before the message is looked at: with
+// nobody to answer, no turn comes to do it. `in-doubt` when Chatwoot cannot tell whether one was sent, and
+// `sending` when one may still be going out.
+export async function settleDeadReplies(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<"in-doubt" | "sending" | null> {
+  const { tenantId, conversationDbId, base } = p;
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>) =>
+    runScopedOn(base, sysCtx(tenantId), fn);
+  // Read before the thread is, as the flush does.
+  const claims = await scoped((db) => owedClaims(db, conversationDbId));
+  if (claims.length === 0) return null;
+  const running = await turnRunning(tenantId, conversationDbId, base);
+  const dead = claims.filter(
+    (c) => c.sendOver && (c.processDead === true || !running),
+  );
+  if (dead.length > 0) {
+    const conv = await scoped((db) =>
+      db.conversation.findUnique({
+        where: { id: conversationDbId },
+        select: { chatwootInstanceId: true, chatwootConversationId: true },
+      }),
+    );
+    if (conv === null) return null;
+    try {
+      await settleDeadClaims({
+        client: await loadChatwootClient(tenantId, conv.chatwootInstanceId, {
+          base,
+          ...(p.makeClient ? { makeClient: p.makeClient } : {}),
+        }),
+        conversationId: conv.chatwootConversationId,
+        conversationDbId,
+        dead,
+        write: scoped,
+      });
+    } catch (err) {
+      if (err instanceof OwedReplyInDoubt) return "in-doubt";
+      throw err;
+    }
+  }
+  return dead.length < claims.length ? "sending" : null;
+}
+
 export async function releaseHeldConversation(p: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -298,7 +350,9 @@ export async function releaseHeldConversation(p: {
       return held;
     const { messageId, late, owed } = p.unanswered;
     const waits = owed
-      ? await runScopedOn(base, ctx, (db) => stillOwes(db, held.id, late))
+      ? await runScopedOn(base, ctx, (db) =>
+          stillOwes(db, held.id, late || inDoubt),
+        )
       : (await customerWaitingOn({
           tenantId,
           conversationDbId: held.id,
@@ -307,13 +361,17 @@ export async function releaseHeldConversation(p: {
         })) === messageId;
     return waits ? { ...held, destination: "team" } : held;
   };
-  if (p.unanswered?.owed)
-    await settleAnsweredByOthers({
+  let inDoubt = false;
+  if (p.unanswered?.owed) {
+    const at = {
       tenantId,
       conversationDbId: p.conversationDbId,
       base,
       ...deps,
-    });
+    };
+    inDoubt = (await settleDeadReplies(at)) === "in-doubt";
+    await settleAnsweredByOthers(at);
+  }
   // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
   // decided again. A second conflict in a row is somebody working on it.
   for (let attempt = 0; attempt < 2; attempt++) {

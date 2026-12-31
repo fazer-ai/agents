@@ -89,7 +89,7 @@ The turn that hands a conversation to another agent (docs/chatwoot.md, "A conver
 | `CLAIMED` | a reply to it is being sent, with the process, the name of that reply and the newest message of the page as it was claimed |
 | `SETTLED` | answered, answered by silence, or left to a person |
 
-A reply is claimed before it is sent, so a process that dies in between leaves `CLAIMED`. Every message of the reply carries its name in `fazer_ai_send_id` (`newReplyKey`, `claimOfReply`), so whether it went out is read, not guessed. Once the lease of that process lapses, and two minutes after the claim, when a request already on its way would have landed, the next flush reads the page back to the claim (`settleDeadClaims`), before any gate that could end the run, such as the month's ceiling. Until then it waits, however long the burst already did:
+A reply is claimed before it is sent, so a process that dies in between leaves `CLAIMED`. Every message of the reply carries its name in `fazer_ai_send_id` (`newReplyKey`, `claimOfReply`), so whether it went out is read, not guessed. Once the lease of that process lapses, and two minutes after the claim, when a request already on its way would have landed, the next flush reads the page back to the claim (`settleDeadClaims`), before any gate that could end the run, such as the month's ceiling. With nobody left to answer no turn comes, so whoever gives the conversation to the team decides it first (`settleDeadReplies`), and a reply whose fate Chatwoot cannot tell goes to the team too. Until then it waits, however long the burst already did:
 
 - A message with that name is the reply, and nothing is sent.
 - Without one, the message is owed again and the flush answers it.

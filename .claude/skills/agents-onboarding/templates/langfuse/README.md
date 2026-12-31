@@ -166,15 +166,21 @@ last command only recreates `clickhouse`, but the new `minio` is already in the 
 1. Update the compose and recreate the `clickhouse` container. The volumes and the `.env` stay as they are.
 
    - **Plain Docker Compose**, in the folder the install runs from, where `<template>` is this folder. If
-     you edited the old compose, carry your edits over to the new one before the last command. Each run
-     keeps a backup of its own, so repeating the step never replaces the first one. If the backup fails, on
-     a full disk for example, the compose is not replaced: free some space and repeat:
+     you already updated the compose for the raw events, skip to the check below. If you edited the old
+     compose, carry your edits over to the new one before the last command:
 
      ```sh
-     cp docker-compose.yml "docker-compose.yml.$(date +%Y%m%d-%H%M%S).bak" &&
+     n=1
+     while [ -e "docker-compose.yml.bak.$n" ]; do n=$((n + 1)); done
+     b="docker-compose.yml.bak.$n"
+     (set -C; : > "$b") && { cat docker-compose.yml >| "$b" || { rm "$b"; false; }; } &&
        cp <template>/docker-compose.yml docker-compose.yml
      docker compose config -q && docker compose up -d --wait clickhouse
      ```
+
+     Each run keeps a new backup and never writes over an older one. The original is the one with the lowest
+     number, `docker-compose.yml.bak.1`: from the second run on, what is saved is already the new compose. If
+     the backup fails, on a full disk for example, the compose is not replaced: free some space and repeat.
 
    - **`scripts/stack.py`:** repeat `prepare langfuse` with the same arguments, then `up langfuse`.
    - **Coolify:** on the service's page, replace the compose with `docker-compose.coolify.yml`, save and
@@ -259,7 +265,8 @@ docker exec <minio> mc ilm rule rm --id <id> langfuse/langfuse
 Both limits start when the containers are recreated from the new compose. From then on MinIO deletes, in
 the background, the raw events that are already older than 30 days, and that cannot be undone. The traces
 stay. What is lost is reprocessing an old trace from its raw file. A bucket that already has a rule covering
-`events/`, even a disabled one, is left as it is.
+all of `events/`, even a disabled one, is left as it is. A rule for only part of it (`events/x/`, a tag, a
+size) does not count.
 
 1. Before updating, see how much there is. This only reads. The first number is everything under `events/`,
    the second is how many files are already older than 30 days:
@@ -276,14 +283,29 @@ stay. What is lost is reprocessing an old trace from its raw file. A bucket that
 
 2. Get the operator's OK. To keep the raw events for longer, or forever (`0`), set
    `LANGFUSE_RAW_EVENTS_DAYS` in the `.env`, or in the panel's env editor, before the next step.
-3. Update the compose as in step 1 of "Limit the ClickHouse logs of an existing install", but recreate every
-   service. This replaces the last command of that block:
+3. Update the compose and recreate every service. In the plain Docker Compose route, from the folder the
+   install runs from, where `<template>` is this folder. If you edited the old compose, carry your edits
+   over to the new one before the last command:
 
    ```sh
+   n=1
+   while [ -e "docker-compose.yml.bak.$n" ]; do n=$((n + 1)); done
+   b="docker-compose.yml.bak.$n"
+   (set -C; : > "$b") && { cat docker-compose.yml >| "$b" || { rm "$b"; false; }; } &&
+     cp <template>/docker-compose.yml docker-compose.yml
    docker compose config -q && docker compose up -d --wait
    ```
 
-   The containers are new, so the old log files go away with the old containers.
+   Each run keeps a new backup, and the original is the one with the lowest number,
+   `docker-compose.yml.bak.1`. If the backup fails, the compose is not replaced.
+
+   On a slow server the last command can end with `container ... is unhealthy` only because Langfuse took
+   long to start. Look at `docker compose ps` until every service that shows a health is `healthy`, and
+   repeat the last command.
+
+   With `scripts/stack.py`, Coolify, Portainer and other panels, use the routes of step 1 of "Limit the
+   ClickHouse logs of an existing install": they already recreate every service. The containers are new, so
+   the old log files go away with the old containers.
 4. Check that there is one rule, for `events/` (none if you chose `0`). If it is missing, `docker logs <minio>`
    says why, and the next start of the container tries again:
 

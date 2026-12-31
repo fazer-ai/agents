@@ -290,6 +290,7 @@ describe("what counts as documentation", () => {
     ];
     expect(inputs).toContain("templates/langfuse/docker-compose.yml");
     expect(inputs).toContain("scripts/stack.py");
+    inputs.push("templates/langfuse/README.md");
     const skipped = inputs.filter(
       (f) => !classify(`.claude/skills/agents-onboarding/${f}`),
     );
@@ -352,7 +353,7 @@ describe("what counts as documentation", () => {
       "docs/mcp.md",
       "docs/ui.md",
       ".claude/rules/prisma.md",
-      ".claude/skills/agents-onboarding/templates/langfuse/README.md",
+      ".claude/skills/agents-onboarding/templates/chatwoot/README.md",
       "README.md",
     ]) {
       expect(`${doc} runs the suite: ${classify(doc)}`).toBe(

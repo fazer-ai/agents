@@ -10,7 +10,13 @@ import {
 } from "@/modules/chatwoot/messages";
 import { isOurBot, type OurBots } from "@/modules/chatwoot/our-bots";
 import { handedOverHere } from "@/modules/conversations/turn-scope";
-import { claimOwed, dispenseOwed, owedAmong, type ReplyingAs } from "./owed";
+import {
+  claimBeside,
+  claimOwed,
+  dispenseOwed,
+  owedAmong,
+  type ReplyingAs,
+} from "./owed";
 
 // `Conversation.lastHandledMessageId` marks the last inbound message the bot either answered or
 // deliberately skipped (handoff mid-turn, human-owned period, consumed /commands, guardrail
@@ -371,13 +377,22 @@ export async function claimReplyBurst(params: {
         messageIds: wanted,
       });
       const ids = wanted.filter((m) => !owed.has(m));
+      const claiming = {
+        conversationDbId: params.conversationDbId,
+        reply: params.reply ?? null,
+        newestSeen: Math.max(params.toMessageId, params.newestSeen ?? 0),
+      };
       if (owed.size > 0)
-        await claimOwed(db, {
-          conversationDbId: params.conversationDbId,
-          messageIds: [...owed],
-          reply: params.reply ?? null,
-          newestSeen: Math.max(params.toMessageId, params.newestSeen ?? 0),
-        });
+        await claimOwed(db, { ...claiming, messageIds: [...owed] });
+      const beside = async (messageIds: number[]): Promise<void> => {
+        if (owed.size > 0 && row.last !== null)
+          await claimBeside(db, {
+            ...claiming,
+            tenantId: params.tenantId,
+            handoverId: row.last,
+            messageIds,
+          });
+      };
       const lowest = ids[0];
       const toMessageId =
         owed.size > 0 ? Math.max(...ids, 0) : params.toMessageId;
@@ -454,6 +469,7 @@ export async function claimReplyBurst(params: {
         // removes the partial inserts before any send has happened.
         throw new LostReplyClaim();
       }
+      await beside(ids);
 
       await db.conversation.update({
         where: { id: params.conversationDbId },
@@ -505,9 +521,9 @@ export async function claimReplyBurst(params: {
            ORDER BY m
               ON CONFLICT ("conversation_id", "message_id") DO NOTHING
            RETURNING "message_id"`;
-      return also.length > 0
-        ? { won: true, alsoClaimed: also.map((r) => r.message_id) }
-        : { won: true };
+      const alsoClaimed = also.map((r) => r.message_id);
+      await beside(alsoClaimed);
+      return also.length > 0 ? { won: true, alsoClaimed } : { won: true };
     },
   ).catch((e): ReplyClaimOutcome => {
     if (e instanceof LostReplyClaim) {

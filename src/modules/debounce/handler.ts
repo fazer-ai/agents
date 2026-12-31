@@ -2443,9 +2443,16 @@ async function flushAs(
       conversationId,
       agentId,
       threadId,
-    }).catch((e: unknown) => {
-      // Settings it refuses are refused again on a retry. What cannot be read now is tried again.
-      if (handover && e instanceof AppError && e.statusCode < 500) return null;
+    }).catch(async (e: unknown) => {
+      // Settings it refuses are refused again on a retry, so what a handover left is somebody else's. What
+      // cannot be read now is tried again.
+      if (
+        handover &&
+        e instanceof AppError &&
+        e.statusCode < 500 &&
+        (handover.open || (await stillOwes(db, conv.id)))
+      )
+        return null;
       throw e;
     });
     // Of a conversation handed over, the agent that answers it now cannot run, whatever is tried again: its

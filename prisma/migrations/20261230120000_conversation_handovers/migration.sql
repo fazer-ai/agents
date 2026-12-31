@@ -100,10 +100,19 @@ END $$;
 -- A person, the team or `/reset` also settles what was owed: nobody is to answer it any more. Its claim
 -- becomes a dispensal, as for a message somebody chose not to answer, so a person can still ask for the
 -- answer. In the other cases it stays owed, by whoever answers the conversation from here on.
+--
+-- `open` is written before Chatwoot is asked (`claimOpenForHumanQueue`), and goes back to `pending` when it
+-- refuses. That write, the one that sets the deadline of the claim, ends nothing: the version Chatwoot gives
+-- the change does, or its own event stating `open`.
 CREATE FUNCTION conversation_handover_follow_conversation() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_reason text;
 BEGIN
+  IF NEW.status = 'open' AND OLD.status = 'pending' AND NEW.status_claim_from = 'pending'
+     AND NEW.status_claim_stamped_at IS NULL
+     AND NEW.status_claim_until IS DISTINCT FROM OLD.status_claim_until THEN
+    RETURN NULL;
+  END IF;
   v_reason := CASE
     WHEN NEW.status = 'resolved' THEN 'RESOLVED'
     WHEN NEW.status = 'open' OR (NEW.assignee_type IS NOT NULL AND NEW.assignee_type <> 'AgentBot') THEN 'TAKEN_BY_PERSON'
@@ -128,7 +137,7 @@ BEGIN
 END $$;
 
 CREATE TRIGGER conversations_end_handover
-  AFTER UPDATE OF status, assignee_type, inbox_id, reset_at_message_id ON "conversations"
+  AFTER UPDATE OF status, assignee_type, inbox_id, reset_at_message_id, status_claim_stamped_at ON "conversations"
   FOR EACH ROW WHEN (NEW.handover_id IS NOT NULL)
   EXECUTE FUNCTION conversation_handover_follow_conversation();
 

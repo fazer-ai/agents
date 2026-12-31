@@ -87,7 +87,7 @@ export async function responderOf<S extends InboxFields = { id: true }>(
     "read" in at
       ? at.read
       : ((await readInbox(db, at, select)) as InboxAnswer | null);
-  const handover = inbox && (await readHandover(db, at.conversation));
+  const handover = inbox && (await readHandover(db, at.conversation, inbox.id));
   const answer = answeredBetween(
     inbox,
     // The caller goes by an inbox the conversation is leaving or entering: the handover is not of it.
@@ -147,6 +147,7 @@ function readInbox(
 async function readHandover(
   db: ScopedDb,
   ref: ConversationRef,
+  inboxId: bigint,
 ): Promise<HandoverRow | null> {
   let conversation: Prisma.ConversationWhereInput;
   if ("id" in ref) conversation = { id: ref.id };
@@ -155,7 +156,10 @@ async function readHandover(
     conversation = {
       tenantId: ref.tenantId,
       chatwootConversationId: ref.conversationId,
-      ...("instanceId" in ref ? { chatwootInstanceId: ref.instanceId } : {}),
+      // The number repeats between accounts.
+      ...("instanceId" in ref
+        ? { chatwootInstanceId: ref.instanceId }
+        : { instance: { inboxes: { some: { id: inboxId } } } }),
     };
   }
   return db.conversationHandover.findFirst({

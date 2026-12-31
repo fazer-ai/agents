@@ -102,17 +102,20 @@ async function countHeldMoves(
   // What it answers waits its ten minutes. The rest, and all of it for an agent that will not answer now,
   // is opened as soon as the pass gets there.
   const now = new Date();
+  // One a handover left it is owed however old, and opened too when the agent answers nothing now.
+  const waiting = (before: Date): Prisma.ConversationWhereInput =>
+    before === now
+      ? { OR: [unansweredSince(db, now), OWES_AFTER_HANDOVER] }
+      : unansweredSince(db, before);
   const waited = (ofWhich: Prisma.ConversationWhereInput, before: Date) =>
-    db.conversation.count({
-      where: { AND: [ofWhich, unansweredSince(db, before)] },
-    });
+    db.conversation.count({ where: { AND: [ofWhich, waiting(before)] } });
   // Taken back from another agent with this one's bot on it or none, as a handover leaves it: it goes to the
   // team only with a customer waiting, and is this agent's again otherwise.
   const quiet = (ofWhich: Prisma.ConversationWhereInput) =>
     db.conversation.count({
       where: {
         AND: [where, takenBack(leaving), unmoved, ofWhich],
-        NOT: { OR: [unansweredSince(db, now), OWES_AFTER_HANDOVER] },
+        NOT: waiting(now),
       },
     });
   if (stopped)
@@ -133,7 +136,7 @@ async function countHeldMoves(
         AND: [
           where,
           answers,
-          { OR: [unansweredSince(db, before), { threadId: { in: owed } }] },
+          { OR: [waiting(before), { threadId: { in: owed } }] },
         ],
       },
     }));

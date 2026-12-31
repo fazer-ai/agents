@@ -153,6 +153,34 @@ export async function claimOwed(
        AND state = 'OWED'`;
 }
 
+// The other messages a reply to an owed one answers too, as claimed as that one: a process that dies here
+// leaves them to the same decision, or they would read as answered.
+export async function claimBeside(
+  db: ScopedDb,
+  p: {
+    tenantId: bigint;
+    conversationDbId: bigint;
+    handoverId: bigint;
+    messageIds: readonly number[];
+    reply: string | null;
+    newestSeen: number;
+  },
+): Promise<void> {
+  if (p.messageIds.length === 0) return;
+  await db.$executeRaw`
+    INSERT INTO handover_messages
+           (tenant_id, conversation_id, handover_id, message_id, state, claimed_at, claimed_by,
+            claimed_reply, claimed_after_message_id)
+    SELECT ${p.tenantId}, ${p.conversationDbId}, ${p.handoverId}, m, 'CLAIMED',
+           now() AT TIME ZONE 'UTC', ${claimingProcessId()}::uuid, ${p.reply}::uuid, ${p.newestSeen}
+      FROM unnest(${[...p.messageIds]}::int[]) AS m
+        ON CONFLICT (conversation_id, message_id) DO UPDATE
+           SET state = EXCLUDED.state, handover_id = EXCLUDED.handover_id,
+               claimed_at = EXCLUDED.claimed_at, claimed_by = EXCLUDED.claimed_by,
+               claimed_reply = EXCLUDED.claimed_reply,
+               claimed_after_message_id = EXCLUDED.claimed_after_message_id`;
+}
+
 // The reply those claims were for is over, whatever became of it: like every reply, it is not sent twice.
 export async function settleClaimed(
   db: ScopedDb,

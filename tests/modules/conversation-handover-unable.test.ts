@@ -492,6 +492,16 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
       });
   });
 
+  test("a handover long over and nothing owed, A's settings refused: tried again as in any conversation, and then the team", async () => {
+    const c = await w.conversation();
+    await w.handOver(c, "A", "B");
+    await w.handOver(c, "B", "A");
+    await BREAKS["settings that name no model"]?.("A");
+    await w.write(c, "Qual o preço?");
+    await w.settle();
+    answeredByTeam(c);
+  });
+
   describe("debounce off, a message waiting for the turn that hands the conversation over", () => {
     // A's turn on one message; another comes and waits for it, and then `meanwhile` runs.
     const waiting = async (

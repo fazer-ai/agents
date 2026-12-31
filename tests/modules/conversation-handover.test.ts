@@ -23,6 +23,7 @@ import {
   newReplyKey,
   replySendId,
 } from "@/modules/chatwoot/constants";
+import { claimOpenForHumanQueue } from "@/modules/chatwoot/human-takeover";
 import { bindInbox } from "@/modules/chatwoot/management";
 import { armDeliveryRecovery } from "@/modules/chatwoot/recover-delivery";
 import { announceFailedTurn } from "@/modules/conversations/failure-note";
@@ -32,13 +33,16 @@ import {
 } from "@/modules/conversations/held-preview";
 import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { reengageConversation } from "@/modules/conversations/reengage";
+import { responderOf } from "@/modules/conversations/responder";
 import {
   getConversationDetail,
   listConversations,
 } from "@/modules/conversations/service";
 import { owedAmong } from "@/modules/debounce/owed";
 import { resolveArmConfig } from "@/modules/debounce/service";
+import { claimReplyBurst } from "@/modules/debounce/watermark";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
 import {
   BOT,
@@ -142,6 +146,44 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
     expect(m1()).toBeGreaterThan(0);
     return { c, m1: m1() };
   }
+
+  const closed = async (who: Who) => {
+    const hours = await suDb.businessHours.create({
+      data: {
+        tenantId: w.tenantId,
+        name: `Nunca agora ${who}`,
+        timezone: "UTC",
+        windows: [
+          {
+            day: (new Date().getUTCDay() + 3) % 7,
+            start: "09:00",
+            end: "10:00",
+          },
+        ],
+      },
+    });
+    await suDb.agent.update({
+      where: { id: w.agent[who] },
+      data: {
+        businessHoursId: hours.id,
+        settings: {
+          debounce: { enabled: false },
+          availability: {
+            enabled: true,
+            awayMessage: `fechado ${who}`,
+            outOfHoursAction: "answer_at_opening",
+          },
+        },
+      },
+    });
+    return async () => {
+      await suDb.agent.update({
+        where: { id: w.agent[who] },
+        data: { businessHoursId: null },
+      });
+      await suDb.businessHours.delete({ where: { id: hours.id } });
+    };
+  };
 
   describe("who answers", () => {
     for (const on of [true, false])
@@ -1129,6 +1171,44 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
           expect(w.cw.at(c.number).status).toBe(status);
         });
 
+      for (const landed of [true, false])
+        test(`of a reply to the owed message and two later ones, ${landed ? "sent: none is answered again" : "never sent: all are answered, in one"}`, async () => {
+          const { c, m1 } = await owedToB();
+          const m2 = await w.write(c, "Tem desconto à vista?");
+          const m3 = await w.write(c, "E aceita boleto?");
+          const row = await w.row(c.id);
+          const reply = crypto.randomUUID();
+          expect(
+            await claimReplyBurst({
+              tenantId: w.tenantId,
+              conversationDbId: c.id,
+              toMessageId: m2,
+              maxHandledAllowed: null,
+              messageIds: [m1, m2],
+              alsoAnswers: [m3],
+              initiatedBy: "automatic",
+              as: { agentId: w.agent.B, handoverId: row.handoverId },
+              reply,
+              newestSeen: m3,
+              base: appDb,
+            }),
+          ).toMatchObject({ won: true, alsoClaimed: [m3] });
+          await suDb.handoverMessage.updateMany({
+            where: { conversationId: c.id },
+            data: {
+              claimedAt: new Date(Date.now() - 3 * 60_000),
+              claimedBy: crypto.randomUUID(),
+            },
+          });
+          if (landed) botSays(c.number, replySendId(newReplyKey(reply)));
+          await w.settle();
+          expect(w.answers(c.number)).toEqual(landed ? [] : ["B"]);
+          expect(await states(c.id)).toEqual(["SETTLED", "SETTLED", "SETTLED"]);
+          if (landed) return;
+          for (const text of ["plano anual", "desconto", "boleto"])
+            expect(w.asked.at(-1)?.text).toContain(text);
+        });
+
       // With nobody to answer no turn comes, and what the process left is decided all the same.
       const breakKey = (who: Who) =>
         suDb.agent.update({
@@ -1721,6 +1801,47 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       });
     });
 
+    test("a conversation of another account with the same number says nothing of this one", async () => {
+      const other = await seedChatwootInstance(suDb, {
+        tenantId: w.tenantId,
+        accountId: 990_001,
+      });
+      try {
+        const c = await w.conversation();
+        const twin = await suDb.conversation.create({
+          data: {
+            tenantId: w.tenantId,
+            chatwootInstanceId: other.id,
+            chatwootConversationId: c.number,
+            threadId: `twin-${c.number}`,
+            status: "pending",
+          },
+        });
+        const last = await suDb.conversationHandover.create({
+          data: {
+            tenantId: w.tenantId,
+            conversationId: twin.id,
+            fromAgentId: w.agent.A,
+            toAgentId: w.agent.C,
+          },
+        });
+        await suDb.conversation.update({
+          where: { id: twin.id },
+          data: { handoverId: last.id },
+        });
+        await w.handOver(c, "A", "B");
+        const { agentId } = await runScopedOn(appDb, w.ctx, (db) =>
+          responderOf(db, {
+            conversation: { tenantId: w.tenantId, conversationId: c.number },
+            stored: w.inbox.X,
+          }),
+        );
+        expect(agentId).toBe(w.agent.B);
+      } finally {
+        await suDb.chatwootInstance.delete({ where: { id: other.id } });
+      }
+    });
+
     test("whoever asks outside the webhook gets B too", async () => {
       const c = await w.conversation(botOf("A"));
       await w.handOver(c, "A", "B");
@@ -1745,44 +1866,6 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
   });
 
   describe("each agent keeps its own settings", () => {
-    const closed = async (who: Who) => {
-      const hours = await suDb.businessHours.create({
-        data: {
-          tenantId: w.tenantId,
-          name: `Nunca agora ${who}`,
-          timezone: "UTC",
-          windows: [
-            {
-              day: (new Date().getUTCDay() + 3) % 7,
-              start: "09:00",
-              end: "10:00",
-            },
-          ],
-        },
-      });
-      await suDb.agent.update({
-        where: { id: w.agent[who] },
-        data: {
-          businessHoursId: hours.id,
-          settings: {
-            debounce: { enabled: false },
-            availability: {
-              enabled: true,
-              awayMessage: `fechado ${who}`,
-              outOfHoursAction: "answer_at_opening",
-            },
-          },
-        },
-      });
-      return async () => {
-        await suDb.agent.update({
-          where: { id: w.agent[who] },
-          data: { businessHoursId: null },
-        });
-        await suDb.businessHours.delete({ where: { id: hours.id } });
-      };
-    };
-
     test("the schedule: the message waits for B's, whose notice goes out, and B answers it", async () => {
       const open = await closed("B");
       try {
@@ -2386,6 +2469,95 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       await w.settle();
       expect(w.cw.at(owed.number).status).toBe("open");
       expect(w.cw.at(answered.number).status).toBe("pending");
+    });
+
+    test("B about to stop with A outside its schedule: the ones B owes are counted for the team, as the pass does", async () => {
+      const { c: owed } = await owedToB(botOf("B"));
+      const free = await w.conversation(botOf("B"));
+      await w.handOver(free, "A", "B");
+      const open = await closed("A");
+      try {
+        expect(await previewAgentStop(w.ctx, w.agent.B, appDb)).toMatchObject({
+          count: 1,
+          goesTo: "team",
+          toAgent: 1,
+        });
+        await updateAgent(w.ctx, w.agent.B, { enabled: false }, appDb);
+        await w.settle();
+        expect(w.cw.at(owed.number).status).toBe("open");
+        expect(w.cw.at(free.number).status).toBe("pending");
+      } finally {
+        await open();
+      }
+    });
+
+    // The mirror says `open` before Chatwoot is asked, and goes back when it refuses.
+    describe("opened here, and not in Chatwoot yet", () => {
+      const claimed = async () => {
+        const { c, m1 } = await owedToB();
+        const row = await suDb.conversation.findUniqueOrThrow({
+          where: { id: c.id },
+        });
+        expect(
+          await claimOpenForHumanQueue({
+            tenantId: w.tenantId,
+            instanceId: w.instanceId,
+            conversationId: c.number,
+            seen: {
+              statusAt: row.chatwootStatusAt,
+              ownershipChangedAt: row.chatwootOwnershipChangedAt,
+              assigneeType: row.assigneeType,
+              assigneeId: row.assigneeId,
+              consoleWriteAtMessageId: row.consoleWriteAtMessageId,
+            },
+            base: appDb,
+          }),
+        ).not.toBeNull();
+        const after = await w.row(c.id);
+        expect(after.handover?.endedAt).toBeNull();
+        expect(after.handoverMessages.map((m) => m.state)).toEqual(["OWED"]);
+        return { c, m1 };
+      };
+      const over = async (id: bigint) => {
+        const row = await w.row(id);
+        expect(row.handover?.endReason).toBe("TAKEN_BY_PERSON");
+        expect(row.handoverMessages.map((m) => m.state)).toEqual(["SETTLED"]);
+      };
+
+      test("Chatwoot refuses: B has the conversation, and answers", async () => {
+        const { c } = await claimed();
+        await suDb.conversation.update({
+          where: { id: c.id },
+          data: { status: "pending", statusClaimUntil: new Date(0) },
+        });
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B"]);
+      });
+
+      test("Chatwoot gives the change its version: it is the team's", async () => {
+        const { c } = await claimed();
+        await suDb.conversation.update({
+          where: { id: c.id },
+          data: { statusClaimStampedAt: Date.now() / 1000 },
+        });
+        await over(c.id);
+      });
+
+      test("Chatwoot's own event says so: it is the team's", async () => {
+        const { c } = await claimed();
+        await w.move(c, { status: "open" });
+        await over(c.id);
+      });
+
+      test("opened by somebody after a claim that ran out: it is the team's", async () => {
+        const { c } = await claimed();
+        await suDb.conversation.update({
+          where: { id: c.id },
+          data: { status: "pending" },
+        });
+        await w.move(c, { status: "open" });
+        await over(c.id);
+      });
     });
 
     test("the inbox goes to C: so do the ones with B", async () => {

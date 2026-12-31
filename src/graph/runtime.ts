@@ -1120,11 +1120,12 @@ async function runClaimingTurn(
   } finally {
     // The owed messages this reply took are over with it. Left claimed, a process that stops later would
     // leave them looking like the ones of a turn it died in.
-    if (alsoClaimed !== null && params.loaded.handoverId != null)
+    const also = alsoClaimed as number[] | null;
+    if (also !== null && params.loaded.handoverId != null)
       await runScopedOn(base, sysCtx(params.tenantId), (db) =>
         settleClaimed(db, {
           conversationDbId: target.conversationDbId,
-          messageIds: target.messageIds,
+          messageIds: [...target.messageIds, ...also],
         }),
       ).catch((err) => {
         logger.warn(

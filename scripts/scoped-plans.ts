@@ -38,6 +38,11 @@ const ACCEPTED: { table: string; sql: RegExp; why: string }[] = [
     why: "Not a walk: with rows in the table the plan is a lookup by (conversation_id, message_id). The nearly empty one of a test run is hashed whole.",
   },
   {
+    table: "handover_messages",
+    sql: /"conversations"\."inbox_id" .*EXISTS\(SELECT "t\d"\."conversation_id" FROM "public"\."handover_messages"/s,
+    why: "The conversations a handover left a message in, for the pass over held ones and its preview: 0.11 and 0.18 s. The table has a row only for a message of a conversation handed over.",
+  },
+  {
     table: "scheduler_jobs",
     sql: /^\s*SELECT c\.thread_id,.*jf\.dedupe_key = k\.dedupe_key.*AS finished,/s,
     why: "Not a walk either, for the same reason: the snoozed selection looks its jobs up by (tenant_id, dedupe_key) from a thousand jobs on, and takes 3.5 ms with 2,005 conversations and a million jobs.",

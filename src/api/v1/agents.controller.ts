@@ -1038,7 +1038,7 @@ export const agentsController = new Elysia({
           description: "Agent id, a BigInt encoded as a decimal string.",
         }),
       }),
-      response: errors(400, 401, 403, 404),
+      response: errors(400, 401, 403, 404, 422),
     },
   )
   .post(

@@ -299,7 +299,7 @@ async function routeOf(
   return runScopedOn(p.base, sysCtx(tenantId), async (db) => {
     const { agentId, inboxAgentId, handover } = await responderOf(db, {
       conversation: { tenantId, instanceId, conversationId },
-      stored: inbox.id,
+      read: { id: inbox.id, agentId: inbox.route.agentId },
     });
     if (!handover?.open || agentId === null) return inbox.route;
     // `owesMemoryOnly` stays the inbox agent's: the recovery lifts it while an agent that answers has the

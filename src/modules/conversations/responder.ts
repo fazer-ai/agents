@@ -20,11 +20,18 @@ export type ConversationRef =
 
 // WHICH INBOX the caller goes by, and the two can differ while a transfer has reached one and not the
 // other: `payload` is the Chatwoot inbox number the event or a live read names, `stored` is the inbox
-// on the mirrored conversation, by its row id or, as "mirrored", looked up from the conversation.
+// on the mirrored conversation, by its row id or, as "mirrored", looked up from the conversation. `read`
+// is an inbox the caller has already read, so only the handover is asked for.
 export type ResponderAt =
   | { conversation: MirroredRef; payload: number }
   | { conversation: ConversationRef; stored: bigint }
-  | { conversation: MirroredRef; stored: "mirrored" };
+  | { conversation: MirroredRef; stored: "mirrored" }
+  | { conversation: ConversationRef; read: InboxAnswer };
+
+interface InboxAnswer {
+  id: bigint;
+  agentId: bigint | null;
+}
 
 export interface ResponderBot {
   chatwootAgentBotId: number;
@@ -76,10 +83,10 @@ export async function responderOf<S extends InboxFields = { id: true }>(
   want: { inbox?: S; botOn?: bigint } = {},
 ): Promise<Responder<InboxRow<S>>> {
   const select = { ...(want.inbox ?? { id: true }), id: true, agentId: true };
-  const inbox = (await readInbox(db, at, select)) as {
-    id: bigint;
-    agentId: bigint | null;
-  } | null;
+  const inbox =
+    "read" in at
+      ? at.read
+      : ((await readInbox(db, at, select)) as InboxAnswer | null);
   const handover = inbox && (await readHandover(db, at.conversation));
   const answer = answeredBetween(
     inbox,
@@ -100,7 +107,7 @@ export async function responderOf<S extends InboxFields = { id: true }>(
 
 function readInbox(
   db: ScopedDb,
-  at: ResponderAt,
+  at: Exclude<ResponderAt, { read: InboxAnswer }>,
   select: Prisma.InboxSelect,
 ): Promise<unknown> {
   if ("payload" in at) {

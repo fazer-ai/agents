@@ -244,6 +244,18 @@ describe.skipIf(!dbUp)("responderOf", () => {
     expect(await cost(83, instanceId)).toBe(2);
   });
 
+  test("with the inbox already read, only the handover is asked for", async () => {
+    const before = queries;
+    const answer = await read((db) =>
+      responderOf(db, {
+        conversation: conversation(),
+        read: { id: inboxes[0] as bigint, agentId: agents[0] as bigint },
+      }),
+    );
+    expect(queries - before).toBe(1);
+    expect(answer).toMatchObject({ agentId: agents[0], handover: null });
+  });
+
   test("a conversation read with `responderSelect` is answered with no other read", async () => {
     const row = await read((db) =>
       db.conversation.findUnique({

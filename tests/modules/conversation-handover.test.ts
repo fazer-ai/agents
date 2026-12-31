@@ -54,15 +54,21 @@ const suUrl = process.env.MIGRATION_DATABASE_URL;
 let dbUp = false;
 let su: PrismaClient | undefined;
 let app: PrismaClient | undefined;
+let inboxReads = 0;
 if (appUrl && suUrl) {
   try {
     su = new PrismaClient({
       adapter: new PrismaPg({ connectionString: suUrl }),
     });
     await su.$queryRaw`SELECT 1`;
-    app = new PrismaClient({
+    const logged = new PrismaClient({
       adapter: new PrismaPg({ connectionString: appUrl }),
+      log: [{ emit: "event", level: "query" }],
     });
+    logged.$on("query", (e) => {
+      if (/^SELECT .* FROM "public"\."inboxes"/s.test(e.query)) inboxReads++;
+    });
+    app = logged as unknown as PrismaClient;
     await app.$queryRaw`SELECT 1`;
     dbUp = true;
   } catch (err) {
@@ -2103,6 +2109,17 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       });
       await recover();
       expect(w.answers(c.number)).toEqual(["A"]);
+    });
+
+    test("each lost message costs no read of its inbox", async () => {
+      const cost = async (conversations: number) => {
+        for (let i = 0; i < conversations; i++) await lost();
+        const before = inboxReads;
+        await w.reconcile();
+        return inboxReads - before;
+      };
+      const one = await cost(1);
+      expect(await cost(3)).toBe(one);
     });
 
     test("the inbox goes to C while it is handed over: C answers", async () => {

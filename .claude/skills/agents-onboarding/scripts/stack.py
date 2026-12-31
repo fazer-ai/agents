@@ -40,6 +40,9 @@ SERVICES = {
 }
 # Services besides the web one whose check only passes once the web one has created the schema.
 AFTER_SCHEMA = {"chatwoot": ("sidekiq",)}
+# The first Docker Compose that reads the template. An older one refuses the whole file, so it is checked
+# before a working compose on the server is replaced.
+MIN_COMPOSE = {"langfuse": "2.23.1"}
 EDGES = ("own", "coolify", "host")
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 IMAGE_RE = re.compile(r"^[a-z0-9][A-Za-z0-9./_:@-]*$")
@@ -360,7 +363,14 @@ def cmd_prepare(args):
     env["COMPOSE_FILE"] = "docker-compose.yml:docker-compose.override.yml:docker-compose.local.yml"
     envfile = "".join(f"{k}={v}\n" for k, v in env.items())
     d, e = f"{ROOT}/{service}", f"{ROOT}/edge"
-    script = f"umask 022; mkdir -p {d} {e}; umask 077\nhad=no; [ -e {d}/.env ] && had=yes\n"
+    script = ""
+    if service in MIN_COMPOSE:
+        need = MIN_COMPOSE[service]
+        script += (f"v=$(docker compose version --short 2>/dev/null || true); v=${{v#v}}\n"
+                   f"if [ -n \"$v\" ] && [ \"$(printf '%s\\n' {need} \"$v\" | sort -V | head -n 1)\" != {need} ]; then\n"
+                   f"  echo \"{service} needs Docker Compose {need} or newer and this server has $v: update the "
+                   f"docker-compose-plugin package and prepare again. Nothing was changed.\" >&2; exit 1\nfi\n")
+    script += f"umask 022; mkdir -p {d} {e}; umask 077\nhad=no; [ -e {d}/.env ] && had=yes\n"
     script += put(f"{d}/.env", envfile, keep=True, mode="600")
     for var, value in moves.items():
         script += (f"{{ grep -v '^{var}=' {d}/.env || true; echo '{var}={value}'; }} > {d}/.env.new\n"

@@ -1,7 +1,7 @@
 // Client-side mirror of the per-provider default model/voice resolved server-side when the operator
 // leaves the field blank. Used to show the REAL default as the field placeholder (instead of a
 // hardcoded one that drifts). The server registries in src/modules/{stt,vision,tts}/providers.ts are
-// the source of truth; `tests/client/provider-defaults.test.ts` fails if this mirror drifts from them.
+// the source of truth; `tests/modules/provider-defaults.test.ts` fails if this mirror drifts from them.
 
 export const STT_DEFAULT_MODEL: Record<string, string> = {
   openai: "gpt-4o-transcribe",
@@ -12,11 +12,11 @@ export const STT_DEFAULT_MODEL: Record<string, string> = {
 };
 
 export const VISION_DEFAULT_MODEL: Record<string, string> = {
-  openai: "gpt-4o",
+  openai: "gpt-6-luna",
   "openai-compatible": "",
   gemini: "gemini-3.5-flash",
-  anthropic: "claude-sonnet-4-6",
-  openrouter: "openai/gpt-4o",
+  anthropic: "claude-sonnet-5-5",
+  openrouter: "openai/gpt-6-luna",
 };
 
 export const TTS_DEFAULT_MODEL: Record<string, string> = {

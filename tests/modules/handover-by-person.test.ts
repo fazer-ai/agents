@@ -14,6 +14,7 @@ import { getHandoverOptions } from "@/modules/conversations/handover-options";
 import { handOverByPerson } from "@/modules/conversations/handover-request";
 import type { CannotTake } from "@/modules/conversations/handover-taker";
 import { getConversationDetail } from "@/modules/conversations/service";
+import { claimReplyBurst } from "@/modules/debounce/watermark";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { conversationHandoverOptions } from "@/modules/mcp/read";
 import { conversationHandover } from "@/modules/mcp/write-conversations";
@@ -21,6 +22,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import {
   BOT,
+  botOf,
   FOREIGN_BOT,
   type Holder,
   handoverWorld,
@@ -192,6 +194,62 @@ run("a conversation handed over by a person", () => {
     const byAgent = await w.conversation();
     await w.handOver(byAgent, "A", "B");
     expect((await w.row(byAgent.id)).handover?.origin).toBe("AGENT");
+  });
+
+  describe("what the next agent is left owing", () => {
+    const owedTo = async (c: { id: bigint }) =>
+      (
+        await suDb.handoverMessage.findMany({
+          where: { conversationId: c.id, state: "OWED" },
+          orderBy: { messageId: "asc" },
+        })
+      ).map((m) => m.messageId);
+
+    test("what was owed already goes along, unread by whoever hands it on", async () => {
+      const c = await w.conversation();
+      await w.handOver(c, "A", "B", [501]);
+      expect(await w.handOver(c, "B", "C", [], PERSON_ASKS)).toMatchObject({
+        ok: true,
+        owed: [501],
+      });
+      expect(await owedTo(c)).toEqual([501]);
+    });
+
+    test("a reply on its way to a message answers the ones before it", async () => {
+      const c = await w.conversation();
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId: w.tenantId,
+          conversationId: c.id,
+          messageId: 502,
+          reason: "CLAIMED",
+        },
+      });
+      expect(
+        await w.handOver(c, "A", "B", [501, 502, 503], PERSON_ASKS),
+      ).toMatchObject({ ok: true, owed: [503] });
+    });
+
+    test("one left owing after the agent read the page is not answered apart from the next", async () => {
+      const c = await w.conversation();
+      await w.handOver(c, "A", "B", [501]);
+      const { handoverId } = await w.row(c.id);
+      expect(
+        await claimReplyBurst({
+          tenantId: w.tenantId,
+          conversationDbId: c.id,
+          toMessageId: 502,
+          maxHandledAllowed: null,
+          messageIds: [502],
+          initiatedBy: "automatic",
+          as: { agentId: w.agent.B, handoverId },
+          reply: crypto.randomUUID(),
+          newestSeen: 502,
+          base: appDb,
+        }),
+      ).toEqual({ won: false, reason: "partial" });
+      expect(await owedTo(c)).toEqual([501]);
+    });
   });
 
   // A request of its own, even when a test sends it from inside a turn.
@@ -492,6 +550,46 @@ run("a conversation handed over by a person", () => {
       expect((await person(c, "B")).outcome).toBe("taken-over");
       await kept(c);
     });
+    test("while the agent had it, and its messages were being read", async () => {
+      const c = await w.conversation();
+      says(c);
+      w.duringReading(async () => {
+        w.duringReading(null);
+        takes(c);
+        await w.deliver(c, "conversation_updated", ["A"]);
+      });
+      expect(await person(c, "B")).toEqual({
+        outcome: "taken-over",
+        answersNow: false,
+      });
+      await kept(c);
+    });
+    for (const conditional of [true, false])
+      for (const read of [2, 3, 4])
+        test(`before Chatwoot is told, as read ${read} is made, ${conditional ? "a Chatwoot that checks the holder as it writes" : "one that does not"}`, async () => {
+          const c = await team();
+          w.cw.conditionalTransfer(conditional);
+          let reads = 0;
+          w.cw.onRead(async () => {
+            reads += 1;
+            if (reads === read) takes(c);
+          });
+          const done = await person(c, "B");
+          w.cw.onRead(null);
+          w.cw.conditionalTransfer(true);
+          expect(reads).toBeGreaterThanOrEqual(read);
+          expect(done.outcome).toBe("taken-over");
+          await kept(c);
+        });
+    test("as the write reaches a Chatwoot that checks the holder", async () => {
+      const c = await team();
+      w.cw.onBeforeWrite(() => {
+        w.cw.onBeforeWrite(null);
+        takes(c);
+      });
+      expect((await person(c, "B")).outcome).toBe("taken-over");
+      await kept(c);
+    });
     test("after it is done, and before the agent answers", async () => {
       const c = await team();
       expect(await person(c, "B")).toEqual(NOW);
@@ -542,6 +640,22 @@ run("a conversation handed over by a person", () => {
         w.cw.failing.delete(c.number);
         expect(await attended(c)).toBe("B");
       });
+
+    test("the job looks while Chatwoot is still bringing it back: it waits, and the agent answers", async () => {
+      const c = await waiting();
+      w.cw.onBeforeWrite(dies);
+      expect((await person(c, "B")).outcome).toBe("in-progress");
+      w.cw.onBeforeWrite(null);
+      await w.settle1();
+      expect(await requests()).toBe(1);
+      w.cw.move(c.number, {
+        status: "pending",
+        assigneeType: "AgentBot",
+        assigneeId: botOf("A").id,
+      });
+      await w.deliver(c, "conversation_updated", ["A"]);
+      expect(await attended(c)).toBe("B");
+    });
 
     test("the same, and the customer writes before the job looks: one answer", async () => {
       const c = await waiting();
@@ -651,6 +765,102 @@ run("a conversation handed over by a person", () => {
       });
       await w.settle();
       expect(w.answers(c.number)).toEqual(["A"]);
+    });
+  });
+
+  test("the request runs out before Chatwoot is told: nothing is written there", async () => {
+    const c = await w.conversation(PERSON, { status: "open" });
+    says(c);
+    let reads = 0;
+    w.cw.onRead(async () => {
+      reads += 1;
+      if (reads === 3)
+        await suDb.handoverRequest.updateMany({
+          where: { tenantId: w.tenantId },
+          data: { expiresAt: new Date(Date.now() - 1) },
+        });
+    });
+    await expect(person(c, "B")).rejects.toMatchObject({
+      translationKey: "errors.handoverNotHeld",
+    });
+    w.cw.onRead(null);
+    await w.settle();
+    expect(w.cw.at(c.number)).toMatchObject({
+      status: "open",
+      assigneeType: "User",
+    });
+    expect(w.answers(c.number)).toEqual([]);
+    expect(await requests()).toBe(0);
+  });
+
+  test("refused with the agent already the one that answers: what the customer waits for is left to it", async () => {
+    const c = await w.conversation(NOBODY, { status: "open" });
+    says(c);
+    let reads = 0;
+    w.cw.onRead(async () => {
+      reads += 1;
+      if (reads !== 2) return;
+      w.cw.move(c.number, { status: "pending" });
+      await w.deliver(c, "conversation_updated", ["A"]);
+      await closesHoursOf("B");
+    });
+    expect((await person(c, "B")).outcome).toBe("handed-over");
+    w.cw.onRead(null);
+    expect((await w.row(c.id)).handoverMessages).toHaveLength(1);
+    expect(await requests()).toBe(0);
+  });
+
+  describe("the chosen agent is deleted meanwhile", () => {
+    const deleted = () => suDb.agent.delete({ where: { id: w.agent.B } });
+    const withTeam = async (c: { id: bigint; number: number }) => {
+      await w.settle();
+      expect(w.cw.at(c.number).status).toBe("open");
+      expect(w.answers(c.number)).toEqual([]);
+      expect(await requests()).toBe(0);
+      const { trail } = await getConversationDetail(w.ctx, c.id, appDb);
+      expect(
+        trail.filter((t) => t.kind === "handover").map((t) => t.handover),
+      ).toMatchObject([
+        { result: "agent_unable", to: { id: null, name: "Agente B" } },
+      ]);
+    };
+    test("as Chatwoot answers: the team has it again, and the person is told", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onAssign(async () => {
+        await deleted();
+      });
+      await expect(person(c, "B")).rejects.toMatchObject({
+        translationKey: "errors.handoverNoAgent",
+      });
+      await withTeam(c);
+    });
+    test("after the process that asked died: its job gives the conversation back to the team", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onAssign(async () => {
+        w.cw.failing.add(c.number);
+        throw new Error("the process is gone");
+      });
+      expect((await person(c, "B")).outcome).toBe("in-progress");
+      w.cw.failing.delete(c.number);
+      expect(await handoverOf(c)).toBeNull();
+      await deleted();
+      await withTeam(c);
+    });
+    test("the same, with the conversation already its own: the inbox's agent answers", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onAssign(async () => {
+        w.cw.failing.add(c.number);
+        await w.deliver(c, "conversation_updated", ["A"]);
+      });
+      expect((await person(c, "B")).outcome).toBe("in-progress");
+      w.cw.failing.delete(c.number);
+      await deleted();
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A"]);
+      expect(await requests()).toBe(0);
     });
   });
 
@@ -771,6 +981,45 @@ run("a conversation handed over by a person", () => {
       await set("B", { enabled: true });
       expect(await audits()).toBe(0);
     });
+
+    test("one Chatwoot never brought back: nobody took it", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onBeforeWrite(() => {
+        throw new Error("the process is gone");
+      });
+      await person(c, "B");
+      w.cw.onBeforeWrite(null);
+      await w.settle();
+      expect(await requests()).toBe(0);
+      expect(await lines(c)).toMatchObject([{ result: "not_made" }]);
+    });
+
+    for (const [how, result] of [
+      ["another vendor's bot took it", "taken_over"],
+      ["its inbox was left with no agent", "agent_unable"],
+    ] as const)
+      test(`the agent had it, the process died and ${how}: it ends all the same`, async () => {
+        const c = await w.conversation(PERSON, { status: "open" });
+        says(c);
+        w.cw.onAssign(async () => {
+          w.cw.failing.add(c.number);
+          await w.deliver(c, "conversation_updated", ["A"]);
+        });
+        await person(c, "B");
+        w.cw.failing.delete(c.number);
+        if (result === "taken_over") {
+          w.cw.move(c.number, { assigneeType: "AgentBot", assigneeId: 4242 });
+        } else
+          await suDb.inbox.updateMany({
+            where: { tenantId: w.tenantId, chatwootInboxId: INBOX.X },
+            data: { agentId: null },
+          });
+        await w.settle();
+        expect(await requests()).toBe(0);
+        expect(await lines(c)).toMatchObject([{ result }]);
+        expect((await detail(c)).handoverInProgress).toBeNull();
+      });
 
     test("refused at once: nothing", async () => {
       const c = await w.conversation();

@@ -76,6 +76,7 @@ describe.skipIf(!dbUp)("a handover asked for by a person", () => {
           tenantId: w.tenantId,
           conversationId: c.id,
           toAgentId: w.agent[to],
+          toAgentName: `Agente ${to}`,
           expiresAt: new Date(Date.now() + seconds * 1000),
         },
       }),
@@ -220,13 +221,19 @@ describe.skipIf(!dbUp)("a handover asked for by a person", () => {
       expect(await handovers(c)).toEqual([]);
     });
 
-  test("B deleted: its request goes with it", async () => {
+  test("B deleted: its request stays, for its job to end, and starts nothing", async () => {
     const c = await withTeam();
     await ask(c, "B");
     await suDb.$executeRaw`DELETE FROM agents WHERE id = ${w.agent.B}`;
     expect(
-      await suDb.handoverRequest.count({ where: { conversationId: c.id } }),
-    ).toBe(0);
+      await suDb.handoverRequest.findUnique({
+        where: { conversationId: c.id },
+      }),
+    ).toMatchObject({ toAgentId: null, toAgentName: "Agente B" });
+    expect(await write(c, "pending", NOBODY)).toMatchObject({
+      handoverId: null,
+    });
+    expect(await handovers(c)).toEqual([]);
   });
 
   test("B switched off as the conversation comes back: never B's with B off, 40 times", async () => {

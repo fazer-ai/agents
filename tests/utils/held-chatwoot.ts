@@ -175,6 +175,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
           assigneeId: botId,
         });
         await onTransfer?.();
+        await onAssign?.();
         return true;
       },
       assignAgentBot: async (
@@ -233,6 +234,9 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     },
     onAssign: (fn: (() => Promise<void>) | null) => {
       onAssign = fn;
+    },
+    conditionalTransfer: (on: boolean) => {
+      opts.conditionalTransfer = on;
     },
     onSend: (fn: (() => Promise<void>) | null) => {
       onSend = fn;

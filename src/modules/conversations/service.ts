@@ -2576,7 +2576,8 @@ export interface AutomaticHandBack {
 export interface ChosenAgent {
   // Throws the refusal when the agent cannot take the conversation.
   canTake: () => Promise<void>;
-  // Asked last before the first write.
+  // Asked last before the first write. That write is refused with ChatwootStatusConflictError when the
+  // conversation is not with who had it as the person asked, as in an automatic hand-back.
   stillAsked: () => Promise<boolean>;
 }
 
@@ -2759,6 +2760,10 @@ export async function returnConversationToAgent(
     (live === null || live.status !== expectedStatus || newHolder !== null)
   )
     throw new ChatwootStatusConflictError(conv.chatwootConversationId);
+  if (chosen && (live === null || newHolder !== null))
+    throw new ChatwootStatusConflictError(conv.chatwootConversationId);
+  // The status the write is conditional on.
+  const onlyFrom = expectedStatus ?? (chosen ? live?.status : undefined);
   const alreadyOurs =
     live !== null &&
     ourAgentBotId !== null &&
@@ -2843,27 +2848,27 @@ export async function returnConversationToAgent(
   try {
     if (botCanTakeIt) {
       attempted = true;
-      // An automatic hand-back asks Chatwoot to check the holder in the same write, so a person who
+      // An automatic hand-back, or one for an agent a person chose, asks Chatwoot to check the holder in the same write, so a person who
       // took the conversation since the read above keeps it. A Chatwoot without that route gets the
       // plain assignment, after one more read: the time between the two is all that is left open.
       const transferred =
-        expectedStatus !== undefined &&
-        expectedStatus !== "resolved" &&
+        onlyFrom !== undefined &&
+        onlyFrom !== "resolved" &&
         live !== null &&
         (await client.transferToAgentBot(
           conv.chatwootConversationId,
           ourAgentBotId,
           {
-            status: expectedStatus,
+            status: onlyFrom,
             assigneeType: live.assigneeType,
             assigneeId: live.assigneeId,
           },
         ));
-      if (!transferred && expectedStatus !== undefined) {
+      if (!transferred && onlyFrom !== undefined) {
         const again = await readHolder();
         if (
           again === null ||
-          again.status !== expectedStatus ||
+          again.status !== onlyFrom ||
           holderOtherThan(again) !== null
         )
           throw new ChatwootStatusConflictError(conv.chatwootConversationId);
@@ -2883,7 +2888,7 @@ export async function returnConversationToAgent(
     if (!(attempted && handedToBot)) {
       await client.toggleStatus(conv.chatwootConversationId, "pending", {
         asAdmin: true,
-        ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+        ...(onlyFrom !== undefined ? { expectedStatus: onlyFrom } : {}),
       });
       toggled = true;
       // NOTE: the unassign is decided on a read taken AFTER the status call, so a human who claimed

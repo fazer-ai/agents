@@ -18,7 +18,9 @@ CREATE TABLE "handover_requests" (
     "id" BIGSERIAL NOT NULL,
     "tenant_id" BIGINT NOT NULL,
     "conversation_id" BIGINT NOT NULL,
-    "to_agent_id" BIGINT NOT NULL,
+    -- Null once the agent is deleted: the conversation may be on its way back all the same.
+    "to_agent_id" BIGINT,
+    "to_agent_name" TEXT NOT NULL,
     "requested_by_user_id" BIGINT,
     "expires_at" TIMESTAMP(3) NOT NULL,
     -- The handover the trigger below made of it.
@@ -36,7 +38,7 @@ CREATE INDEX "handover_requests_handover_id_idx" ON "handover_requests"("handove
 
 ALTER TABLE "handover_requests" ADD CONSTRAINT "handover_requests_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE "handover_requests" ADD CONSTRAINT "handover_requests_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "conversations"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-ALTER TABLE "handover_requests" ADD CONSTRAINT "handover_requests_to_agent_id_fkey" FOREIGN KEY ("to_agent_id") REFERENCES "agents"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "handover_requests" ADD CONSTRAINT "handover_requests_to_agent_id_fkey" FOREIGN KEY ("to_agent_id") REFERENCES "agents"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE "handover_requests" ADD CONSTRAINT "handover_requests_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 ALTER TABLE "handover_requests" ADD CONSTRAINT "handover_requests_handover_id_fkey" FOREIGN KEY ("handover_id") REFERENCES "conversation_handovers"("id") ON DELETE SET NULL ON UPDATE CASCADE;

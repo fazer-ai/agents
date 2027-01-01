@@ -25,14 +25,16 @@ export interface HandoverEnded {
   result: HandoverResult;
   // Null when the team had it.
   fromAgentId: bigint | null;
-  toAgentId: bigint;
+  // No id when the agent was deleted since it was chosen.
+  to: bigint | { id: null; name: string };
   requestedByUserId: bigint | null;
   // Whether the customer had a message waiting for the agent.
   answersNow: boolean;
 }
 
 interface Named {
-  id: string;
+  // Null for an agent deleted before the handover was over.
+  id: string | null;
   name: string;
 }
 
@@ -52,8 +54,8 @@ export async function recordHandover(
   conversationDbId: bigint,
   ended: HandoverEnded,
 ): Promise<void> {
-  const { result, fromAgentId, toAgentId, requestedByUserId, answersNow } =
-    ended;
+  const { result, fromAgentId, to, requestedByUserId, answersNow } = ended;
+  const toAgentId = typeof to === "bigint" ? to : to.id;
   const read = await runScopedOn(base, ctx, async (db) => ({
     conv: await db.conversation.findUnique({
       where: { id: conversationDbId },
@@ -86,7 +88,7 @@ export async function recordHandover(
     origin: "person",
     result,
     from: fromAgentId === null ? null : named(fromAgentId),
-    to: named(toAgentId),
+    to: typeof to === "bigint" ? named(to) : to,
     requestedByUserId:
       requestedByUserId === null ? null : String(requestedByUserId),
     answersNow,
@@ -128,7 +130,8 @@ export async function recordHandover(
 
 function namedOf(value: unknown): Named | null {
   const v = value as Partial<Named> | null | undefined;
-  return typeof v?.id === "string" && typeof v.name === "string"
+  return (typeof v?.id === "string" || v?.id === null) &&
+    typeof v.name === "string"
     ? { id: v.id, name: v.name }
     : null;
 }
@@ -197,7 +200,8 @@ export async function handoverOnScreen(
       expiresAt: true,
       handoverId: true,
       requestedByUserId: true,
-      toAgent: { select: { id: true, name: true } },
+      toAgentId: true,
+      toAgentName: true,
     },
   });
   const standing =
@@ -235,7 +239,10 @@ export async function handoverOnScreen(
     },
     handoverInProgress: standing
       ? {
-          agent: named(request.toAgent),
+          agent: {
+            id: request.toAgentId === null ? null : String(request.toAgentId),
+            name: request.toAgentName,
+          },
           requestedBy: nameOf(request.requestedByUserId),
           since: request.createdAt.toISOString(),
         }

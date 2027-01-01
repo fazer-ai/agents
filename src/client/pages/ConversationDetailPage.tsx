@@ -528,8 +528,9 @@ function TrailMarker({
 }
 
 // A handover a person asked for: who asked, between which agents and, when it was not made, why.
+// Dated like Chatwoot's own lines about who has the conversation, which it stands among.
 function HandoverMarker({ entry }: { entry: TrailEntry }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const h = entry.handover;
   if (!h) return null;
   const names = {
@@ -574,7 +575,9 @@ function HandoverMarker({ entry }: { entry: TrailEntry }) {
       className="text-text-muted flex items-center justify-center gap-1.5 text-center text-xs"
     >
       <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
-      <span>{label}</span>
+      <span>
+        {label} · {new Date(entry.at).toLocaleString(i18n.language)}
+      </span>
       <span aria-hidden="true">·</span>
       <span className={made ? "text-success" : "text-warning"}>
         {made ? "✓" : "✗"}

@@ -257,7 +257,7 @@ describe("on the timeline", () => {
         }),
       );
       expect((await screen.findByTestId("handover-marker")).textContent).toBe(
-        `${says}·${record.result === "handed_over" ? "✓" : "✗"}`,
+        `${says} · ${new Date("2026-01-02T15:04:00.000Z").toLocaleString("en")}·${record.result === "handed_over" ? "✓" : "✗"}`,
       );
     });
 });

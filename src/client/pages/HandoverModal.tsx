@@ -294,7 +294,7 @@ export function HandoverButton({
               <div
                 role="radiogroup"
                 aria-label={t("conversation.handover.agents", "Agents")}
-                className="border-border divide-border max-h-80 divide-y overflow-y-auto rounded-lg border"
+                className="border-border divide-border max-h-96 divide-y overflow-y-auto rounded-lg border"
               >
                 {shown.map((a) => (
                   <label

@@ -1622,7 +1622,10 @@ model HandoverRequest {
   id                BigInt   @id @default(autoincrement())
   tenantId          BigInt   @map("tenant_id")
   conversationId    BigInt   @unique @map("conversation_id")
-  toAgentId         BigInt   @map("to_agent_id")
+  // Null once the agent is deleted, which does not take the request with it: the conversation may be on its
+  // way back, and somebody has to get what the customer waits for. The name is for the record of it.
+  toAgentId         BigInt?  @map("to_agent_id")
+  toAgentName       String   @map("to_agent_name")
   requestedByUserId BigInt?  @map("requested_by_user_id")
   expiresAt         DateTime @map("expires_at")
   // The handover the trigger made of it.
@@ -1631,7 +1634,7 @@ model HandoverRequest {
 
   tenant       Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   conversation Conversation          @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  toAgent      Agent                 @relation(fields: [toAgentId], references: [id], onDelete: Cascade)
+  toAgent      Agent?                @relation(fields: [toAgentId], references: [id], onDelete: SetNull)
   requestedBy  User?                 @relation(fields: [requestedByUserId], references: [id], onDelete: SetNull)
   handover     ConversationHandover? @relation(fields: [handoverId], references: [id], onDelete: SetNull)
 

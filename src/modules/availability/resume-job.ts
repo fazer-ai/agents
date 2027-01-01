@@ -35,7 +35,11 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import { openForHumanQueue } from "@/modules/chatwoot/human-takeover";
-import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
+import {
+  type LoadChatwootClientDeps,
+  loadAgentBot,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
 import {
   type ChatwootMessageRow,
   outboundAuthor,
@@ -1446,6 +1450,7 @@ export async function announceDeadResume(
   job: ClaimedJob,
   error: string,
   base: PrismaClient,
+  deps?: LoadChatwootClientDeps,
 ): Promise<void> {
   if (!(await announceJobDeath(job, error, base))) return;
   const payload = readResumePayload(job.payload);
@@ -1467,6 +1472,7 @@ export async function announceDeadResume(
     },
     error,
     base,
+    deps,
   });
 }
 

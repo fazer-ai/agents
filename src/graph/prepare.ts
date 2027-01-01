@@ -350,6 +350,9 @@ export interface AgentConfig {
   systemPromptAudit: string;
   mc: ModelConfig;
   apiKey: string;
+  // The model's credential does not resolve, and the caller asked to be told so
+  // (`reportsMissingCredential`): the rest of the config is whole, and no model may be built from it.
+  modelCredentialUnavailable?: true;
   // baseURL resolved from the credential entry (entry.baseUrl), taking precedence over mc.baseURL.
   credentialBaseUrl: string | null;
   // Guardrails (input/output moderation): config + the guardrails agent's OWN resolved API key /
@@ -608,9 +611,26 @@ function pickPromptVar(
   return fallback;
 }
 
+// The persona's stored token does not open with this key. It was read, so reading it again answers the
+// same.
+export class PersonaTokenUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "PersonaTokenUnreadableError";
+  }
+}
+
+function personaToken(stored: string): string {
+  try {
+    return decryptJson<string>(stored);
+  } catch (err) {
+    throw new PersonaTokenUnreadableError(err);
+  }
+}
+
 // Loads the agent config + tools + tracing + cost-attribution ids (the caller has resolved which
-// agentId owns this conversation). Returns null when the agent is missing/disabled or its model
-// credential is absent (the runtime treats null as no-agent / silent).
+// agentId owns this conversation). Returns null when the agent is missing/disabled, or its model
+// credential is absent and the caller did not ask to be told (`reportsMissingCredential`).
 export async function loadAgentConfig(
   db: ScopedDb,
   args: LoadAgentArgs,
@@ -633,6 +653,10 @@ export async function loadAgentConfig(
     // that does not resolve as no key, where every other caller treats both as an agent that cannot
     // run. `mc` keeps whatever parsed, for the lines that name it.
     chatModelUnused?: boolean;
+    // The caller answers a customer: a credential that does not resolve loads as
+    // `modelCredentialUnavailable` instead of null, so an agent that should answer and cannot is not
+    // taken for one that is off, which is still null.
+    reportsMissingCredential?: boolean;
     // The grants to load instead of the saved ones: the editor's unsaved set, for the call-floor
     // estimate of what saving it would send.
     toolSelections?: AgentToolSelections;
@@ -679,6 +703,7 @@ export async function loadAgentConfig(
       : parseModelConfig(effModelConfig);
   let apiKey = "";
   let credentialBaseUrl: string | null = null;
+  let modelCredentialUnavailable = false;
   if (mc.credentialRef && !opts.chatModelUnused) {
     const entry = await tryResolveApiKeyEntry(db, mc.credentialRef);
     if (entry.state !== "ok") {
@@ -698,10 +723,12 @@ export async function loadAgentConfig(
         mc.credentialRef,
         entry.state === "unusable" ? entry.kind : "",
       );
-      return null;
+      if (!opts.reportsMissingCredential) return null;
+      modelCredentialUnavailable = true;
+    } else {
+      apiKey = entry.secret;
+      credentialBaseUrl = entry.baseUrl;
     }
-    apiKey = entry.secret;
-    credentialBaseUrl = entry.baseUrl;
   }
   // Guardrails agent's own credential (separate model). Resolved only when enabled; a missing/
   // unresolvable credential leaves the key empty and the runtime skips the analysis (fail-open,
@@ -1266,7 +1293,7 @@ export async function loadAgentConfig(
     agentId: agent.id,
     monitoring: isMonitoring(opts.mode ?? agent.mode),
     agentBotId: bot?.chatwootAgentBotId ?? null,
-    agentBotToken: bot ? decryptJson<string>(bot.accessToken) : null,
+    agentBotToken: bot ? personaToken(bot.accessToken) : null,
     conversationDbId: conv?.id ?? null,
     handoverId,
     handedOverBots,
@@ -1294,6 +1321,9 @@ export async function loadAgentConfig(
     mc,
     apiKey,
     credentialBaseUrl,
+    ...(modelCredentialUnavailable
+      ? { modelCredentialUnavailable: true as const }
+      : {}),
     guardrails,
     guardrailsApiKey,
     guardrailsCredentialBaseUrl,

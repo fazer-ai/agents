@@ -15,6 +15,10 @@ import { isTurnInFlight, reserveTurn } from "@/graph/inflight";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { turnOwnsThread } from "@/graph/thread-claim";
 import { parseDbId } from "@/lib/db-id";
+import {
+  isModelCredentialUnavailable,
+  ModelCredentialUnavailableError,
+} from "@/lib/model-credential";
 import { isDatabaseUnavailable } from "@/lib/pool-retry";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
@@ -151,6 +155,9 @@ export type RecoveryOutcome =
   // Repairable by an operator, and durable until they do it, which is what makes it a different
   // answer from `deferred`: one is waited out, the other has to be given up on eventually.
   | "unreachable"
+  // The agent that answers has no usable model credential: no retry brings it back, so the team gets the
+  // conversation now, told why.
+  | "no-credential"
   // The row cannot be recovered, ever, and stays DEAD. Its message remains in the operator's
   // worklist, which is the honest place for it.
   | "unrecoverable"
@@ -1363,6 +1370,7 @@ async function runRecovery(params: {
   // off the world, since a recorded error or a missing outgoing message describes a MOMENT, not this
   // turn.
   let turnThrew = false;
+  let noCredential = false;
   // The outcome the DIRECT turn reported, or null when no turn ran at all. Null is not a third kind
   // of failure: it is the gate having decided before any turn (a human holding the conversation, a
   // status that is not `pending`, a control command consumed), and the gate's decision IS the answer
@@ -1430,7 +1438,10 @@ async function runRecovery(params: {
         // NOTE: A turn can throw after a send it could not confirm (a transfer's closing line on the
         // failure path), and then a retry would answer twice if that send landed.
         turnUnconfirmed = r.answer === "unconfirmed";
-        if (r.kind === "error") turnThrew = true;
+        if (r.kind === "error") {
+          turnThrew = true;
+          noCredential = isModelCredentialUnavailable(r.error);
+        }
         // NOTE: recorded, not judged. `TURN_SETTLED` below is what decides, and it is a POSITIVE list
         // for a reason this hook cannot enforce on its own: an outcome nobody has considered yet
         // must not close a loss by defaulting into the good half.
@@ -1586,6 +1597,7 @@ async function runRecovery(params: {
     // could not answer) and the memory-only case (an inbox unbound or switched off) are conditions
     // an operator repairs, so they back off toward the dead-letter line. Every SETTLED non-answer is
     // nothing a retry improves, so the job completes and the row stays DEAD on the operator's page.
+    if (noCredential) return "no-credential";
     return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
   }
 
@@ -1963,6 +1975,9 @@ export async function runRecoveryJob(
   ) {
     await announceUnanswered(job.tenantId, deliveryRowId, base, {
       makeClient: deps?.makeClient,
+      ...(outcome === "no-credential"
+        ? { error: new ModelCredentialUnavailableError() }
+        : {}),
     });
   }
   // NOTE: the two retrying outcomes take DIFFERENT roads. BUSY reschedules, which CLEARS the failure
@@ -2371,6 +2386,8 @@ export async function announceUnanswered(
     leftProcessed?: boolean;
     makeClient?: RuntimeDeps["makeClient"];
     readConversation?: boolean;
+    // Why nobody answers, when it is not the tries running out.
+    error?: Error;
   } = {},
 ): Promise<void> {
   try {
@@ -2527,7 +2544,7 @@ export async function announceUnanswered(
         // responder's: one with no stated role may be an observer's, which is not who answers.
         routeAgentBotId: respondingRouteBot(row),
         unlessDeliveryMarked: deliveryRowId,
-        error: new Error(RECOVERY_GAVE_UP),
+        error: opts.error ?? new Error(RECOVERY_GAVE_UP),
         base,
         deps: opts.makeClient ? { makeClient: opts.makeClient } : undefined,
       });

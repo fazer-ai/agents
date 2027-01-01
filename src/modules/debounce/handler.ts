@@ -2461,13 +2461,17 @@ async function flushAs(
       where: { id: agentId },
       select: { settings: true, mode: true },
     });
-    const loaded = await loadAgentConfig(db, {
-      tenantId,
-      instanceId,
-      conversationId,
-      agentId,
-      threadId,
-    }).catch(async (e: unknown) => {
+    const loaded = await loadAgentConfig(
+      db,
+      {
+        tenantId,
+        instanceId,
+        conversationId,
+        agentId,
+        threadId,
+      },
+      { reportsMissingCredential: true },
+    ).catch(async (e: unknown) => {
       // Settings it refuses are refused again on a retry, so what a handover left is somebody else's. What
       // cannot be read now is tried again.
       if (
@@ -2532,12 +2536,8 @@ async function flushAs(
         agentBotId,
       };
     const agentMode = agentRow?.mode ?? "production";
-    // Outside its schedule, or in test and never activated here, whoever answers now does not answer what a
-    // handover left owed: the team gets it. A message that came by the webhook was asked this there.
-    if (
-      handover &&
-      (await stillOwes(db, conv.id, false)) &&
-      (isTestSilenced(
+    const testSilenced = async () =>
+      isTestSilenced(
         agentMode,
         await episodeTestActivatedAt({
           tenantId,
@@ -2554,7 +2554,17 @@ async function flushAs(
           // Unread, the flush is tried again rather than taken as never activated.
           strict: true,
         }),
-      ) ||
+      );
+    // Put in test since the message arrived and never activated here, an agent opens nothing for the team
+    // over its credential.
+    if (loaded.modelCredentialUnavailable && (await testSilenced()))
+      return null;
+    // Outside its schedule, or in test and never activated here, whoever answers now does not answer what a
+    // handover left owed: the team gets it. A message that came by the webhook was asked this there.
+    if (
+      handover &&
+      (await stillOwes(db, conv.id, false)) &&
+      ((await testSilenced()) ||
         (await answersNothingNow(db, agentId, conv.inboxId, new Date())))
     )
       return { owedToTeam: true as const, convDbId: conv.id };
@@ -2903,7 +2913,8 @@ async function flushAs(
   // The ceiling is asked again at the turn, minutes after the webhook's ask, and a refusal here
   // is the first one, so this flush owes the whole contract (docs/spend-ceiling.md).
   const flushCeiling =
-    alreadyAnswered || ruleRefused
+    // An agent with no model to run refuses nobody over the budget.
+    alreadyAnswered || ruleRefused || ctx.loaded.modelCredentialUnavailable
       ? null
       : await spendCeilingVerdict({
           tenantId,

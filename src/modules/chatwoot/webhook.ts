@@ -22,7 +22,11 @@ import {
   ingestKeyPrefix,
 } from "@/graph/ingest-job";
 import { loadAgentConfig } from "@/graph/prepare";
-import { type RuntimeDeps, runAgentTurn } from "@/graph/runtime";
+import {
+  AgentConfigUnreadError,
+  type RuntimeDeps,
+  runAgentTurn,
+} from "@/graph/runtime";
 import { threadBusyForResetOn, turnOwnsThread } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
 import {
@@ -1311,12 +1315,15 @@ export class TurnOwedToRecovery extends Error {
     cause: unknown,
     readonly reason:
       | "no_free_db_connection"
+      | "config_unread"
       | "shutdown" = "no_free_db_connection",
   ) {
     super(
       reason === "shutdown"
         ? `chatwoot: the process stopped before the tap's action began (conv=${convLabel}); its delivery goes to recovery`
-        : `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
+        : reason === "config_unread"
+          ? `chatwoot: the turn could not read its agent (conv=${convLabel}); its delivery goes to recovery`
+          : `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
       { cause },
     );
     this.name = "TurnOwedToRecovery";
@@ -1341,6 +1348,7 @@ export async function handToRecovery(
     messageId: number | null;
     reason:
       | "no_free_db_connection"
+      | "config_unread"
       | "shutdown"
       | "waiting_bound"
       | "left_unprocessed";
@@ -7412,10 +7420,12 @@ async function processDelivery(
           // that failed: the same turn a little later answers it, so it goes to the delivery's
           // recovery, which retries and hands over when it gives up. A model call alone has no effect
           // outside; once a tool started, a replay could repeat it, so that one fails here like any other.
+          // Nor is one that could not read its agent, which stopped before the model.
+          const neverStarted = isTransactionNeverStarted(err);
           const owedToRecovery =
             claimFrom === "PENDING" &&
             !toolStarted &&
-            isTransactionNeverStarted(err);
+            (neverStarted || err instanceof AgentConfigUnreadError);
           // NOTE: Surface the failure to the operator (sanitized) so they can re-engage.
           if (n.conversationId !== null) {
             await recordConversationError({
@@ -7426,7 +7436,12 @@ async function processDelivery(
               base,
             });
           }
-          if (owedToRecovery) throw new TurnOwedToRecovery(convLabel, err);
+          if (owedToRecovery)
+            throw new TurnOwedToRecovery(
+              convLabel,
+              err,
+              neverStarted ? "no_free_db_connection" : "config_unread",
+            );
           // A recovery's own pass announces nothing: its caller puts the row back for the next
           // attempt, and a hand-over now would make that attempt stand down. The recovery hands the
           // conversation over when it gives up (`announceUnanswered`). Nor a turn whose send could not

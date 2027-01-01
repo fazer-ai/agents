@@ -11,7 +11,9 @@ import {
   silenceIsUnexplained,
 } from "@/graph/close-intent";
 import { modelTelemetry } from "@/graph/model-telemetry";
+import { AppError } from "@/lib/errors";
 import { withKeyedQueue } from "@/lib/locks";
+import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import { withLateSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -203,6 +205,7 @@ import {
   buildSpeechNormalizer,
   buildToolset,
   loadAgentConfig,
+  PersonaTokenUnreadableError,
 } from "./prepare";
 import {
   actedToolNames,
@@ -2550,7 +2553,7 @@ async function runScopedTurnBody(
               .catch(() => false)
           ) {
             lostBeforeSetUp = true;
-          } else {
+          } else if (!loaded.modelCredentialUnavailable) {
             // The setup is not a wait for the thread, so it does not spend the wait's budget.
             const setUpStarted = Date.now();
             await setUpInvoke();
@@ -2930,7 +2933,7 @@ async function runScopedTurnBody(
         )) ?? false,
       );
       if (early !== "go-on") return early;
-      await setUpInvoke();
+      if (!loaded.modelCredentialUnavailable) await setUpInvoke();
       const afterSetUp = await standDownReads();
       const channelNow = await readChannel();
       const late = applied(
@@ -2949,6 +2952,10 @@ async function runScopedTurnBody(
       }
     }
 
+    // Past every stand-down, so a message somebody else answers calls nobody, and ahead of the tools and
+    // the model, which cannot be built.
+    if (loaded.modelCredentialUnavailable)
+      throw new ModelCredentialUnavailableError();
     const { graph, callbacks, toolLogger } = await setUpInvoke();
 
     // The per-conversation turn limit, before any model call: past it the other side is most likely
@@ -4178,6 +4185,15 @@ async function runScopedTurnBody(
   }
 }
 
+// The direct turn could not read who answers, or its config. Nothing was asked of a model or written
+// anywhere, so the same turn can run again.
+export class AgentConfigUnreadError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "AgentConfigUnreadError";
+  }
+}
+
 export interface RunAgentTurnParams {
   // The bot the delivery arrived on, when a recovery replays it and another bot may answer now. Its
   // messages are ours, not a person's answer (a slow tool's acknowledgement it sent before it died).
@@ -4304,16 +4320,28 @@ export async function runAgentTurn(
     if (agentId === null) return { bound: false as const, config: null };
     return {
       bound: true as const,
-      config: await loadAgentConfig(db, {
-        tenantId,
-        instanceId,
-        conversationId,
-        agentId,
-        threadId,
-        // NOTE: The instant of the message this turn answers, off the triggering payload.
-        lastIncomingAt: n.message?.createdAt ?? null,
-      }),
+      config: await loadAgentConfig(
+        db,
+        {
+          tenantId,
+          instanceId,
+          conversationId,
+          agentId,
+          threadId,
+          // NOTE: The instant of the message this turn answers, off the triggering payload.
+          lastIncomingAt: n.message?.createdAt ?? null,
+        },
+        { reportsMissingCredential: true },
+      ),
     };
+  }).catch((err: unknown) => {
+    // What it read and refused is refused again.
+    if (
+      (err instanceof AppError && err.statusCode < 500) ||
+      err instanceof PersonaTokenUnreadableError
+    )
+      throw err;
+    throw new AgentConfigUnreadError(err);
   });
   if (!resolved.bound) return "no-agent";
   const loaded = resolved.config;

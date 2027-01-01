@@ -11,13 +11,23 @@ import type {
 import { encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, resolveGraphThreadId } from "@/graph/checkpointer";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
+import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import type { TenantContext } from "@/lib/tenancy";
-import { resumeAtOpeningHandler } from "@/modules/availability/resume-job";
+import {
+  announceDeadResume,
+  resumeAtOpeningHandler,
+} from "@/modules/availability/resume-job";
 import { mediaFallbackHandler } from "@/modules/chatwoot/channel-failure";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { reconcileFromChatwoot } from "@/modules/chatwoot/reconcile-sweep";
-import { runRecoveryJob } from "@/modules/chatwoot/recover-delivery";
-import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import {
+  announceDeadRecovery,
+  runRecoveryJob,
+} from "@/modules/chatwoot/recover-delivery";
+import {
+  processChatwootDelivery,
+  processRecordedChatwootDelivery,
+} from "@/modules/chatwoot/webhook";
 import { handOverConversation } from "@/modules/conversations/handover";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
 import {
@@ -254,6 +264,8 @@ export async function handoverWorld(p: {
   // Runs as the messages of a conversation are read, before any turn starts.
   let duringReading: (() => Promise<void>) | null = null;
   let ids: number[] = [];
+  // A delivery whose turn never started goes to its recovery, as the live route sends it.
+  let handsToRecovery = false;
   // The conversations whose messages cannot be read.
   const deaf = new Set<number>();
 
@@ -307,6 +319,9 @@ export async function handoverWorld(p: {
     authFetch: (fn: typeof authFetch) => {
       authFetch = fn;
     },
+    handsToRecovery: () => {
+      handsToRecovery = true;
+    },
     say,
     page,
     silence,
@@ -342,6 +357,7 @@ export async function handoverWorld(p: {
       sent = [];
       ids = [];
       deaf.clear();
+      handsToRecovery = false;
       duringModel = duringListing = duringReading = onSend = says = null;
       authFetch = null;
       for (const table of [
@@ -531,7 +547,7 @@ export async function handoverWorld(p: {
           },
           select: { id: true },
         });
-        await processChatwootDelivery({
+        const delivery = {
           tenantId,
           instanceId,
           deliveryRowId: row.id,
@@ -539,7 +555,13 @@ export async function handoverWorld(p: {
           normalized,
           base: app,
           deps: deps(),
-        });
+        };
+        if (handsToRecovery)
+          await processRecordedChatwootDelivery({
+            ...delivery,
+            receiptBindingGeneration: at?.bindingGeneration ?? null,
+          });
+        else await processChatwootDelivery(delivery);
       }
     },
     // The customer writes: Chatwoot tells the inbox's bot, and the bot that holds the conversation.
@@ -626,6 +648,7 @@ export async function handoverWorld(p: {
             signal,
           );
           if (signal?.aborted) throw new Error("past its deadline");
+          if (res?.outcome === "fail") throw new Error(res.error);
           await write(
             res?.outcome === "reschedule"
               ? {
@@ -644,18 +667,32 @@ export async function handoverWorld(p: {
               : { status: "DONE" },
           );
         } catch (err) {
-          const dies = job.attempts >= 4;
+          const dies = job.attempts >= 4 || failsUntilAccountFixed(err);
+          const why = err instanceof Error ? err.message : String(err);
           await write(
             dies
-              ? { status: "DEAD", lastError: String(err) }
+              ? { status: "DEAD", lastError: why }
               : { status: "PENDING", attempts: job.attempts + 1 },
           );
           if (dies && job.kind === "DEBOUNCE")
             await announceDeadDebounceFlush(
               claimed as unknown as ClaimedJob,
-              String(err),
+              why,
               app,
               { makeClient: makeClient as never },
+            );
+          if (dies && job.kind === "RESUME_AT_OPENING")
+            await announceDeadResume(
+              claimed as unknown as ClaimedJob,
+              why,
+              app,
+              { makeClient: makeClient as never },
+            );
+          if (dies && job.kind === "DELIVERY_RECOVERY")
+            await announceDeadRecovery(
+              claimed as unknown as ClaimedJob,
+              why,
+              app,
             );
         }
         return true;

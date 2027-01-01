@@ -109,6 +109,7 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   // tick claims nothing until its batch ends, and one inbox that hangs would spend the ten minutes the
   // customers of every other inbox have.
   HELD_CONVERSATIONS: "shared",
+  HANDOVER_REQUEST: "shared",
 };
 
 // Which pool each kind's handler draws its connections from (src/lib/pool-class.ts). "main" is the
@@ -177,6 +178,7 @@ export const JOB_POOL: Record<SchedulerJobKind, PoolClass> = {
   // Background: it deletes anonymous conversations nobody touched for days; no reply is sent.
   CLIENT_ANON_SWEEP: "background",
   HELD_CONVERSATIONS: "background",
+  HANDOVER_REQUEST: "background",
 };
 
 // Whether ONE job of this kind spends capacity at an external provider the rest of the product also
@@ -245,6 +247,7 @@ export const JOB_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   RESUME_AT_OPENING: true,
   // Its last phase may run a turn (the new agent answering what the change interrupted).
   HELD_CONVERSATIONS: true,
+  HANDOVER_REQUEST: false,
 };
 
 // How many OBSERVE rows one SHARED tick claims, when it is the one draining the lane (a caller of
@@ -372,6 +375,7 @@ export const JOB_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   // One row per conversation, reused by the next night.
   RESUME_AT_OPENING: false,
   HELD_CONVERSATIONS: false,
+  HANDOVER_REQUEST: false,
 };
 
 // How long a DONE row is kept before the retention pass deletes it (src/modules/flowlog/retention.ts),
@@ -423,6 +427,7 @@ export const JOB_DONE_RETENTION_MS: Record<SchedulerJobKind, number | null> = {
   SNOOZED_FOLLOWUP: null,
   RESUME_AT_OPENING: DONE_RETENTION_MS,
   HELD_CONVERSATIONS: DONE_RETENTION_MS,
+  HANDOVER_REQUEST: DONE_RETENTION_MS,
 };
 
 // Whether the NUMBER of rows of this kind follows inbound traffic rather than a population the
@@ -503,6 +508,7 @@ export const JOB_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   RESUME_AT_OPENING: true,
   // One per inbox, armed by an operator's change.
   HELD_CONVERSATIONS: false,
+  HANDOVER_REQUEST: false,
 };
 
 // The order the traffic drain claims in, lowest first and oldest by created_at within a rank. It only
@@ -550,6 +556,7 @@ export const JOB_TRAFFIC_RANK: Record<SchedulerJobKind, number> = {
   INBOUND_SWEEP: 1,
   CLIENT_ANON_SWEEP: 1,
   HELD_CONVERSATIONS: 1,
+  HANDOVER_REQUEST: 1,
 };
 
 // What one kind's death means to the operator, read by the generic dead-letter announcement in
@@ -652,6 +659,7 @@ export const JOB_DEATH_LEVEL: Record<SchedulerJobKind, FlowLevel> = {
   RESUME_AT_OPENING: "error",
   // Customers waiting on an agent that will not answer, and nothing else tells the team.
   HELD_CONVERSATIONS: "error",
+  HANDOVER_REQUEST: "error",
 };
 
 // What a kind's death costs, in the words the operator reads on the dead-letter line and in its
@@ -704,6 +712,8 @@ export const JOB_DEATH_CONSEQUENCE: Record<SchedulerJobKind, string> = {
     "a message this customer sent was neither answered nor opened for the team",
   HELD_CONVERSATIONS:
     "conversations stay pending on an agent that no longer answers them",
+  HANDOVER_REQUEST:
+    "a conversation handed to an agent may have its customer's last message unanswered",
 };
 
 // Kinds that must never stay DEAD: one row per tenant that reschedules itself forever, whose death
@@ -753,6 +763,9 @@ export const JOB_NEVER_DEAD: Record<SchedulerJobKind, boolean> = {
   // would leave their customers waiting with nobody told. Each attempt past the budget is a few Chatwoot
   // calls: by then the ten minutes are over and no turn runs (./held-job.ts `answerDeadline`).
   HELD_CONVERSATIONS: true,
+  // The same: a conversation taken back from the team for an agent, and nothing else says the agent owes
+  // its customer an answer. It runs no turn.
+  HANDOVER_REQUEST: true,
 };
 
 // The longest a never-dead kind waits between attempts once past its budget: long enough not to
@@ -811,6 +824,7 @@ export const JOB_RETRY_BASE_MS: Record<SchedulerJobKind, number> = {
   RESUME_AT_OPENING: 60_000,
   // Chatwoot did not answer: a minute between tries outlasts a restart of it.
   HELD_CONVERSATIONS: 60_000,
+  HANDOVER_REQUEST: 60_000,
 };
 
 export function kindsInLane(

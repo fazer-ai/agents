@@ -3958,6 +3958,7 @@
       "FLOWLOG_SWEEP": "Limpeza de logs",
       "FOLLOWUP": "Follow-ups por inatividade",
       "FOLLOWUP_SWEEP": "Agendamento de follow-ups",
+      "HANDOVER_REQUEST": "Conversas sendo passadas a outro agente",
       "HEARTBEAT": "Verificação de funcionamento",
       "HELD_CONVERSATIONS": "Conversas de um agente que parou de atender",
       "HUMAN_REPLY_RECOVERY": "Recuperação de respostas da equipe",

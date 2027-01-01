@@ -91,6 +91,7 @@ enum SchedulerJobKind {
   DASHBOARD_LOG_FACTS_BACKFILL
   LEDGER_SUMS
   HELD_CONVERSATIONS
+  HANDOVER_REQUEST
 }
 
 enum SchedulerJobStatus {
@@ -152,6 +153,7 @@ model Tenant {
   replyDispensals               ReplyDispensal[]
   conversationHandovers         ConversationHandover[]
   handoverMessages              HandoverMessage[]
+  handoverRequests              HandoverRequest[]
   agentThreads                  AgentThread[]
   attendanceSummaries           AttendanceSummary[]
   otherInboxSummaries           OtherInboxSummary[]
@@ -314,6 +316,8 @@ model User {
   endedSessions      EndedSession[]
   passkeys           Passkey[]
   webauthnChallenges WebauthnChallenge[]
+  handoversAsked     ConversationHandover[]
+  handoverRequests   HandoverRequest[]
 
   @@map("users")
 }
@@ -1453,6 +1457,7 @@ model Conversation {
   handover               ConversationHandover?        @relation("LastHandover", fields: [handoverId], references: [id], onDelete: SetNull)
   handovers              ConversationHandover[]       @relation("HandoversOfConversation")
   handoverMessages       HandoverMessage[]
+  handoverRequest        HandoverRequest?
   ruleStates             DecisionRuleState[]
   ruleClaims             DecisionRuleClaim[]
   readings               ConversationReading[]
@@ -1576,16 +1581,21 @@ model ReplyDispensal {
 // conversation. Triggers of the migration write `endedAt`: when the conversation is resolved, opened,
 // taken by a person, reset or moved, when its inbox changes agents, and when the agent stops answering.
 model ConversationHandover {
-  id             BigInt    @id @default(autoincrement())
-  tenantId       BigInt    @map("tenant_id")
-  conversationId BigInt    @map("conversation_id")
-  inboxId        BigInt?   @map("inbox_id")
-  fromAgentId    BigInt?   @map("from_agent_id")
-  toAgentId      BigInt?   @map("to_agent_id")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  endedAt        DateTime? @map("ended_at")
-  endReason      String?   @map("end_reason")
+  id                BigInt    @id @default(autoincrement())
+  tenantId          BigInt    @map("tenant_id")
+  conversationId    BigInt    @map("conversation_id")
+  inboxId           BigInt?   @map("inbox_id")
+  fromAgentId       BigInt?   @map("from_agent_id")
+  toAgentId         BigInt?   @map("to_agent_id")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  endedAt           DateTime? @map("ended_at")
+  endReason         String?   @map("end_reason")
+  // Who asked for it, "PERSON" or "AGENT", and that person's account. Null on the ones from before.
+  origin            String?
+  requestedByUserId BigInt?   @map("requested_by_user_id")
 
+  requestedBy  User?             @relation(fields: [requestedByUserId], references: [id], onDelete: SetNull)
+  requests     HandoverRequest[]
   tenant       Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   conversation Conversation      @relation("HandoversOfConversation", fields: [conversationId], references: [id], onDelete: Cascade)
   lastOf       Conversation[]    @relation("LastHandover")
@@ -1599,7 +1609,37 @@ model ConversationHandover {
   @@index([fromAgentId])
   @@index([toAgentId])
   @@index([tenantId])
+  @@index([requestedByUserId])
   @@map("conversation_handovers")
+}
+
+// A handover a person asked for of a conversation that is with the team, while it is being made: it has to go
+// back to `pending` in Chatwoot before the agent can have it. Not a handover yet, and no reader shows it as
+// one. A trigger of its migration hands the conversation to `toAgentId` in the very write that brings it
+// back, unless `expiresAt` has passed, and the row is deleted once it is made or given up
+// (src/modules/conversations/handover-request.ts).
+model HandoverRequest {
+  id                BigInt   @id @default(autoincrement())
+  tenantId          BigInt   @map("tenant_id")
+  conversationId    BigInt   @unique @map("conversation_id")
+  toAgentId         BigInt   @map("to_agent_id")
+  requestedByUserId BigInt?  @map("requested_by_user_id")
+  expiresAt         DateTime @map("expires_at")
+  // The handover the trigger made of it.
+  handoverId        BigInt?  @map("handover_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  tenant       Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation          @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  toAgent      Agent                 @relation(fields: [toAgentId], references: [id], onDelete: Cascade)
+  requestedBy  User?                 @relation(fields: [requestedByUserId], references: [id], onDelete: SetNull)
+  handover     ConversationHandover? @relation(fields: [handoverId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([toAgentId])
+  @@index([requestedByUserId])
+  @@index([handoverId])
+  @@map("handover_requests")
 }
 
 // OWED: whoever answers the conversation now has to answer it. CLAIMED: a reply to it is being sent, by
@@ -1815,6 +1855,7 @@ model Agent {
   proactiveDefinitions ProactiveMessageDefinition[]
   handoversFrom        ConversationHandover[]       @relation("HandedFrom")
   handoversTo          ConversationHandover[]       @relation("HandedTo")
+  handoverRequests     HandoverRequest[]
 
   @@index([tenantId])
   @@map("agents")

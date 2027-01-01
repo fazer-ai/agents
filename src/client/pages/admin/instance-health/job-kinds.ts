@@ -40,6 +40,7 @@ import type { TFunction } from "i18next";
 // t('instanceHealth.jobKind.SNOOZED_FOLLOWUP', 'Follow-ups of snoozed conversations')
 // t('instanceHealth.jobKind.RESUME_AT_OPENING', 'Conversations to answer or hand over to the team')
 // t('instanceHealth.jobKind.HELD_CONVERSATIONS', 'Conversations of an agent that stopped answering')
+// t('instanceHealth.jobKind.HANDOVER_REQUEST', 'Conversations being handed to another agent')
 
 export function jobKindLabel(kind: string, t: TFunction): string {
   // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments above

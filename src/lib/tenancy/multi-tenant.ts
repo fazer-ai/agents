@@ -45,6 +45,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "ReplyDispensal",
   "ConversationHandover",
   "HandoverMessage",
+  "HandoverRequest",
   "Agent",
   "BusinessHours",
   "KnowledgeBase",

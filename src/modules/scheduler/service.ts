@@ -99,7 +99,8 @@ export type SchedulerJobKind =
   | "OTHER_INBOX_SUMMARY"
   | "DASHBOARD_LOG_FACTS_BACKFILL"
   | "LEDGER_SUMS"
-  | "HELD_CONVERSATIONS";
+  | "HELD_CONVERSATIONS"
+  | "HANDOVER_REQUEST";
 
 export interface ClaimedJob {
   id: bigint;

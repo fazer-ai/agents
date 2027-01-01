@@ -1052,6 +1052,50 @@ describe.skipIf(!dbUp)("a channel failure reported to the bot", () => {
     }
   });
 
+  // The text is already written: sending it runs no model.
+  test("an agent whose model credential was deleted while the job waited still gets its text out, and a switched-off one does not", async () => {
+    const { id: key } = await suDb.vaultEntry.create({
+      data: { tenantId, name: "sk-own", secret: encryptJson("sk-own") },
+    });
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        modelConfig: {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          credentialRef: `vault:${key}`,
+        },
+      },
+    });
+    const sends = async () => {
+      const cw = fakeChatwoot({});
+      await mediaFallbackHandler(await claimed(9001), appDb, cw.makeClient);
+      return cw.sent.map((m) => m.text);
+    };
+    try {
+      expect(await sends()).toEqual([REPLY]);
+      await suDb.vaultEntry.delete({ where: { id: key } });
+      expect(await sends()).toEqual([REPLY]);
+      for (const data of [{ enabled: false }, { mode: "monitoring" }]) {
+        await suDb.agent.update({ where: { id: agentId }, data });
+        expect(await sends()).toEqual([]);
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { enabled: true, mode: "production" },
+        });
+      }
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          enabled: true,
+          mode: "production",
+          modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        },
+      });
+    }
+  });
+
   test("a conversation a person or another bot took in the meantime gets nothing from this bot", async () => {
     for (const state of [
       { status: "open" },

@@ -716,7 +716,8 @@ export async function mediaFallbackHandler(
     )
       return "the agent is in test mode and this conversation was not activated";
     // The seam every sender loads first: it refuses a switched-off agent and a monitoring one, and
-    // it carries the signature, which the voice note's transcription never has.
+    // it carries the signature, which the voice note's transcription never has. The reply is written and
+    // no model runs here, so an agent whose model credential is gone still sends it.
     const cfg = await loadAgentConfig(
       db,
       {
@@ -727,7 +728,7 @@ export async function mediaFallbackHandler(
         threadId: conv.threadId,
         lastIncomingAt: conv.lastInboundAt,
       },
-      { skipExperiment: true },
+      { skipExperiment: true, reportsMissingCredential: true },
     );
     if (!cfg) return "the agent is off, monitoring or unloadable";
     // NOTE: THE 24H WINDOW, the proactive paths' rule: a job that waited out an outage past it would post

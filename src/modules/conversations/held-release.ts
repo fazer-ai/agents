@@ -248,9 +248,13 @@ async function leaveNote(
   }
 }
 
+const REASON_READS = 3;
+const REASON_READ_WAIT_MS = 250;
+
 // The note of a customer's message given to the team because one of these agents, which should answer it,
 // has no model credential to run with. Null when that is not the reason, or when a note of a failed turn is
-// recent enough to stand for this one. The conversation is open by now, so nothing here fails it.
+// recent enough to stand for this one. The conversation is open by now, so nothing here fails it and no
+// retry of the caller's comes back to it: a read that fails is tried again here.
 async function credentialNote(
   tenantId: bigint,
   held: Held,
@@ -263,24 +267,33 @@ async function credentialNote(
     conversationId: held.chatwootConversationId,
     threadId: held.threadId,
   };
-  try {
-    for (const agentId of agentIds)
-      if (agentId != null && (await onlyItsCredential(held, agentId, at, base)))
-        return (await claimFailureNotice({
-          ...at,
-          chatwootConversationId: at.conversationId,
-          base,
-        }))
-          ? noteText(new ModelCredentialUnavailableError().message, true)
-          : null;
-  } catch (err) {
-    logger.warn(
-      "conversations: could not read why an agent did not answer (conv=%s): %s",
-      String(held.chatwootConversationId),
-      err instanceof Error ? err.message : String(err),
-    );
+  for (let attempt = 1; ; attempt++) {
+    try {
+      for (const agentId of agentIds)
+        if (
+          agentId != null &&
+          (await onlyItsCredential(held, agentId, at, base))
+        )
+          return (await claimFailureNotice({
+            ...at,
+            chatwootConversationId: at.conversationId,
+            base,
+          }))
+            ? noteText(new ModelCredentialUnavailableError().message, true)
+            : null;
+      return null;
+    } catch (err) {
+      logger.warn(
+        "conversations: could not read why an agent did not answer (conv=%s, attempt %d of %d): %s",
+        String(held.chatwootConversationId),
+        attempt,
+        REASON_READS,
+        err instanceof Error ? err.message : String(err),
+      );
+      if (attempt === REASON_READS) return null;
+      await Bun.sleep(REASON_READ_WAIT_MS * attempt);
+    }
   }
-  return null;
 }
 
 // Whether the agent would answer here but for its model credential.

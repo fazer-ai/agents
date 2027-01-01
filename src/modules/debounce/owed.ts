@@ -89,7 +89,7 @@ export async function passedOn(
 ): Promise<boolean> {
   const conv = await db.conversation.findUnique({
     where: { id: p.conversationDbId },
-    select: { handoverId: true, handover: { select: { endReason: true } } },
+    select: { handoverId: true },
   });
   if (conv === null || conv.handoverId === null) return false;
   if (conv.handoverId !== p.as.handoverId)
@@ -98,8 +98,12 @@ export async function passedOn(
       (await owedNow(db, p)) !== null
     );
   // Given back, the last handover is still this one.
+  const last = await db.conversationHandover.findUnique({
+    where: { id: conv.handoverId },
+    select: { endReason: true },
+  });
   if (
-    conv.handover?.endReason === "RETURNED" &&
+    last?.endReason === "RETURNED" &&
     !(await answeredBy(db, p.conversationDbId, p.as.agentId))
   )
     return true;
@@ -188,13 +192,19 @@ export async function claimBeside(
 }
 
 // The reply those claims were for is over, whatever became of it: like every reply, it is not sent twice.
+// By its name, since the next agent can have claimed the same messages by now for its own.
 export async function settleClaimed(
   db: ScopedDb,
-  p: { conversationDbId: bigint; messageIds: readonly number[] },
+  p: {
+    conversationDbId: bigint;
+    messageIds: readonly number[];
+    reply: string | null;
+  },
 ): Promise<void> {
   await db.$executeRaw`
     UPDATE handover_messages SET state = 'SETTLED'
      WHERE conversation_id = ${p.conversationDbId}
+       AND claimed_reply IS NOT DISTINCT FROM ${p.reply}::uuid
        AND message_id = ANY(${[...p.messageIds]}::int[])
        AND state = 'CLAIMED'`;
 }

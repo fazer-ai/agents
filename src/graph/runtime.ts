@@ -443,7 +443,8 @@ export interface RuntimeDeps {
   }) => Promise<
     // `closed` rides with `false` because the caller writes the `handoff` line from it; a
     // second read would describe another moment (the rule `describeClosedGate` states).
-    { ours: true } | { ours: false; closed: GateCloseDetail | null }
+    | { ours: true; handoverId?: bigint | null }
+    | { ours: false; closed: GateCloseDetail | null }
   >;
 }
 
@@ -1160,6 +1161,7 @@ async function runClaimingTurn(
         settleClaimed(db, {
           conversationDbId: target.conversationDbId,
           messageIds: [...target.messageIds, ...also],
+          reply: replyClaim,
         }),
       ).catch((err) => {
         logger.warn(
@@ -1230,9 +1232,12 @@ async function wentToAnother(
     loaded: { conversationDbId, handoverId, agentId },
   }: RunTurnBodyParams,
   ask = passedOn,
+  // The conversation's last handover, when the caller has just read it. Null is one never handed over.
+  last?: bigint | null,
 ): Promise<boolean> {
   if (conversationDbId === null) return false;
   if (handedOverHere(conversationDbId) !== null) return true;
+  if (last === null) return false;
   return runScopedOn(base ?? basePrisma, sysCtx(tenantId), (db) =>
     ask(db, { conversationDbId, as: { agentId, handoverId } }),
   );
@@ -2613,6 +2618,7 @@ async function runScopedTurnBody(
               calledOff = true;
               return null;
             }
+            let lastHandover: bigint | null | undefined;
             // NOTE: Who owns the conversation, after a wait that can last the whole ceiling: the model
             // and its tools run below, and the post-generation recheck cannot undo their side effects.
             // Only where a wait can happen (`turnWaitUntil`, not a count of waits, since
@@ -2635,7 +2641,7 @@ async function runScopedTurnBody(
                   { err, conv: conversationId },
                   "turn: ownership after the wait could not be read; carrying on rather than standing the turn down",
                 );
-                return { ours: true as const };
+                return { ours: true as const, handoverId: undefined };
               });
               if (!posse.ours) {
                 // NOTE: The same `handoff` line every closed ownership gate writes, from the detail
@@ -2651,20 +2657,23 @@ async function runScopedTurnBody(
                 takenOverUnread = true;
                 return null;
               }
+              lastHandover = posse.handoverId;
             }
             // NOTE: Handed over by the turn it waited for, the message is the new agent's to answer, with
             // its words or, a voice note, without them. Fail-open, as above.
             if (
               (turnWaitUntil !== null || params.waitedBeforeInvoke === true) &&
-              (await wentToAnother(params, passedOnToAnother).catch(
-                (err: unknown) => {
-                  logger.warn(
-                    { err, conv: conversationId },
-                    "turn: whether the conversation was handed over during the wait could not be read; carrying on",
-                  );
-                  return false;
-                },
-              ))
+              (await wentToAnother(
+                params,
+                passedOnToAnother,
+                lastHandover,
+              ).catch((err: unknown) => {
+                logger.warn(
+                  { err, conv: conversationId },
+                  "turn: whether the conversation was handed over during the wait could not be read; carrying on",
+                );
+                return false;
+              }))
             ) {
               takenOverUnread = true;
               return null;

@@ -165,7 +165,8 @@ export async function endHandoverOfUnable(
 
 // Under the conversation's lock. The turn that hands over knows what it leaves, whatever it has already
 // said. From anywhere else, a message whose reply was claimed is answered or being answered, and stays so:
-// only one nobody closed, or closed by choosing silence, is owed.
+// only one nobody closed, or closed by choosing silence, is owed. From before the marks per message, which
+// begin above `reply_claim_floor_message_id`, the last reply claimed is what says so.
 export async function owe(
   db: ScopedDb,
   p: {
@@ -198,7 +199,15 @@ export async function owe(
         JOIN reply_dispensals d ON d.conversation_id = ${conversationDbId}
                                AND x <= d.to_message_id
                                AND (d.from_message_id IS NULL OR x > d.from_message_id)
-       WHERE ${none}`;
+       WHERE ${none}
+      UNION
+      SELECT x AS id
+        FROM unnest(${ids}::int[]) AS x
+        JOIN conversations c ON c.id = ${conversationDbId}
+       WHERE x <= c.last_replied_message_id
+         AND x <= COALESCE(c.reply_claim_floor_message_id, c.last_replied_message_id)
+         AND NOT EXISTS (SELECT 1 FROM message_reply_claims r
+                          WHERE r.conversation_id = c.id AND r.message_id = x)`;
     const theirs = new Set(taken.map((r) => r.id));
     ids = ids.filter((id) => !theirs.has(id));
     if (ids.length === 0) return [];

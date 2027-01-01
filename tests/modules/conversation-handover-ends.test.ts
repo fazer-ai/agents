@@ -480,6 +480,28 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("B hands it on and says its last line as C starts to answer: what C is sending stays C's", async () => {
+      const { c, m1 } = await owed();
+      const reply = crypto.randomUUID();
+      w.duringModel(async (who) => {
+        if (who !== "B") return;
+        w.duringModel(null);
+        expect(await w.handOver(c, "B", "C", [m1])).toMatchObject({ ok: true });
+      });
+      w.onSend(async (who) => {
+        if (who === "B")
+          await suDb.handoverMessage.updateMany({
+            where: { conversationId: c.id },
+            data: { state: "CLAIMED", claimedReply: reply },
+          });
+      });
+      await w.settle1();
+      expect(w.answers(c.number)).toEqual(["B"]);
+      expect((await w.row(c.id)).handoverMessages).toMatchObject([
+        { state: "CLAIMED", claimedReply: reply },
+      ]);
+    });
+
     test("snoozed by a person: B does not answer it, and nobody is called", async () => {
       const { c } = await owed();
       await w.move(c, { status: "snoozed" });

@@ -625,7 +625,9 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
     });
 
     test("whether it was handed over could not be read: the one who has it answers", async () => {
-      const c = await waiting(() => {
+      const c = await waiting(async (at) => {
+        await w.handOver(at, "A", "B");
+        await w.handOver(at, "B", "A");
         w.says(null);
         lostRead = true;
       });

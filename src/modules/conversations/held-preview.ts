@@ -140,13 +140,24 @@ async function countHeldMoves(
         ],
       },
     }));
+  // Nobody's, and the customer wrote a moment ago: the inbox's new agent is who answers it.
+  const unassigned: Prisma.ConversationWhereInput = {
+    AND: [
+      stays,
+      answers,
+      { OR: [{ assigneeType: null }, { assigneeId: null }] },
+    ],
+  };
+  const gained = binding
+    ? (await waited(unassigned, now)) - (await waited(unassigned, before))
+    : 0;
   const left =
     (await waited({ AND: [stays, answers] }, before)) +
     (mode === "test"
       ? (await waited({ AND: [stays, { testActivatedAt: null }] }, now)) -
         (await quiet({ testActivatedAt: null }))
       : 0);
-  return { team: count - agent + left, agent };
+  return { team: count - agent + left, agent: agent + gained };
 }
 
 function asPreview(split: { team: number; agent: number }): HeldPreview {

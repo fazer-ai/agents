@@ -13,11 +13,13 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { resolveGraphThreadId } from "@/graph/checkpointer";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
+import * as threadClaim from "@/graph/thread-claim";
 import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { asProviderFailure } from "@/lib/provider-failure";
 import { updateAgent } from "@/modules/agents/service";
 import { bindInbox } from "@/modules/chatwoot/management";
 import * as failureNote from "@/modules/conversations/failure-note";
+import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { botOf, handoverWorld } from "../utils/handover-world";
 import { until } from "../utils/poll";
@@ -32,6 +34,8 @@ let su: PrismaClient | undefined;
 let app: PrismaClient | undefined;
 // How many of the next reads of a credential fail.
 let failingReads = 0;
+// Whether those that fail are only the ones from here on.
+let failFrom: () => boolean = () => true;
 if (appUrl && suUrl) {
   try {
     su = new PrismaClient({
@@ -44,7 +48,7 @@ if (appUrl && suUrl) {
       query: {
         vaultEntry: {
           findFirst: async ({ args, query }) => {
-            if (failingReads > 0) {
+            if (failingReads > 0 && failFrom()) {
               failingReads -= 1;
               throw new Error("the database went away");
             }
@@ -88,6 +92,7 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
   ];
   beforeEach(async () => {
     failingReads = 0;
+    failFrom = () => true;
     await w.reset();
   });
   afterAll(async () => {
@@ -312,6 +317,48 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
         expect(notes(c)).toHaveLength(1);
         expect(w.asked).toEqual([]);
       });
+    });
+
+  for (const [how, data] of [
+    ["switched off", { enabled: false }],
+    ["put to monitor", { mode: "monitoring" }],
+  ] as const)
+    test(`gone, and the agent ${how} while the second message waits its turn: as with it in place`, async () => {
+      await debounce(false);
+      const waits = spyOn(threadClaim, "waitForTurnToClear");
+      const outcome = async (breaks: boolean) => {
+        const key = await ownKey();
+        const c = await w.conversation();
+        let second: Promise<unknown> | null = null;
+        w.duringModel(async () => {
+          w.duringModel(null);
+          if (breaks) await GONE.deleted?.(key);
+          const before = waits.mock.calls.length;
+          second = w.write(c, "E aceita boleto?");
+          await arrived(c);
+          await until(
+            "the second turn to wait for this one",
+            async () => waits.mock.calls.length > before,
+          );
+          await agentA(data);
+        });
+        await w.write(c, "Qual o preço?");
+        // Ahead of the pass that opens what a switched-off agent left.
+        await second;
+        await w.settle();
+        await agentA({ enabled: true, mode: "production" });
+        return {
+          status: w.cw.at(c.number).status,
+          notes: notes(c),
+          answers: w.answers(c.number),
+        };
+      };
+      try {
+        const inPlace = await outcome(false);
+        expect(await outcome(true)).toEqual(inPlace);
+      } finally {
+        waits.mockRestore();
+      }
     });
 
   test("put in test between the message and the flush: nothing is opened", async () => {
@@ -590,6 +637,47 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
       await w.settle();
       if (waiting) return toldTheTeam(c);
       expect(w.answers(c.number)).toEqual(["A"]);
+      expect(notes(c)).toEqual([]);
+    });
+
+  for (const [failing, told] of [
+    [1, true],
+    [Number.POSITIVE_INFINITY, false],
+  ] as const)
+    test(`the reason cannot be read ${told ? "once" : "at all"} after the opening: ${told ? "it is read again, and the team is told" : "the team has it all the same"}`, async () => {
+      const c = await w.conversation(botOf("A"));
+      await w.write(c, "Qual o preço?");
+      await suDb.schedulerJob.deleteMany({ where: { tenantId: w.tenantId } });
+      await suDb.agent.update({
+        where: { id: w.agent.C },
+        data: {
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: "vault:999999999",
+          },
+        },
+      });
+      failFrom = () => w.cw.at(c.number).status === "open";
+      failingReads = failing;
+      await bindInbox(
+        w.ctx,
+        w.inbox.X,
+        w.agent.C,
+        { makeClient: w.makeClient as never },
+        appDb,
+      );
+      expect(
+        await releaseHeldConversation({
+          tenantId: w.tenantId,
+          conversationDbId: c.id,
+          base: appDb,
+          makeClient: w.makeClient as never,
+        }),
+      ).toBe("team");
+      expect(failingReads).toBe(told ? 0 : Number.POSITIVE_INFINITY);
+      if (told) return toldTheTeam(c);
+      expect(w.cw.at(c.number).status).toBe("open");
       expect(notes(c)).toEqual([]);
     });
 

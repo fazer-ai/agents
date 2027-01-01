@@ -2954,8 +2954,11 @@ async function runScopedTurnBody(
 
     // Past every stand-down, so a message somebody else answers calls nobody, and ahead of the tools and
     // the model, which cannot be built.
-    if (loaded.modelCredentialUnavailable)
+    if (loaded.modelCredentialUnavailable) {
+      // Switched off or set to monitor during the wait, it owes nobody an answer.
+      if (await writeCalledOff()) return standDown();
       throw new ModelCredentialUnavailableError();
+    }
     const { graph, callbacks, toolLogger } = await setUpInvoke();
 
     // The per-conversation turn limit, before any model call: past it the other side is most likely

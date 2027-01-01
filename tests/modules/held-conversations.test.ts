@@ -3312,7 +3312,7 @@ describe.skipIf(!dbUp)(
         expect((await jobOf(inboxId))?.status).toBe("DONE");
       });
 
-    test("an agent that will not answer now: the number counts the recent ones it leaves waiting too", async () => {
+    test("the recent ones left waiting are counted for the team by an agent that will not answer now, and for one that will", async () => {
       await waiting(807, { type: null, id: null });
       await suDb.agent.update({
         where: { id: agentB },
@@ -3327,8 +3327,8 @@ describe.skipIf(!dbUp)(
         data: { mode: "production" },
       });
       expect(await previewInboxChange(ctx, inboxId, agentB, appDb)).toEqual({
-        count: 0,
-        goesTo: "team",
+        count: 1,
+        goesTo: "agent",
       });
     });
 

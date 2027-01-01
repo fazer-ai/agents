@@ -56,6 +56,7 @@ export const OWNERSHIP_PROJECTION = {
   chatwootStatusAt: true,
   chatwootOwnershipChangedAt: true,
   consoleWriteAtMessageId: true,
+  handoverId: true,
 } as const;
 
 // Whether the bot still owns this conversation, read fresh from the mirror. One speller for the
@@ -90,6 +91,8 @@ export async function conversationOwnershipNow(p: {
       // the source's message sequence (./console-write-order.ts). `statusAt` cannot answer for it,
       // because that write left every version mark where the pre-click state put them.
       consoleWriteAtMessageId: number | null;
+      // The conversation's last handover, open or ended.
+      handoverId: bigint | null;
     }
   | { ours: false; closed: GateCloseDetail | null }
 > {
@@ -124,6 +127,7 @@ export async function conversationOwnershipNow(p: {
         assigneeType: conv?.assigneeType ?? null,
         assigneeId: conv?.assigneeId ?? null,
         consoleWriteAtMessageId: conv?.consoleWriteAtMessageId ?? null,
+        handoverId: conv?.handoverId ?? null,
       }
     : {
         ours: false,

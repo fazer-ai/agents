@@ -22,7 +22,7 @@ import {
   unansweredSince,
 } from "./held";
 import { HANDED_OVER } from "./responder";
-import { outOfHours, whyNotRunnable } from "./runnable";
+import { answersNothingNow, whyNotRunnable } from "./runnable";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
 // the MCP previews all read this. The number comes from the same definition the pass uses (./held.ts),
@@ -123,7 +123,7 @@ async function countHeldMoves(
       team: count - (await quiet({})) + (await waited(stays, now)),
       agent: 0,
     };
-  const before = (await outOfHours(db, responder.agentId, now))
+  const before = (await answersNothingNow(db, responder.agentId, inbox.id, now))
     ? now
     : new Date(now.getTime() - ANSWER_LOOKBACK_MS);
   const taken = await db.conversation.count({
@@ -140,13 +140,24 @@ async function countHeldMoves(
         ],
       },
     }));
+  // Nobody's, and the customer wrote a moment ago: the inbox's new agent is who answers it.
+  const unassigned: Prisma.ConversationWhereInput = {
+    AND: [
+      stays,
+      answers,
+      { OR: [{ assigneeType: null }, { assigneeId: null }] },
+    ],
+  };
+  const gained = binding
+    ? (await waited(unassigned, now)) - (await waited(unassigned, before))
+    : 0;
   const left =
     (await waited({ AND: [stays, answers] }, before)) +
     (mode === "test"
       ? (await waited({ AND: [stays, { testActivatedAt: null }] }, now)) -
         (await quiet({ testActivatedAt: null }))
       : 0);
-  return { team: count - agent + left, agent };
+  return { team: count - agent + left, agent: agent + gained };
 }
 
 function asPreview(split: { team: number; agent: number }): HeldPreview {

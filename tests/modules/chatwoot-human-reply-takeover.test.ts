@@ -239,6 +239,8 @@ describe("the ownership fence's projection", () => {
         "chatwootStatusAt",
         // where the status or holder last moved, which is what "a later decision" means
         "chatwootOwnershipChangedAt",
+        // whether it was ever handed to another agent, so who answers it is asked only then
+        "handoverId",
         // whether it is still open to the bot at all
         "status",
       ].sort(),

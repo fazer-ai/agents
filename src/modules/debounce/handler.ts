@@ -2238,7 +2238,12 @@ async function passFromUnable(p: {
     base,
     makeClient: deps?.makeClient,
   };
-  const owed = await openOwedForTeam({ ...at, agentBotId: p.agentBotId, deps });
+  const owed = await openOwedForTeam({
+    ...at,
+    agentBotId: p.agentBotId,
+    inboxAgentTried: true,
+    deps,
+  });
   if (owed === "sending") return whileSending();
   if (owed === "nothing") {
     const messageId = await customerWaitingOn(at);
@@ -2246,7 +2251,7 @@ async function passFromUnable(p: {
       await releaseHeldConversation({
         ...at,
         announceAs: p.agentBotId,
-        unanswered: { messageId, late: false },
+        unanswered: { messageId, late: false, inboxAgentTried: true },
       });
   }
   return { outcome: "done" };
@@ -2273,6 +2278,7 @@ async function openOwedForTeam(p: {
   agentBotId: number | null;
   // Said to the team with it.
   note?: string;
+  inboxAgentTried?: boolean;
   base: PrismaClient;
   deps?: RuntimeDeps;
 }): Promise<"sending" | "nothing" | null> {
@@ -2293,7 +2299,13 @@ async function openOwedForTeam(p: {
   await releaseHeldConversation({
     ...at,
     announceAs: p.agentBotId,
-    unanswered: { messageId, late: false, owed: true, note: p.note },
+    unanswered: {
+      messageId,
+      late: false,
+      owed: true,
+      note: p.note,
+      inboxAgentTried: p.inboxAgentTried,
+    },
   });
   return null;
 }

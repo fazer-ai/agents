@@ -248,18 +248,15 @@ async function leaveNote(
   }
 }
 
-// The note of a customer's message given to the team because the agent that should answer it, or the
-// inbox's when it was handed to another, has no model credential to run with. Null when that is not the
-// reason, or when a note of a failed turn is recent enough to stand for this one. The conversation is
-// open by now, so nothing here fails it.
+// The note of a customer's message given to the team because one of these agents, which should answer it,
+// has no model credential to run with. Null when that is not the reason, or when a note of a failed turn is
+// recent enough to stand for this one. The conversation is open by now, so nothing here fails it.
 async function credentialNote(
   tenantId: bigint,
   held: Held,
+  agentIds: Array<bigint | null | undefined>,
   base: PrismaClient,
 ): Promise<string | null> {
-  const agentIds = new Set(
-    [held.responder?.agentId, held.inboxAgentId].filter((id) => id != null),
-  );
   const at = {
     tenantId,
     instanceId: held.chatwootInstanceId,
@@ -268,7 +265,7 @@ async function credentialNote(
   };
   try {
     for (const agentId of agentIds)
-      if (await onlyItsCredential(held, agentId, at, base))
+      if (agentId != null && (await onlyItsCredential(held, agentId, at, base)))
         return (await claimFailureNotice({
           ...at,
           chatwootConversationId: at.conversationId,
@@ -444,6 +441,8 @@ export async function releaseHeldConversation(p: {
     late: boolean;
     owed?: true;
     note?: string;
+    // Handed to another agent, and the inbox's was asked to answer in its place and cannot.
+    inboxAgentTried?: boolean;
   };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
@@ -484,6 +483,7 @@ export async function releaseHeldConversation(p: {
   for (let attempt = 0; attempt < 2; attempt++) {
     const held = await read();
     if (held === null || held.destination === "stays") return "stays";
+    let refusedWaiting = false;
     let reason = held.acted
       ? "turn_cut_after_action"
       : held.waited || p.unanswered?.late
@@ -514,6 +514,15 @@ export async function releaseHeldConversation(p: {
           )
             throw err;
           reason = "agent_cannot_answer";
+          // Asked before it opens, which ends the wait.
+          refusedWaiting =
+            err.translationKey === "errors.returnAgentNotRunnable" &&
+            (await customerWaitingOn({
+              tenantId,
+              conversationDbId: held.id,
+              base,
+              ...deps,
+            }).catch(() => null)) !== null;
         }
       }
       const token =
@@ -563,7 +572,17 @@ export async function releaseHeldConversation(p: {
         : p.unanswered?.late
           ? OVERDUE_NOTE
           : (p.unanswered?.note ??
-            (p.unanswered ? await credentialNote(tenantId, held, base) : null));
+            (p.unanswered || refusedWaiting
+              ? await credentialNote(
+                  tenantId,
+                  held,
+                  [
+                    held.responder?.agentId,
+                    p.unanswered?.inboxAgentTried ? held.inboxAgentId : null,
+                  ],
+                  base,
+                )
+              : null));
       if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {

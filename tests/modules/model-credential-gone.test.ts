@@ -16,9 +16,10 @@ import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { asProviderFailure } from "@/lib/provider-failure";
 import { updateAgent } from "@/modules/agents/service";
+import { bindInbox } from "@/modules/chatwoot/management";
 import * as failureNote from "@/modules/conversations/failure-note";
 import { dbProbeFailed } from "@/tests/db-gate";
-import { handoverWorld } from "../utils/handover-world";
+import { botOf, handoverWorld } from "../utils/handover-world";
 import { until } from "../utils/poll";
 
 // An agent that is on and should answer, with no credential its model can use: the customer waits on
@@ -131,6 +132,24 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
         data: { kind: "google_oauth", secret: encryptJson({ a: 1 }) },
       }),
   };
+  // A schedule that opens on another day.
+  const neverNow = async () =>
+    (
+      await suDb.businessHours.create({
+        data: {
+          tenantId: w.tenantId,
+          name: crypto.randomUUID(),
+          timezone: "UTC",
+          windows: [
+            {
+              day: (new Date().getUTCDay() + 3) % 7,
+              start: "09:00",
+              end: "10:00",
+            },
+          ],
+        },
+      })
+    ).id;
   const gone = async () => GONE.deleted?.(await ownKey());
   const notes = (c: Conv) =>
     w.cw.notes.filter((n) => n.id === c.number).map((n) => n.content);
@@ -225,23 +244,7 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
       });
 
       // Each of them leaves the conversation as it does with the credential in place.
-      const closed = async () => {
-        const { id } = await suDb.businessHours.create({
-          data: {
-            tenantId: w.tenantId,
-            name: crypto.randomUUID(),
-            timezone: "UTC",
-            windows: [
-              {
-                day: (new Date().getUTCDay() + 3) % 7,
-                start: "09:00",
-                end: "10:00",
-              },
-            ],
-          },
-        });
-        await agentA({ businessHoursId: id });
-      };
+      const closed = async () => agentA({ businessHoursId: await neverNow() });
       const QUIET: Record<string, () => Promise<unknown>> = {
         off: () => agentA({ enabled: false }),
         "only watching": () => agentA({ mode: "monitoring" }),
@@ -559,6 +562,51 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
       if (told) return toldTheTeam(c);
       expect(notes(c).join()).not.toContain(WHY);
     });
+
+  for (const waiting of [true, false])
+    test(`the inbox goes to an agent without it, ${waiting ? "a customer waiting: the team is told why" : "nobody waiting: no note"}`, async () => {
+      const c = await w.conversation(botOf("A"));
+      await w.write(c, "Qual o preço?");
+      if (waiting)
+        await suDb.schedulerJob.deleteMany({ where: { tenantId: w.tenantId } });
+      else await w.settle();
+      await suDb.agent.update({
+        where: { id: w.agent.C },
+        data: {
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: "vault:1",
+          },
+        },
+      });
+      await bindInbox(
+        w.ctx,
+        w.inbox.X,
+        w.agent.C,
+        { makeClient: w.makeClient as never },
+        appDb,
+      );
+      await w.settle();
+      if (waiting) return toldTheTeam(c);
+      expect(w.answers(c.number)).toEqual(["A"]);
+      expect(notes(c)).toEqual([]);
+    });
+
+  test("handed to an agent that is well and closed for now: the inbox's agent is not blamed", async () => {
+    await suDb.agent.update({
+      where: { id: w.agent.B },
+      data: { businessHoursId: await neverNow() },
+    });
+    const c = await w.conversation();
+    const id = await w.write(c, "Qual o preço?");
+    await suDb.schedulerJob.deleteMany({ where: { tenantId: w.tenantId } });
+    await w.handOver(c, "A", "B", [id]);
+    await gone();
+    await w.settle();
+    expect(w.cw.at(c.number).status).toBe("open");
+    expect(notes(c).join()).not.toContain(WHY);
+  });
 
   // The provider whose key is optional: an empty one is not what says it cannot run.
   test("handed to an agent of an OpenAI-compatible endpoint: the inbox's agent answers", async () => {

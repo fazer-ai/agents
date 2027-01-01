@@ -1843,11 +1843,11 @@ describe.skipIf(!dbUp)("a conversation handed to another agent", () => {
       const c = await w.conversation();
       expect(await w.handOver(c, "A", "B")).toEqual({
         ok: false,
-        reason: "cannot-answer",
+        reason: "off",
       });
       expect(await w.handOver(c, "A", "C")).toEqual({
         ok: false,
-        reason: "cannot-answer",
+        reason: "only-watches",
       });
       expect(await w.handOver(c, "A", "A")).toEqual({
         ok: false,

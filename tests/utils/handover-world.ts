@@ -466,6 +466,7 @@ export async function handoverWorld(p: {
       from: Who,
       to: Who,
       messageIds: number[] = [],
+      askedBy?: { userId: bigint | null },
     ) =>
       handOverConversation({
         tenantId,
@@ -473,6 +474,7 @@ export async function handoverWorld(p: {
         fromAgentId: agent[from],
         toAgentId: agent[to],
         messageIds,
+        ...(askedBy ? { askedBy } : {}),
         base: app,
       }),
 

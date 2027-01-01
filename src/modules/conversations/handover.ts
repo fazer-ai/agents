@@ -1,11 +1,10 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
-import { isMonitoring } from "@/modules/agents/mode";
 import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
+import { type CannotTake, TAKEN_SELECT, whyCannotTake } from "./handover-taker";
 import { ourBotIds } from "./held";
 import { loadedResponder, responderBot, responderSelect } from "./responder";
-import { whyNotRunnable } from "./runnable";
 import { noteHandedOver, runsInTurnOf } from "./turn-scope";
 
 // HANDS A CONVERSATION FROM THE AGENT THAT ANSWERS IT TO ANOTHER (docs/chatwoot.md, "A conversation handed
@@ -20,10 +19,10 @@ export type HandoverRefusal =
   // another vendor's bot holds it.
   | "not-the-responder"
   | "not-held-by-us"
-  // The agent it would go to is the same one, or does not exist here, is off, only watches, answers calls
-  // and not messages, has no bot on this account, or its model cannot be built (its credential was deleted).
+  // The agent it would go to is the same one, or cannot take it (./handover-taker.ts).
   | "same-agent"
-  | "cannot-answer";
+  | "no-such-agent"
+  | CannotTake;
 
 export type HandoverResult =
   | {
@@ -34,121 +33,171 @@ export type HandoverResult =
     }
   | { ok: false; reason: HandoverRefusal };
 
+// A person who asked for it, null when the caller has no account of its own (an API key).
+export interface AskedByPerson {
+  userId: bigint | null;
+}
+
 export async function handOverConversation(p: {
   tenantId: bigint;
   conversationDbId: bigint;
   fromAgentId: bigint;
   toAgentId: bigint;
   messageIds: readonly number[];
+  // Of those, the ones whose reply was claimed and never went out (./unanswered.ts).
+  lost?: readonly number[];
+  // Left out, the agent that answers is who hands it over.
+  askedBy?: AskedByPerson;
   base?: PrismaClient;
 }): Promise<HandoverResult> {
   const { tenantId, conversationDbId, fromAgentId, toAgentId } = p;
   if (fromAgentId === toAgentId) return { ok: false, reason: "same-agent" };
   const base = p.base ?? basePrisma;
   const ctx: TenantContext = { tenantId, userId: null, role: "TENANT_ADMIN" };
-  let ourBots = new Set<number>();
+  let ourBots: ReadonlySet<number> = new Set();
   const done = await runScopedOn(
     base,
     ctx,
     async (db): Promise<HandoverResult> => {
-      // The conversation, then the agent, then its inbox: the order in which whoever stops an agent or
-      // changes an inbox takes them, so what is read here holds until this commits.
-      await db.$queryRaw`SELECT id FROM conversations WHERE id = ${conversationDbId} FOR UPDATE`;
-      await db.$queryRaw`SELECT id FROM agents WHERE id = ${toAgentId} FOR SHARE`;
-      await db.$queryRaw`
-        SELECT i.id FROM inboxes i JOIN conversations c ON c.inbox_id = i.id
-         WHERE c.id = ${conversationDbId} FOR SHARE OF i`;
-      const conv = await db.conversation.findUnique({
-        where: { id: conversationDbId },
-        select: {
-          status: true,
-          assigneeType: true,
-          assigneeId: true,
-          threadId: true,
-          chatwootInstanceId: true,
-          chatwootConversationId: true,
-          ...responderSelect({ id: true }),
-        },
-      });
-      const now = loadedResponder(conv);
-      if (!conv || now.agentId !== fromAgentId)
+      const conv = await lockToHandOver(db, conversationDbId, toAgentId);
+      if (!conv || conv.responder.agentId !== fromAgentId)
         return { ok: false, reason: "not-the-responder" };
-      const { assigneeType, assigneeId } = conv;
-      ourBots = await ourBotIds(db, conv.chatwootInstanceId);
-      if (
-        conv.status !== "pending" ||
-        (assigneeType !== null &&
-          (assigneeType !== "AgentBot" ||
-            (assigneeId !== null && !ourBots.has(assigneeId))))
-      )
-        return { ok: false, reason: "not-held-by-us" };
-      const to = await db.agent.findUnique({
-        where: { id: toAgentId },
-        select: { enabled: true, mode: true, kind: true, settings: true },
+      ourBots = conv.ourBots;
+      if (!conv.ours) return { ok: false, reason: "not-held-by-us" };
+      const reason = await whyCannotTake(db, {
+        tenantId,
+        conversation: { ...conv, inbox: conv.responder.inbox },
+        agentId: toAgentId,
+        answersNow: p.askedBy !== undefined,
+        base,
       });
-      const bot = await responderBot(db, conv.chatwootInstanceId, toAgentId);
-      if (
-        !to?.enabled ||
-        isMonitoring(to.mode) ||
-        to.kind !== "text" ||
-        bot === null ||
-        (await whyNotRunnable(db, {
-          tenantId,
-          instanceId: conv.chatwootInstanceId,
-          conversationId: conv.chatwootConversationId,
-          agentId: toAgentId,
-          threadId: conv.threadId,
-        })) !== null
-      )
-        return { ok: false, reason: "cannot-answer" };
-
-      const givesBack = now.inboxAgentId === toAgentId;
-      if (now.handover?.open)
-        await db.conversationHandover.update({
-          where: { id: now.handover.id },
-          data: {
-            endedAt: new Date(),
-            endReason: givesBack ? "RETURNED" : "HANDED_ON",
-          },
-        });
-      const handoverId =
-        givesBack && now.handover
-          ? now.handover.id
-          : (
-              await db.conversationHandover.create({
-                data: {
-                  tenantId,
-                  conversationId: conversationDbId,
-                  inboxId: now.inbox.id,
-                  fromAgentId,
-                  toAgentId,
-                },
-                select: { id: true },
-              })
-            ).id;
-      await db.conversation.update({
-        where: { id: conversationDbId },
-        data: { handoverId },
-      });
-      const owed = await owe(db, {
-        ...p,
-        handoverId,
-        reopens: runsInTurnOf(conversationDbId) ? "any" : "silence",
-      });
-      if (owed.length > 0)
-        await armDebounceOn(db, {
-          tenantId,
-          threadId: conv.threadId,
-          agentBotId: bot.chatwootAgentBotId,
-          cfg: owedArmConfig(to.settings),
-          lastMessageId: Math.max(...owed),
-        });
+      if (reason !== null) return { ok: false, reason };
+      const handoverId = await startHandover(db, conv, { ...p, fromAgentId });
+      const owed = await leaveOwed(db, conv, { ...p, handoverId });
       return { ok: true, handoverId, owed };
     },
   );
   // Past the commit: a turn whose handover was rolled back still answers its own messages.
   if (done.ok) noteHandedOver(conversationDbId, p.messageIds, ourBots);
   return done;
+}
+
+// The conversation, then the agent, then its inbox: the order in which whoever stops an agent or changes an
+// inbox takes them, so what is read here holds until the caller commits. Null when it has no inbox of ours
+// or nobody to answer it. `ours`: it is the agents' to answer, with no person and no other vendor's bot on it.
+export async function lockToHandOver(
+  db: ScopedDb,
+  conversationDbId: bigint,
+  toAgentId: bigint,
+) {
+  await db.$queryRaw`SELECT id FROM conversations WHERE id = ${conversationDbId} FOR UPDATE`;
+  await db.$queryRaw`SELECT id FROM agents WHERE id = ${toAgentId} FOR SHARE`;
+  await db.$queryRaw`
+    SELECT i.id FROM inboxes i JOIN conversations c ON c.inbox_id = i.id
+     WHERE c.id = ${conversationDbId} FOR SHARE OF i`;
+  const conv = await db.conversation.findUnique({
+    where: { id: conversationDbId },
+    select: {
+      ...TAKEN_SELECT,
+      status: true,
+      assigneeType: true,
+      assigneeId: true,
+      ...responderSelect({ id: true, chatwootInboxId: true }),
+    },
+  });
+  const responder = loadedResponder(conv);
+  if (!conv || responder.agentId === null) return null;
+  const { assigneeType, assigneeId } = conv;
+  const ourBots = await ourBotIds(db, conv.chatwootInstanceId);
+  return {
+    ...conv,
+    responder,
+    ourBots,
+    ours:
+      conv.status === "pending" &&
+      (assigneeType === null ||
+        (assigneeType === "AgentBot" &&
+          (assigneeId === null || ourBots.has(assigneeId)))),
+  };
+}
+type Locked = NonNullable<Awaited<ReturnType<typeof lockToHandOver>>>;
+
+// Ends the handover that is open, and starts this one. To the inbox's own agent it gives the conversation
+// back, which is a handover that is over: the last one, or, when there was none, one written as over, since
+// what the agent owes is owed since a handover.
+export async function startHandover(
+  db: ScopedDb,
+  conv: Locked,
+  p: {
+    tenantId: bigint;
+    // Null when it came from the team.
+    fromAgentId: bigint | null;
+    toAgentId: bigint;
+    askedBy?: AskedByPerson;
+  },
+): Promise<bigint> {
+  const { responder } = conv;
+  const givesBack = responder.inboxAgentId === p.toAgentId;
+  if (responder.handover?.open)
+    await db.conversationHandover.update({
+      where: { id: responder.handover.id },
+      data: {
+        endedAt: new Date(),
+        endReason: givesBack ? "RETURNED" : "HANDED_ON",
+      },
+    });
+  if (givesBack && responder.handover) return responder.handover.id;
+  const { id } = await db.conversationHandover.create({
+    data: {
+      tenantId: p.tenantId,
+      conversationId: conv.id,
+      inboxId: responder.inbox.id,
+      fromAgentId: p.fromAgentId,
+      toAgentId: p.toAgentId,
+      origin: p.askedBy ? "PERSON" : "AGENT",
+      requestedByUserId: p.askedBy?.userId ?? null,
+      ...(givesBack ? { endedAt: new Date(), endReason: "RETURNED" } : {}),
+    },
+    select: { id: true },
+  });
+  await db.conversation.update({
+    where: { id: conv.id },
+    data: { handoverId: id },
+  });
+  return id;
+}
+
+// What the customer still waits on is the next agent's, with the job that answers it.
+export async function leaveOwed(
+  db: ScopedDb,
+  conv: Locked,
+  p: {
+    tenantId: bigint;
+    toAgentId: bigint;
+    handoverId: bigint;
+    messageIds: readonly number[];
+    lost?: readonly number[];
+  },
+): Promise<number[]> {
+  const owed = await owe(db, {
+    ...p,
+    conversationDbId: conv.id,
+    reopens: runsInTurnOf(conv.id) ? "any" : "silence",
+  });
+  if (owed.length === 0) return owed;
+  const to = await db.agent.findUnique({
+    where: { id: p.toAgentId },
+    select: { settings: true },
+  });
+  const bot = await responderBot(db, conv.chatwootInstanceId, p.toAgentId);
+  await armDebounceOn(db, {
+    tenantId: p.tenantId,
+    threadId: conv.threadId,
+    agentBotId: bot?.chatwootAgentBotId ?? null,
+    cfg: owedArmConfig(to?.settings),
+    lastMessageId: Math.max(...owed),
+  });
+  return owed;
 }
 
 // The agent it was handed to cannot run at all, which no trigger sees: its credential is not in its row. What
@@ -177,42 +226,16 @@ export async function owe(
     // Which closed messages are owed again: any, by the turn that handed them over, or the ones closed by
     // silence, or none.
     reopens: "any" | "silence" | "none";
+    // Owed whatever closed them: Chatwoot shows that the reply claimed for them never went out.
+    lost?: readonly number[];
   },
 ): Promise<number[]> {
   const { tenantId, conversationDbId, handoverId } = p;
   let ids = [...new Set(p.messageIds)].sort((a, b) => a - b);
   if (ids.length === 0) return [];
   if (p.reopens !== "any") {
-    const none = p.reopens === "none";
-    const taken = await db.$queryRaw<Array<{ id: number }>>`
-      SELECT r.message_id AS id
-        FROM message_reply_claims r
-        LEFT JOIN handover_messages m
-               ON m.conversation_id = r.conversation_id AND m.message_id = r.message_id
-       WHERE r.conversation_id = ${conversationDbId}
-         AND r.message_id = ANY(${ids}::int[])
-         AND (r.reason = 'CLAIMED' OR ${none})
-         AND m.state IS DISTINCT FROM 'OWED'
-      UNION
-      SELECT x AS id
-        FROM unnest(${ids}::int[]) AS x
-        JOIN reply_dispensals d ON d.conversation_id = ${conversationDbId}
-                               AND x <= d.to_message_id
-                               AND (d.from_message_id IS NULL OR x > d.from_message_id)
-       WHERE ${none}
-      UNION
-      SELECT x AS id
-        FROM unnest(${ids}::int[]) AS x
-        JOIN conversations c ON c.id = ${conversationDbId}
-       WHERE x <= c.last_replied_message_id
-         AND x <= COALESCE(c.reply_claim_floor_message_id, c.last_replied_message_id)
-         AND NOT EXISTS (SELECT 1 FROM message_reply_claims r
-                          WHERE r.conversation_id = c.id AND r.message_id = x)
-         AND NOT EXISTS (SELECT 1 FROM reply_dispensals d
-                          WHERE d.conversation_id = c.id AND x <= d.to_message_id
-                            AND (d.from_message_id IS NULL OR x > d.from_message_id))`;
-    const theirs = new Set(taken.map((r) => r.id));
-    ids = ids.filter((id) => !theirs.has(id));
+    const theirs = await closedAmong(db, conversationDbId, ids, p.reopens);
+    ids = ids.filter((id) => !theirs.has(id) || p.lost?.includes(id));
     if (ids.length === 0) return [];
   }
   // Closed for everybody first, by the row any other answer leaves, and the per-message floor with it when
@@ -236,4 +259,42 @@ export async function owe(
                claimed_at = NULL, claimed_by = NULL,
                claimed_reply = NULL, claimed_after_message_id = NULL`;
   return ids;
+}
+
+// Of these messages, the ones a handover from outside a turn leaves closed.
+export async function closedAmong(
+  db: ScopedDb,
+  conversationDbId: bigint,
+  ids: readonly number[],
+  reopens: "silence" | "none",
+): Promise<Set<number>> {
+  const none = reopens === "none";
+  const taken = await db.$queryRaw<Array<{ id: number }>>`
+    SELECT r.message_id AS id
+      FROM message_reply_claims r
+      LEFT JOIN handover_messages m
+             ON m.conversation_id = r.conversation_id AND m.message_id = r.message_id
+     WHERE r.conversation_id = ${conversationDbId}
+       AND r.message_id = ANY(${ids}::int[])
+       AND (r.reason = 'CLAIMED' OR ${none})
+       AND m.state IS DISTINCT FROM 'OWED'
+    UNION
+    SELECT x AS id
+      FROM unnest(${ids}::int[]) AS x
+      JOIN reply_dispensals d ON d.conversation_id = ${conversationDbId}
+                             AND x <= d.to_message_id
+                             AND (d.from_message_id IS NULL OR x > d.from_message_id)
+     WHERE ${none}
+    UNION
+    SELECT x AS id
+      FROM unnest(${ids}::int[]) AS x
+      JOIN conversations c ON c.id = ${conversationDbId}
+     WHERE x <= c.last_replied_message_id
+       AND x <= COALESCE(c.reply_claim_floor_message_id, c.last_replied_message_id)
+       AND NOT EXISTS (SELECT 1 FROM message_reply_claims r
+                        WHERE r.conversation_id = c.id AND r.message_id = x)
+       AND NOT EXISTS (SELECT 1 FROM reply_dispensals d
+                        WHERE d.conversation_id = c.id AND x <= d.to_message_id
+                          AND (d.from_message_id IS NULL OR x > d.from_message_id))`;
+  return new Set(taken.map((r) => r.id));
 }

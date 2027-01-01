@@ -108,7 +108,8 @@ export function McpInstall({
   } else if (selected === "codex") {
     postNote = t(
       "mcp.my.installCodexPost",
-      "Then run codex mcp login fazer-ai to sign in.",
+      "Then run {{command}} to sign in.",
+      { command: `codex mcp login ${MCP_SERVER_ID}` },
     );
   } else if (isOther && !selfRegistration) {
     postNote = t(

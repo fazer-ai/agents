@@ -115,12 +115,38 @@ test("a terminal client is reopened on the same conversation, by its own command
   expect(await copyFor("claude")).toContain("claude --continue");
   const codex = await copyFor("codex");
   expect(codex).toContain("codex resume --last");
-  expect(codex).toContain("codex mcp login fazer-ai");
+  expect(codex).toContain("codex mcp login fazer-ai-agents");
   expect(codex).not.toContain("claude");
   // The command itself listens for the browser to come back, so an ended one has to run again.
   expect(codex).toContain("ended before I approved, run codex mcp login");
-  expect(await copyFor("hermes")).toContain("hermes mcp login fazer-ai");
+  expect(await copyFor("hermes")).toContain("hermes mcp login fazer-ai-agents");
   expect(await copyFor("cursor")).not.toMatch(/claude|codex|hermes/i);
+});
+
+// A person may have several fazer.ai servers in the same client, so a sign-in note that kept another
+// name would send them to a server the command beside it did not add.
+test("the page and the message call the server fazer-ai-agents, in both languages", async () => {
+  for (const language of ["en", "pt-BR"] as const) {
+    for (const selfRegistration of [true, false]) {
+      show(selfRegistration, language);
+      for (const kind of MCP_CLIENTS) {
+        const name = kind === "other" ? /^(Other|Outro)$/ : NAMES[kind];
+        fireEvent.click(screen.getByRole("button", { name }));
+        await act(async () => {
+          fireEvent.click(mainButton());
+        });
+        const page = document.body.textContent ?? "";
+        for (const text of [page, copied.at(-1) ?? ""]) {
+          expect(text).toContain("fazer-ai-agents");
+          expect(text).not.toMatch(/fazer-ai(?!-agents)/);
+          expect(text).not.toContain("{{");
+        }
+        if (kind === "codex" || kind === "hermes")
+          expect(page).toContain(`${kind} mcp login fazer-ai-agents`);
+      }
+      cleanup();
+    }
+  }
 });
 
 test("with self-registration closed, the message asks for the client ID before adding the server", async () => {

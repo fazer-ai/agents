@@ -195,7 +195,7 @@ The MCP UI is a single top-level page `/mcp` (in the nav for every role), not un
 
 ### The copied instructions
 
-The main action of the page copies a message for the person to paste into their agent's conversation, in the language of the screen (`src/client/lib/agentInstructions.ts`). The command or configuration entry alone (`src/client/lib/mcpInstall.ts`), the endpoint and the OAuth and API key details wait in "Set it up by hand", closed.
+The main action of the page copies a message for the person to paste into their agent's conversation, in the language of the screen (`src/client/lib/agentInstructions.ts`). The command or configuration entry alone (`src/client/lib/mcpInstall.ts`), the endpoint and the OAuth and API key details wait in "Set it up by hand", closed. Both call the server `fazer-ai-agents` (`MCP_SERVER_ID`), so the person can tell it from the servers of other fazer.ai products. The name lives only in the person's client: a connection made under another name, such as the `fazer-ai` suggested before, keeps working.
 
 - **It carries the client's own command or entry**, with the address the server reports. A client added to `MCP_CLIENTS` gets the general sign-in step until it has one of its own.
 - **Every restart or sign-in the person does by hand ends with sending "continue"**, since doing it does not give the agent its turn back. Claude Code and Codex are restarted with the command that reopens the same conversation, because a plain restart opens one without the message. Both commands open the folder's latest conversation, so the message names `/resume` for when that is another one.

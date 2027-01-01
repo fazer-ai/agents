@@ -4791,7 +4791,7 @@
       "endpoint": "Endpoint MCP",
       "installAddToFile": "Adicione em {{file}}",
       "installClaudePost": "Depois rode /mcp no Claude Code para entrar.",
-      "installCodexPost": "Depois rode codex mcp login fazer-ai para entrar.",
+      "installCodexPost": "Depois rode {{command}} para entrar.",
       "installHermesLoginPost": "Depois rode {{command}} num terminal novo para entrar, e /reload-mcp no Hermes.",
       "installOther": "Outro",
       "installOtherClientId": "Acrescente o ID de cliente a esta entrada, no campo que o seu cliente tem para isso.",

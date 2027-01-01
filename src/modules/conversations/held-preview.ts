@@ -22,7 +22,7 @@ import {
   unansweredSince,
 } from "./held";
 import { HANDED_OVER } from "./responder";
-import { outOfHours, whyNotRunnable } from "./runnable";
+import { answersNothingNow, whyNotRunnable } from "./runnable";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
 // the MCP previews all read this. The number comes from the same definition the pass uses (./held.ts),
@@ -123,7 +123,7 @@ async function countHeldMoves(
       team: count - (await quiet({})) + (await waited(stays, now)),
       agent: 0,
     };
-  const before = (await outOfHours(db, responder.agentId, now))
+  const before = (await answersNothingNow(db, responder.agentId, inbox.id, now))
     ? now
     : new Date(now.getTime() - ANSWER_LOOKBACK_MS);
   const taken = await db.conversation.count({

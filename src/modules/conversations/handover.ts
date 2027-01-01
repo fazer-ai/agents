@@ -207,7 +207,10 @@ export async function owe(
        WHERE x <= c.last_replied_message_id
          AND x <= COALESCE(c.reply_claim_floor_message_id, c.last_replied_message_id)
          AND NOT EXISTS (SELECT 1 FROM message_reply_claims r
-                          WHERE r.conversation_id = c.id AND r.message_id = x)`;
+                          WHERE r.conversation_id = c.id AND r.message_id = x)
+         AND NOT EXISTS (SELECT 1 FROM reply_dispensals d
+                          WHERE d.conversation_id = c.id AND x <= d.to_message_id
+                            AND (d.from_message_id IS NULL OR x > d.from_message_id))`;
     const theirs = new Set(taken.map((r) => r.id));
     ids = ids.filter((id) => !theirs.has(id));
     if (ids.length === 0) return [];

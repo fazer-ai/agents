@@ -101,7 +101,7 @@ The mark of what was handled can already be past an owed message, since the turn
 
 This is stricter than an ordinary message, whose claim is never given back. The ordinary path does not change.
 
-The turn that hands over knows what it leaves, so any message it names is owed, whatever it already said. A handover asked for from outside that turn cannot know, so a message whose reply was claimed, being sent or long gone, is not owed. One nobody closed, or closed by a chosen silence, is. A conversation answered before the per-message era has no row that says so, so at or below `reply_claim_floor_message_id` (anywhere, while it is null) a message with no row is taken as answered up to `last_replied_message_id`.
+The turn that hands over knows what it leaves, so any message it names is owed, whatever it already said. A handover asked for from outside that turn cannot know, so a message whose reply was claimed, being sent or long gone, is not owed. One nobody closed, or closed by a chosen silence, is. A conversation answered before the per-message era has no row that says so, so at or below `reply_claim_floor_message_id` (anywhere, while it is null) a message with no row is taken as answered up to `last_replied_message_id`, unless a range in `reply_dispensals` says it was closed by silence.
 
 A person taking the conversation settles what is owed, and its claim becomes `DISPENSED`, as for a chosen silence, so the manual re-engage can still answer it. If the agent stopped before its turn, the handover ended and the inbox's agent owes the message. If that one cannot answer either, or ten minutes went by, the pass over held conversations opens the conversation for the team.
 

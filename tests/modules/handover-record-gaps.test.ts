@@ -143,6 +143,37 @@ describe.skipIf(!dbUp)("the handover record", () => {
       });
     });
 
+    test("the first closed by a decision of silence, the second answered since: the first is owed", async () => {
+      const { c, first, second } = await before({
+        lastHandledMessageId: "first",
+        replyClaimFloorMessageId: "first",
+      });
+      await suDb.replyDispensal.create({
+        data: {
+          tenantId: w.tenantId,
+          conversationId: c.id,
+          fromMessageId: null,
+          toMessageId: first,
+        },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId: w.tenantId,
+          conversationId: c.id,
+          messageId: second,
+          reason: "CLAIMED",
+        },
+      });
+      await suDb.conversation.update({
+        where: { id: c.id },
+        data: { lastRepliedMessageId: second },
+      });
+      expect(await w.handOver(c, "A", "B", [first, second])).toMatchObject({
+        ok: true,
+        owed: [first],
+      });
+    });
+
     test("owed by B since a first handover: handed on from outside, it is still owed", async () => {
       const { c, first } = await before({ lastHandledMessageId: "first" });
       expect(await w.handOver(c, "A", "B", [first])).toMatchObject({
@@ -226,8 +257,11 @@ describe.skipIf(!dbUp)("the handover record", () => {
   describe("the inbox goes to C: the number of the conversations with nobody assigned", () => {
     const preview = () =>
       previewInboxChange(w.ctx, w.inbox.X, w.agent.C, appDb);
-    const waiting = async (minutes: number): Promise<Conv> => {
-      const c = await w.conversation(NOBODY);
+    const waiting = async (
+      minutes: number,
+      holder: Parameters<typeof w.conversation>[0] = NOBODY,
+    ): Promise<Conv> => {
+      const c = await w.conversation(holder);
       await w.write(c, "Qual o preço?");
       await suDb.schedulerJob.deleteMany({ where: { tenantId: w.tenantId } });
       await suDb.conversation.update({
@@ -290,6 +324,46 @@ describe.skipIf(!dbUp)("the handover record", () => {
       });
       await waiting(1);
       expect(await preview()).toEqual({ count: 1, goesTo: "team" });
+    });
+
+    describe("C only sends this inbox's customers to the web chat", () => {
+      beforeEach(async () => {
+        const { chatwootInboxId } = await suDb.inbox.findUniqueOrThrow({
+          where: { id: w.inbox.X },
+        });
+        await suDb.agent.update({
+          where: { id: w.agent.C },
+          data: {
+            settings: {
+              channelRedirect: { enabled: true, entryInboxId: chatwootInboxId },
+            },
+          },
+        });
+      });
+
+      for (const [name, holder] of [
+        ["nobody has", NOBODY],
+        ["A's bot has", botOf("A")],
+      ] as const)
+        test(`one ${name}, its customer waiting: the number says the team, and the team gets it`, async () => {
+          const c = await waiting(1, holder);
+          expect(await preview()).toEqual({ count: 1, goesTo: "team" });
+          await bindInbox(
+            w.ctx,
+            w.inbox.X,
+            w.agent.C,
+            { makeClient: w.makeClient as never },
+            appDb,
+          );
+          await w.settle();
+          expect(
+            await suDb.conversation.findUniqueOrThrow({
+              where: { id: c.id },
+              select: { status: true },
+            }),
+          ).toEqual({ status: "open" });
+          expect(w.answers(c.number)).toEqual([]);
+        });
     });
 
     test("nobody waiting: the change moves nothing", async () => {

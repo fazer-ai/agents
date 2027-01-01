@@ -4628,7 +4628,7 @@
       "endpoint": "MCP endpoint",
       "installAddToFile": "Add to {{file}}",
       "installClaudePost": "Then run /mcp inside Claude Code to sign in.",
-      "installCodexPost": "Then run codex mcp login fazer-ai to sign in.",
+      "installCodexPost": "Then run {{command}} to sign in.",
       "installHermesLoginPost": "Then run {{command}} in a new terminal to sign in, and /reload-mcp in Hermes.",
       "installOther": "Other",
       "installOtherClientId": "Add the client ID to this entry, in the field your client has for it.",

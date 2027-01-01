@@ -17,20 +17,25 @@ O `/setup` cria **um** tenant a partir do `companyName` que quem preenche o form
 
 Toda a config do fazer.ai agents (import do agente, vault, tenant-settings, KB, deployment/bind) é **exclusivamente via MCP tools**: elas carregam dry-run + audit + o fence de tenant. Um server MCP recém-adicionado não aparece sozinho na sessão aberta: ela precisa **recarregar o config**, e **como e quando muda por harness**. O Claude autentica na TUI (`/mcp`) e, ao voltar do browser, recarrega os plugins sozinho; `/reload-plugins` só entra se o server não aparecer no `/mcp`. Codex/Hermes autenticam por comando de CLI e reiniciam **depois**. Endpoint MCP do fazer.ai agents: **`https://agents.<seu-dominio>/api/v1/mcp`** — use o path completo `/api/v1/mcp`. A raiz `https://agents.<seu-dominio>` ou um `.../mcp` sem o `/api/v1` cai na SPA e o login OAuth falha com `invalid_target` (o servidor liga o token ao recurso canônico `.../api/v1/mcp`). Discovery em `docs/mcp.md`.
 
+**Antes de adicionar, veja se a conexão já existe.** Ela se reconhece pelo endereço desta instância e pelas tools, nunca pelo nome. `fazer-ai-agents` é só o nome sugerido para uma conexão nova: quem conectou antes pode ter usado `fazer-ai` ou outro. Liste com `claude mcp list`, `codex mcp list` ou `hermes -p fazer-ai mcp list`, que mostram o nome e o endereço de cada servidor (as tools levam o nome da conexão no prefixo). A lista do Hermes corta o endereço: confirme com `hermes -p fazer-ai mcp test <nome>`, que mostra ele inteiro.
+- **As tools desta instância já estão na sessão**, sob qualquer nome → siga para "Alvo de tenant nas MCP tools", abaixo. Não adicione de novo, não renomeie, não remova, não peça nada ao usuário.
+- **Há um servidor com o endereço desta instância, mas as tools não estão na sessão** → não adicione outro. Pule o "Adicione" abaixo e complete o login e o reload ou reinício dessa conexão, **com o nome que ela já tem** no lugar de `fazer-ai-agents`.
+- **Nenhum servidor tem o endereço desta instância** → adicione, como abaixo. O de outro endereço (o hub `app-fazer-ai`, outra instância do fazer.ai agents) não conta, mesmo com nome parecido. Se o nome `fazer-ai-agents` já for de outra instância, não mexa nela: use outro nome para esta.
+
 **Claude Code** (autentique direto pelo `/mcp`):
-1. **Adicione** (transport HTTP, com o path completo): `claude mcp add --transport http fazer-ai https://agents.<seu-dominio>/api/v1/mcp`.
-2. **Autentique:** o usuário digita **`/mcp`** (é comando da TUI, você não roda por ele) → `fazer-ai`, listado como **"Needs authentication"** (esperado, não é falha) → **Authenticate** → browser; ele loga com o admin do `/setup` (SUPER_ADMIN) e aprova os escopos (`mcp:read/write/admin`). Ao voltar pro terminal, o Claude Code recarrega os plugins sozinho e as tools carregam **na mesma sessão**.
-3. **Fallback:** se o `fazer-ai` não aparece no `/mcp`, o usuário digita **`/reload-plugins`** e abre o `/mcp` de novo; se ainda não aparecer, reinicie a sessão (feche, reabra o agente no mesmo dir e volte pra conversa com `/resume`).
+1. **Adicione** (transport HTTP, com o path completo): `claude mcp add --transport http fazer-ai-agents https://agents.<seu-dominio>/api/v1/mcp`.
+2. **Autentique:** o usuário digita **`/mcp`** (é comando da TUI, você não roda por ele) → `fazer-ai-agents`, listado como **"Needs authentication"** (esperado, não é falha) → **Authenticate** → browser; ele loga com o admin do `/setup` (SUPER_ADMIN) e aprova os escopos (`mcp:read/write/admin`). Ao voltar pro terminal, o Claude Code recarrega os plugins sozinho e as tools carregam **na mesma sessão**.
+3. **Fallback:** se o `fazer-ai-agents` não aparece no `/mcp`, o usuário digita **`/reload-plugins`** e abre o `/mcp` de novo; se ainda não aparecer, reinicie a sessão (feche, reabra o agente no mesmo dir e volte pra conversa com `/resume`).
 
 **Codex / Hermes** (autentique por CLI, depois reinicie):
 1. **Adicione + logue** (com o path completo). Codex — o **`--url` é obrigatório**:
    ```sh
-   codex mcp add fazer-ai --url https://agents.<seu-dominio>/api/v1/mcp
-   codex mcp login fazer-ai
+   codex mcp add fazer-ai-agents --url https://agents.<seu-dominio>/api/v1/mcp
+   codex mcp login fazer-ai-agents
    ```
-   **Sem o `--url`, o Codex grava a URL como `command`** (servidor stdio) e o login morre com `OAuth login is only supported for streamable HTTP servers`. Confira com `codex mcp list`: a URL tem que aparecer na coluna de URL/HTTP, e a coluna **Auth não pode estar `Unsupported`**. Se errou, `codex mcp remove fazer-ai` e refaça com `--url`.
+   **Sem o `--url`, o Codex grava a URL como `command`** (servidor stdio) e o login morre com `OAuth login is only supported for streamable HTTP servers`. Confira com `codex mcp list`: a URL tem que aparecer na coluna de URL/HTTP, e a coluna **Auth não pode estar `Unsupported`**. Se errou, `codex mcp remove fazer-ai-agents` e refaça com `--url`.
 
-   Hermes: `hermes -p fazer-ai mcp add fazer-ai --url https://agents.<seu-dominio>/api/v1/mcp --auth oauth` + `hermes -p fazer-ai mcp login fazer-ai`. O `login` abre o browser pro mesmo login SUPER_ADMIN.
+   Hermes: `hermes -p fazer-ai mcp add fazer-ai-agents --url https://agents.<seu-dominio>/api/v1/mcp --auth oauth` + `hermes -p fazer-ai mcp login fazer-ai-agents`. O `login` abre o browser pro mesmo login SUPER_ADMIN.
 2. **Reinicie a sessão.** As tools carregam no boot seguinte.
 
 O access token fica no store de MCP do harness, não conosco (`guardrails.md`).
@@ -53,9 +58,9 @@ Cada flag existe para tirar uma ambiguidade do diagnóstico. Sem `-fsS`, um 404/
 
 **Autorizou mas só veio `mcp:read`.** Os escopos são cortados pelo papel de **quem está logado no browser** na hora do consentimento (`mcp:write` exige ≥ TENANT_ADMIN, `mcp:admin` exige SUPER_ADMIN). Se a tela mostrou um escopo só, você aprovou logado com outra conta: saia dessa sessão no browser, entre com o admin do `/setup` (SUPER_ADMIN) e refaça o `mcp login`. A página `/mcp` do console mostra, para a conta logada, quais escopos ela pode receber.
 
-**GATE DURO (escopo temporal: vale a partir DESTA etapa, com o add+login acima já feitos — antes da etapa 6 a ausência das tools é o estado normal e não aciona este gate). Se as tools `fazer-ai` (`whoami`, `tenant_list`, `agent_import`, …) NÃO estão expostas nesta sessão:**
+**GATE DURO (escopo temporal: vale a partir DESTA etapa, com o add+login acima já feitos — antes da etapa 6 a ausência das tools é o estado normal e não aciona este gate). Se as tools desta instância (`whoami`, `tenant_list`, `agent_import`, …) NÃO estão expostas nesta sessão, sob nenhum nome de conexão, pare aqui.** Expostas sob `fazer-ai` ou outro nome, a conexão existe: siga. As de um servidor de outro endereço não contam. Quando faltarem:
 
-- **PARE e peça ao usuário pra completar o passo do harness dele** (Claude: **`/mcp` → Authenticate**, que recarrega sozinho na volta; `/reload-plugins` e depois reinício com `/resume` só se o `fazer-ai` não aparecer no `/mcp`; Codex/Hermes: **`mcp login` → reiniciar**), confirmando o Authenticate/login **e** o reload ou reinício. Espere ele voltar. Esse é o **único** caminho.
+- **PARE e peça ao usuário pra completar o passo do harness dele** (Claude: **`/mcp` → Authenticate**, que recarrega sozinho na volta; `/reload-plugins` e depois reinício com `/resume` só se a conexão não aparecer no `/mcp`; Codex/Hermes: **`mcp login` → reiniciar**), confirmando o Authenticate/login **e** o reload ou reinício. Espere ele voltar. Esse é o **único** caminho.
 - **NUNCA contorne.** É **proibido**, para qualquer config do fazer.ai agents: chamar a **API REST direto** (mintar API key, cookie + `x-tenant-id`); fazer requisições ao endpoint `/api/v1/mcp` **por fora do harness**; **ler o código-fonte/bundle do fazer.ai agents** (`/app/src`, `/app/dist`) pra descobrir endpoints internos; montar **OAuth manual**. Esses bypasses pulam dry-run/audit/fence, são frágeis, e **não provam o MCP**, que é o produto que esta run existe pra validar.
 - **Sinal de que você entrou no anti-padrão:** se você se pegou grepando `agents.controller.ts`, procurando `POST /api/v1/agents/import`, ou mintando uma API key pra "equivalente REST" porque "a tool não apareceu" → **PARE imediatamente** e peça o reload (Claude) ou o reinício (Codex/Hermes). Não existe "fallback REST transitório" para config do fazer.ai agents. **Idem pra achar uma rota/deeplink do console:** não baixe+grepe o bundle da SPA; as rotas que a skill usa estão nas refs (ex.: o deeplink de credencial em `08-agent-import.md` §2), e o bundle é minificado/hasheado (frágil).
 

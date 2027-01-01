@@ -1,5 +1,6 @@
-// The MCP server id in the client's configuration: the tool namespace prefix the agent sees.
-export const MCP_SERVER_ID = "fazer-ai";
+// The MCP server id in the client's configuration: the tool namespace prefix the agent sees. It names
+// the product, because the same client may also have the servers of other fazer.ai products.
+export const MCP_SERVER_ID = "fazer-ai-agents";
 
 export const MCP_CLIENTS = [
   "claude",

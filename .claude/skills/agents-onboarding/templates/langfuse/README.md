@@ -167,7 +167,8 @@ last command only recreates `clickhouse`, but the new `minio` is already in the 
 
    - **Plain Docker Compose**, in the folder the install runs from, where `<template>` is this folder. If
      you already updated the compose for the raw events, skip to the check below. If you edited the old
-     compose, carry your edits over to the new one before the last command:
+     compose, carry your edits over to the new one before the last command. This block recreates only
+     `clickhouse`:
 
      ```sh
      n=1
@@ -178,9 +179,12 @@ last command only recreates `clickhouse`, but the new `minio` is already in the 
      docker compose config -q && docker compose up -d --wait clickhouse
      ```
 
-     Each run keeps a new backup and never writes over an older one. The original is the one with the lowest
-     number, `docker-compose.yml.bak.1`: from the second run on, what is saved is already the new compose. If
-     the backup fails, on a full disk for example, the compose is not replaced: free some space and repeat.
+     Each run keeps a new backup and never writes over an older one. The original is the oldest,
+     `docker-compose.yml.bak.1`: from the second run on, what is saved is already the new compose. If the
+     backup fails, on a full disk for example, the compose is not replaced: free some space and repeat.
+
+     A `docker-compose.yml.bak` with no number comes from an earlier version of this step. It is the original
+     if that step ran once. Run twice, it wrote the new compose over it, so look inside before you use it.
 
    - **`scripts/stack.py`:** repeat `prepare langfuse` with the same arguments, then `up langfuse`.
    - **Coolify:** on the service's page, replace the compose with `docker-compose.coolify.yml`, save and
@@ -265,8 +269,9 @@ docker exec <minio> mc ilm rule rm --id <id> langfuse/langfuse
 Both limits start when the containers are recreated from the new compose. From then on MinIO deletes, in
 the background, the raw events that are already older than 30 days, and that cannot be undone. The traces
 stay. What is lost is reprocessing an old trace from its raw file. A bucket that already has a rule covering
-all of `events/`, even a disabled one, is left as it is. A rule for only part of it (`events/x/`, a tag, a
-size) does not count.
+all of `events/`, even a disabled one, is left as it is, and there the operator's rule sets how long the
+files stay. A rule for only part of it (`events/x/`, a tag, a size), or one that does not expire files, does
+not count: the 30-day rule is added next to it.
 
 1. Before updating, see how much there is. This only reads. The first number is everything under `events/`,
    the second is how many files are already older than 30 days:
@@ -285,7 +290,7 @@ size) does not count.
    `LANGFUSE_RAW_EVENTS_DAYS` in the `.env`, or in the panel's env editor, before the next step.
 3. Update the compose and recreate every service. In the plain Docker Compose route, from the folder the
    install runs from, where `<template>` is this folder. If you edited the old compose, carry your edits
-   over to the new one before the last command:
+   over to the new one before the last command. This block recreates every service:
 
    ```sh
    n=1
@@ -296,8 +301,9 @@ size) does not count.
    docker compose config -q && docker compose up -d --wait
    ```
 
-   Each run keeps a new backup, and the original is the one with the lowest number,
-   `docker-compose.yml.bak.1`. If the backup fails, the compose is not replaced.
+   Each run keeps a new backup, and the original is the oldest, `docker-compose.yml.bak.1`. If there is a
+   `docker-compose.yml.bak` with no number, from an earlier version of this step, it is the original only if
+   that step ran once: look inside before you use it. If the backup fails, the compose is not replaced.
 
    On a slow server the last command can end with `container ... is unhealthy` only because Langfuse took
    long to start. Look at `docker compose ps` until every service that shows a health is `healthy`, and

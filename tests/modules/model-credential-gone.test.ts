@@ -15,6 +15,7 @@ import { resolveGraphThreadId } from "@/graph/checkpointer";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { asProviderFailure } from "@/lib/provider-failure";
+import { updateAgent } from "@/modules/agents/service";
 import * as failureNote from "@/modules/conversations/failure-note";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { handoverWorld } from "../utils/handover-world";
@@ -527,6 +528,37 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
     await w.settle();
     toldTheTeam(c);
   });
+
+  test("handed to an agent whose settings are refused, and the inbox's agent has it gone: the team is told why", async () => {
+    const c = await w.conversation();
+    await w.handOver(c, "A", "B");
+    await suDb.agent.update({
+      where: { id: w.agent.B },
+      data: { modelConfig: { provider: "nobody", model: 7 } },
+    });
+    await gone();
+    await w.write(c, "Qual o preço?");
+    await w.settle();
+    toldTheTeam(c);
+  });
+
+  for (const [name, mode, told] of [
+    ["the team is told why", "production", true],
+    ["in test, never activated here: not for the credential", "test", false],
+  ] as const)
+    test(`switched on with a message waiting, ${name}`, async () => {
+      await gone();
+      const c = await w.conversation();
+      await w.write(c, "Qual o preço?");
+      // Its flush was lost, and the agent was off meanwhile.
+      await suDb.schedulerJob.deleteMany({ where: { tenantId: w.tenantId } });
+      await agentA({ enabled: false, mode });
+      await updateAgent(w.ctx, w.agent.A, { enabled: true }, appDb);
+      await w.settle();
+      expect(w.cw.at(c.number).status).toBe("open");
+      if (told) return toldTheTeam(c);
+      expect(notes(c).join()).not.toContain(WHY);
+    });
 
   // The provider whose key is optional: an empty one is not what says it cannot run.
   test("handed to an agent of an OpenAI-compatible endpoint: the inbox's agent answers", async () => {

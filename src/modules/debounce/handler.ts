@@ -25,7 +25,6 @@ import {
 import { readTurnClaim } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
 import { AppError } from "@/lib/errors";
-import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
@@ -92,8 +91,6 @@ import {
 } from "@/modules/conversations/error";
 import {
   announceFailedTurn,
-  claimFailureNotice,
-  noteText,
   oweLostTurn,
 } from "@/modules/conversations/failure-note";
 import { endHandoverOfUnable } from "@/modules/conversations/handover";
@@ -2210,7 +2207,6 @@ async function passFromUnable(p: {
   handover: { id: bigint; open: boolean };
   inboxAgentId: bigint | null;
   agentBotId: number | null;
-  noCredential: boolean;
 }): Promise<JobResult> {
   const { convDbId, handover, inboxAgentId } = p;
   const { job, base, deps } = p.params;
@@ -2242,26 +2238,7 @@ async function passFromUnable(p: {
     base,
     makeClient: deps?.makeClient,
   };
-  const parsed = parseThreadId(String(job.payload.threadId));
-  // Said as any failed turn says it, and no more often.
-  const note =
-    p.noCredential && parsed
-      ? async () =>
-          (await claimFailureNotice({
-            tenantId,
-            instanceId: parsed.instanceId,
-            chatwootConversationId: parsed.conversationId,
-            base,
-          }))
-            ? noteText(new ModelCredentialUnavailableError().message, true)
-            : null
-      : undefined;
-  const owed = await openOwedForTeam({
-    ...at,
-    agentBotId: p.agentBotId,
-    note,
-    deps,
-  });
+  const owed = await openOwedForTeam({ ...at, agentBotId: p.agentBotId, deps });
   if (owed === "sending") return whileSending();
   if (owed === "nothing") {
     const messageId = await customerWaitingOn(at);
@@ -2269,7 +2246,7 @@ async function passFromUnable(p: {
       await releaseHeldConversation({
         ...at,
         announceAs: p.agentBotId,
-        unanswered: { messageId, late: false, note },
+        unanswered: { messageId, late: false },
       });
   }
   return { outcome: "done" };
@@ -2295,7 +2272,7 @@ async function openOwedForTeam(p: {
   conversationDbId: bigint;
   agentBotId: number | null;
   // Said to the team with it.
-  note?: () => Promise<string | null>;
+  note?: string;
   base: PrismaClient;
   deps?: RuntimeDeps;
 }): Promise<"sending" | "nothing" | null> {
@@ -2520,7 +2497,6 @@ async function flushAs(
         inboxDbId: conv.inboxId,
         handover,
         inboxAgentId: responder.inboxAgentId,
-        noCredential: loaded?.modelCredentialUnavailable === true,
       };
     if (!loaded) {
       // What a handover left owed is waiting on an agent that was stopped: the pass over the inbox finds
@@ -2953,7 +2929,7 @@ async function flushAs(
       tenantId,
       conversationDbId: ctx.convDbId,
       agentBotId,
-      note: note === undefined ? undefined : async () => note,
+      note,
       base,
       deps,
     });

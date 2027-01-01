@@ -1,9 +1,14 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
-import { ConflictError } from "@/lib/errors";
+import { loadAgentConfig } from "@/graph/prepare";
+import { AppError, ConflictError } from "@/lib/errors";
+import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { isTestSilenced } from "@/modules/agents/test-mode";
 import { threadsOwedByOthers } from "@/modules/availability/resume";
+import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
+import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { ChatwootStatusConflictError } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import {
@@ -23,6 +28,7 @@ import {
   stillOwes,
 } from "@/modules/debounce/owed";
 import { emitFlowEvent } from "@/modules/flowlog/service";
+import { claimFailureNotice, noteText } from "./failure-note";
 import {
   CUT_TURN_NOTE,
   type HeldDestination,
@@ -36,6 +42,7 @@ import {
 } from "./held";
 import { customerWaitingOn, settleAnsweredByOthers } from "./held-evidence";
 import { turnRunning } from "./reengage";
+import { answersNothingNow } from "./runnable";
 import {
   handoffConversation,
   requireAnsweringResponder,
@@ -85,6 +92,7 @@ interface Held {
   threadId: string;
   holder: { assigneeType: string | null; assigneeId: number | null };
   responder: InboxResponder | null;
+  inboxAgentId: bigint | null;
   destination: HeldDestination;
   // Its message waited too long for the inbox's agent to answer it now.
   waited: boolean;
@@ -126,7 +134,7 @@ async function readHeld(
       !(await ourBotIds(db, conv.chatwootInstanceId)).has(holderBotId)
     )
       return null;
-    const { agentId, handover } = loadedResponder(conv);
+    const { agentId, inboxAgentId, handover } = loadedResponder(conv);
     const responder = await inboxResponder(db, {
       agentId,
       chatwootInstanceId: conv.chatwootInstanceId,
@@ -159,6 +167,7 @@ async function readHeld(
       threadId: conv.threadId,
       holder: { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId },
       responder,
+      inboxAgentId,
       destination: acted || waited ? "team" : destination,
       waited,
       acted,
@@ -237,6 +246,99 @@ async function leaveNote(
       err instanceof Error ? err.message : String(err),
     );
   }
+}
+
+// The note of a customer's message given to the team because the agent that should answer it, or the
+// inbox's when it was handed to another, has no model credential to run with. Null when that is not the
+// reason, or when a note of a failed turn is recent enough to stand for this one. The conversation is
+// open by now, so nothing here fails it.
+async function credentialNote(
+  tenantId: bigint,
+  held: Held,
+  base: PrismaClient,
+): Promise<string | null> {
+  const agentIds = new Set(
+    [held.responder?.agentId, held.inboxAgentId].filter((id) => id != null),
+  );
+  const at = {
+    tenantId,
+    instanceId: held.chatwootInstanceId,
+    conversationId: held.chatwootConversationId,
+    threadId: held.threadId,
+  };
+  try {
+    for (const agentId of agentIds)
+      if (await onlyItsCredential(held, agentId, at, base))
+        return (await claimFailureNotice({
+          ...at,
+          chatwootConversationId: at.conversationId,
+          base,
+        }))
+          ? noteText(new ModelCredentialUnavailableError().message, true)
+          : null;
+  } catch (err) {
+    logger.warn(
+      "conversations: could not read why an agent did not answer (conv=%s): %s",
+      String(held.chatwootConversationId),
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  return null;
+}
+
+// Whether the agent would answer here but for its model credential.
+async function onlyItsCredential(
+  held: Held,
+  agentId: bigint,
+  at: {
+    tenantId: bigint;
+    instanceId: bigint;
+    conversationId: number;
+    threadId: string;
+  },
+  base: PrismaClient,
+): Promise<boolean> {
+  return runScopedOn(base, sysCtx(at.tenantId), async (db) => {
+    const cfg = await loadAgentConfig(
+      db,
+      { ...at, agentId },
+      { skipExperiment: true, reportsMissingCredential: true },
+    ).catch((err) => {
+      if (err instanceof AppError && err.statusCode < 500) return null;
+      throw err;
+    });
+    if (!cfg?.modelCredentialUnavailable) return false;
+    if (await answersNothingNow(db, agentId, held.inboxDbId, new Date()))
+      return false;
+    const agent = await db.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { mode: true, settings: true },
+    });
+    const conv = await db.conversation.findUniqueOrThrow({
+      where: { id: held.id },
+      select: {
+        testActivatedAt: true,
+        contactId: true,
+        inbox: { select: { chatwootInboxId: true } },
+      },
+    });
+    return !isTestSilenced(
+      agent.mode,
+      await episodeTestActivatedAt({
+        tenantId: at.tenantId,
+        instanceId: at.instanceId,
+        cfg: readChannelRedirectConfig(agent.settings),
+        agentMode: agent.mode,
+        conv: {
+          testActivatedAt: conv.testActivatedAt,
+          contactId: conv.contactId,
+          chatwootInboxId: conv.inbox?.chatwootInboxId ?? null,
+        },
+        base,
+        scoped: db,
+      }),
+    );
+  });
 }
 
 // Deleted in Chatwoot: there is no conversation to move, now or on a retry, and no event will ever move the
@@ -341,8 +443,7 @@ export async function releaseHeldConversation(p: {
     messageId: number;
     late: boolean;
     owed?: true;
-    // Asked once the team has it, null for no note.
-    note?: () => Promise<string | null>;
+    note?: string;
   };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
@@ -461,7 +562,8 @@ export async function releaseHeldConversation(p: {
         ? CUT_TURN_NOTE
         : p.unanswered?.late
           ? OVERDUE_NOTE
-          : ((await p.unanswered?.note?.()) ?? null);
+          : (p.unanswered?.note ??
+            (p.unanswered ? await credentialNote(tenantId, held, base) : null));
       if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {

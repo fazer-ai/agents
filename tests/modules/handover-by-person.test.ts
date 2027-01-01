@@ -7,11 +7,29 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { getHandoverOptions } from "@/modules/conversations/handover-options";
+import { handOverByPerson } from "@/modules/conversations/handover-request";
 import type { CannotTake } from "@/modules/conversations/handover-taker";
+import { getConversationDetail } from "@/modules/conversations/service";
+import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
+import { conversationHandoverOptions } from "@/modules/mcp/read";
+import { conversationHandover } from "@/modules/mcp/write-conversations";
 import { dbProbeFailed } from "@/tests/db-gate";
-import { handoverWorld, INBOX, type Who } from "../utils/handover-world";
+import { clearFlowLog, flowLogRows } from "../utils/flowlog";
+import {
+  BOT,
+  FOREIGN_BOT,
+  type Holder,
+  handoverWorld,
+  INBOX,
+  NOBODY,
+  PERSON,
+  type Who,
+} from "../utils/handover-world";
+import { personData } from "../utils/person";
 
 // A conversation a person hands to another agent, or gives back to the inbox's.
 
@@ -37,15 +55,38 @@ if (appUrl && suUrl) {
 }
 const suDb = su as PrismaClient;
 const appDb = app as PrismaClient;
+const outside = AsyncLocalStorage.snapshot();
+// Runs it the first time only.
+const once = (fn: () => Promise<void>) => {
+  let ran = false;
+  return async () => {
+    if (ran) return;
+    ran = true;
+    await fn();
+  };
+};
 const run = dbUp ? describe : describe.skip;
 setDefaultTimeout(60_000);
 
 run("a conversation handed over by a person", () => {
   let w: Awaited<ReturnType<typeof handoverWorld>>;
+  let ana = 0n;
   beforeAll(async () => {
     w = await handoverWorld({ su: suDb, app: appDb, slug: "by-person" });
+    ana = (
+      await suDb.user.create({
+        data: personData({
+          tenantId: w.tenantId,
+          email: `ana-${w.tenantId}@example.com`,
+          name: "Ana",
+          role: "TENANT_ADMIN",
+          passwordHash: "x",
+        }),
+      })
+    ).id;
   });
   afterAll(async () => {
+    await suDb.user.deleteMany({ where: { id: ana } });
     await w?.end();
     await suDb.$disconnect();
     await appDb.$disconnect();
@@ -151,5 +192,797 @@ run("a conversation handed over by a person", () => {
     const byAgent = await w.conversation();
     await w.handOver(byAgent, "A", "B");
     expect((await w.row(byAgent.id)).handover?.origin).toBe("AGENT");
+  });
+
+  // A request of its own, even when a test sends it from inside a turn.
+  const person = (c: { id: bigint }, to: Who) =>
+    outside(() =>
+      handOverByPerson(
+        { ...w.ctx, userId: ana },
+        c.id,
+        w.agent[to],
+        { makeClient: w.makeClient as never },
+        appDb,
+      ),
+    );
+  const says = (c: { number: number }, content = "Qual o preço?") =>
+    w.say(c.number, {
+      content,
+      message_type: 0,
+      sender: { id: 77, type: "contact" },
+    });
+  const handoverOf = async (c: { id: bigint }) => (await w.row(c.id)).handover;
+  const requests = () =>
+    suDb.handoverRequest.count({ where: { tenantId: w.tenantId } });
+  const debounce = (on: boolean) =>
+    Promise.all(
+      (["A", "B", "C"] as const).map((who) =>
+        set(who, { settings: { debounce: { enabled: on, windowSeconds: 5 } } }),
+      ),
+    );
+  const NOW = { outcome: "handed-over", answersNow: true } as const;
+  const NEXT = { outcome: "handed-over", answersNow: false } as const;
+
+  describe("a conversation an agent has", () => {
+    test("with a message nobody answered yet: the new agent answers it, once", async () => {
+      const c = await w.conversation();
+      await w.write(c, "Qual o preço?");
+      expect(await person(c, "B")).toEqual(NOW);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+      await w.write(c, "E o prazo?");
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B", "B"]);
+    });
+
+    test("with nothing waiting: it answers the next message, and nothing before", async () => {
+      const c = await w.conversation();
+      await w.write(c, "oi");
+      await w.settle();
+      expect(await person(c, "B")).toEqual(NEXT);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A"]);
+      await w.write(c, "E o prazo?");
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A", "B"]);
+    });
+
+    test("a message its agent chose not to answer is not answered again", async () => {
+      const c = await w.conversation();
+      w.says(w.silence("A", { reason: "acknowledged", detail: "agradeceu" }));
+      await w.write(c, "obrigado");
+      await w.settle();
+      w.says(null);
+      expect(await person(c, "B")).toEqual(NEXT);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+    });
+
+    test("there, to C, and back to the inbox's agent", async () => {
+      const c = await w.conversation();
+      expect(await person(c, "B")).toEqual(NEXT);
+      expect(await person(c, "C")).toEqual(NEXT);
+      await w.write(c, "oi");
+      await w.settle();
+      expect(await person(c, "A")).toEqual(NEXT);
+      expect(await handoverOf(c)).toMatchObject({ endReason: "RETURNED" });
+      await w.write(c, "oi de novo");
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["C", "A"]);
+    });
+
+    test("owed by one agent, it goes along to the next, also after the goodbye of the first", async () => {
+      const c = await w.conversation();
+      w.duringModel(async (who) => {
+        if (who !== "A") return;
+        w.duringModel(null);
+        const m = Number(w.page(c.number).at(-1)?.id);
+        await w.handOver(c, "A", "B", [m]);
+      });
+      await w.write(c, "Qual o preço?");
+      await w.settle1();
+      expect(w.answers(c.number)).toEqual(["A"]);
+      expect(await person(c, "C")).toEqual(NOW);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A", "C"]);
+    });
+
+    test("the agent that has it is refused, and so is one that cannot take it", async () => {
+      const c = await w.conversation();
+      await set("B", { enabled: false });
+      expect(person(c, "A")).rejects.toMatchObject({
+        statusCode: 409,
+        translationKey: "errors.handoverSameAgent",
+      });
+      expect(person(c, "B")).rejects.toMatchObject({
+        statusCode: 409,
+        translationKey: "errors.handoverAgentOff",
+      });
+      await Bun.sleep(0);
+    });
+
+    test("held by another vendor's bot, or in an inbox with no agent: refused", async () => {
+      const theirs = await w.conversation({
+        type: "AgentBot",
+        id: FOREIGN_BOT,
+      });
+      await expect(person(theirs, "B")).rejects.toMatchObject({
+        translationKey: "errors.handoverAnotherBot",
+      });
+      const c = await w.conversation();
+      await suDb.inbox.update({
+        where: { id: w.inbox.X },
+        data: { agentId: null },
+      });
+      await expect(person(c, "B")).rejects.toMatchObject({
+        translationKey: "errors.handoverNoInboxAgent",
+      });
+    });
+  });
+
+  describe("a conversation the team has", () => {
+    const TEAM: Array<[string, Holder, string]> = [
+      ["a person has it", PERSON, "open"],
+      ["nobody has it", NOBODY, "open"],
+      ["a person has it, pending", PERSON, "pending"],
+      ["it is resolved", NOBODY, "resolved"],
+    ];
+    for (const [name, holder, status] of TEAM)
+      for (const on of [true, false])
+        for (const to of ["B", "A"] as const)
+          test(`${name}, debounce ${on ? "on" : "off"}: ${to} answers what waits, once, and nobody else does`, async () => {
+            await debounce(on);
+            const c = await w.conversation(holder, { status });
+            says(c);
+            // Chatwoot tells us of its own change before our call is over.
+            w.cw.onAssign(() => w.deliver(c, "conversation_updated", ["A"]));
+            expect(await person(c, to)).toEqual(NOW);
+            await w.settle();
+            expect(w.answers(c.number)).toEqual([to]);
+            expect(w.cw.at(c.number)).toMatchObject({
+              status: "pending",
+              assigneeType: "AgentBot",
+              assigneeId: BOT.A,
+            });
+            expect(await requests()).toBe(0);
+            await w.write(c, "E o prazo?");
+            await w.settle();
+            expect(w.answers(c.number)).toEqual([to, to]);
+          });
+
+    test("a person answered last: nothing is answered until the customer writes", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.say(c.number, {
+        content: "Custa 10",
+        message_type: 1,
+        sender: { id: 5, type: "user" },
+      });
+      expect(await person(c, "B")).toEqual(NEXT);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+    });
+
+    for (const [name, breaks] of Object.entries({
+      off: () => set("A", { enabled: false }),
+      watching: () => set("A", { mode: "monitoring" }),
+      "outside its schedule": () => closesHoursOf("A"),
+    }))
+      test(`the inbox's agent is ${name}: only the chosen one has to be able to answer`, async () => {
+        const c = await w.conversation(PERSON, { status: "open" });
+        says(c);
+        await breaks();
+        expect(await person(c, "B")).toEqual(NOW);
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B"]);
+      });
+
+    test("a message whose reply was claimed and never went out is answered", async () => {
+      const c = await w.conversation();
+      w.onSend(async () => {
+        throw new Error("the process is going down");
+      });
+      await w.write(c, "Qual o preço?");
+      await w.settle();
+      w.onSend(null);
+      expect(w.answers(c.number)).toEqual([]);
+      await w.move(c, { status: "open", holder: PERSON });
+      expect(await person(c, "B")).toEqual(NOW);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+    });
+
+    for (const on of [true, false])
+      test(`a message that arrives between the request and the conversation being back, debounce ${on ? "on" : "off"}: one answer`, async () => {
+        await debounce(on);
+        const c = await w.conversation(PERSON, { status: "open" });
+        says(c);
+        w.cw.onBeforeWrite(() => {
+          w.cw.onBeforeWrite(null);
+          says(c, "Alguém aí?");
+        });
+        expect(await person(c, "B")).toEqual(NOW);
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B"]);
+      });
+
+    for (const on of [true, false])
+      test(`a message the chosen agent is already answering as the request ends, debounce ${on ? "on" : "off"}: one answer`, async () => {
+        await debounce(on);
+        const c = await w.conversation(PERSON, { status: "open" });
+        says(c);
+        // The webhook makes the agent the one that answers, and the customer writes, before the rest is done.
+        w.cw.onAssign(async () => {
+          w.cw.onAssign(null);
+          await w.deliver(c, "conversation_updated", ["A"]);
+          await w.write(c, "Alguém aí?");
+          await w.settle1();
+        });
+        expect((await person(c, "B")).outcome).toBe("handed-over");
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(["B"]);
+      });
+
+    test("the same, with the message left owed while its model runs: one answer", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      let asked: ReturnType<typeof person> | null = null;
+      w.duringModel(async () => {
+        w.duringModel(null);
+        await asked;
+      });
+      const back = Promise.withResolvers<void>();
+      w.cw.onAssign(async () => {
+        w.cw.onAssign(null);
+        await w.deliver(c, "conversation_updated", ["A"]);
+        await w.write(c, "Alguém aí?");
+        back.resolve();
+      });
+      asked = person(c, "B");
+      await back.promise;
+      await w.settle();
+      await asked;
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+    });
+  });
+
+  describe("a person takes it meanwhile, and keeps it", () => {
+    const team = async () => {
+      const c = await w.conversation(NOBODY, { status: "open" });
+      says(c);
+      return c;
+    };
+    const takes = (c: { number: number }) =>
+      w.cw.move(c.number, {
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+      });
+    const kept = async (c: { id: bigint; number: number }) => {
+      await w.deliver(c, "conversation_updated", ["A"]);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+      expect(w.cw.at(c.number)).toMatchObject({
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+      });
+      expect((await w.row(c.id)).handoverMessages).toSatisfy(
+        (rows: Array<{ state: string }>) =>
+          rows.every((r) => r.state === "SETTLED"),
+      );
+      expect(await requests()).toBe(0);
+    };
+    test("as Chatwoot answers the write", async () => {
+      const c = await team();
+      w.cw.onAssign(async () => takes(c));
+      expect(await person(c, "B")).toEqual({
+        outcome: "taken-over",
+        answersNow: false,
+      });
+      await kept(c);
+    });
+    test("with the agent already the one that answers", async () => {
+      const c = await team();
+      w.cw.onAssign(async () => {
+        await w.deliver(c, "conversation_updated", ["A"]);
+        takes(c);
+      });
+      expect((await person(c, "B")).outcome).toBe("taken-over");
+      await kept(c);
+    });
+    test("after it is done, and before the agent answers", async () => {
+      const c = await team();
+      expect(await person(c, "B")).toEqual(NOW);
+      takes(c);
+      await kept(c);
+    });
+  });
+
+  describe("the process that asked dies, and the job finishes", () => {
+    const waiting = async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      return c;
+    };
+    const dies = () => {
+      throw new Error("the process is gone");
+    };
+    const attended = async (c: { id: bigint; number: number }) => {
+      await w.settle();
+      const answers = w.answers(c.number);
+      const withTeam = w.cw.at(c.number).status === "open";
+      expect(answers).toEqual(withTeam ? [] : ["B"]);
+      expect(await requests()).toBe(0);
+      return withTeam ? "team" : "B";
+    };
+
+    test("after asking, before Chatwoot is told: the team still has it", async () => {
+      const c = await waiting();
+      w.cw.onBeforeWrite(dies);
+      expect((await person(c, "B")).outcome).toBe("in-progress");
+      w.cw.onBeforeWrite(null);
+      expect(await handoverOf(c)).toBeNull();
+      expect(await attended(c)).toBe("team");
+      // What the customer writes next is the team's, and nobody owes the chosen agent anything.
+      expect((await w.row(c.id)).handoverMessages).toEqual([]);
+    });
+
+    for (const told of [true, false])
+      test(`after Chatwoot brought it back, ${told ? "the webhook told us" : "with the webhook lost"}: the agent answers`, async () => {
+        const c = await waiting();
+        w.cw.onAssign(async () => {
+          w.breakReads(c.number, true);
+          w.cw.failing.add(c.number);
+          if (told) await w.deliver(c, "conversation_updated", ["A"]);
+        });
+        expect((await person(c, "B")).outcome).toBe("in-progress");
+        w.breakReads(c.number, false);
+        w.cw.failing.delete(c.number);
+        expect(await attended(c)).toBe("B");
+      });
+
+    test("the same, and the customer writes before the job looks: one answer", async () => {
+      const c = await waiting();
+      w.cw.onAssign(async () => {
+        w.cw.failing.add(c.number);
+        await w.deliver(c, "conversation_updated", ["A"]);
+      });
+      await person(c, "B");
+      w.cw.failing.delete(c.number);
+      await w.write(c, "Alguém aí?");
+      expect(await attended(c)).toBe("B");
+    });
+
+    test("a process down past the time the request stands, with the conversation back: the team gets it", async () => {
+      const c = await waiting();
+      w.cw.onAssign(async () => {
+        w.cw.failing.add(c.number);
+        await suDb.handoverRequest.updateMany({
+          where: { tenantId: w.tenantId },
+          data: { expiresAt: new Date(Date.now() - 1) },
+        });
+      });
+      await person(c, "B");
+      w.cw.failing.delete(c.number);
+      expect(await attended(c)).toBe("team");
+    });
+
+    test("the same, with the agent already the one that answers: it does", async () => {
+      const c = await waiting();
+      w.cw.onAssign(async () => {
+        w.cw.failing.add(c.number);
+        await w.deliver(c, "conversation_updated", ["A"]);
+      });
+      await person(c, "B");
+      w.cw.failing.delete(c.number);
+      await suDb.handoverRequest.updateMany({
+        where: { tenantId: w.tenantId },
+        data: { expiresAt: new Date(Date.now() - 1) },
+      });
+      expect(await attended(c)).toBe("B");
+    });
+
+    test("meanwhile nobody else can ask, and it is not shown as done", async () => {
+      const c = await waiting();
+      w.cw.onBeforeWrite(dies);
+      await person(c, "B");
+      w.cw.onBeforeWrite(null);
+      await expect(person(c, "C")).rejects.toMatchObject({
+        translationKey: "errors.handoverInProgress",
+      });
+      expect(
+        await getHandoverOptions(
+          w.ctx,
+          c.id,
+          { makeClient: w.makeClient as never },
+          appDb,
+        ),
+      ).toMatchObject({ blocked: "in-progress", withTeam: true });
+    });
+  });
+
+  describe("the chosen agent stops being able to", () => {
+    test("before Chatwoot is told: refused, and the team still has it", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      let reads = 0;
+      w.cw.onRead(async () => {
+        reads += 1;
+        if (reads === 2) await set("B", { enabled: false });
+      });
+      await expect(person(c, "B")).rejects.toMatchObject({
+        translationKey: "errors.handoverAgentOff",
+      });
+      await w.settle();
+      expect(w.cw.at(c.number)).toMatchObject({
+        status: "open",
+        assigneeType: "User",
+      });
+      expect(w.answers(c.number)).toEqual([]);
+      expect(await requests()).toBe(0);
+    });
+
+    test("as Chatwoot answers: the team has it again, and the person is told why", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onAssign(async () => {
+        await set("B", { enabled: false });
+      });
+      await expect(person(c, "B")).rejects.toMatchObject({
+        translationKey: "errors.handoverAgentOff",
+      });
+      await w.settle();
+      expect(w.cw.at(c.number).status).toBe("open");
+      expect(w.answers(c.number)).toEqual([]);
+      expect(await requests()).toBe(0);
+    });
+
+    test("with the conversation already its own: the inbox's agent answers", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onAssign(async () => {
+        await w.deliver(c, "conversation_updated", ["A"]);
+        await set("B", { enabled: false });
+      });
+      await expect(person(c, "B")).rejects.toMatchObject({
+        translationKey: "errors.handoverAgentOff",
+      });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["A"]);
+    });
+  });
+
+  describe("what is written of it", () => {
+    const lines = async (c: {
+      id: bigint;
+    }): Promise<Array<Record<string, unknown>>> =>
+      (
+        await flowLogRows(suDb, {
+          where: { conversationId: c.id, stage: "handover" },
+          orderBy: { id: "asc" },
+        })
+      ).map((l) => ({ status: l.status, ...(l.detail as object) }));
+    const audits = () =>
+      suDb.auditLog.count({
+        where: { tenantId: w.tenantId, action: "conversation.handover" },
+      });
+    const detail = (c: { id: bigint }) =>
+      getConversationDetail(w.ctx, c.id, appDb);
+    const named = (who: Who) => ({
+      id: String(w.agent[who]),
+      name: `Agente ${who}`,
+    });
+    beforeEach(async () => {
+      await clearFlowLog(suDb, { tenantId: w.tenantId });
+      await suDb.auditLog.deleteMany({ where: { tenantId: w.tenantId } });
+    });
+
+    test("one made: both agents, who asked, and it is on the page", async () => {
+      const c = await w.conversation();
+      await w.write(c, "oi");
+      expect((await detail(c)).handover).toBeNull();
+      await person(c, "B");
+      const made = {
+        result: "handed_over",
+        from: named("A"),
+        to: named("B"),
+        answersNow: true,
+      };
+      expect(await lines(c)).toEqual([
+        {
+          ...made,
+          status: "ok",
+          origin: "person",
+          requestedByUserId: String(ana),
+        },
+      ]);
+      expect(await audits()).toBe(1);
+      const page = await detail(c);
+      expect(page.agentName).toBe("Agente B");
+      expect(page.handover).toEqual({
+        since: expect.any(String),
+        requestedBy: "Ana",
+        inboxAgent: named("A"),
+      });
+      expect(page.handoverInProgress).toBeNull();
+      expect(page.trail.filter((e) => e.kind === "handover")).toMatchObject([
+        { handover: { ...made, requestedBy: "Ana" } },
+      ]);
+      await person(c, "A");
+      expect((await detail(c)).handover).toBeNull();
+      expect(await lines(c)).toHaveLength(2);
+    });
+
+    test("one from the team, finished by the job: one line, and not on the page before", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onAssign(async () => {
+        w.cw.failing.add(c.number);
+        await w.deliver(c, "conversation_updated", ["A"]);
+      });
+      await person(c, "B");
+      expect(await lines(c)).toEqual([]);
+      expect(await detail(c)).toMatchObject({
+        handover: null,
+        handoverInProgress: { agent: named("B") },
+        trail: [],
+      });
+      w.cw.failing.delete(c.number);
+      await w.settle();
+      expect(await lines(c)).toMatchObject([
+        { result: "handed_over", from: null, to: named("B"), status: "ok" },
+      ]);
+      expect(await audits()).toBe(1);
+      expect(await detail(c)).toMatchObject({
+        handover: { inboxAgent: named("A") },
+        handoverInProgress: null,
+      });
+    });
+
+    test("one that was not made: how it ended, and no audit row", async () => {
+      const ends = async (
+        how: (c: { id: bigint; number: number }) => Promise<unknown>,
+      ) => {
+        const c = await w.conversation(PERSON, { status: "open" });
+        says(c);
+        w.cw.onAssign(async () => {
+          await how(c);
+        });
+        await person(c, "B").catch(() => null);
+        w.cw.onAssign(null);
+        const all = await lines(c);
+        expect(all).toHaveLength(1);
+        return all[0];
+      };
+      expect(
+        await ends(async (c) =>
+          w.cw.move(c.number, {
+            status: "open",
+            assigneeType: "User",
+            assigneeId: 9,
+          }),
+        ),
+      ).toMatchObject({ result: "taken_over", status: "skipped" });
+      expect(
+        await ends(async () => set("B", { enabled: false })),
+      ).toMatchObject({ result: "agent_unable", status: "error" });
+      await set("B", { enabled: true });
+      expect(await audits()).toBe(0);
+    });
+
+    test("refused at once: nothing", async () => {
+      const c = await w.conversation();
+      await expect(person(c, "A")).rejects.toThrow();
+      expect(await lines(c)).toEqual([]);
+    });
+  });
+
+  describe("what the list says", () => {
+    const options = (c: { id: bigint }) =>
+      getHandoverOptions(
+        w.ctx,
+        c.id,
+        { makeClient: w.makeClient as never },
+        appDb,
+      );
+    test("each agent with its reason, and who has the conversation", async () => {
+      const c = await w.conversation();
+      await set("C", { enabled: false });
+      expect(await options(c)).toEqual({
+        blocked: null,
+        withTeam: false,
+        first: "waits-for-next",
+        agents: [
+          {
+            id: String(w.agent.A),
+            name: "Agente A",
+            ofInbox: true,
+            reason: "same-agent",
+          },
+          {
+            id: String(w.agent.B),
+            name: "Agente B",
+            ofInbox: false,
+            reason: null,
+          },
+          {
+            id: String(w.agent.C),
+            name: "Agente C",
+            ofInbox: false,
+            reason: "off",
+          },
+        ],
+      });
+      await w.move(c, { status: "open", holder: PERSON });
+      expect(await options(c)).toMatchObject({
+        withTeam: true,
+        agents: [{ reason: null }, { reason: null }, { reason: "off" }],
+      });
+    });
+
+    test("what happens first: now, next, or a reply is on its way", async () => {
+      const c = await w.conversation();
+      expect((await options(c)).first).toBe("waits-for-next");
+      await w.write(c, "oi");
+      expect((await options(c)).first).toBe("answers-now");
+      let meanwhile: string | null = null;
+      w.onSend(async () => {
+        meanwhile = (await options(c)).first;
+      });
+      await w.settle();
+      expect(meanwhile as string | null).toBe("being-answered");
+      w.onSend(null);
+      expect((await options(c)).first).toBe("waits-for-next");
+      w.breakReads(c.number, true);
+      expect((await options(c)).first).toBe("unknown");
+    });
+  });
+
+  describe("over MCP", () => {
+    const token = (scopes: string[]) =>
+      ({
+        userId: ana,
+        tenantId: w.tenantId,
+        clientId: "c",
+        jti: "j",
+        role: "TENANT_ADMIN",
+        scopes,
+      }) as VerifiedToken;
+    const deps = () => ({ base: appDb, makeClient: w.makeClient as never });
+    const call = (
+      c: { id: bigint },
+      agent: bigint,
+      dry_run?: boolean,
+      scopes = ["mcp:read", "mcp:write"],
+    ) =>
+      conversationHandover(
+        token(scopes),
+        { conversation_id: String(c.id), agent_id: String(agent), dry_run },
+        deps(),
+      );
+
+    test("the preview changes nothing, and the same call for real hands it over", async () => {
+      const c = await w.conversation();
+      await w.write(c, "oi");
+      expect(await call(c, w.agent.B)).toMatchObject({
+        ok: true,
+        data: {
+          dryRun: true,
+          agent: { name: "Agente B" },
+          withTeam: false,
+          first: "answers-now",
+        },
+      });
+      expect(await handoverOf(c)).toBeNull();
+      expect(await call(c, w.agent.B, false)).toMatchObject({
+        ok: true,
+        data: { applied: true, outcome: "handed-over", answersNow: true },
+      });
+      expect((await handoverOf(c))?.toAgentId).toBe(w.agent.B);
+    });
+
+    test("refused alike, previewed and for real", async () => {
+      const c = await w.conversation();
+      await set("B", { enabled: false });
+      for (const [agent, why] of [
+        [w.agent.A, "This agent already has the conversation."],
+        [w.agent.B, "This agent is switched off."],
+        [999_999_999n, "This agent does not exist."],
+      ] as const)
+        for (const dry of [true, false])
+          expect(await call(c, agent, dry)).toMatchObject({
+            ok: false,
+            error: why,
+          });
+      expect(await handoverOf(c)).toBeNull();
+    });
+
+    test("who can only read sees the agents and hands nothing over", async () => {
+      const c = await w.conversation();
+      expect(
+        await conversationHandoverOptions(
+          token(["mcp:read"]),
+          { conversation_id: String(c.id) },
+          deps(),
+        ),
+      ).toMatchObject({ ok: true, data: { options: { blocked: null } } });
+      expect(await call(c, w.agent.B, false, ["mcp:read"])).toMatchObject({
+        ok: false,
+      });
+      expect(await handoverOf(c)).toBeNull();
+    });
+  });
+
+  describe("at the same time, over and over", () => {
+    const TIMES = 15;
+    test("two people, to two agents: one of them has it, and the customer gets one answer", async () => {
+      for (let i = 0; i < TIMES; i++) {
+        const team = i % 2 === 0;
+        const c = team
+          ? await w.conversation(PERSON, { status: "open" })
+          : await w.conversation();
+        if (team) says(c);
+        else await w.write(c, "oi");
+        const done = await Promise.allSettled([person(c, "B"), person(c, "C")]);
+        expect(done.some((d) => d.status === "fulfilled")).toBe(true);
+        await w.settle();
+        expect(w.answers(c.number)).toHaveLength(1);
+        expect(
+          await suDb.conversationHandover.count({
+            where: { conversationId: c.id, endedAt: null },
+          }),
+        ).toBe(1);
+      }
+      expect(await requests()).toBe(0);
+    }, 300_000);
+
+    test("a person and the turn in progress: one answer, whoever sends it", async () => {
+      for (let i = 0; i < TIMES; i++) {
+        const c = await w.conversation();
+        const at = i % 4;
+        let asked: Promise<unknown> = Promise.resolve();
+        const pass = async () => {
+          asked = person(c, "B");
+          if (i % 8 < 4) await asked;
+        };
+        if (at === 0) w.duringReading(once(pass));
+        if (at === 1) w.duringModel(once(pass));
+        if (at === 2) w.onSend(once(pass));
+        await w.write(c, "oi");
+        await w.settle();
+        if (at === 3) await pass();
+        await asked;
+        await w.settle();
+        w.duringReading(null);
+        w.duringModel(null);
+        w.onSend(null);
+        expect({ at, i, answers: w.answers(c.number) }).toEqual({
+          at,
+          i,
+          answers: [expect.any(String)],
+        });
+      }
+    }, 300_000);
+
+    test("a person taking it at any moment: the person has it or the agent answers, never both nor neither", async () => {
+      for (let i = 0; i < TIMES; i++) {
+        const c = await w.conversation(NOBODY, { status: "open" });
+        says(c);
+        const asked = person(c, "B");
+        await Bun.sleep(i * 2);
+        await w.move(c, { status: "open", holder: { type: "User", id: 9 } });
+        await asked;
+        await w.deliver(c, "conversation_updated", ["A"]);
+        await w.settle();
+        const taken = w.cw.at(c.number).assigneeType === "User";
+        expect({ i, taken, answers: w.answers(c.number) }).toEqual({
+          i,
+          taken,
+          answers: taken ? [] : ["B"],
+        });
+      }
+    }, 300_000);
   });
 });

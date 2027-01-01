@@ -57,6 +57,8 @@ export function flowStageLabel(stage: string, t: TFunction): string {
       return t("logs.stage.service_window", "Proactive message became a note");
     case "handoff":
       return t("logs.stage.handoff", "Handoff");
+    case "handover":
+      return t("logs.stage.handover", "Handed to another agent");
     case "memory":
       return t("logs.stage.memory", "Memory");
     case "observe":

@@ -29,7 +29,7 @@ The delete repeats its predicate outside the batch's `id = ANY(...)`, so a row r
 
 ## A unit of work that never dies
 
-`JOB_NEVER_DEAD` is for a row that reschedules itself forever, one per tenant, whose death stops a whole class of work. `HELD_CONVERSATIONS` is an exception: a unit of work, one per inbox whose agent changed ([`chatwoot.md`](chatwoot.md) § A conversation held by an agent that does not answer). It is there because nothing else opens those conversations. Dead after a Chatwoot outage longer than its budget, it would leave customers waiting on a bot that does not answer, with nobody on the team told, which is the defect it exists to end.
+`JOB_NEVER_DEAD` is for a row that reschedules itself forever, one per tenant, whose death stops a whole class of work. `HELD_CONVERSATIONS` is an exception: a unit of work, one per inbox whose agent changed ([`chatwoot.md`](chatwoot.md) § A conversation held by an agent that does not answer). It is there because nothing else opens those conversations. Dead after a Chatwoot outage longer than its budget, it would leave customers waiting on a bot that does not answer, with nobody on the team told, which is the defect it exists to end. `HANDOVER_REQUEST` is the other one: a handover a person asked for whose process died, or whose Chatwoot did not answer ([`chatwoot.md`](chatwoot.md) § A handover a person asks for). It always ends, since the request has a deadline and a conversation that is gone ends it too, so only an outage keeps it alive. Both are announced once per outage.
 
 What keeps the exception from being an endless loop:
 

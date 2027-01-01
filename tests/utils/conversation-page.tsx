@@ -38,6 +38,8 @@ export const CONVERSATION = {
   agentMode: "production",
   agentModel: "gpt-4o-mini",
   outOfHours: false,
+  handover: null,
+  handoverInProgress: null,
   testActivatedAt: null,
   followUp: null,
   appointmentReminders: [],
@@ -71,6 +73,10 @@ export interface ConversationStub {
   requests: string[];
   // What `POST /return` and `POST /reengage` answer, read at the moment of the call.
   returnOutcome: string;
+  // What the handover routes answer, and the agents asked for.
+  handoverOptions: Record<string, unknown>;
+  handoverAnswer: { status: number; body: Record<string, unknown> };
+  handedTo: string[];
   reengageOutcome: string;
   // The live thread `GET /messages` answers, read at the moment of the call. Empty by default.
   messages: Record<string, unknown>[];
@@ -95,6 +101,9 @@ export function stubConversationApi(
     conversation: { ...CONVERSATION, ...over },
     requests: [],
     returnOutcome: "returned",
+    handoverOptions: {},
+    handoverAnswer: { status: 200, body: {} },
+    handedTo: [],
     reengageOutcome: "posted",
     messages: [],
   };
@@ -126,6 +135,13 @@ export function stubConversationApi(
         messagesUnavailable: false,
         hasMoreOlder: false,
       });
+    }
+    if (url.pathname === `${base}/handover-options`) {
+      return json({ options: stub.handoverOptions });
+    }
+    if (url.pathname === `${base}/handover`) {
+      stub.handedTo.push(JSON.parse(String(init?.body)).agentId);
+      return json(stub.handoverAnswer.body, stub.handoverAnswer.status);
     }
     if (url.pathname === `${base}/return`) {
       return json({ outcome: stub.returnOutcome });

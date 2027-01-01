@@ -1,0 +1,148 @@
+import type { PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
+import basePrisma from "@/api/lib/prisma";
+import { NotFoundError, TenantTargetRequiredError } from "@/lib/errors";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import {
+  type LoadChatwootClientDeps,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
+import { type CannotTake, TAKEN_SELECT, whyCannotTake } from "./handover-taker";
+import { ourBotIds } from "./held";
+import { loadedResponder, responderSelect } from "./responder";
+import { readUnanswered } from "./unanswered";
+
+// WHAT A PERSON SEES BEFORE HANDING A CONVERSATION OVER: who has it, which agents can take it and why the
+// others cannot, and whether the one chosen answers at once. Read from the same rules the handover refuses by.
+
+export interface HandoverOption {
+  id: string;
+  name: string;
+  // The agent of the inbox, so choosing it gives the conversation back.
+  ofInbox: boolean;
+  // Null when it can take the conversation. `same-agent`: it has it already.
+  reason: CannotTake | "same-agent" | null;
+}
+
+export interface HandoverOptions {
+  // Why none can be chosen, or null.
+  blocked: "no-inbox-agent" | "another-bot" | "in-progress" | null;
+  withTeam: boolean;
+  // What the chosen agent does first. `being-answered`: a reply to the customer is on its way.
+  // `unknown`: Chatwoot did not say.
+  first: "answers-now" | "waits-for-next" | "being-answered" | "unknown";
+  agents: HandoverOption[];
+}
+
+// How many agents are asked about at once: each builds its config.
+const AT_ONCE = 5;
+
+export async function getHandoverOptions(
+  ctx: TenantContext,
+  conversationDbId: bigint,
+  deps: LoadChatwootClientDeps = {},
+  base: PrismaClient = basePrisma,
+): Promise<HandoverOptions> {
+  const { tenantId } = ctx;
+  if (tenantId === null) throw new TenantTargetRequiredError();
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>) =>
+    runScopedOn(base, ctx, fn);
+  const at = await scoped(async (db) => {
+    const conv = await db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: {
+        ...TAKEN_SELECT,
+        status: true,
+        assigneeType: true,
+        assigneeId: true,
+        handoverRequest: { select: { expiresAt: true } },
+        ...responderSelect({ id: true, chatwootInboxId: true }),
+      },
+    });
+    return (
+      conv && {
+        conv,
+        bots: await ourBotIds(db, conv.chatwootInstanceId),
+        agents: await db.agent.findMany({
+          select: { id: true, name: true },
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+        }),
+      }
+    );
+  });
+  if (at === null)
+    throw new NotFoundError(
+      "conversation not found",
+      "errors.conversationNotFound",
+    );
+  const { conv, bots, agents } = at;
+  const { inbox, agentId, inboxAgentId } = loadedResponder(conv);
+  const heldByBot = conv.status === "pending" && conv.assigneeType !== "User";
+  const anotherBot =
+    heldByBot && conv.assigneeId !== null && !bots.has(conv.assigneeId);
+  const withTeam = !heldByBot;
+  const reasonOf = async (id: bigint): Promise<HandoverOption["reason"]> => {
+    if (!withTeam && id === agentId) return "same-agent";
+    if (inbox === null) return null;
+    const reason = await scoped((db) =>
+      whyCannotTake(db, {
+        tenantId,
+        conversation: { ...conv, inbox },
+        agentId: id,
+        answersNow: true,
+        base,
+      }),
+    );
+    // Deleted since the list was read.
+    return reason === "no-such-agent" ? "off" : reason;
+  };
+  const options: HandoverOption[] = [];
+  for (let i = 0; i < agents.length; i += AT_ONCE)
+    options.push(
+      ...(await Promise.all(
+        agents.slice(i, i + AT_ONCE).map(async (a) => ({
+          id: String(a.id),
+          name: a.name,
+          ofInbox: a.id === inboxAgentId,
+          reason: await reasonOf(a.id),
+        })),
+      )),
+    );
+  return {
+    blocked:
+      inboxAgentId === null
+        ? "no-inbox-agent"
+        : anotherBot
+          ? "another-bot"
+          : conv.handoverRequest && conv.handoverRequest.expiresAt > new Date()
+            ? "in-progress"
+            : null,
+    withTeam,
+    first: await whatHappensFirst(),
+    agents: options,
+  };
+
+  async function whatHappensFirst(): Promise<HandoverOptions["first"]> {
+    try {
+      const { messageIds, owes } = await readUnanswered({
+        tenantId: tenantId as bigint,
+        conversationDbId,
+        client: await loadChatwootClient(
+          tenantId as bigint,
+          conv.chatwootInstanceId,
+          { ...deps, base },
+        ),
+        base,
+      });
+      if (owes.length > 0) return "answers-now";
+      return messageIds.length > 0 ? "being-answered" : "waits-for-next";
+    } catch (err) {
+      logger.warn(
+        { err },
+        "conversations: could not read what a customer waits for before a handover (conversation %s)",
+        String(conversationDbId),
+      );
+      return "unknown";
+    }
+  }
+}

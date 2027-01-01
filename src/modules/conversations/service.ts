@@ -111,6 +111,12 @@ import {
   silenceStartedAt,
   stepDelayMinutes,
 } from "@/modules/followups/settings";
+import {
+  type HandoverOnScreen,
+  type HandoverRecord,
+  handoverOnScreen,
+  readHandoverRecords,
+} from "./handover-record";
 import { whyNotRunnable } from "./runnable";
 
 // Read projection of the Conversation mirror for the operational UI + (future) fleet. The mirror
@@ -501,7 +507,7 @@ export interface ConversationMessage {
 // Metadata shell of a conversation (a single scoped DB read, NO network) — renders the detail page
 // immediately. The message thread is fetched separately (getConversationMessages) so a slow/down
 // Chatwoot only affects the messages area, not the whole page.
-export interface ConversationDetail {
+export interface ConversationDetail extends HandoverOnScreen {
   id: string;
   threadId: string;
   chatwootConversationId: number;
@@ -661,12 +667,14 @@ function looksCut(value: unknown, depth: number): boolean {
 
 // How many decision ticks the trail carries, newest first, on top of the 60 tool and proactive rows.
 export const DECISION_TRAIL_CAP = 60;
+const HANDOVER_TRAIL_CAP = 30;
 
 // A compact, PII-free activity marker drawn inline in the conversation timeline. Derived from the
 // ExecutionLog: a tool call (kind "tool") or a proactive turn, by where it came from: an inactivity
 // follow-up ("followup"), an appointment reminder ("reminder"), a channel-redirect follow-up
 // ("redirect"), an inbound integration's event ("event"), the delivery of a document the team
-// approved ("approval"), or the answer to a message received out of hours ("opening").
+// approved ("approval"), or the answer to a message received out of hours ("opening"). And the handovers a
+// person asked for ("handover").
 export interface ConversationTrailEntry {
   id: string;
   // The turn the line belongs to: a decision tick and the action markers its rules wrote share it, so
@@ -681,7 +689,8 @@ export interface ConversationTrailEntry {
     | "redirect"
     | "event"
     | "approval"
-    | "opening";
+    | "opening"
+    | "handover";
   // Proactive rows only: whether the origin above was RECORDED by the turn (true) or inferred from
   // the nudge source on a line that records none (false). The screen matches only a recorded row by
   // `messageId`; an inferred one keeps the time-window match. null on tools.
@@ -729,6 +738,9 @@ export interface ConversationTrailEntry {
   // "decision" rows only: the tick of a "Questions and rules" observer (decision-trail.ts). null on
   // every other row.
   decision: DecisionTick | null;
+  // "handover" rows only: the two agents, who asked and how it ended (handover-record.ts). null on every
+  // other kind.
+  handover: HandoverRecord | null;
   at: string;
 }
 
@@ -1252,7 +1264,7 @@ export async function getConversationDetail(
   const tenantId = requireTenant(ctx);
   const conv = await loadConvRef(ctx, id, base);
   // Resolve the bound persona's name (separate read — Inbox carries only agentId, no relation).
-  const { agentId, handover } = loadedResponder(conv);
+  const { agentId, inboxAgentId, handover } = loadedResponder(conv);
   const agent =
     agentId != null
       ? await runScopedOn(base, ctx, (db) =>
@@ -1761,6 +1773,7 @@ export async function getConversationDetail(
               null)
             : null,
         decision: null,
+        handover: null,
         at: r.createdAt.toISOString(),
       });
     } else if (
@@ -1801,6 +1814,7 @@ export async function getConversationDetail(
         errorMessage: null,
         turnDelivered: null,
         decision: null,
+        handover: null,
         at: r.createdAt.toISOString(),
       });
     }
@@ -1885,10 +1899,53 @@ export async function getConversationDetail(
       integrationName: null,
       turnDelivered: null,
       decision,
+      handover: null,
       at: r.createdAt.toISOString(),
     });
   }
-  // Newest-first reads from two queries; the timeline wants oldest → newest, by id (the write order).
+  // A cap of its own, for the same reason as the decisions.
+  const handovers = await runScopedOn(base, ctx, async (db) =>
+    readHandoverRecords(
+      db,
+      await db.executionLog.findMany({
+        where: { conversationId: id, source: "inbox", stage: "handover" },
+        orderBy: { id: "desc" },
+        take: HANDOVER_TRAIL_CAP,
+        select: {
+          id: true,
+          turnId: true,
+          status: true,
+          detail: true,
+          createdAt: true,
+        },
+      }),
+    ),
+  );
+  for (const [r, record] of handovers)
+    trail.push({
+      id: String(r.id),
+      turnId: r.turnId,
+      kind: "handover",
+      name: null,
+      status: r.status,
+      durationMs: null,
+      step: null,
+      args: null,
+      output: null,
+      outputComplete: null,
+      fullOutputChars: null,
+      fullOutputCut: null,
+      fullOutputStatus: null,
+      errorMessage: null,
+      originRecorded: null,
+      messageId: null,
+      integrationName: null,
+      turnDelivered: null,
+      decision: null,
+      handover: record,
+      at: r.createdAt.toISOString(),
+    });
+  // Newest-first reads from three queries; the timeline wants oldest → newest, by id (the write order).
   // Ids are decimal strings of one bigint column: the shorter is the smaller, and equal lengths
   // compare as text.
   trail.sort((a, b) =>
@@ -1918,6 +1975,13 @@ export async function getConversationDetail(
     };
   });
 
+  const handing = await runScopedOn(base, ctx, (db) =>
+    handoverOnScreen(db, conv.id, {
+      openHandoverId: handover?.open === true ? handover.id : null,
+      inboxAgentId,
+    }),
+  );
+
   return {
     id: String(conv.id),
     threadId: conv.threadId,
@@ -1926,6 +1990,7 @@ export async function getConversationDetail(
     assigneeId: conv.assigneeId,
     assigneeType: conv.assigneeType,
     assigneeName: conv.assigneeName,
+    ...handing,
     heldByAnotherParty: heldByAnotherParty(
       { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId },
       { ourAgentBotId },
@@ -2508,6 +2573,13 @@ export interface AutomaticHandBack {
   stillValid?: () => Promise<boolean>;
 }
 
+export interface ChosenAgent {
+  // Throws the refusal when the agent cannot take the conversation.
+  canTake: () => Promise<void>;
+  // Asked last before the first write.
+  stillAsked: () => Promise<boolean>;
+}
+
 export async function returnConversationToAgent(
   ctx: TenantContext,
   id: bigint,
@@ -2523,6 +2595,9 @@ export async function returnConversationToAgent(
   // status call is conditional on the status. A person's hand-back omits it: returning a resolved
   // conversation, or pulling one from a colleague's queue, is what they asked for.
   automatic?: AutomaticHandBack,
+  // Set when it comes back for an agent a person chose (./handover-request.ts): that one is who has to be
+  // able to answer, and not the inbox's, whose bot has the conversation in Chatwoot all the same.
+  chosen?: ChosenAgent,
 ): Promise<ReturnToAgentOutcome> {
   const expectedStatus = automatic?.status;
   const tenantId = requireTenant(ctx);
@@ -2633,13 +2708,21 @@ export async function returnConversationToAgent(
   // NOTE: the responder's local state, asked last, after both GETs: an agent switched off, flipped
   // to monitoring, swapped or with a broken credential while those were on the wire would otherwise
   // be invisible, and the hand-back would remove the human for an agent that will not answer.
-  await requireAnsweringResponder(ctx, target, conv.chatwootInstanceId, base, {
-    conversationId: conv.chatwootConversationId,
-    threadId: conv.threadId,
-    testActivatedAt: conv.testActivatedAt,
-    contactId: conv.contactId,
-    chatwootInboxId: liveInbox?.chatwootInboxId ?? null,
-  });
+  if (chosen) await chosen.canTake();
+  else
+    await requireAnsweringResponder(
+      ctx,
+      target,
+      conv.chatwootInstanceId,
+      base,
+      {
+        conversationId: conv.chatwootConversationId,
+        threadId: conv.threadId,
+        testActivatedAt: conv.testActivatedAt,
+        contactId: conv.contactId,
+        chatwootInboxId: liveInbox?.chatwootInboxId ?? null,
+      },
+    );
   // The bot of the inbox the hand-back was judged on. Chatwoot clears the bot assignee whenever a
   // person takes the conversation, so removing the person alone leaves it in "Unassigned" while the
   // agent answers it; the hand-back assigns this bot instead (docs/chatwoot.md, next to the unassign note).
@@ -2735,7 +2818,10 @@ export async function returnConversationToAgent(
       "errors.returnResponderChanged",
     );
   }
-  if (automatic?.stillValid && !(await automatic.stillValid()))
+  if (
+    (automatic?.stillValid && !(await automatic.stillValid())) ||
+    (chosen && !(await chosen.stillAsked()))
+  )
     throw new ChatwootStatusConflictError(conv.chatwootConversationId);
   // ONE WRITE when the bot can take it. The fork's bot assignment removes the person, names the
   // bot and sets `pending` in one locked write, so it replaces the status call rather than following

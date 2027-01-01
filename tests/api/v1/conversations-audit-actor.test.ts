@@ -130,6 +130,32 @@ mock.module("@/modules/conversations/reengage", () => ({
   }),
 }));
 
+// What the handover routes hand down. The handover itself, and its row, are measured against the services
+// in `tests/modules/handover-by-person.test.ts`.
+const handoverOptions = await import(
+  "@/modules/conversations/handover-options"
+);
+const handoverRequest = await import(
+  "@/modules/conversations/handover-request"
+);
+const realHandoverOptions = { ...handoverOptions };
+const realHandoverRequest = { ...handoverRequest };
+const handedDown: Array<[TenantContext, bigint, bigint?]> = [];
+mock.module("@/modules/conversations/handover-options", () => ({
+  ...realHandoverOptions,
+  getHandoverOptions: async (ctx: TenantContext, id: bigint) => {
+    handedDown.push([ctx, id]);
+    return { blocked: null, withTeam: false, first: "unknown", agents: [] };
+  },
+}));
+mock.module("@/modules/conversations/handover-request", () => ({
+  ...realHandoverRequest,
+  handOverByPerson: async (ctx: TenantContext, id: bigint, to: bigint) => {
+    handedDown.push([ctx, id, to]);
+    return { outcome: "handed-over", answersNow: true };
+  },
+}));
+
 const server = (await import("@/app")).default;
 
 // TOP-LEVEL, outside the describe: an `afterAll` inside a `describe.skipIf(...)` that skips does NOT
@@ -137,6 +163,14 @@ const server = (await import("@/app")).default;
 afterAll(() => {
   mock.module("@/modules/conversations/service", () => realConversations);
   mock.module("@/modules/conversations/reengage", () => realReengage);
+  mock.module(
+    "@/modules/conversations/handover-options",
+    () => realHandoverOptions,
+  );
+  mock.module(
+    "@/modules/conversations/handover-request",
+    () => realHandoverRequest,
+  );
 });
 
 const ADMIN_ID = 9397n;
@@ -348,6 +382,41 @@ describe.skipIf(!dbUp)(
       expect(res.status).toBe(404);
       expect(chatwootCalls).toEqual([]);
       expect(await rows()).toEqual([]);
+    });
+
+    // NOTE: the same door as the handoff: any signed-in member of the workspace, and nobody else.
+    test("the handover routes hand down who asked, the conversation and the agent", async () => {
+      handedDown.length = 0;
+      const path = `/conversations/${convDbId}`;
+      const listed = await server.handle(req(`${path}/handover-options`));
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toMatchObject({
+        options: { blocked: null, agents: [] },
+      });
+      const post = (agentId: string, init: RequestInit = {}) =>
+        server.handle(
+          req(`${path}/handover`, {
+            method: "POST",
+            body: JSON.stringify({ agentId }),
+            ...init,
+          }),
+        );
+      const done = await post("42");
+      expect(done.status).toBe(200);
+      expect(await done.json()).toMatchObject({
+        success: true,
+        outcome: "handed-over",
+        answersNow: true,
+      });
+      const who = { tenantId, userId: ADMIN_ID };
+      expect(handedDown).toMatchObject([
+        [who, convDbId],
+        [who, convDbId, 42n],
+      ]);
+      handedDown.length = 0;
+      expect((await post("not-an-id")).status).toBe(400);
+      expect((await post("42", { headers: { cookie: "" } })).status).toBe(401);
+      expect(handedDown).toEqual([]);
     });
 
     test("the re-engage route hands the principal down", async () => {

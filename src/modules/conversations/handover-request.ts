@@ -1,0 +1,563 @@
+import type { PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
+import basePrisma from "@/api/lib/prisma";
+import { parseDbId } from "@/lib/db-id";
+import {
+  AppError,
+  NotFoundError,
+  TenantTargetRequiredError,
+} from "@/lib/errors";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+  ChatwootStatusConflictError,
+} from "@/modules/chatwoot/client";
+import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
+import {
+  type LoadChatwootClientDeps,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
+import {
+  type LiveConversationState,
+  parseLiveConversation,
+} from "@/modules/chatwoot/normalize";
+import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { type ClaimedJob, upsertJobRow } from "@/modules/scheduler/service";
+import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
+import {
+  handOverConversation,
+  leaveOwed,
+  lockToHandOver,
+  startHandover,
+} from "./handover";
+import { type HandoverEnded, recordHandover } from "./handover-record";
+import { type PersonRefusal, refusalError } from "./handover-refusal";
+import { whyCannotTake } from "./handover-taker";
+import { customerWaitingOn } from "./held-evidence";
+import { releaseHeldConversation } from "./held-release";
+import { handoffConversation, returnConversationToAgent } from "./service";
+import { readUnanswered } from "./unanswered";
+
+// A PERSON HANDS A CONVERSATION TO AN AGENT (docs/chatwoot.md, "A handover a person asks for"). One an
+// agent of ours has changes hands in one transaction. One the team has goes back to `pending` in Chatwoot
+// first, which no transaction of ours covers: who it is for is written before (`handover_requests`), a
+// trigger makes that agent the one that answers in the very write that brings it back, and what the customer
+// waits for is left to it right after. A job finishes what a process that died left halfway.
+
+// How long the request stands. Every call to Chatwoot has given up well before.
+const REQUEST_MS = 3 * 60_000;
+// The job looks once the process that asked had the time to finish.
+const LOOKS_AFTER_MS = 60_000;
+const LOOKS_AGAIN_MS = 15_000;
+
+export interface PersonHandover {
+  outcome:
+    | "handed-over"
+    // Chatwoot has not said whether the conversation came back: the job finds out.
+    | "in-progress"
+    // A person, or something else, took it meanwhile, and keeps it.
+    | "taken-over";
+  // Whether the agent has a message to answer now. If not, it waits for the next one.
+  answersNow: boolean;
+}
+
+interface At {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  client: ChatwootClient;
+  deps: LoadChatwootClientDeps;
+  base: PrismaClient;
+}
+
+function sysCtx(tenantId: bigint): TenantContext {
+  return {
+    tenantId,
+    userId: null,
+    role: "TENANT_ADMIN",
+    actorType: "system",
+  };
+}
+
+const scoped = <T>(at: At, fn: (db: ScopedDb) => Promise<T>): Promise<T> =>
+  runScopedOn(at.base, sysCtx(at.tenantId), fn);
+
+async function locate(
+  ctx: TenantContext,
+  conversationDbId: bigint,
+  deps: LoadChatwootClientDeps,
+  base: PrismaClient,
+): Promise<At> {
+  const { tenantId } = ctx;
+  if (tenantId === null) throw new TenantTargetRequiredError();
+  const conv = await runScopedOn(base, ctx, (db) =>
+    db.conversation.findUnique({
+      where: { id: conversationDbId },
+      select: { chatwootInstanceId: true, chatwootConversationId: true },
+    }),
+  );
+  if (!conv)
+    throw new NotFoundError(
+      "conversation not found",
+      "errors.conversationNotFound",
+    );
+  return {
+    tenantId,
+    conversationDbId,
+    instanceId: conv.chatwootInstanceId,
+    conversationId: conv.chatwootConversationId,
+    client: await loadChatwootClient(tenantId, conv.chatwootInstanceId, {
+      ...deps,
+      base,
+    }),
+    deps,
+    base,
+  };
+}
+
+// The conversation as Chatwoot has it, which the mirror takes. A handover asked for starts in that write.
+async function readLive(at: At): Promise<LiveConversationState> {
+  const live = parseLiveConversation(
+    await at.client.getConversation(at.conversationId),
+  );
+  if (live === null)
+    throw new Error("the conversation could not be read from Chatwoot");
+  await reconcileMirrorFromLive({
+    tenantId: at.tenantId,
+    instanceId: at.instanceId,
+    conversationId: at.conversationId,
+    live,
+    base: at.base,
+  });
+  return live;
+}
+
+const withNobodyElse = (live: LiveConversationState): boolean =>
+  live.status === "pending" &&
+  (live.assigneeType === null || live.assigneeType === "AgentBot");
+
+export async function handOverByPerson(
+  ctx: TenantContext,
+  conversationDbId: bigint,
+  toAgentId: bigint,
+  deps: LoadChatwootClientDeps = {},
+  base: PrismaClient = basePrisma,
+): Promise<PersonHandover> {
+  const at = await locate(ctx, conversationDbId, deps, base);
+  const askedBy = { userId: ctx.userId };
+  // Again when the conversation changed hands between being read and being written.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const live = await readLive(at);
+    const now = await scoped(at, async (db) => {
+      const conv = await lockToHandOver(db, conversationDbId, toAgentId);
+      return conv && { ...conv, asked: await standing(db, conversationDbId) };
+    });
+    if (now === null) throw refusalError("no-inbox-agent");
+    if (
+      live.inboxId !== null &&
+      live.inboxId !== now.responder.inbox.chatwootInboxId
+    )
+      throw refusalError("not-held-by-us");
+    if (now.asked) throw refusalError("in-progress");
+    if (now.ours && now.responder.agentId !== null) {
+      const { messageIds, lost } = await readUnanswered(at);
+      const done = await handOverConversation({
+        tenantId: at.tenantId,
+        conversationDbId,
+        fromAgentId: now.responder.agentId,
+        toAgentId,
+        messageIds,
+        lost,
+        askedBy,
+        base,
+      });
+      if (done.ok) {
+        const answersNow = done.owed.length > 0;
+        await recordHandover(
+          { ...ctx, tenantId: at.tenantId },
+          base,
+          conversationDbId,
+          {
+            result: "handed_over",
+            fromAgentId: now.responder.agentId,
+            toAgentId,
+            requestedByUserId: askedBy.userId,
+            answersNow,
+          },
+        );
+        return { outcome: "handed-over", answersNow };
+      }
+      if (
+        done.reason === "not-the-responder" ||
+        done.reason === "not-held-by-us"
+      )
+        continue;
+      throw refusalError(done.reason);
+    }
+    if (now.status === "pending" && now.assigneeType === "AgentBot")
+      throw refusalError("another-bot");
+    const requestId = await ask(at, toAgentId, askedBy.userId);
+    if (requestId !== null) return bringBack(ctx, at, { requestId, toAgentId });
+  }
+  throw refusalError("not-held-by-us");
+}
+
+// One that is not over yet.
+async function standing(
+  db: ScopedDb,
+  conversationDbId: bigint,
+): Promise<boolean> {
+  const n = await db.handoverRequest.count({
+    where: { conversationId: conversationDbId, expiresAt: { gt: new Date() } },
+  });
+  return n > 0;
+}
+
+// Writes the request and the job that looks after it. Null when the conversation is an agent's by now.
+async function ask(
+  at: At,
+  toAgentId: bigint,
+  userId: bigint | null,
+): Promise<bigint | null> {
+  const { tenantId, conversationDbId } = at;
+  return scoped(at, async (db) => {
+    const conv = await lockToHandOver(db, conversationDbId, toAgentId);
+    if (conv === null) throw refusalError("no-inbox-agent");
+    if (conv.ours) return null;
+    const reason = await whyCannotTake(db, {
+      tenantId,
+      conversation: { ...conv, inbox: conv.responder.inbox },
+      agentId: toAgentId,
+      answersNow: true,
+      base: at.base,
+    });
+    if (reason !== null) throw refusalError(reason);
+    if (await standing(db, conversationDbId)) throw refusalError("in-progress");
+    await db.handoverRequest.deleteMany({
+      where: { conversationId: conversationDbId },
+    });
+    const { id } = await db.handoverRequest.create({
+      data: {
+        tenantId,
+        conversationId: conversationDbId,
+        toAgentId,
+        requestedByUserId: userId,
+        expiresAt: new Date(Date.now() + REQUEST_MS),
+      },
+      select: { id: true },
+    });
+    await upsertJobRow(db, {
+      tenantId,
+      kind: "HANDOVER_REQUEST",
+      dedupeKey: `handover-request:${conversationDbId}`,
+      runAt: new Date(Date.now() + LOOKS_AFTER_MS),
+      payload: {
+        requestId: String(id),
+        conversationDbId: String(conversationDbId),
+      },
+      rearm: "new-work",
+    });
+    return id;
+  });
+}
+
+// Chatwoot refused, or something of ours did before the write. Anything else may still land.
+function nothingWritten(err: unknown): boolean {
+  return (
+    (err instanceof AppError && err.statusCode < 500) ||
+    err instanceof ChatwootStatusConflictError ||
+    (err instanceof ChatwootApiError && err.status >= 400 && err.status < 500)
+  );
+}
+
+async function bringBack(
+  ctx: TenantContext,
+  at: At,
+  p: { requestId: bigint; toAgentId: bigint },
+): Promise<PersonHandover> {
+  const { conversationDbId } = at;
+  const inProgress = (err: unknown): PersonHandover => {
+    logger.warn(
+      { err },
+      "conversations: a handover was left for its job to finish (conversation %s)",
+      String(conversationDbId),
+    );
+    return { outcome: "in-progress", answersNow: false };
+  };
+  try {
+    await returnConversationToAgent(
+      ctx,
+      conversationDbId,
+      at.deps,
+      at.base,
+      undefined,
+      undefined,
+      {
+        canTake: () =>
+          scoped(at, async (db) => {
+            const conv = await lockToHandOver(
+              db,
+              conversationDbId,
+              p.toAgentId,
+            );
+            if (conv === null) throw refusalError("no-inbox-agent");
+            const reason = await whyCannotTake(db, {
+              tenantId: at.tenantId,
+              conversation: { ...conv, inbox: conv.responder.inbox },
+              agentId: p.toAgentId,
+              answersNow: true,
+              base: at.base,
+            });
+            if (reason !== null) throw refusalError(reason);
+          }),
+        stillAsked: () =>
+          scoped(
+            at,
+            async (db) =>
+              (await db.handoverRequest.count({
+                where: { id: p.requestId, expiresAt: { gt: new Date() } },
+              })) > 0,
+          ),
+      },
+    );
+  } catch (err) {
+    if (!nothingWritten(err) || !(await withdraw(at, p.requestId)))
+      return inProgress(err);
+    // A refusal of ours is said to whoever asked, as any other.
+    if (!(err instanceof AppError))
+      await recordHandover(
+        { ...ctx, tenantId: at.tenantId },
+        at.base,
+        conversationDbId,
+        {
+          result: "not_made",
+          fromAgentId: null,
+          toAgentId: p.toAgentId,
+          requestedByUserId: ctx.userId,
+          answersNow: false,
+        },
+      );
+    throw err;
+  }
+  for (let attempt = 1; ; attempt++)
+    try {
+      return await finish(ctx, at, p.requestId, { returned: true });
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      if (!(err instanceof NotBackYet) || attempt === 3) return inProgress(err);
+    }
+}
+
+// Gives the request up, unless the agent has the conversation already.
+async function withdraw(at: At, requestId: bigint): Promise<boolean> {
+  return scoped(at, async (db) => {
+    await db.$queryRaw`SELECT id FROM conversations WHERE id = ${at.conversationDbId} FOR UPDATE`;
+    const { count } = await db.handoverRequest.deleteMany({
+      where: { id: requestId, handoverId: null },
+    });
+    return count > 0;
+  });
+}
+
+// Chatwoot still shows the conversation with the team, and the write that brings it back may be on its way.
+class NotBackYet extends Error {}
+
+// What is left once the conversation is back: the agent owes what the customer waits for, and the request is
+// over. Run by whoever asked, and again by the job when that process died: the request's own row, deleted in
+// the same transaction, is what says it is still to do.
+async function finish(
+  ctx: TenantContext,
+  at: At,
+  requestId: bigint,
+  // Chatwoot answered that the conversation is back, so one it shows elsewhere was taken since.
+  o: { returned: boolean; now?: () => Date },
+): Promise<PersonHandover> {
+  const { tenantId, conversationDbId } = at;
+  const live = await readLive(at);
+  const request = await scoped(at, (db) =>
+    db.handoverRequest.findUnique({ where: { id: requestId } }),
+  );
+  if (request === null) return { outcome: "handed-over", answersNow: false };
+  const ended = async (
+    result: HandoverEnded["result"],
+    answersNow = false,
+  ): Promise<void> =>
+    recordHandover({ ...ctx, tenantId }, at.base, conversationDbId, {
+      result,
+      fromAgentId: null,
+      toAgentId: request.toAgentId,
+      requestedByUserId: request.requestedByUserId,
+      answersNow,
+    });
+  // Whoever deletes the row is the one that says how it ended.
+  const end = async (result: HandoverEnded["result"]): Promise<void> => {
+    const { count } = await scoped(at, (db) =>
+      db.handoverRequest.deleteMany({ where: { id: requestId } }),
+    );
+    if (count > 0) await ended(result);
+  };
+  const over = request.expiresAt <= (o.now?.() ?? new Date());
+  if (!withNobodyElse(live)) {
+    if (!o.returned && !over) throw new NotBackYet();
+    await end("taken_over");
+    return { outcome: "taken-over", answersNow: false };
+  }
+  if (over && request.handoverId === null) {
+    await giveToTeamIfWaiting(at);
+    await end("not_made");
+    return { outcome: "taken-over", answersNow: false };
+  }
+  const { messageIds, lost } = await readUnanswered(at);
+  const askedBy = { userId: request.requestedByUserId };
+  const done = await scoped(
+    at,
+    async (
+      db,
+    ): Promise<
+      | {
+          owed: number[];
+          byNow: boolean;
+          instead: PersonRefusal | "another" | null;
+        }
+      | { refused: PersonRefusal }
+    > => {
+      const conv = await lockToHandOver(
+        db,
+        conversationDbId,
+        request.toAgentId,
+      );
+      const [row] = await db.$queryRaw<Array<{ handover_id: bigint | null }>>`
+      SELECT handover_id FROM handover_requests WHERE id = ${requestId} FOR UPDATE`;
+      if (row === undefined) return { owed: [], byNow: true, instead: null };
+      // The mirror has something newer than what was just read: read again.
+      if (conv === null || !conv.ours || conv.responder.agentId === null)
+        throw new NotBackYet();
+      let handoverId = conv.responder.handover?.id ?? null;
+      let toAgentId = conv.responder.agentId;
+      const unable = () =>
+        whyCannotTake(db, {
+          tenantId,
+          conversation: { ...conv, inbox: conv.responder.inbox },
+          agentId: request.toAgentId,
+          answersNow: true,
+          base: at.base,
+        });
+      let instead: PersonRefusal | "another" | null = null;
+      if (row.handover_id === null) {
+        const reason = await unable();
+        if (reason !== null) return { refused: reason };
+        toAgentId = request.toAgentId;
+        handoverId = await startHandover(db, conv, {
+          tenantId,
+          fromAgentId: null,
+          toAgentId,
+          askedBy,
+        });
+      }
+      // Handed on since, or the agent was switched off: whoever answers now owes it.
+      else if (toAgentId !== request.toAgentId)
+        instead = (await unable()) ?? "another";
+      const owed =
+        handoverId === null
+          ? []
+          : await leaveOwed(db, conv, {
+              tenantId,
+              toAgentId,
+              handoverId,
+              messageIds,
+              lost,
+              askedBy,
+            });
+      await db.handoverRequest.delete({ where: { id: requestId } });
+      return { owed, byNow: false, instead };
+    },
+  );
+  if ("owed" in done) {
+    if (done.instead === "another") {
+      await ended("taken_over");
+      return { outcome: "taken-over", answersNow: false };
+    }
+    if (done.instead !== null) {
+      await ended("agent_unable");
+      throw refusalError(done.instead);
+    }
+    const answersNow = done.owed.length > 0;
+    if (!done.byNow) await ended("handed_over", answersNow);
+    return { outcome: "handed-over", answersNow };
+  }
+  // The agent stopped being able to since it was asked, so the team has the conversation again.
+  await handoffConversation(
+    sysCtx(tenantId),
+    conversationDbId,
+    null,
+    at.deps,
+    at.base,
+    { holderBotId: live.assigneeId, asBot: false },
+  );
+  await end("agent_unable");
+  throw refusalError(done.refused);
+}
+
+// The request ran out before the conversation came back, and it is the inbox's agent's now: a message from
+// before that reached nobody, so the team gets it.
+async function giveToTeamIfWaiting(at: At): Promise<void> {
+  const where = {
+    tenantId: at.tenantId,
+    conversationDbId: at.conversationDbId,
+    base: at.base,
+    ...(at.deps.makeClient ? { makeClient: at.deps.makeClient } : {}),
+  };
+  const messageId = await customerWaitingOn(where);
+  if (messageId !== null)
+    await releaseHeldConversation({
+      ...where,
+      unanswered: { messageId, late: false },
+    });
+}
+
+export async function handoverRequestHandler(
+  job: ClaimedJob,
+  base: PrismaClient,
+  deps: LoadChatwootClientDeps = {},
+  now: () => Date = () => new Date(),
+): Promise<JobResult> {
+  const requestId = parseDbId(String(job.payload.requestId));
+  const conversationDbId = parseDbId(String(job.payload.conversationDbId));
+  if (requestId === null || conversationDbId === null)
+    throw new Error("a handover request's job names no request");
+  const ctx = sysCtx(job.tenantId);
+  const request = await runScopedOn(base, ctx, (db) =>
+    db.handoverRequest.findUnique({
+      where: { id: requestId },
+      select: { id: true },
+    }),
+  );
+  if (request === null) return { outcome: "done" };
+  const at = await locate(ctx, conversationDbId, deps, base);
+  try {
+    await finish(ctx, at, requestId, { returned: false, now });
+  } catch (err) {
+    if (err instanceof NotBackYet)
+      return {
+        outcome: "reschedule",
+        runAt: new Date(now().getTime() + LOOKS_AGAIN_MS),
+      };
+    // Refused, and the team has it.
+    if (err instanceof AppError) return { outcome: "done" };
+    if (!(await conversationIsGone(at.client, at.conversationId, err)))
+      throw err;
+    await scoped(at, (db) =>
+      db.handoverRequest.deleteMany({ where: { id: requestId } }),
+    );
+  }
+  return { outcome: "done" };
+}
+
+export function registerHandoverRequestHandler(): void {
+  // Wrapped, because the handler's third parameter is a test seam and not the JobContext.
+  registerJobHandler("HANDOVER_REQUEST", (job, base) =>
+    handoverRequestHandler(job, base),
+  );
+}

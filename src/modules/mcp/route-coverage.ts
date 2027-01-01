@@ -419,6 +419,10 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "GET /v1/conversations/:id/media": { none: BINARY },
   "POST /v1/conversations/:id/handoff": { tool: "conversation_handoff" },
   "POST /v1/conversations/:id/return": { tool: "conversation_return" },
+  "GET /v1/conversations/:id/handover-options": {
+    tool: "conversation_handover_options",
+  },
+  "POST /v1/conversations/:id/handover": { tool: "conversation_handover" },
   "POST /v1/conversations/:id/reengage": { tool: "conversation_reengage" },
   "POST /v1/conversations/:id/decisions-test": {
     tool: "conversation_decisions_test",

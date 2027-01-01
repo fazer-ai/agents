@@ -29,6 +29,7 @@ import {
   processRecordedChatwootDelivery,
 } from "@/modules/chatwoot/webhook";
 import { handOverConversation } from "@/modules/conversations/handover";
+import { handoverRequestHandler } from "@/modules/conversations/handover-request";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
 import {
   announceDeadDebounceFlush,
@@ -82,6 +83,7 @@ const JOBS: Record<
   DEBOUNCE: (job, base, deps, _now, signal) =>
     flushDebounceJob({ job, base, deps, signal }),
   HELD_CONVERSATIONS: heldConversationsHandler,
+  HANDOVER_REQUEST: handoverRequestHandler,
   FOLLOWUP: (job, base, deps) => followUpHandler(job, base, deps),
   RESUME_AT_OPENING: (job, base, deps, now) =>
     resumeAtOpeningHandler(job, base, { ...(deps as object), now }),
@@ -149,8 +151,12 @@ export async function handoverWorld(p: {
     }
   }
 
-  // What a model that stays silent says: the tool, and then nothing.
-  const silence = (who: Who) => {
+  // What a model that stays silent says: the tool, and then nothing. With no reason the tool knows, it is
+  // refused, and the turn ends with nothing said and nothing chosen.
+  const silence = (
+    who: Who,
+    args: Record<string, unknown> = { reason: "x" },
+  ) => {
     let called = false;
     return (w: Who): AIMessage | null => {
       if (w !== who) return null;
@@ -158,9 +164,7 @@ export async function handoverWorld(p: {
         ? new AIMessage("")
         : new AIMessage({
             content: "",
-            tool_calls: [
-              { name: "skip_reply", args: { reason: "x" }, id: "skip" },
-            ],
+            tool_calls: [{ name: "skip_reply", args, id: "skip" }],
           });
       called = true;
       return message;

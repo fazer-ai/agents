@@ -2872,6 +2872,79 @@
             }
           ]
         },
+        "handover": {
+          "anyOf": [
+            {
+              "properties": {
+                "inboxAgent": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Named"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requestedBy": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "since": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "inboxAgent",
+                "requestedBy",
+                "since"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handoverInProgress": {
+          "anyOf": [
+            {
+              "properties": {
+                "agent": {
+                  "$ref": "#/components/schemas/Named"
+                },
+                "requestedBy": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "since": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent",
+                "requestedBy",
+                "since"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "heldByAnotherParty": {
           "type": "boolean"
         },
@@ -2990,6 +3063,8 @@
         "chatwootConversationId",
         "contact",
         "followUp",
+        "handover",
+        "handoverInProgress",
         "heldByAnotherParty",
         "id",
         "inbox",
@@ -3426,6 +3501,16 @@
             }
           ]
         },
+        "handover": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/HandoverRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -3445,6 +3530,7 @@
             "decision",
             "event",
             "followup",
+            "handover",
             "opening",
             "redirect",
             "reminder",
@@ -3546,6 +3632,7 @@
         "fullOutputChars",
         "fullOutputCut",
         "fullOutputStatus",
+        "handover",
         "id",
         "integrationName",
         "kind",
@@ -7014,6 +7101,138 @@
       ],
       "type": "object"
     },
+    "HandoverOption": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ofInbox": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "cannot-run",
+                "no-bot",
+                "off",
+                "only-redirects",
+                "only-watches",
+                "outside-schedule",
+                "same-agent",
+                "test-mode",
+                "voice-agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "ofInbox",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "HandoverOptions": {
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/components/schemas/HandoverOption"
+          },
+          "type": "array"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "enum": [
+                "another-bot",
+                "in-progress",
+                "no-inbox-agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first": {
+          "enum": [
+            "answers-now",
+            "being-answered",
+            "unknown",
+            "waits-for-next"
+          ],
+          "type": "string"
+        },
+        "withTeam": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agents",
+        "blocked",
+        "first",
+        "withTeam"
+      ],
+      "type": "object"
+    },
+    "HandoverRecord": {
+      "properties": {
+        "answersNow": {
+          "type": "boolean"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Named"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestedBy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "enum": [
+            "agent_unable",
+            "handed_over",
+            "not_made",
+            "taken_over"
+          ],
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/components/schemas/Named"
+        }
+      },
+      "required": [
+        "answersNow",
+        "from",
+        "requestedBy",
+        "result",
+        "to"
+      ],
+      "type": "object"
+    },
     "HealthReport": {
       "properties": {
         "latency": {
@@ -9030,6 +9249,21 @@
         "name",
         "nodes",
         "settings"
+      ],
+      "type": "object"
+    },
+    "Named": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ],
       "type": "object"
     },
@@ -18302,8 +18536,8 @@
             "type": "object"
           },
           "stages": {
-            "maxItems": 29,
-            "minItems": 29,
+            "maxItems": 30,
+            "minItems": 30,
             "prefixItems": [
               {
                 "enum": [
@@ -18440,6 +18674,12 @@
               {
                 "enum": [
                   "handoff"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "handover"
                 ],
                 "type": "string"
               },
@@ -19498,6 +19738,39 @@
         "required": [
           "conversation",
           "instance"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/conversations/{id}/handover-options": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "options": {
+            "$ref": "#/components/schemas/HandoverOptions"
+          }
+        },
+        "required": [
+          "instance",
+          "options"
         ],
         "type": "object"
       }
@@ -28324,6 +28597,52 @@
         },
         "required": [
           "instance",
+          "success"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/conversations/{id}/handover": {
+      "200": {
+        "properties": {
+          "answersNow": {
+            "type": "boolean"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "outcome": {
+            "enum": [
+              "handed-over",
+              "in-progress",
+              "taken-over"
+            ],
+            "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answersNow",
+          "instance",
+          "outcome",
           "success"
         ],
         "type": "object"

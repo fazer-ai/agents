@@ -113,6 +113,7 @@ import {
   codeToolList,
   codeToolSchema,
   conversationGet,
+  conversationHandoverOptions,
   conversationMessages,
   documentStarterList,
   documentTemplateGet,
@@ -207,6 +208,7 @@ import {
 import {
   conversationDecisionsTest,
   conversationHandoff,
+  conversationHandover,
   conversationReengage,
   conversationReturn,
   conversationStatus,
@@ -1781,6 +1783,19 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { conversation_id: string }, eff) =>
         writeContent(await conversationGet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "conversation_handover_options",
+      {
+        description:
+          "The agents for conversation_handover, each with the reason it cannot take this conversation (null when it can), and what the chosen one does first.",
+        inputSchema: { conversation_id: z.string() },
+      },
+      async (args: { conversation_id: string }, eff) =>
+        writeContent(await conversationHandoverOptions(eff, args)),
     );
 
     registerTenantTool(
@@ -4461,6 +4476,25 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { conversation_id: string; dry_run?: boolean }, eff) =>
         writeContent(await conversationReturn(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "conversation_handover",
+      {
+        description:
+          "Hand a conversation to another agent (not a person), which answers it from now on; the inbox's own agent gives it back. Pick from conversation_handover_options. Previews and acts ONLY when dry_run is false.",
+        inputSchema: {
+          conversation_id: z.string(),
+          agent_id: z.string(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: { conversation_id: string; agent_id: string; dry_run?: boolean },
+        eff,
+      ) => writeContent(await conversationHandover(eff, args)),
     );
 
     registerTenantTool(

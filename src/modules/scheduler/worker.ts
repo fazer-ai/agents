@@ -268,14 +268,18 @@ export function jobLossLine(
 // A never-dead kind past its retry budget (JOB_NEVER_DEAD): it is not dead, so no death is claimed,
 // but each failure from here on is announced at the kind's death level, because what it stops is
 // stopped for as long as it keeps failing. Not deduplicated: the alert bus coalesces a burst. Except for
-// HELD_CONVERSATIONS, told once per outage (`failures` counts this one), as its own handler does.
+// HELD_CONVERSATIONS and HANDOVER_REQUEST, units of work told once per outage (`failures` counts this one).
 function announceJobStillFailing(
   job: ClaimedJob,
   error: string,
   base: PrismaClient,
   failures = job.attempts + 1,
 ): void {
-  if (job.kind === "HELD_CONVERSATIONS" && failures > MAX_ATTEMPTS) return;
+  if (
+    (job.kind === "HELD_CONVERSATIONS" || job.kind === "HANDOVER_REQUEST") &&
+    failures > MAX_ATTEMPTS
+  )
+    return;
   emitDeadLetter({
     tenantId: job.tenantId,
     unit: "job",

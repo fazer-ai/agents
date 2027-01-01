@@ -56,6 +56,9 @@ export const FLOW_STAGES = [
   // had no usable template. One line per note; the alert is one per agent per day.
   "service_window",
   "handoff", // an ownership gate closed: a takeover, or the conversation left the bot
+  // A person handed the conversation to an agent, or asked to and it was not made. Not a turn step: one
+  // line per request, once it is known how it ended, with both agents and who asked.
+  "handover",
   "memory", // a closed attendance folded into the contact's memory (compaction)
   // A watching agent's verdict on a conversation it does not answer, written as labels by the
   // OBSERVE job. One line per tick, whether or not anything changed, because "the observer ran and

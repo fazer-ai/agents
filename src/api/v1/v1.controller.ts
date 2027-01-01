@@ -43,6 +43,8 @@ import {
   linkSearchFor,
   resolveChatwootConversation,
 } from "@/modules/conversations/chatwoot-link";
+import { getHandoverOptions } from "@/modules/conversations/handover-options";
+import { handOverByPerson } from "@/modules/conversations/handover-request";
 import { reengageConversation } from "@/modules/conversations/reengage";
 import {
   getConversationDetail,
@@ -81,6 +83,21 @@ import { getTenant, listTenants, type TenantUpdate } from "./tenants.service";
 // translate('errors.returnAgentTestSilent', 'The responder of this inbox is in test mode and has not been activated on this conversation.')
 // translate('errors.returnConversationMoved', 'This conversation moved to another inbox while it was being returned; try again.')
 // translate('errors.returnResponderChanged', 'The responder of this inbox changed while the conversation was being returned; try again.')
+// translate('errors.handoverNotTheResponder', 'Another agent took this conversation while it was being handed over. Try again.')
+// translate('errors.handoverNotHeld', 'This conversation changed while it was being handed over. Try again.')
+// translate('errors.handoverSameAgent', 'This agent already has the conversation.')
+// translate('errors.handoverNoAgent', 'This agent does not exist.')
+// translate('errors.handoverVoiceAgent', 'This agent answers calls, not messages.')
+// translate('errors.handoverAgentOff', 'This agent is switched off.')
+// translate('errors.handoverAgentObserves', 'This agent only observes. It does not answer.')
+// translate('errors.handoverAgentNoBot', 'This agent has no bot on this Chatwoot account yet. Connect it to one of its inboxes once to create it.')
+// translate('errors.handoverAgentCannotRun', 'This agent cannot run. Check its model credential.')
+// translate('errors.handoverAgentRedirects', 'This agent only sends the customers of this inbox to the web chat.')
+// translate('errors.handoverAgentTestSilent', 'This agent is in test mode and was not activated in this conversation with /teste.')
+// translate('errors.handoverAgentOutOfHours', 'This agent is outside its schedule.')
+// translate('errors.handoverNoInboxAgent', 'No agent is bound to the inbox of this conversation, so it cannot be handed to one.')
+// translate('errors.handoverAnotherBot', 'The bot of another system has this conversation.')
+// translate('errors.handoverInProgress', 'This conversation is already being handed to an agent.')
 // translate('errors.tenantConfirmMismatch', 'The name confirmation does not match.')
 
 // requireAuth guarantees a user, and tenancyPlugin derives tenantContext from it, so
@@ -717,6 +734,69 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         tags: ["Conversations"],
       },
       response: errors(400, 401, 404, 409),
+    },
+  )
+  .get(
+    "/conversations/:id/handover-options",
+    async ({ tenantContext, params }) => ({
+      instance: instanceIdentity,
+      options: await getHandoverOptions(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+      ),
+    }),
+    {
+      requireAuth: true,
+      params: t.Object({
+        id: t.String({
+          description:
+            "Conversation primary key (BigInt serialized as a decimal string).",
+        }),
+      }),
+      detail: {
+        ...doc(
+          "List the agents a conversation can be handed to",
+          "Every agent of the workspace, each with the reason it cannot take the conversation now (null when it can), why none can (`blocked`), and what the chosen one does first: answers now, waits for the customer's next message, or follows a reply already going out. Reads the conversation from Chatwoot.",
+        ),
+        tags: ["Conversations"],
+      },
+      response: errors(400, 401, 404),
+    },
+  )
+  .post(
+    "/conversations/:id/handover",
+    async ({ tenantContext, params, body }) => {
+      const { outcome, answersNow } = await handOverByPerson(
+        ctxOrThrow(tenantContext),
+        requireDbId(params.id),
+        requireDbId(body.agentId),
+      );
+      // The request was taken either way, and the outcome says who has the conversation: the agent, a
+      // person who took it meanwhile, or not known yet because Chatwoot did not answer.
+      return { instance: instanceIdentity, success: true, outcome, answersNow };
+    },
+    {
+      requireAuth: true,
+      params: t.Object({
+        id: t.String({
+          description:
+            "Conversation primary key (BigInt serialized as a decimal string).",
+        }),
+      }),
+      body: t.Object({
+        agentId: t.String({
+          description:
+            "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
+        }),
+      }),
+      detail: {
+        ...doc(
+          "Hand a conversation to another agent",
+          "Another agent answers this conversation from now on, at once when the customer has a message waiting (`answersNow`). `outcome` is `handed-over`, `taken-over` when somebody took the conversation meanwhile and keeps it, or `in-progress` when Chatwoot did not answer and it is finished in the background. Refused with the reason when the agent cannot answer there now.",
+        ),
+        tags: ["Conversations"],
+      },
+      response: errors(400, 401, 404, 409, 422),
     },
   )
   .post(

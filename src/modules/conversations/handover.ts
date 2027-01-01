@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { owedIds } from "@/modules/debounce/owed";
 import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { type CannotTake, TAKEN_SELECT, whyCannotTake } from "./handover-taker";
 import { ourBotIds } from "./held";
@@ -177,10 +178,26 @@ export async function leaveOwed(
     handoverId: bigint;
     messageIds: readonly number[];
     lost?: readonly number[];
+    askedBy?: AskedByPerson;
   },
 ): Promise<number[]> {
+  let { messageIds } = p;
+  // A person knows nothing of what was owed already, which goes along. And a reply on its way to a message
+  // answers the ones before it.
+  if (p.askedBy) {
+    const closed = await closedAmong(db, conv.id, messageIds, "silence");
+    const answering = Math.max(
+      0,
+      ...[...closed].filter((id) => !p.lost?.includes(id)),
+    );
+    messageIds = [
+      ...messageIds.filter((id) => id > answering),
+      ...(await owedIds(db, conv.id)),
+    ];
+  }
   const owed = await owe(db, {
     ...p,
+    messageIds,
     conversationDbId: conv.id,
     reopens: runsInTurnOf(conv.id) ? "any" : "silence",
   });

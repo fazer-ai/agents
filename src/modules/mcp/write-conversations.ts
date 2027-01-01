@@ -1,5 +1,8 @@
 import basePrisma from "@/api/lib/prisma";
 import { AppError } from "@/lib/errors";
+import { getHandoverOptions } from "@/modules/conversations/handover-options";
+import { refusalError } from "@/modules/conversations/handover-refusal";
+import { handOverByPerson } from "@/modules/conversations/handover-request";
 import {
   assertConversationReengageable,
   reengageConversation,
@@ -109,6 +112,47 @@ export async function conversationReturn(
     // Reported, not swallowed: a takeover during the call leaves the conversation with the human who
     // claimed it, and an `applied: true` alone would tell the caller the agent has it back.
     return ok({ dryRun: false, applied: true, target, outcome });
+  } catch (e) {
+    return failOf(e);
+  }
+}
+
+export async function conversationHandover(
+  principal: VerifiedToken,
+  args: { conversation_id: string; agent_id: string; dry_run?: boolean },
+  deps: WriteDeps = {},
+): Promise<WriteResult> {
+  const base = deps.base ?? basePrisma;
+  const ctx = gate(principal);
+  if ("ok" in ctx) return ctx;
+  const id = parseMcpId(args.conversation_id, "conversation_id");
+  if (typeof id !== "bigint") return id;
+  const agentId = parseMcpId(args.agent_id, "agent_id");
+  if (typeof agentId !== "bigint") return agentId;
+  const target = `conversation:${id}`;
+  const client = { makeClient: deps.makeClient };
+  try {
+    if (args.dry_run !== false) {
+      const options = await getHandoverOptions(ctx, id, client, base);
+      if (options.blocked !== null) throw refusalError(options.blocked);
+      const agent = options.agents.find((a) => a.id === String(agentId));
+      const reason = agent === undefined ? "no-such-agent" : agent.reason;
+      if (agent === undefined || reason !== null)
+        throw refusalError(reason ?? "no-such-agent");
+      return ok({
+        dryRun: true,
+        action: "handover",
+        target,
+        agent: { id: agent.id, name: agent.name },
+        withTeam: options.withTeam,
+        first: options.first,
+        note: "This agent answers the conversation from now on. One the team has is brought back to pending in Chatwoot first.",
+      });
+    }
+    const done = await handOverByPerson(ctx, id, agentId, client, base);
+    // `taken-over`: somebody took it meanwhile and keeps it. `in-progress`: Chatwoot did not answer, and it
+    // is finished in the background.
+    return ok({ dryRun: false, applied: true, target, ...done });
   } catch (e) {
     return failOf(e);
   }

@@ -180,9 +180,11 @@ last command only recreates `clickhouse`, but the new `minio` is already in the 
      ```
 
      Each run keeps a new backup and never writes over an older one. The original is the oldest,
-     `docker-compose.yml.bak.1`, or `docker-compose.yml.bak` with no number if you ran an earlier version of
-     this step: from the second run on, what is saved is already the new compose. If the backup fails, on a
-     full disk for example, the compose is not replaced: free some space and repeat.
+     `docker-compose.yml.bak.1`: from the second run on, what is saved is already the new compose. If the
+     backup fails, on a full disk for example, the compose is not replaced: free some space and repeat.
+
+     A `docker-compose.yml.bak` with no number comes from an earlier version of this step. It is the original
+     if that step ran once. Run twice, it wrote the new compose over it, so look inside before you use it.
 
    - **`scripts/stack.py`:** repeat `prepare langfuse` with the same arguments, then `up langfuse`.
    - **Coolify:** on the service's page, replace the compose with `docker-compose.coolify.yml`, save and
@@ -299,9 +301,9 @@ not count: the 30-day rule is added next to it.
    docker compose config -q && docker compose up -d --wait
    ```
 
-   Each run keeps a new backup, and the original is the oldest: `docker-compose.yml.bak.1`, or
-   `docker-compose.yml.bak` with no number if you ran an earlier version of this step. If the backup fails,
-   the compose is not replaced.
+   Each run keeps a new backup, and the original is the oldest, `docker-compose.yml.bak.1`. If there is a
+   `docker-compose.yml.bak` with no number, from an earlier version of this step, it is the original only if
+   that step ran once: look inside before you use it. If the backup fails, the compose is not replaced.
 
    On a slow server the last command can end with `container ... is unhealthy` only because Langfuse took
    long to start. Look at `docker compose ps` until every service that shows a health is `healthy`, and

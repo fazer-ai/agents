@@ -379,6 +379,47 @@ describe.skipIf(!dbUp)("the handover record", () => {
         });
     });
 
+    // Its marks say the message is answered: only the record of the handover says it is not.
+    for (const [minutes, goesTo, answeredBy] of [
+      [1, "agent", ["C"]],
+      [30, "team", []],
+    ] as const)
+      for (const [name, holder] of [
+        ["nobody has", NOBODY],
+        ["A's bot has", botOf("A")],
+      ] as const)
+        test(`one ${name}, owed since a handover that is over, its customer waiting for ${minutes} min: the number says the ${goesTo}`, async () => {
+          const c = await w.conversation(holder);
+          const message = await w.write(c, "Qual o preço?");
+          expect(await w.handOver(c, "A", "B", [message])).toMatchObject({
+            owed: [message],
+          });
+          expect(await w.handOver(c, "B", "A")).toMatchObject({ ok: true });
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId: w.tenantId },
+          });
+          await suDb.conversation.update({
+            where: { id: c.id },
+            data: {
+              lastHandledMessageId: message,
+              lastInboundAt: new Date(Date.now() - minutes * 60_000),
+            },
+          });
+          expect(await preview()).toEqual({ count: 1, goesTo });
+          await bindInbox(
+            w.ctx,
+            w.inbox.X,
+            w.agent.C,
+            { makeClient: w.makeClient as never },
+            appDb,
+          );
+          await w.settle();
+          expect(w.answers(c.number)).toEqual([...answeredBy]);
+          expect(w.cw.at(c.number).status).toBe(
+            goesTo === "team" ? "open" : "pending",
+          );
+        });
+
     test("nobody waiting: the change moves nothing", async () => {
       await w.conversation(NOBODY);
       expect(await preview()).toMatchObject({ count: 0 });

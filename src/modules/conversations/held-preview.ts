@@ -102,11 +102,15 @@ async function countHeldMoves(
   // What it answers waits its ten minutes. The rest, and all of it for an agent that will not answer now,
   // is opened as soon as the pass gets there.
   const now = new Date();
-  // One a handover left it is owed however old, and opened too when the agent answers nothing now.
-  const waiting = (before: Date): Prisma.ConversationWhereInput =>
-    before === now
-      ? { OR: [unansweredSince(db, now), OWES_AFTER_HANDOVER] }
-      : unansweredSince(db, before);
+  // One a handover left owed reads as answered by the marks, and waits like any other. Up to now it is every
+  // one, since Chatwoot's clock can be ahead of ours.
+  const owing: Prisma.ConversationWhereInput = OWES_AFTER_HANDOVER;
+  const waiting = (before: Date): Prisma.ConversationWhereInput => ({
+    OR: [
+      unansweredSince(db, before),
+      before === now ? owing : { ...owing, lastInboundAt: { lt: before } },
+    ],
+  });
   const waited = (ofWhich: Prisma.ConversationWhereInput, before: Date) =>
     db.conversation.count({ where: { AND: [ofWhich, waiting(before)] } });
   // Taken back from another agent with this one's bot on it or none, as a handover leaves it: it goes to the

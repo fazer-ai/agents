@@ -35,6 +35,7 @@ export async function whyNotRunnable(
 // The same of a config already loaded, null for one that did not load.
 export function whyCannotRun(cfg: AgentConfig | null): string | null {
   if (cfg === null) return "config did not load";
+  if (cfg.modelCredentialUnavailable) return "the model's credential is gone";
   // A key where the provider needs one, which the constructor does not check for every provider (the
   // `ChatOpenAI`-based ones accept `apiKey: ""` and fail on the first request). The rule is
   // `config-health.ts`'s (all but `openai-compatible`), asked of the RESOLVED key.

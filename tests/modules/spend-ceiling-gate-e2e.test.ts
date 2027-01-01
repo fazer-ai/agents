@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
@@ -698,11 +699,11 @@ describe.skipIf(!dbUp)("the spend ceiling (webhook e2e)", () => {
   });
 
   // A BUDGET CAN ONLY BE WHAT SILENCED AN AGENT THAT COULD OTHERWISE HAVE SPOKEN. `agent.enabled`
-  // is the operator's switch and not the whole question: `loadAgentConfig` also answers null when
-  // the model `credentialRef` no longer resolves, and the turn then returns `agent-unavailable`
-  // before a model is built. The same message under a ceiling with room is already unanswered, so a
-  // refusal here would tell the customer and the operator that a budget did it, and send them to
-  // raise a number that changes nothing.
+  // is the operator's switch and not the whole question: with a model `credentialRef` that no longer
+  // resolves the turn fails before a model is built, and the team is told it was the credential. The
+  // same message under a ceiling with room is already unanswered, so a refusal here would tell the
+  // customer and the operator that a budget did it, and send them to raise a number that changes
+  // nothing.
   test("an agent that cannot run is not silenced by the budget", async () => {
     await setCeiling({
       enabled: true,
@@ -728,7 +729,18 @@ describe.skipIf(!dbUp)("the spend ceiling (webhook e2e)", () => {
           },
         },
       });
-      await deliverCustomerMessage({ convId: 9417, makeClient: s.makeClient });
+      // The team is told with a client of its own, which finds this Chatwoot down.
+      const fetched = spyOn(globalThis, "fetch").mockImplementation(
+        (async () => new Response("{}", { status: 503 })) as never,
+      );
+      try {
+        await deliverCustomerMessage({
+          convId: 9417,
+          makeClient: s.makeClient,
+        });
+      } finally {
+        fetched.mockRestore();
+      }
       expect(s.publicOn(9417)).toEqual([]);
       expect(s.statusToggles.filter(([c]) => c === 9417)).toEqual([]);
       expect(s.notesOn(9417)).toEqual([]);

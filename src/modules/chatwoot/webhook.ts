@@ -22,7 +22,11 @@ import {
   ingestKeyPrefix,
 } from "@/graph/ingest-job";
 import { loadAgentConfig } from "@/graph/prepare";
-import { type RuntimeDeps, runAgentTurn } from "@/graph/runtime";
+import {
+  AgentConfigUnreadError,
+  type RuntimeDeps,
+  runAgentTurn,
+} from "@/graph/runtime";
 import { threadBusyForResetOn, turnOwnsThread } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
 import {
@@ -1311,12 +1315,15 @@ export class TurnOwedToRecovery extends Error {
     cause: unknown,
     readonly reason:
       | "no_free_db_connection"
+      | "config_unread"
       | "shutdown" = "no_free_db_connection",
   ) {
     super(
       reason === "shutdown"
         ? `chatwoot: the process stopped before the tap's action began (conv=${convLabel}); its delivery goes to recovery`
-        : `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
+        : reason === "config_unread"
+          ? `chatwoot: the turn could not read its agent (conv=${convLabel}); its delivery goes to recovery`
+          : `chatwoot: the turn found no free database connection (conv=${convLabel}); its delivery goes to recovery`,
       { cause },
     );
     this.name = "TurnOwedToRecovery";
@@ -1341,6 +1348,7 @@ export async function handToRecovery(
     messageId: number | null;
     reason:
       | "no_free_db_connection"
+      | "config_unread"
       | "shutdown"
       | "waiting_bound"
       | "left_unprocessed";
@@ -4992,6 +5000,7 @@ async function maybeConsumeCommandOrGate(params: {
       source: "inbox",
       base,
     });
+    let notTheBudgets = false;
     // NOTE: Already answered, so nothing to refuse or report. Two routes read the ledger at different
     // instants, and the first may commit the usage that puts the tenant over. The ANSWERED FLOOR is
     // max(watermark, reply claim), and the claim matters: the post gate takes it right before the send,
@@ -5036,7 +5045,7 @@ async function maybeConsumeCommandOrGate(params: {
             agentId: ctx.agentId as bigint,
             threadId: chatwootThreadId(tenantId, instanceId, conversationId),
           },
-          { skipExperiment: true },
+          { skipExperiment: true, reportsMissingCredential: true },
         ),
       ).then(
         (cfg) => ({ read: true as const, cfg }),
@@ -5056,52 +5065,56 @@ async function maybeConsumeCommandOrGate(params: {
         );
         return false;
       }
+      // The turn says so itself, if this contact is served, which is asked below.
+      notTheBudgets = probe.cfg?.modelCredentialUnavailable === true;
     }
-    announceSpendCeiling(
-      {
+    if (!notTheBudgets) {
+      announceSpendCeiling(
+        {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: ctx.conv.id,
+          agentId: ctx.agentId,
+          inboxId: ctx.conv.inboxId,
+          threadId: chatwootThreadId(tenantId, instanceId, conversationId),
+          base,
+        },
+        ceiling,
+        "inbox",
         tenantId,
-        turnId: crypto.randomUUID(),
-        source: "inbox",
-        conversationId: ctx.conv.id,
-        agentId: ctx.agentId,
-        inboxId: ctx.conv.inboxId,
-        threadId: chatwootThreadId(tenantId, instanceId, conversationId),
-        base,
-      },
-      ceiling,
-      "inbox",
-      tenantId,
-      // NOTE: One refused message, one line: Chatwoot fans a message to the assigned bot and the inbox's,
-      // two concurrent deliveries, so an unkeyed announcement doubles the Logs row and the alert. Keyed by
-      // the message, so nothing about a DIFFERENT message is swallowed, and by the INSTANCE, because
-      // Chatwoot message ids are account-local and two instances can number two messages the same.
-      n.message?.id == null
-        ? undefined
-        : {
-            key: `message:${instanceId}:${n.message.id}`,
-            windowMs: SPEND_CEILING_MESSAGE_WINDOW_MS,
-          },
-    );
-    if (ceiling.state === "over") {
-      await announceSpendCeilingOnConversation({
-        tenantId,
-        conversationRowId: ctx.conv.id,
-        // NOTE: Two deliveries of one message coalesce, two messages do not. Without an id the delivery
-        // names itself: saying it twice beats not saying it.
-        occasion: `message:${n.message?.id ?? crypto.randomUUID()}`,
-        cfg: ceiling.cfg,
-        verdict: ceiling,
-        postPublicMessage,
-        postPrivateNote,
-        handoff: () => openConversationForHumans("spend-ceiling", null),
-      });
-      logger.info(
-        "chatwoot: spend ceiling reached (conv=%s used=%s ceiling=%s) — the turn did not run",
-        String(conversationId),
-        String(ceiling.usedUsd),
-        String(ceiling.ceilingUsd),
+        // NOTE: One refused message, one line: Chatwoot fans a message to the assigned bot and the inbox's,
+        // two concurrent deliveries, so an unkeyed announcement doubles the Logs row and the alert. Keyed by
+        // the message, so nothing about a DIFFERENT message is swallowed, and by the INSTANCE, because
+        // Chatwoot message ids are account-local and two instances can number two messages the same.
+        n.message?.id == null
+          ? undefined
+          : {
+              key: `message:${instanceId}:${n.message.id}`,
+              windowMs: SPEND_CEILING_MESSAGE_WINDOW_MS,
+            },
       );
-      return true;
+      if (ceiling.state === "over") {
+        await announceSpendCeilingOnConversation({
+          tenantId,
+          conversationRowId: ctx.conv.id,
+          // NOTE: Two deliveries of one message coalesce, two messages do not. Without an id the delivery
+          // names itself: saying it twice beats not saying it.
+          occasion: `message:${n.message?.id ?? crypto.randomUUID()}`,
+          cfg: ceiling.cfg,
+          verdict: ceiling,
+          postPublicMessage,
+          postPrivateNote,
+          handoff: () => openConversationForHumans("spend-ceiling", null),
+        });
+        logger.info(
+          "chatwoot: spend ceiling reached (conv=%s used=%s ceiling=%s) — the turn did not run",
+          String(conversationId),
+          String(ceiling.usedUsd),
+          String(ceiling.ceilingUsd),
+        );
+        return true;
+      }
     }
   }
 
@@ -7412,10 +7425,12 @@ async function processDelivery(
           // that failed: the same turn a little later answers it, so it goes to the delivery's
           // recovery, which retries and hands over when it gives up. A model call alone has no effect
           // outside; once a tool started, a replay could repeat it, so that one fails here like any other.
+          // Nor is one that could not read its agent, which stopped before the model.
+          const neverStarted = isTransactionNeverStarted(err);
           const owedToRecovery =
             claimFrom === "PENDING" &&
             !toolStarted &&
-            isTransactionNeverStarted(err);
+            (neverStarted || err instanceof AgentConfigUnreadError);
           // NOTE: Surface the failure to the operator (sanitized) so they can re-engage.
           if (n.conversationId !== null) {
             await recordConversationError({
@@ -7426,7 +7441,12 @@ async function processDelivery(
               base,
             });
           }
-          if (owedToRecovery) throw new TurnOwedToRecovery(convLabel, err);
+          if (owedToRecovery)
+            throw new TurnOwedToRecovery(
+              convLabel,
+              err,
+              neverStarted ? "no_free_db_connection" : "config_unread",
+            );
           // A recovery's own pass announces nothing: its caller puts the row back for the next
           // attempt, and a hand-over now would make that attempt stand down. The recovery hands the
           // conversation over when it gives up (`announceUnanswered`). Nor a turn whose send could not

@@ -16,6 +16,7 @@ import {
   NotFoundError,
   TenantTargetRequiredError,
 } from "@/lib/errors";
+import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
@@ -220,9 +221,10 @@ function resolveReengage(
         agentId,
         threadId: conv.threadId,
       },
-      { skipExperiment: opts.skipExperiment },
+      { skipExperiment: opts.skipExperiment, reportsMissingCredential: true },
     );
     if (!loaded) return "no-agent" as const;
+    if (loaded.modelCredentialUnavailable) return "no-credential" as const;
     return {
       convDbId: conv.id,
       instanceId: conv.chatwootInstanceId,
@@ -244,7 +246,10 @@ function resolveReengage(
 // be sent). An assertion function, so the caller keeps the resolved value with the sentinels narrowed.
 function assertResolved(
   resolved: ResolvedReengage,
-): asserts resolved is Exclude<ResolvedReengage, "not-found" | "no-agent"> {
+): asserts resolved is Exclude<
+  ResolvedReengage,
+  "not-found" | "no-agent" | "no-credential"
+> {
   if (resolved === "not-found") {
     throw new NotFoundError(
       "conversation not found",
@@ -258,6 +263,7 @@ function assertResolved(
       "errors.reengageNoAgent",
     );
   }
+  if (resolved === "no-credential") throw new ModelCredentialUnavailableError();
 }
 
 // ADVISORY, like every other preview-side read on this surface: it runs outside the turn, so an

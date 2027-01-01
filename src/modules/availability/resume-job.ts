@@ -11,8 +11,10 @@ import {
   nextNudgeRetry,
   nudgeReachedConversation,
 } from "@/graph/nudge-retry";
+import { loadAgentConfig } from "@/graph/prepare";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { sanitizeErrorMessage } from "@/lib/redact";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -35,7 +37,11 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { replyKeyOf } from "@/modules/chatwoot/constants";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
 import { openForHumanQueue } from "@/modules/chatwoot/human-takeover";
-import { loadAgentBot, loadChatwootClient } from "@/modules/chatwoot/instance";
+import {
+  type LoadChatwootClientDeps,
+  loadAgentBot,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
 import {
   type ChatwootMessageRow,
   outboundAuthor,
@@ -1073,6 +1079,23 @@ async function runResume(
         return DONE;
       }
     }
+    if (
+      outcome === "agent-unavailable" &&
+      (await runScopedOn(base, sysCtx(tenantId), (db) =>
+        loadAgentConfig(
+          db,
+          {
+            tenantId,
+            instanceId,
+            conversationId,
+            agentId: agent.id,
+            threadId,
+          },
+          { skipExperiment: true, reportsMissingCredential: true },
+        ),
+      ).then((cfg) => cfg?.modelCredentialUnavailable))
+    )
+      throw new ModelCredentialUnavailableError();
     if (isRepairableNudgeRefusal(outcome)) {
       const retry = nextNudgeRetry(job.payload, now);
       if (retry.retry)
@@ -1446,6 +1469,7 @@ export async function announceDeadResume(
   job: ClaimedJob,
   error: string,
   base: PrismaClient,
+  deps?: LoadChatwootClientDeps,
 ): Promise<void> {
   if (!(await announceJobDeath(job, error, base))) return;
   const payload = readResumePayload(job.payload);
@@ -1467,6 +1491,7 @@ export async function announceDeadResume(
     },
     error,
     base,
+    deps,
   });
 }
 

@@ -158,18 +158,18 @@ describe.skipIf(!dbUp)("a handover that is over", () => {
       },
       leaves: [[], "open"],
     },
-    // Nobody answers it either way: only that the two are the same is asserted.
     "A's credential deleted": {
       run: async (c) => {
         await agentA({
           modelConfig: {
             provider: "openai",
             model: "gpt-4o-mini",
-            credentialRef: "vault:1",
+            credentialRef: "vault:999999999",
           },
         });
         await asks(c);
       },
+      leaves: [[], "open"],
     },
     "A out of hours": {
       run: async (c) => {

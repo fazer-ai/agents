@@ -16,6 +16,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import { OUTSIDE_WINDOW_NOTE_PREFIX } from "@/graph/nudge";
+import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import type { TenantContext } from "@/lib/tenancy";
 import { createAgent, getAgent, updateAgent } from "@/modules/agents/service";
 import { outOfHoursNote } from "@/modules/availability/away";
@@ -938,6 +939,40 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
       expect(night.cw.notes).toEqual([...notes]);
       expect(night.cw.toggled).toEqual([...toggled]);
     }
+  });
+
+  test("past the window, an agent whose model credential is gone fails at once, and says so", async () => {
+    await setAgent({
+      settings: { serviceWindow: { templateName: "retomada" } },
+    });
+    const where = { id: world.agentId };
+    const { modelConfig } = await suDb.agent.findUniqueOrThrow({
+      where,
+      select: { modelConfig: true },
+    });
+    const night = await silenced();
+    try {
+      await suDb.agent.update({
+        where,
+        data: {
+          modelConfig: {
+            ...(modelConfig as object),
+            credentialRef: "vault:999999999",
+          },
+        },
+      });
+      await pastTheWindow(night, async () => {
+        await expect(open(night)).rejects.toBeInstanceOf(
+          ModelCredentialUnavailableError,
+        );
+      });
+    } finally {
+      await suDb.agent.update({
+        where,
+        data: { modelConfig: modelConfig as object },
+      });
+    }
+    expect(night.cw.sent).toEqual([]);
   });
 
   test("past the window, a proactive limit already reached is said on the conversation", async () => {

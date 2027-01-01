@@ -1,4 +1,5 @@
 import logger from "@/api/lib/logger";
+import { isModelCredentialUnavailable } from "@/lib/model-credential";
 
 // WHAT A PROVIDER FAILURE IS ALLOWED TO SAY once it leaves the call (docs/logs.md, the provider
 // boundary section): anything the SERVER authored may be customer content, so `message`, `code`,
@@ -162,9 +163,11 @@ export function clearAccountFailure(err: unknown): void {
 }
 
 // Whether this failure, wherever it surfaced, is one the provider will repeat until the account is
-// fixed: a wrapper from `asProviderFailure` that recognised it, found on the error or its causes. Only
-// a model call's failure can answer yes, so a Chatwoot 401 keeps its retries.
+// fixed: a wrapper from `asProviderFailure` that recognised it, found on the error or its causes, or a
+// model whose credential is gone, which had no call to fail. Only a model's failure can answer yes, so a
+// Chatwoot 401 keeps its retries.
 export function failsUntilAccountFixed(err: unknown): boolean {
+  if (isModelCredentialUnavailable(err)) return true;
   let e: unknown = err;
   for (let depth = 0; e instanceof Error && depth < 5; depth++) {
     if (accountFailures.has(e)) return true;

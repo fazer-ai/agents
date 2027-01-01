@@ -10,6 +10,7 @@ import {
   markTurnReserved,
 } from "@/graph/inflight";
 import { turnOwnsThread } from "@/graph/thread-claim";
+import { isModelCredentialUnavailable } from "@/lib/model-credential";
 import { sanitizeErrorMessage } from "@/lib/redact";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { armLostTurn, type ReplyInDoubt } from "@/modules/availability/resume";
@@ -392,6 +393,8 @@ interface HandOverTry {
   unread: boolean;
   // Chatwoot answered this try before it was asked to open the conversation.
   read: boolean;
+  // Another turn holds the conversation or its contact's thread.
+  turnAhead: boolean;
   // Chatwoot was asked to open the conversation, and whether it said yes.
   toggle: "opened" | "failed" | null;
 }
@@ -404,6 +407,7 @@ export async function announceFailedTurn(
   const seen: HandOverTry = {
     unread: false,
     read: false,
+    turnAhead: false,
     toggle: null,
   };
   const result = await tryHandOver(params, seen);
@@ -411,7 +415,13 @@ export async function announceFailedTurn(
   if (
     params.retriesItself ||
     messageId === null ||
-    !(result === "failed" || seen.unread || seen.toggle === "failed")
+    !(
+      result === "failed" ||
+      seen.unread ||
+      seen.toggle === "failed" ||
+      // Whatever the other turn answers, no turn of this agent answers this message.
+      (seen.turnAhead && isModelCredentialUnavailable(params.error))
+    )
   )
     return result;
   await oweLostTurn({
@@ -673,6 +683,7 @@ async function tryHandOver(
           // started during the reads above is seen here, and one starting after defers on the
           // reservation, held through the claim.
           if (heldElsewhere || turnBusyHere(keys)) {
+            seen.turnAhead = true;
             lastAsk = "not-lost";
             return false;
           }

@@ -109,6 +109,9 @@ jobs:
               # tests/scripts/ci-required-contexts.test.ts derives this list from the tests
               # themselves, so a test that starts reading another doc turns that fence red.
               docs/deploy.md) echo "test input: $f"; code=true ;;
+              # Not documentation at all: tests/scripts/ parses these compose files, and runs these scripts and that README's commands.
+              .claude/skills/agents-onboarding/templates/*.yml|.claude/skills/agents-onboarding/templates/langfuse/README.md|.claude/skills/agents-onboarding/scripts/*.py)
+                echo "test input: $f"; code=true ;;
               docs/*|.claude/*|licensing/*|.github/ISSUE_TEMPLATE/*|*.md) ;;
               *) echo "code file: $f"; code=true ;;
             esac

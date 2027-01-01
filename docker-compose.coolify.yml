@@ -1,3 +1,11 @@
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   agents:
     # Edition-driven: Free (default, public image) vs Pro — for Pro, set the AGENTS_IMAGE env on
@@ -140,6 +148,7 @@ services:
     # a stale `./server` (from the pre-interpreted `bun build --compile` era) and crash-looped on
     # `exec: ./server: not found` while the image CMD stayed correct.
     restart: always
+    logging: *logging
     healthcheck:
       test:
         - CMD-SHELL
@@ -155,6 +164,7 @@ services:
     # the validated isolation spike.
     image: 'pgvector/pgvector:pg17'
     restart: always
+    logging: *logging
     # The Database screen's query statistics (docs/logs.md, "Database"): pg_stat_statements has to be
     # preloaded, and changing these restarts Postgres. Without them the screen still works and says so.
     command:
@@ -191,6 +201,12 @@ services:
   #   image: ${TTS_CHECK_IMAGE}
   #   restart: always
   #   mem_limit: 3g
+  #   # Written out, not `*logging`, so the block also works copied into another file.
+  #   logging:
+  #     driver: json-file
+  #     options:
+  #       max-size: 10m
+  #       max-file: '3'
 
 volumes:
   storage:

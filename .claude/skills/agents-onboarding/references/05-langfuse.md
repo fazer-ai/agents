@@ -35,6 +35,10 @@ Como **você gerou** as keys no passo 1, elas já estão na sua mão pra ligar n
 
 O template já nasce com os logs internos do ClickHouse desligados ou com prazo de expiração. Numa instalação **anterior a isso**, trocar o compose não devolve o disco: o ClickHouse renomeia a tabela antiga para `<tabela>_0` e a deixa parada, e a tabela desligada também fica. Se o disco do servidor estiver enchendo, siga "Limit the ClickHouse logs of an existing install" em `templates/langfuse/README.md`: listar o tamanho primeiro, pedir o OK do operador e apagar **só** as tabelas `system.*_log` da lista. No tier C, atualizar o compose é repetir o `stack.py prepare langfuse` com os mesmos argumentos (o `.env` fica) e depois o `up`. O template pede Docker Compose 2.23.1 ou mais novo, e o `prepare` recusa um mais antigo sem mexer em nada.
 
+## Eventos brutos no MinIO: 30 dias
+
+O Langfuse guarda no MinIO o corpo bruto de cada ingestão (`events/`), além do que grava no ClickHouse. O próprio serviço `minio` do template cria a regra que apaga esses arquivos com 30 dias, sem tocar em `media/`. Os traces continuam na tela. Numa instalação **anterior a isso**, a regra nasce quando o container `minio` é recriado com o compose novo, e os arquivos com mais de 30 dias começam a sair logo depois. Para outro prazo, ou `0` para guardar sempre, defina `LANGFUSE_RAW_EVENTS_DAYS` na env antes disso. Por isso, **antes de atualizar por qualquer caminho**, siga "Raw events and container logs of an existing install" em `templates/langfuse/README.md`: mostrar o tamanho e pedir o OK do operador.
+
 ## Verifique a ingestion (health verde NÃO basta)
 
 `scripts/langfuse-verify.py` POSTa um span OTLP em `/api/public/otel/v1/traces`, o mesmo endpoint para onde o app exporta os traces, e exige **200** (não 500); as chaves são o par que você semeou, lidas de um arquivo `0600` (a secret key fora do argv):

@@ -232,6 +232,10 @@ With Chatwoot at `http://10.0.0.5:3000` (opened by people at `https://chat.examp
 
 Chatwoot itself must be allowed to call a private address: its webhook sender goes through `SafeFetch`, which refuses private ranges unless the Chatwoot container has `SAFE_FETCH_ALLOW_PRIVATE_NETWORK=true` (fazer.ai Chatwoot fork). Without it the bots' deliveries to `10.0.0.6` fail on the Chatwoot side and never reach the agents. Details in `docs/chatwoot.md` "Chatwoot on a private network".
 
+### Container logs are capped
+
+Every service of every compose here, and of the templates of `agents-onboarding`, carries `logging: *logging`: `json-file`, 3 files of 10 MB. Docker has no limit of its own, so without it each container's log grows until the container is recreated. A new service needs the line too, and `tests/scripts/compose-limits.test.ts` fails without it. `docker logs` shows only what still fits, so an older line comes from the log collector, if there is one. An existing install gets the cap when its containers are recreated. Coolify passes the block on, except for a resource that sends its logs to a log drain, where it writes its own.
+
 ### Coolify freezes a compose default at creation time
 
 Measured live on Coolify v4.1.2 with a throwaway service: when a compose uses `${VAR:-default}`, Coolify **materializes `VAR` on the service at creation and freezes the resolved value**. Changing the default in the raw compose and saving does NOT change the effective value of a service that already exists — the deployable compose is regenerated (a composed string like `postgres://…/${VAR:-x}` shows the new default) while the materialized variable keeps the old one, and inside the container both forms converge on the OLD value, because the generated `.env` carries the frozen one. The API reports `value=null`/`real_value=null` for the materialized key, so it is not visible there either.

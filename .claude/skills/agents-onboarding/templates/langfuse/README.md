@@ -158,16 +158,29 @@ Updating the compose does not free the disk by itself. When the definition of a 
 ClickHouse renames the old one to `<table>_0` (then `_1`, ...) and starts an empty one, and a table that
 was turned off just stops receiving rows. Both keep their data until someone drops them.
 
+**Do "Raw events and container logs of an existing install", below, first, whichever route you take.** The
+new compose also makes MinIO delete raw events older than 30 days. In the plain Docker Compose route the
+last command only recreates `clickhouse`, but the new `minio` is already in the file, and the next
+`docker compose up -d` in that folder applies it.
+
 1. Update the compose and recreate the `clickhouse` container. The volumes and the `.env` stay as they are.
 
    - **Plain Docker Compose**, in the folder the install runs from, where `<template>` is this folder. If
-     you edited the old compose, carry your edits over to the new one before the last command:
+     you already updated the compose for the raw events, skip to the check below. If you edited the old
+     compose, carry your edits over to the new one before the last command:
 
      ```sh
-     cp docker-compose.yml docker-compose.yml.bak
-     cp <template>/docker-compose.yml docker-compose.yml
+     n=1
+     while [ -e "docker-compose.yml.bak.$n" ]; do n=$((n + 1)); done
+     b="docker-compose.yml.bak.$n"
+     (set -C; : > "$b") && { cat docker-compose.yml >| "$b" || { rm "$b"; false; }; } &&
+       cp <template>/docker-compose.yml docker-compose.yml
      docker compose config -q && docker compose up -d --wait clickhouse
      ```
+
+     Each run keeps a new backup and never writes over an older one. The original is the one with the lowest
+     number, `docker-compose.yml.bak.1`: from the second run on, what is saved is already the new compose. If
+     the backup fails, on a full disk for example, the compose is not replaced: free some space and repeat.
 
    - **`scripts/stack.py`:** repeat `prepare langfuse` with the same arguments, then `up langfuse`.
    - **Coolify:** on the service's page, replace the compose with `docker-compose.coolify.yml`, save and
@@ -220,6 +233,84 @@ was turned off just stops receiving rows. Both keep their data until someone dro
    ```sh
    docker exec <clickhouse> sh -c 'ls -lh /var/log/clickhouse-server'
    docker exec <clickhouse> sh -c 'rm -f /var/log/clickhouse-server/clickhouse-server.log.*.gz /var/log/clickhouse-server/clickhouse-server.err.log.*.gz'
+   ```
+
+## Raw events and container logs: what the template limits
+
+- **Raw events: 30 days.** Langfuse stores the raw body of every ingestion request in the bucket, under
+  `events/`, and then writes the trace to ClickHouse. It never deletes the raw file. The `minio` service
+  adds one expiration rule for that prefix the first time it starts, unless the bucket already has a rule
+  that covers it, and never touches the rules again. Traces stay on the screen after the raw file is gone.
+  What is lost is replaying an old trace from it. 30 days is what the
+  [Langfuse docs](https://langfuse.com/self-hosting/configuration/scaling#s3--blob-storage-disk-usage)
+  suggest for most installs.
+- **`media/` never expires.** It is in the same bucket, and expiring it breaks the traces that show those
+  files.
+- **Another application** that sends to this Langfuse through the legacy `/api/public/ingestion` endpoint
+  uses the raw files to join late updates to a record. fazer.ai agents sends OpenTelemetry, which does not.
+- **Container logs:** 3 files of 10 MB per service. `docker logs` shows what still fits.
+
+To choose another number of days before the first start, set `LANGFUSE_RAW_EVENTS_DAYS` in the service's
+env. `0` keeps the raw events forever. After the first start the rule in the bucket is what counts, and a
+restart or a redeploy keeps what you did to it:
+
+```sh
+docker exec <minio> mc ilm rule ls langfuse/langfuse
+docker exec <minio> mc ilm rule edit --id <id> --expire-days 60 langfuse/langfuse
+docker exec <minio> mc ilm rule rm --id <id> langfuse/langfuse
+```
+
+### Raw events and container logs of an existing install
+
+Both limits start when the containers are recreated from the new compose. From then on MinIO deletes, in
+the background, the raw events that are already older than 30 days, and that cannot be undone. The traces
+stay. What is lost is reprocessing an old trace from its raw file. A bucket that already has a rule covering
+all of `events/`, even a disabled one, is left as it is. A rule for only part of it (`events/x/`, a tag, a
+size) does not count.
+
+1. Before updating, see how much there is. This only reads. The first number is everything under `events/`,
+   the second is how many files are already older than 30 days:
+
+   ```sh
+   docker exec <minio> sh -c 'mc alias set langfuse http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && mc du langfuse/langfuse/events/ && mc find langfuse/langfuse/events/ --older-than 30d | wc -l'
+   ```
+
+   And the size of each container log on the server, largest last:
+
+   ```sh
+   sudo sh -c 'du -h /var/lib/docker/containers/*/*-json.log | sort -h'
+   ```
+
+2. Get the operator's OK. To keep the raw events for longer, or forever (`0`), set
+   `LANGFUSE_RAW_EVENTS_DAYS` in the `.env`, or in the panel's env editor, before the next step.
+3. Update the compose and recreate every service. In the plain Docker Compose route, from the folder the
+   install runs from, where `<template>` is this folder. If you edited the old compose, carry your edits
+   over to the new one before the last command:
+
+   ```sh
+   n=1
+   while [ -e "docker-compose.yml.bak.$n" ]; do n=$((n + 1)); done
+   b="docker-compose.yml.bak.$n"
+   (set -C; : > "$b") && { cat docker-compose.yml >| "$b" || { rm "$b"; false; }; } &&
+     cp <template>/docker-compose.yml docker-compose.yml
+   docker compose config -q && docker compose up -d --wait
+   ```
+
+   Each run keeps a new backup, and the original is the one with the lowest number,
+   `docker-compose.yml.bak.1`. If the backup fails, the compose is not replaced.
+
+   On a slow server the last command can end with `container ... is unhealthy` only because Langfuse took
+   long to start. Look at `docker compose ps` until every service that shows a health is `healthy`, and
+   repeat the last command.
+
+   With `scripts/stack.py`, Coolify, Portainer and other panels, use the routes of step 1 of "Limit the
+   ClickHouse logs of an existing install": they already recreate every service. The containers are new, so
+   the old log files go away with the old containers.
+4. Check that there is one rule, for `events/` (none if you chose `0`). If it is missing, `docker logs <minio>`
+   says why, and the next start of the container tries again:
+
+   ```sh
+   docker exec <minio> mc ilm rule ls langfuse/langfuse
    ```
 
 ## Wire into fazer.ai agents

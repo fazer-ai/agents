@@ -39,6 +39,14 @@ x-chatwoot-env: &chatwoot-env
   WHATSAPP_CONNECTOR_ENABLED: '${WHATSAPP_CONNECTOR_ENABLED:-true}'
   WHATSAPP_CONNECTOR_EMBEDDED: '${WHATSAPP_CONNECTOR_EMBEDDED:-true}'
 
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   chatwoot:
     # OSS default (our fork); for Pro set CHATWOOT_IMAGE=harbor.fazer.ai/chatwoot/fazer-ai/chatwoot-pro:latest
@@ -59,6 +67,7 @@ services:
       # Host:container. Front with your own TLS-terminating reverse proxy; bound to localhost by default.
       - '${CHATWOOT_PORT:-127.0.0.1:3001}:3000'
     restart: always
+    logging: *logging
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- --header="Accept: text/html" http://127.0.0.1:3000/ || exit 1']
       interval: 20s
@@ -79,6 +88,7 @@ services:
     # sessions back before exiting. Docker's default of 10 s cuts that short.
     stop_grace_period: 30s
     restart: always
+    logging: *logging
     healthcheck:
       # The entrypoint scripts carry the word sidekiq in their argv too; drop them from the match.
       test: ['CMD-SHELL', 'ps aux | grep "[s]idekiq" | grep -qv entrypoints']
@@ -90,6 +100,7 @@ services:
     # pgvector (Chatwoot 4.x "Captain" AI uses the vector extension). Public image, no auth needed.
     image: '${POSTGRES_IMAGE:-pgvector/pgvector:pg16}'
     restart: always
+    logging: *logging
     volumes:
       - 'postgres:/var/lib/postgresql/data'
     environment:
@@ -105,6 +116,7 @@ services:
   redis:
     image: 'redis:alpine'
     restart: always
+    logging: *logging
     command: ['sh', '-c', 'redis-server --requirepass "$${REDIS_PASSWORD}"']
     volumes:
       - 'redis:/data'

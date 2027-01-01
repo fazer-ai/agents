@@ -65,6 +65,14 @@ x-langfuse-env: &langfuse-env
   EMAIL_FROM_ADDRESS: '${LANGFUSE_EMAIL_FROM:-admin@example.com}'
   SMTP_CONNECTION_URL: '${LANGFUSE_SMTP_URL:-}'
 
+# Every service carries this limit. Without one, a server whose Docker has no default of its own keeps
+# each container's log growing until the container is recreated. `docker logs` shows what still fits.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
 services:
   langfuse:
     image: 'langfuse/langfuse:3'
@@ -99,6 +107,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
   langfuse-worker:
     image: 'langfuse/langfuse-worker:3'
@@ -110,6 +119,7 @@ services:
       clickhouse: { condition: service_healthy }
       minio: { condition: service_healthy }
     restart: unless-stopped
+    logging: *logging
 
   minio:
     # The image upstream Langfuse ships (`minio/minio` is no longer on Docker Hub). It runs as uid
@@ -117,10 +127,78 @@ services:
     image: 'cgr.dev/chainguard/minio'
     user: 'root'
     entrypoint: sh
-    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    # Langfuse stores the raw body of every ingestion request under `events/` and never deletes it. The
+    # part in the background gives that prefix an expiration, once per bucket: the marker file is what
+    # keeps a restart from undoing a rule the operator changed or removed later. LANGFUSE_RAW_EVENTS_DAYS
+    # is only read until then, and 0 adds no rule. The bucket also holds `media/`, which Langfuse says not
+    # to expire: never widen the prefix.
+    command:
+      - '-c'
+      - |
+        mkdir -p /data/langfuse
+        # Whether rule $$1 decides about everything under events/: it expires objects, its prefix is one that
+        # events/ starts with (or it has none), and no tag or size narrows it. A disabled one counts too:
+        # somebody turned it off.
+        covers() {
+          case "$$1" in *'"Expiration":{'*) ;; *) return 1 ;; esac
+          expiration=$${1#*'"Expiration":{'}
+          case "$${expiration%%\}*}" in *'"Days":'* | *'"Date":'*) ;; *) return 1 ;; esac
+          case "$$1" in *'"Tag":'* | *'"Tags":'* | *'"ObjectSize'*) return 1 ;; esac
+          case "$$1" in *'"Prefix":"'*) prefix=$${1#*'"Prefix":"'} ;; *) return 0 ;; esac
+          case events/ in "$${prefix%%\"*}"*) ;; *) return 1 ;; esac
+        }
+        # Cuts the listing $$1 into rules (the objects three levels deep) and asks the above of each. The image
+        # has no jq, and reading the braces is what keeps the order of the fields out of it.
+        covered() {
+          json=$$1 rule= depth=0 quoted=
+          while [ -n "$$json" ]; do
+            rest=$${json#?}
+            char=$${json%"$$rest"}
+            json=$$rest
+            case "$$quoted$$char" in
+              1\\) rest=$${json#?}; char=$$char$${json%"$$rest"}; json=$$rest ;;
+              1\") quoted= ;;
+              \") quoted=1 ;;
+              ' ') char= ;;
+              \{) depth=$$((depth + 1)); [ "$$depth" -eq 3 ] && rule= ;;
+              \}) depth=$$((depth - 1)); [ "$$depth" -eq 2 ] && covers "$$rule" && return ;;
+            esac
+            rule=$$rule$$char
+          done
+          return 1
+        }
+        # Fails when it has to be tried again, and prints what the operator should read in the log.
+        expire_raw_events() {
+          # Every start: the container is new after a redeploy, and the README commands use this alias.
+          mc alias set langfuse http://127.0.0.1:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || { echo "MinIO refused the login"; return 1; }
+          [ -e /data/.langfuse-events-rule ] && return
+          case "$$RAW_EVENTS_DAYS" in
+            0) return 0 ;;
+            '' | 0* | *[!0-9]*) echo "LANGFUSE_RAW_EVENTS_DAYS must be a number of days: no expiration was set"; return ;;
+          esac
+          rules=$$(mc ilm rule ls --json langfuse/langfuse 2>&1)
+          case "$$rules" in
+            *'"status":"success"'*) covered "$$rules" && { touch /data/.langfuse-events-rule; return; } ;;
+            *NoSuchLifecycleConfiguration*) ;;
+            *) echo "$$rules"; return 1 ;;
+          esac
+          mc ilm rule add --prefix events/ --expire-days "$$RAW_EVENTS_DAYS" langfuse/langfuse 2>&1 && touch /data/.langfuse-events-rule
+        }
+        # Never in the way of MinIO: about 8 minutes of tries, then it waits for the next start.
+        (
+          try=1
+          until out=$$(expire_raw_events); do
+            [ "$$try" -ge 30 ] && { echo "No expiration was set for the raw events, the next start tries again: $$(echo "$$out" | tr '\n' ' ')"; exit; }
+            sleep "$$try"
+            try=$$((try + 1))
+          done
+          [ -z "$$out" ] || echo "$$out"
+        ) &
+        exec minio server --address ":9000" --console-address ":9001" /data
     environment:
       MINIO_ROOT_USER: '${MINIO_ROOT_USER}'
       MINIO_ROOT_PASSWORD: '${MINIO_ROOT_PASSWORD}'
+      RAW_EVENTS_DAYS: '${LANGFUSE_RAW_EVENTS_DAYS:-30}'
     volumes:
       - 'minio-data:/data'
     # Uncomment to reach the MinIO console at http://<host>:9001 (optional; keep internal in prod).
@@ -133,6 +211,7 @@ services:
       retries: 10
       start_period: 5s
     restart: unless-stopped
+    logging: *logging
 
   postgres:
     image: 'postgres:17-alpine'
@@ -148,6 +227,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
   redis:
     image: 'redis:8'
@@ -163,6 +243,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
   clickhouse:
     image: 'clickhouse/clickhouse-server:26.2.4.23'
@@ -182,6 +263,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   minio-data:

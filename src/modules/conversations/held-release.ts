@@ -341,7 +341,8 @@ export async function releaseHeldConversation(p: {
     messageId: number;
     late: boolean;
     owed?: true;
-    note?: string;
+    // Asked once the team has it, null for no note.
+    note?: () => Promise<string | null>;
   };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
@@ -460,7 +461,7 @@ export async function releaseHeldConversation(p: {
         ? CUT_TURN_NOTE
         : p.unanswered?.late
           ? OVERDUE_NOTE
-          : (p.unanswered?.note ?? null);
+          : ((await p.unanswered?.note?.()) ?? null);
       if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {

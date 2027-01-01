@@ -423,19 +423,15 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
       expect(notes(c)).toHaveLength(1);
     });
 
-  test("over the budget as well: the flush names the credential, and not the budget", async () => {
-    const monthStart = new Date(
-      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
-    );
-    await gone();
-    const c = await w.conversation();
-    await w.write(c, "Qual o preço?");
+  // The month's budget is spent while `run` runs.
+  const overBudget = async (run: () => Promise<unknown>) => {
+    const where = { id: w.tenantId };
     const { settings } = await suDb.tenant.findUniqueOrThrow({
-      where: { id: w.tenantId },
+      where,
       select: { settings: true },
     });
     await suDb.tenant.update({
-      where: { id: w.tenantId },
+      where,
       data: {
         settings: {
           spendCeiling: {
@@ -450,23 +446,85 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
       data: {
         tenantId: w.tenantId,
         source: "inbox",
-        monthStart,
+        monthStart: new Date(
+          Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
+        ),
         costUsd: 50,
         polledAt: new Date(),
       },
     });
     try {
-      await w.settle();
+      await run();
     } finally {
-      await suDb.tenant.update({
-        where: { id: w.tenantId },
-        data: { settings: settings ?? {} },
-      });
+      await suDb.tenant.update({ where, data: { settings: settings ?? {} } });
       await suDb.spendCostSnapshot.deleteMany({
         where: { tenantId: w.tenantId },
       });
     }
+  };
+
+  test("over the budget as well: the flush names the credential, and not the budget", async () => {
+    await gone();
+    const c = await w.conversation();
+    await w.write(c, "Qual o preço?");
+    await overBudget(() => w.settle());
     expect(w.sent).toEqual([]);
+    toldTheTeam(c);
+  });
+
+  for (const authorized of [true, false])
+    test(`over the budget as well, debounce off, a contact ${authorized ? "it serves: the credential is named" : "it does not serve: refused as ever"}`, async () => {
+      await gone();
+      await agentA({
+        settings: {
+          debounce: { enabled: false },
+          contactAuth: {
+            enabled: true,
+            url: "https://203.0.113.9:9443/check",
+            denyMessage: "NEGADO",
+            handoffEnabled: false,
+          },
+        },
+      });
+      let asked = 0;
+      w.authFetch((async () => {
+        asked += 1;
+        return Response.json({ authorized });
+      }) as unknown as typeof fetch);
+      const c = await w.conversation();
+      await overBudget(async () => {
+        await w.write(c, "Qual o preço?");
+        await w.settle();
+      });
+      expect(asked).toBe(1);
+      expect(w.sent.map((s) => s.content)).toEqual(
+        authorized ? [] : ["NEGADO"],
+      );
+      if (authorized) return toldTheTeam(c);
+      expect(w.cw.at(c.number).status).toBe("pending");
+      expect(notes(c).join()).not.toContain(WHY);
+    });
+
+  test("handed to another agent, and neither of them has it: the team is told why, once in the half hour", async () => {
+    const c = await w.conversation();
+    await w.handOver(c, "A", "B");
+    for (const id of [w.agent.A, w.agent.B])
+      await suDb.agent.update({
+        where: { id },
+        data: {
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: "vault:1",
+          },
+        },
+      });
+    await w.write(c, "Qual o preço?");
+    await w.settle();
+    toldTheTeam(c);
+    await w.move(c, { status: "pending" });
+    await w.write(c, "Alguém?");
+    await w.settle();
     toldTheTeam(c);
   });
 

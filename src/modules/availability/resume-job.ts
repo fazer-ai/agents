@@ -11,8 +11,10 @@ import {
   nextNudgeRetry,
   nudgeReachedConversation,
 } from "@/graph/nudge-retry";
+import { loadAgentConfig } from "@/graph/prepare";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { ModelCredentialUnavailableError } from "@/lib/model-credential";
 import { sanitizeErrorMessage } from "@/lib/redact";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -1077,6 +1079,23 @@ async function runResume(
         return DONE;
       }
     }
+    if (
+      outcome === "agent-unavailable" &&
+      (await runScopedOn(base, sysCtx(tenantId), (db) =>
+        loadAgentConfig(
+          db,
+          {
+            tenantId,
+            instanceId,
+            conversationId,
+            agentId: agent.id,
+            threadId,
+          },
+          { skipExperiment: true, reportsMissingCredential: true },
+        ),
+      ).then((cfg) => cfg?.modelCredentialUnavailable))
+    )
+      throw new ModelCredentialUnavailableError();
     if (isRepairableNudgeRefusal(outcome)) {
       const retry = nextNudgeRetry(job.payload, now);
       if (retry.retry)

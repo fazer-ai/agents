@@ -5000,6 +5000,7 @@ async function maybeConsumeCommandOrGate(params: {
       source: "inbox",
       base,
     });
+    let notTheBudgets = false;
     // NOTE: Already answered, so nothing to refuse or report. Two routes read the ledger at different
     // instants, and the first may commit the usage that puts the tenant over. The ANSWERED FLOOR is
     // max(watermark, reply claim), and the claim matters: the post gate takes it right before the send,
@@ -5044,7 +5045,7 @@ async function maybeConsumeCommandOrGate(params: {
             agentId: ctx.agentId as bigint,
             threadId: chatwootThreadId(tenantId, instanceId, conversationId),
           },
-          { skipExperiment: true },
+          { skipExperiment: true, reportsMissingCredential: true },
         ),
       ).then(
         (cfg) => ({ read: true as const, cfg }),
@@ -5064,52 +5065,56 @@ async function maybeConsumeCommandOrGate(params: {
         );
         return false;
       }
+      // The turn says so itself, if this contact is served, which is asked below.
+      notTheBudgets = probe.cfg?.modelCredentialUnavailable === true;
     }
-    announceSpendCeiling(
-      {
+    if (!notTheBudgets) {
+      announceSpendCeiling(
+        {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: ctx.conv.id,
+          agentId: ctx.agentId,
+          inboxId: ctx.conv.inboxId,
+          threadId: chatwootThreadId(tenantId, instanceId, conversationId),
+          base,
+        },
+        ceiling,
+        "inbox",
         tenantId,
-        turnId: crypto.randomUUID(),
-        source: "inbox",
-        conversationId: ctx.conv.id,
-        agentId: ctx.agentId,
-        inboxId: ctx.conv.inboxId,
-        threadId: chatwootThreadId(tenantId, instanceId, conversationId),
-        base,
-      },
-      ceiling,
-      "inbox",
-      tenantId,
-      // NOTE: One refused message, one line: Chatwoot fans a message to the assigned bot and the inbox's,
-      // two concurrent deliveries, so an unkeyed announcement doubles the Logs row and the alert. Keyed by
-      // the message, so nothing about a DIFFERENT message is swallowed, and by the INSTANCE, because
-      // Chatwoot message ids are account-local and two instances can number two messages the same.
-      n.message?.id == null
-        ? undefined
-        : {
-            key: `message:${instanceId}:${n.message.id}`,
-            windowMs: SPEND_CEILING_MESSAGE_WINDOW_MS,
-          },
-    );
-    if (ceiling.state === "over") {
-      await announceSpendCeilingOnConversation({
-        tenantId,
-        conversationRowId: ctx.conv.id,
-        // NOTE: Two deliveries of one message coalesce, two messages do not. Without an id the delivery
-        // names itself: saying it twice beats not saying it.
-        occasion: `message:${n.message?.id ?? crypto.randomUUID()}`,
-        cfg: ceiling.cfg,
-        verdict: ceiling,
-        postPublicMessage,
-        postPrivateNote,
-        handoff: () => openConversationForHumans("spend-ceiling", null),
-      });
-      logger.info(
-        "chatwoot: spend ceiling reached (conv=%s used=%s ceiling=%s) — the turn did not run",
-        String(conversationId),
-        String(ceiling.usedUsd),
-        String(ceiling.ceilingUsd),
+        // NOTE: One refused message, one line: Chatwoot fans a message to the assigned bot and the inbox's,
+        // two concurrent deliveries, so an unkeyed announcement doubles the Logs row and the alert. Keyed by
+        // the message, so nothing about a DIFFERENT message is swallowed, and by the INSTANCE, because
+        // Chatwoot message ids are account-local and two instances can number two messages the same.
+        n.message?.id == null
+          ? undefined
+          : {
+              key: `message:${instanceId}:${n.message.id}`,
+              windowMs: SPEND_CEILING_MESSAGE_WINDOW_MS,
+            },
       );
-      return true;
+      if (ceiling.state === "over") {
+        await announceSpendCeilingOnConversation({
+          tenantId,
+          conversationRowId: ctx.conv.id,
+          // NOTE: Two deliveries of one message coalesce, two messages do not. Without an id the delivery
+          // names itself: saying it twice beats not saying it.
+          occasion: `message:${n.message?.id ?? crypto.randomUUID()}`,
+          cfg: ceiling.cfg,
+          verdict: ceiling,
+          postPublicMessage,
+          postPrivateNote,
+          handoff: () => openConversationForHumans("spend-ceiling", null),
+        });
+        logger.info(
+          "chatwoot: spend ceiling reached (conv=%s used=%s ceiling=%s) — the turn did not run",
+          String(conversationId),
+          String(ceiling.usedUsd),
+          String(ceiling.ceilingUsd),
+        );
+        return true;
+      }
     }
   }
 

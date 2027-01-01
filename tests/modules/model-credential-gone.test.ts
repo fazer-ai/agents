@@ -550,6 +550,33 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
     expect((await jobs("DEBOUNCE")).map((j) => j.status)).not.toContain("DEAD");
   });
 
+  for (const waits of [true, false])
+    test(`debounce ${waits ? "on" : "off"}: the thread is enrolled in no experiment`, async () => {
+      await debounce(waits);
+      const { id } = await suDb.experiment.create({
+        data: {
+          tenantId: w.tenantId,
+          name: crypto.randomUUID(),
+          agentId: w.agent.A,
+          enabled: true,
+          variants: [{ key: "only", weight: 1, systemPrompt: "VARIANTE" }],
+        },
+      });
+      const enrolled = () =>
+        suDb.promptVariantAssignment.count({ where: { experimentId: id } });
+      await gone();
+      const c = await w.conversation();
+      await w.write(c, "Qual o preço?");
+      await w.settle();
+      toldTheTeam(c);
+      expect(await enrolled()).toBe(0);
+      await ownKey();
+      const answered = await w.conversation();
+      await w.write(answered, "Qual o preço?");
+      await w.settle();
+      expect(await enrolled()).toBe(1);
+    });
+
   test("the persona's token does not open: no recovery is armed, since it would read the same", async () => {
     await debounce(false);
     w.handsToRecovery();

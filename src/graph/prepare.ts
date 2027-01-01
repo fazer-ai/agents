@@ -1074,14 +1074,16 @@ export async function loadAgentConfig(
     { mode: opts.mode ?? agent.mode, settings: effSettings },
     opts.toolSelections ?? (await loadToolSelections(db, agent.id)),
   );
-  // A/B: an active experiment for this agent may override the system prompt for this thread.
-  const promptOverride = opts.skipExperiment
-    ? null
-    : await resolveVariantOverride(db, {
-        tenantId: args.tenantId,
-        agentId: agent.id,
-        threadId: args.threadId,
-      });
+  // A/B: an active experiment for this agent may override the system prompt for this thread. It enrols the
+  // thread, and one no model will answer is no part of its result.
+  const promptOverride =
+    opts.skipExperiment || modelCredentialUnavailable
+      ? null
+      : await resolveVariantOverride(db, {
+          tenantId: args.tenantId,
+          agentId: agent.id,
+          threadId: args.threadId,
+        });
   // Grounding is a runtime invariant: when the agent can search the KB, append the grounding
   // directive (don't fabricate / cite / "I don't know" → human) instead of trusting the tenant
   // prompt. The threshold lives in agent.settings (no column on the RAG selection row).

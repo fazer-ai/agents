@@ -1344,6 +1344,73 @@ describe.skipIf(!dbUp)("reconciling from Chatwoot", () => {
     expect(await ledgerFor(519)).toHaveLength(1);
   });
 
+  test("of a receipt on another agent's route, only one from an older binding, or that names none, covers the message", async () => {
+    const other = await suDb.agent.create({
+      data: { tenantId, name: "Outro", systemPrompt: "p" },
+    });
+    await suDb.chatwootAgentBot.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        agentId: other.id,
+        chatwootAgentBotId: BOT + 40,
+        accessToken: encryptJson("O"),
+        webhookSecret: encryptJson("O"),
+        webhookRouteTokenHash: `rcn-other-${process.pid}`,
+        name: "Outro",
+      },
+    });
+    const cases = [
+      ["the other agent's", BOT + 40, 0, false],
+      ["the inbox's", BOT, 0, true],
+      ["no route", null, 0, true],
+      ["from before the binding", BOT + 40, -1, true],
+      ["no binding", BOT + 40, null, true],
+    ] as const;
+    await suDb.chatwootWebhookDelivery.createMany({
+      data: cases.map(([, route, generation], i) => ({
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `other-route-${i}`,
+        event: "message_created",
+        status: "PROCESSED",
+        conversationId: 7700 + i,
+        inboundMessageId: 97700 + i,
+        routeAgentBotId: route,
+        routeObserved: false,
+        bindingGeneration: generation,
+      })),
+    });
+    const s: Scripted = {
+      conversations: new Map([
+        [INBOX, cases.map((_, i) => conv(7700 + i, minutesAgo(25)))],
+      ]),
+      messages: new Map(
+        cases.map((_, i) => [7700 + i, [incoming(97700 + i, minutesAgo(25))]]),
+      ),
+      listed: [],
+    };
+    const pass = () =>
+      reconcileFromChatwoot({
+        tenantId,
+        base: appDb,
+        now: NOW,
+        makeClient: chatwoot(s),
+      });
+    await pass();
+    const covered = [];
+    for (const [i, [name]] of cases.entries())
+      covered.push([name, (await ledgerFor(7700 + i)).length === 1]);
+    expect(covered).toEqual(cases.map(([name, , , covers]) => [name, covers]));
+    // The row it wrote is of the same route and binding, and the next pass writes no other.
+    await suDb.chatwootInstance.update({
+      where: { id: instanceId },
+      data: { reconciledUntil: null },
+    });
+    expect((await pass()).handedToRecovery).toBe(0);
+    expect(await ledgerFor(7700)).toHaveLength(2);
+  });
+
   test("a responder's delivery from before a rebind still covers the message", async () => {
     await suDb.chatwootWebhookDelivery.create({
       data: {

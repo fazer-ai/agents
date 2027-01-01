@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { ConflictError } from "@/lib/errors";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { threadsOwedByOthers } from "@/modules/availability/resume";
 import { ChatwootStatusConflictError } from "@/modules/chatwoot/client";
 import { conversationIsGone } from "@/modules/chatwoot/conversation-gone";
@@ -16,6 +16,12 @@ import {
   loadedResponder,
   responderSelect,
 } from "@/modules/conversations/responder";
+import {
+  OwedReplyInDoubt,
+  owedClaims,
+  settleDeadClaims,
+  stillOwes,
+} from "@/modules/debounce/owed";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import {
   CUT_TURN_NOTE,
@@ -28,7 +34,8 @@ import {
   owesOpening,
   unansweredSince,
 } from "./held";
-import { customerWaitingOn } from "./held-evidence";
+import { customerWaitingOn, settleAnsweredByOthers } from "./held-evidence";
+import { turnRunning } from "./reengage";
 import {
   handoffConversation,
   requireAnsweringResponder,
@@ -119,11 +126,16 @@ async function readHeld(
       !(await ourBotIds(db, conv.chatwootInstanceId)).has(holderBotId)
     )
       return null;
+    const { agentId, handover } = loadedResponder(conv);
     const responder = await inboxResponder(db, {
-      agentId: loadedResponder(conv).agentId,
+      agentId,
       chatwootInstanceId: conv.chatwootInstanceId,
     });
-    const destination = heldDestination(holderBotId, responder);
+    // Handed over, it is that agent's under whichever bot of ours Chatwoot shows.
+    const destination = heldDestination(
+      handover?.open ? null : holderBotId,
+      responder,
+    );
     const acted = conv.cutAfterAction;
     const waited =
       !acted &&
@@ -264,6 +276,52 @@ export async function forgetIfGone(p: {
   }
 }
 
+// The replies to an owed message that a process died sending, decided before the message is looked at: with
+// nobody to answer, no turn comes to do it. `in-doubt` when Chatwoot cannot tell whether one was sent, and
+// `sending` when one may still be going out.
+export async function settleDeadReplies(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  base: PrismaClient;
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}): Promise<"in-doubt" | "sending" | null> {
+  const { tenantId, conversationDbId, base } = p;
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>) =>
+    runScopedOn(base, sysCtx(tenantId), fn);
+  // Read before the thread is, as the flush does.
+  const claims = await scoped((db) => owedClaims(db, conversationDbId));
+  if (claims.length === 0) return null;
+  const running = await turnRunning(tenantId, conversationDbId, base);
+  const dead = claims.filter(
+    (c) => c.sendOver && (c.processDead === true || !running),
+  );
+  if (dead.length > 0) {
+    const conv = await scoped((db) =>
+      db.conversation.findUnique({
+        where: { id: conversationDbId },
+        select: { chatwootInstanceId: true, chatwootConversationId: true },
+      }),
+    );
+    if (conv === null) return null;
+    try {
+      await settleDeadClaims({
+        client: await loadChatwootClient(tenantId, conv.chatwootInstanceId, {
+          base,
+          ...(p.makeClient ? { makeClient: p.makeClient } : {}),
+        }),
+        conversationId: conv.chatwootConversationId,
+        conversationDbId,
+        dead,
+        write: scoped,
+      });
+    } catch (err) {
+      if (err instanceof OwedReplyInDoubt) return "in-doubt";
+      throw err;
+    }
+  }
+  return dead.length < claims.length ? "sending" : null;
+}
+
 export async function releaseHeldConversation(p: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -277,8 +335,14 @@ export async function releaseHeldConversation(p: {
   answersFrom?: Date;
   // The inbox's own agent holds it, or nobody does, and this message of the customer's will get no answer
   // from it: it goes to the team all the same, unless Chatwoot shows it settled by the time of the write.
-  // `late`, because nobody answered in time, with a note saying so.
-  unanswered?: { messageId: number; late: boolean };
+  // `late`, because nobody answered in time, with a note saying so. `owed`: it is one a handover left to
+  // whoever answers now, which Chatwoot may show answered by the last words of the agent that handed it.
+  unanswered?: {
+    messageId: number;
+    late: boolean;
+    owed?: true;
+    note?: string;
+  };
 }): Promise<HeldOutcome> {
   const { tenantId, base } = p;
   const ctx = sysCtx(tenantId);
@@ -289,16 +353,30 @@ export async function releaseHeldConversation(p: {
     const held = await readHeld(tenantId, p.conversationDbId, base, p);
     if (held === null || !p.unanswered || held.destination !== "stays")
       return held;
-    const waitingOn = await customerWaitingOn({
+    const { messageId, late, owed } = p.unanswered;
+    const waits = owed
+      ? await runScopedOn(base, ctx, (db) =>
+          stillOwes(db, held.id, late || inDoubt),
+        )
+      : (await customerWaitingOn({
+          tenantId,
+          conversationDbId: held.id,
+          base,
+          ...deps,
+        })) === messageId;
+    return waits ? { ...held, destination: "team" } : held;
+  };
+  let inDoubt = false;
+  if (p.unanswered?.owed) {
+    const at = {
       tenantId,
-      conversationDbId: held.id,
+      conversationDbId: p.conversationDbId,
       base,
       ...deps,
-    });
-    return waitingOn === p.unanswered.messageId
-      ? { ...held, destination: "team" }
-      : held;
-  };
+    };
+    inDoubt = (await settleDeadReplies(at)) === "in-doubt";
+    await settleAnsweredByOthers(at);
+  }
   // Twice: a conflict means the state read was not the current one, so it is read back from Chatwoot and
   // decided again. A second conflict in a row is somebody working on it.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -382,7 +460,7 @@ export async function releaseHeldConversation(p: {
         ? CUT_TURN_NOTE
         : p.unanswered?.late
           ? OVERDUE_NOTE
-          : null;
+          : (p.unanswered?.note ?? null);
       if (note !== null) await leaveNote(tenantId, held, note, deps, base);
       return "team";
     } catch (err) {
@@ -444,21 +522,24 @@ export async function settleHolder(p: {
       },
     });
     if (!conv?.inbox) return null;
+    const { agentId, handover } = loadedResponder(conv);
     return {
       conv,
+      handed: handover?.open === true,
       responder: await inboxResponder(db, {
-        agentId: loadedResponder(conv).agentId,
+        agentId,
         chatwootInstanceId: p.instanceId,
       }),
       acted: await owesOpening(db, conv.id),
     };
   });
   if (at?.responder == null) return null;
-  const { conv, responder, acted } = at;
+  const { conv, responder, acted, handed } = at;
   if (
     conv.status === "pending" &&
     (acted ||
-      (conv.assigneeType === "AgentBot" &&
+      (!handed &&
+        conv.assigneeType === "AgentBot" &&
         conv.assigneeId !== null &&
         responder.botId !== null &&
         conv.assigneeId !== responder.botId))
@@ -473,12 +554,14 @@ export async function settleHolder(p: {
   return responder.botId;
 }
 
-// Whether the inbox's agent would refuse THIS conversation for a reason that waiting does not change: a
-// model that does not build, or test mode never activated here.
+// Whether the agent that answers THIS conversation, or `agentId`, would refuse it for a reason that waiting
+// does not change: a model that does not build, or test mode never activated here. With `runs`, only what
+// is of the agent itself, whatever the conversation: test mode is left out.
 export async function agentCannotAnswer(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
+  o: { agentId?: bigint | null; runs?: true } = {},
 ): Promise<boolean> {
   const ctx = sysCtx(tenantId);
   const conv = await runScopedOn(base, ctx, (db) =>
@@ -497,7 +580,7 @@ export async function agentCannotAnswer(
   try {
     await requireAnsweringResponder(
       ctx,
-      loadedResponder(conv),
+      o.agentId === undefined ? loadedResponder(conv) : { agentId: o.agentId },
       conv.chatwootInstanceId,
       base,
       {
@@ -514,7 +597,7 @@ export async function agentCannotAnswer(
       err instanceof ConflictError &&
       CANNOT_ANSWER.has(err.translationKey ?? "")
     )
-      return true;
+      return !(o.runs && err.translationKey === "errors.returnAgentTestSilent");
     throw err;
   }
 }

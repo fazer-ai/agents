@@ -1010,14 +1010,24 @@ export const agentsController = new Elysia({
   )
   .get(
     "/:id/held-conversations",
-    async ({ tenantContext, params }) => ({
+    async ({ tenantContext, params, query }) => ({
       instance: instanceIdentity,
       held: await previewAgentStop(
         ctxOrThrow(tenantContext),
         requireDbId(params.id),
+        undefined,
+        { deleting: query.deleting === "true" },
       ),
     }),
     {
+      query: t.Object({
+        deleting: t.Optional(
+          t.Union([t.Literal("true"), t.Literal("false")], {
+            description:
+              "`true` counts for deleting the agent, which also opens for the team the conversations of its inboxes that were handed to another agent.",
+          }),
+        ),
+      }),
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Preview stopping an agent",
@@ -1028,7 +1038,7 @@ export const agentsController = new Elysia({
           description: "Agent id, a BigInt encoded as a decimal string.",
         }),
       }),
-      response: errors(400, 401, 403, 404),
+      response: errors(400, 401, 403, 404, 422),
     },
   )
   .post(

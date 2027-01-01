@@ -294,4 +294,22 @@ describe("selectHistoryWindow", () => {
       ...own,
     ]);
   });
+
+  test("a note of another agent between an act and the note about it does not cut the act", () => {
+    const lost = undeliveredReplyNote(7, "u1");
+    const history = [
+      new HumanMessage("velha"),
+      new AIMessage("resposta"),
+      otherAgentUntoldNote(),
+      new HumanMessage("h1"),
+      ...build("At"),
+      otherAgentUntoldNote(),
+      lost,
+      new HumanMessage("pergunta"),
+      ...build("At"),
+    ];
+    expect(selectHistoryWindow(history, 2 * EACH, count).kept).toEqual(
+      history.slice(2),
+    );
+  });
 });

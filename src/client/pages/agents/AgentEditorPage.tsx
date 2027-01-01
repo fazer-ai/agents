@@ -4994,7 +4994,7 @@ function AgentEditor() {
     // Confirm against the PERSISTED name (the backend compares the same), so an unsaved rename can't
     // produce a confirm phrase the operator is unable to match.
     const confirmName = syncedAgentRef.current?.name ?? name;
-    const held = id ? heldText(t, await agentStopPreview(id)) : null;
+    const held = id ? heldText(t, await agentStopPreview(id, true)) : null;
     const warning = t(
       "editor.deleteWarning",
       'This permanently deletes "{{name}}", including its Agent instructions, tool permissions, and behavior settings. Every inbox is detached. Shared tools, knowledge bases, and integrations remain.',

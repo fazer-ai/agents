@@ -25372,6 +25372,18 @@
             }
           },
           {
+            "name": "deleting",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
             "$ref": "#/components/parameters/TenantId"
           }
         ],
@@ -25425,6 +25437,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
           }
         },
         "operationId": "getV1AgentsByIdHeld-conversations"

@@ -25,6 +25,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import { botsOf } from "@/modules/chatwoot/our-bots";
 import {
   type LiveHolder,
   reconcileMirrorFromLive,
@@ -48,7 +49,9 @@ import {
 } from "@/modules/conversation-notes/turn-errors";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
 import { responderOf } from "@/modules/conversations/responder";
+import { inTurnBoundLater } from "@/modules/conversations/turn-scope";
 import { openCaseFor } from "@/modules/cross-inbox-case/service";
+import { passedOn } from "@/modules/debounce/owed";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
 import { emitCapacityWait } from "@/modules/flowlog/capacity";
 import {
@@ -680,13 +683,16 @@ export function runAgentNudge(
   params: RunAgentNudgeParams,
 ): Promise<RunAgentNudgeOutcome> {
   return withLateSensitiveScope((bindSensitive) =>
-    runScopedAgentNudge(params, bindSensitive),
+    inTurnBoundLater((bindTurn) =>
+      runScopedAgentNudge(params, bindSensitive, bindTurn),
+    ),
   );
 }
 
 async function runScopedAgentNudge(
   params: RunAgentNudgeParams,
   bindSensitive: (sensitive: () => boolean) => void,
+  bindTurn: (conversationDbId: bigint | null) => void,
 ): Promise<RunAgentNudgeOutcome> {
   const turnStartedAt = performance.now();
   const closing: NudgeClosing = {
@@ -707,6 +713,7 @@ async function runScopedAgentNudge(
       closing,
       turnStartedAt,
       bindSensitive,
+      bindTurn,
     );
   } catch (err) {
     threw = true;
@@ -754,6 +761,7 @@ async function runAgentNudgeBody(
   closing: NudgeClosing,
   turnStartedAt: number,
   bindSensitive: (sensitive: () => boolean) => void,
+  bindTurn: (conversationDbId: bigint | null) => void,
 ): Promise<RunAgentNudgeOutcome> {
   const base = params.base ?? basePrisma;
   const parsed = parseThreadId(params.threadId);
@@ -893,6 +901,7 @@ async function runAgentNudgeBody(
   // gate that produced them. Everything downstream (toolset, graph, guardrail) reads this binding,
   // so the block reaches all three without a second name to keep in sync.
   let cfg: AgentConfig = loaded.cfg;
+  bindTurn(cfg.conversationDbId);
   // The follow-up turns' own model, resolved before any gate spends anything. Unset is the agent's
   // model (undefined); set and unable to run holds the step as the agent's own unresolvable credential
   // does, and never falls back to the agent's key. A step that only closes reaches no model, so it
@@ -1138,7 +1147,7 @@ async function runAgentNudgeBody(
           resolvedBy: origin,
         },
         {
-          ourAgentBotId: cfg.agentBotId,
+          ourAgentBotId: botsOf(cfg),
           alsoResolved: params.deliverToResolved || closedByThisTurn(),
         },
       );
@@ -1253,7 +1262,7 @@ async function runAgentNudgeBody(
             resolvedBy: loaded.resolvedBy,
           },
           {
-            ourAgentBotId: cfg.agentBotId,
+            ourAgentBotId: botsOf(cfg),
             alsoResolved: params.deliverToResolved,
           },
         )
@@ -1516,7 +1525,7 @@ async function runAgentNudgeBody(
           resolvedBy: closedByThisTurn() ? "agent" : (conv?.resolvedBy ?? null),
         },
         {
-          ourAgentBotId: cfg.agentBotId,
+          ourAgentBotId: botsOf(cfg),
           alsoResolved: params.deliverToResolved || closedByThisTurn(),
         },
       )
@@ -1583,7 +1592,7 @@ async function runAgentNudgeBody(
               resolvedBy: conv?.resolvedBy ?? null,
             },
             {
-              ourAgentBotId: cfg.agentBotId,
+              ourAgentBotId: botsOf(cfg),
               alsoResolved: params.deliverToResolved,
             },
           );
@@ -1656,6 +1665,15 @@ async function runAgentNudgeBody(
     );
     return true;
   };
+  const wentToAnother = async (): Promise<boolean> => {
+    const { conversationDbId, agentId, handoverId } = cfg;
+    return (
+      conversationDbId !== null &&
+      (await runScopedOn(base, sysCtx(tenantId), (db) =>
+        passedOn(db, { conversationDbId, as: { agentId, handoverId } }),
+      ))
+    );
+  };
   const applyPostActions = async ({
     canMessage,
     // The resolve falls with the TRANSFER, on every branch: a conversation the human queue now owns
@@ -1715,6 +1733,8 @@ async function runAgentNudgeBody(
       // NOTE: reported like the two asks above, not skipped in silence: an end that stayed quiet
       // hands its step to the retry on "stale", and a resolve refused here is one that retry owes.
       if (!(await stillWanted())) return "stale";
+      // Nor one that went to another agent since: closing it would end that agent's handover.
+      if (await wentToAnother()) return "applied";
       try {
         await client.toggleStatus(conversationId, "resolved");
         // NOTE: A follow-up ladder only advances while the customer stays silent (an inbound ends the
@@ -1999,6 +2019,7 @@ async function runAgentNudgeBody(
               checkpointer: params.deps?.checkpointer,
               // NOTE: the slow-tool ack's own ask, after its send.
               stillWanted: toolFence,
+              wentToAnother,
               onCustomerSend: () => {
                 toolSpoke = true;
               },
@@ -3253,7 +3274,8 @@ async function runAgentNudgeBody(
           ? chosenSilence(ownMessages)
           : null;
       const handover = chosen ? skipHandoverKind(chosen, true) : null;
-      if (handover && (await stillWanted())) {
+      // Nor one that went to another agent since, which the call for a person would take it from.
+      if (handover && (await stillWanted()) && !(await wentToAnother())) {
         await applySkipHandover({
           client,
           conversationId,

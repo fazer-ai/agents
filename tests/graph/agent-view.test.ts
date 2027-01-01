@@ -442,8 +442,15 @@ describe("agentView", () => {
           markedSaid(got("A", "c1"), [{ text: "Um instante." }]),
         ).slice(1, -1),
       ).toEqual(["ai:Um instante.", UNTOLD]);
-      // A turn that finished with nothing written told nobody either.
+      // A turn that finished with nothing written told nobody either, and a holding message is no result.
       expect(seen(...act, say("A", "a2", ""))).toContain(UNTOLD);
+      expect(
+        seen(
+          act[0] as BaseMessage,
+          markedSaid(got("A", "c1"), [{ text: "Um instante.", holding: true }]),
+          say("A", "a2", ""),
+        ).slice(1, -1),
+      ).toEqual(["ai:Um instante.", UNTOLD]);
     });
 
     test("the same message, redone by the reader, comes after it, and keeps it in later rounds", () => {
@@ -458,6 +465,20 @@ describe("agentView", () => {
         "human:marca",
         "ai:",
         "tool:RES-c2",
+      ]);
+    });
+
+    test("the reader acted after it and lost its reply: both are known, each by its own note", () => {
+      const lost = undeliveredReplyNote(7, "u1");
+      expect(
+        seen(...act, ask("B", "b1", "", "c2"), got("B", "c2"), lost),
+      ).toEqual([
+        UNTOLD,
+        "human:marca",
+        "ai:",
+        "tool:RES-c2",
+        `human:${String(lost.content)}`,
+        "human:e aí?",
       ]);
     });
 

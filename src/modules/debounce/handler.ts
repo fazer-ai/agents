@@ -16,6 +16,7 @@ import {
 } from "@/graph/prepare";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import {
+  closingOwedAs,
   type PostVerdict,
   type RunAgentTurnOutcome,
   type RuntimeDeps,
@@ -23,9 +24,12 @@ import {
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { AppError } from "@/lib/errors";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
+import { isTestSilenced } from "@/modules/agents/test-mode";
+import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { retireRedirectFollowUp } from "@/modules/channel-redirect/followup";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import {
@@ -49,7 +53,10 @@ import {
   describeClosedGate,
   type GateCloseDetail,
 } from "@/modules/chatwoot/gate-close";
-import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import {
+  type LoadChatwootClientDeps,
+  loadChatwootClient,
+} from "@/modules/chatwoot/instance";
 import { turnReadsMedia } from "@/modules/chatwoot/media-reader";
 import {
   buildQuoteResolver,
@@ -63,6 +70,7 @@ import {
   heldByAnotherParty,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import { botsOf, type OurBots } from "@/modules/chatwoot/our-bots";
 import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
@@ -85,13 +93,30 @@ import {
   announceFailedTurn,
   oweLostTurn,
 } from "@/modules/conversations/failure-note";
-import { settleHolder } from "@/modules/conversations/held-release";
+import { endHandoverOfUnable } from "@/modules/conversations/handover";
+import {
+  armHeldConversations,
+  botsOn,
+  NOT_SERVED_NOTE,
+} from "@/modules/conversations/held";
+import { customerWaitingOn } from "@/modules/conversations/held-evidence";
+import {
+  agentCannotAnswer,
+  releaseHeldConversation,
+  settleDeadReplies,
+  settleHolder,
+} from "@/modules/conversations/held-release";
 import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
+import { turnRunning } from "@/modules/conversations/reengage";
 import {
   loadedResponder,
   responderOf,
   responderSelect,
 } from "@/modules/conversations/responder";
+import {
+  answersNothingNow,
+  whyCannotRun,
+} from "@/modules/conversations/runnable";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
@@ -128,6 +153,18 @@ import {
 } from "@/modules/vision/extract-message";
 import { readVisionConfig } from "@/modules/vision/settings";
 import {
+  type ClosingOwed,
+  dispenseOwed,
+  newestOwed,
+  owedClaims,
+  owedIds,
+  owedNow,
+  type ReplyingAs,
+  replyingAs,
+  settleDeadClaims,
+  stillOwes,
+} from "./owed";
+import {
   clearDeferral,
   reactionArmedOnThread,
   readBurstStart,
@@ -158,6 +195,9 @@ import {
 // continuous ingestion uses: nothing is gained by coming back sooner than the next tick, and unlike
 // an ingestion nobody is waiting on, there is a customer at the other end of this one.
 const DEFER_ON_TURN_MS = 2_000;
+
+// How long before a contact check that did not answer is asked again, over a message owed after a handover.
+const AUTH_RETRY_MS = 30_000;
 
 // The total a burst may spend waiting for a busy thread, measured from when the burst opened. Past
 // it the flush answers anyway: an unanswered customer is worse than a duplicated line in memory.
@@ -259,7 +299,7 @@ export interface CoalesceTurnContext {
   // The Chatwoot id of this tenant's agent bot, so the post gate can tell OUR outgoing message from
   // everybody else's. Null when the caller has no bot to name, and then every outgoing message on the
   // page counts as somebody else's.
-  managedBotId: number | null;
+  managedBotId: OurBots;
   // The WhatsApp provider of this conversation's inbox: only a provider that reserves its send ids
   // makes an attendant's reply from the paired phone distinguishable from our own echo. Null refuses
   // that route, which is the safe direction.
@@ -282,6 +322,8 @@ export interface CoalesceTurnContext {
     reactionArmed: boolean;
     // The burst's earliest reaction, for a conversation with no mark (see `readReactionFrom`).
     reactionFrom?: number | null;
+    // The messages a handover left to whoever answers.
+    owed?: readonly number[];
   };
   // Called with the page the selection read when it found no burst to answer, so the caller can tell
   // "nothing to answer" (the message that armed it has no answerable content) from nothing pending.
@@ -340,12 +382,21 @@ async function withCaughtUp(
   // being missing (a text typed after it), or when the arming message itself is not on the page.
   const missingArmed =
     armedLast !== null && !page.some((m) => m.id === armedLast);
-  if (!catchUp?.reactionArmed && !missingArmed) return page;
+  // Nor one a handover left, which can be below the mark: the turn that handed it over moved it.
+  const missingOwed = (catchUp?.owed ?? []).filter(
+    (id) => !page.some((m) => m.id === id),
+  );
+  if (!catchUp?.reactionArmed && !missingArmed && missingOwed.length === 0)
+    return page;
   const starts = [armedLast, catchUp?.reactionFrom ?? null].filter(
     (n): n is number => n !== null,
   );
-  const after =
+  const from =
     catchUp?.after ?? (starts.length > 0 ? Math.min(...starts) - 1 : null);
+  const after =
+    missingOwed.length > 0
+      ? Math.min(from ?? Infinity, Math.min(...missingOwed) - 1)
+      : from;
   if (after === null) return page;
   // Read until dry (a hundred rows per read), not until the overlap with the page: the reaction
   // can sort above it. A read the cap cuts short adds nothing, because a reply hidden in the gap would
@@ -395,6 +446,8 @@ export async function selectAnswerableBurst(
     | "onEmptyBurst"
     | "initiatedBy"
   > & {
+    // Who would answer, for whom an owed message is open.
+    loaded?: ReplyingAs;
     // Presente só quando o chamador quer os anexos sem extração abertos antes do render (ver
     // `fillMissingMedia` em CoalesceTurnContext). Os ids são os da linha de log: sem eles a linha
     // de estágio `vision` sai órfã, e a rota do operador para o rastro de um turno
@@ -448,6 +501,7 @@ export async function selectAnswerableBurst(
       tenantId,
       conversationDbId: convDbId,
       messageIds: pending.map((m) => m.id),
+      as: ctx.loaded,
       base,
     });
     // UNLESS THAT LEAVES NOTHING, and then the claim answers instead of this filter. A burst whose
@@ -610,6 +664,8 @@ export async function selectAnswerableBurst(
       dispensed: { kind: "messages", messageIds: pending.map((m) => m.id) },
       spared: [...taps],
       toMessageId: targetWatermark,
+      as: ctx.loaded ?? null,
+      knows: "nothing_in_it",
       base,
     });
     ctx.onEmptyBurst?.(messages);
@@ -1081,6 +1137,8 @@ export async function coalesceAndRunTurn(
   // 2. Post gate, first half: re-fetch to detect mid-turn arrivals (supersede). Re-fetch failure is
   //    non-fatal. The second half — the monotonic claim that makes this exclusive with every other
   //    posting path — is taken by `runLoadedTurn` off `claimReply` below.
+  // The newest message on the page that gate read, for the claim that follows it.
+  let newestSeen: number | null = null;
   const shouldPost = async (): Promise<PostVerdict> => {
     try {
       const page = parseChatwootMessages(
@@ -1110,6 +1168,7 @@ export async function coalesceAndRunTurn(
           return page;
         }
       })();
+      newestSeen = Math.max(0, ...latest.map((m) => m.id));
       // Asked by identity (is there an OPEN message above what I answer), not by `max id >
       // target`: a turn can answer below a message another turn claimed, and arithmetic would defer
       // its retry forever. Not through `ctx.selectPending` either: the re-engage's "after the last
@@ -1118,6 +1177,7 @@ export async function coalesceAndRunTurn(
         tenantId,
         conversationDbId: convDbId,
         messageIds: pendingIncoming(latest, null).map((m) => m.id),
+        as: ctx.loaded,
         base,
       });
       const { countsAsAnswer } = ctx;
@@ -1327,6 +1387,7 @@ export async function coalesceAndRunTurn(
       messageIds: inTurn.map((m) => m.id),
       silenceUpTo: pending.findLast((m) => !m.isReaction)?.id ?? null,
       initiatedBy: ctx.initiatedBy,
+      newestSeen: () => newestSeen,
       onWon: () => {
         claimed = true;
       },
@@ -1437,6 +1498,7 @@ export async function coalesceAndRunTurn(
             : [...pending, ...dropped].map((m) => m.id),
       },
       spared,
+      ...closingOwedAs(ctx.loaded, outcome),
       base,
     });
     // NOTE: Retire the ledger rows of the burst's messages: a re-fetched burst can carry a message
@@ -1591,6 +1653,8 @@ async function closeSpanAtGate(params: {
   base: PrismaClient;
   makeClient?: RuntimeDeps["makeClient"];
   label: string;
+  // Who decided, since only the agent that answers closes a message owed to it, and who knows.
+  owed: ClosingOwed;
 }): Promise<void> {
   const taps = await tapsBelow(params).catch((e): null => {
     logger.warn(
@@ -1607,6 +1671,7 @@ async function closeSpanAtGate(params: {
     toMessageId: params.upToMessageId,
     dispensed: { kind: "range", afterMessageId: params.afterMessageId },
     spared: taps?.taps,
+    ...params.owed,
     base: params.base,
   });
   if (taps !== null)
@@ -1680,14 +1745,14 @@ async function conversationStillOurs(params: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
-  agentBotId: number | null;
+  ourBots: OurBots;
   base: PrismaClient;
 }): Promise<{
   ours: boolean;
   closed: GateCloseDetail;
   heldByAnotherBot: boolean;
 }> {
-  const { tenantId, instanceId, conversationId, agentBotId, base } = params;
+  const { tenantId, instanceId, conversationId, ourBots, base } = params;
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
       where: {
@@ -1709,7 +1774,7 @@ async function conversationStillOurs(params: {
           assigneeId: conv?.assigneeId ?? null,
           status: conv?.status ?? null,
         },
-        { ourAgentBotId: agentBotId },
+        { ourAgentBotId: ourBots },
       ),
       closed: describeClosedGate({
         assigneeType: conv?.assigneeType ?? null,
@@ -1725,7 +1790,7 @@ async function conversationStillOurs(params: {
             assigneeType: conv.assigneeType,
             assigneeId: conv.assigneeId ?? null,
           },
-          { ourAgentBotId: agentBotId },
+          { ourAgentBotId: ourBots },
         ),
     };
   });
@@ -2087,6 +2152,166 @@ export async function flushDebounceJob(
   params: FlushDebounceParams,
 ): Promise<JobResult> {
   const { job, base, deps } = params;
+  const ran: RanAs = { as: null };
+  const result = await flushAs(params, ran);
+  const { as } = ran;
+  if (result.outcome !== "done" || as === null) return result;
+  // Whatever way the run ended, it is not over while something a handover left is.
+  const left = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+    owedNow(db, as),
+  );
+  if (left === null) return result;
+  // Who answers changed while it ran with nothing arming a job, as when the conversation is moved to another
+  // inbox: this run spoke for its own agent, and closed none of it.
+  if (left === "another") return { outcome: "reschedule", runAt: new Date() };
+  // Never while a turn has the thread, or a reply is being sent, however long it takes: it may still answer.
+  if (
+    left === "claimed" ||
+    Date.now() < deferringSinceOf(job) + DEFER_CEILING_MS ||
+    (await turnRunning(job.tenantId, as.conversationDbId, base))
+  )
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+    };
+  // Another run took this job over: it speaks for the conversation.
+  if (await jobRetired(job, base)) return result;
+  // Its own agent went on not answering it, for a reason no exit names: people do.
+  await openOwedForTeam({
+    tenantId: job.tenantId,
+    conversationDbId: as.conversationDbId,
+    agentBotId: as.agentBotId,
+    base,
+    deps,
+  });
+  return result;
+}
+
+// Asked after its config was refused, since a flip can land in between. The config refuses an agent that is
+// off or only watches as well, and what is left by those is the pass's and the observer's.
+async function isOn(db: ScopedDb, agentId: bigint): Promise<boolean> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    select: { enabled: true, mode: true },
+  });
+  return agent?.enabled === true && !isMonitoring(agent.mode);
+}
+
+// The agent that answers a conversation handed over cannot run. The inbox's agent has it back, and this job
+// runs again as it, with the owed message and any other that came since. When that one cannot answer
+// either, the team gets the conversation, which ends the handover.
+async function passFromUnable(p: {
+  params: FlushDebounceParams;
+  convDbId: bigint;
+  inboxDbId: bigint;
+  handover: { id: bigint; open: boolean };
+  inboxAgentId: bigint | null;
+  agentBotId: number | null;
+}): Promise<JobResult> {
+  const { convDbId, handover, inboxAgentId } = p;
+  const { job, base, deps } = p.params;
+  const { tenantId } = job;
+  const scoped = <T>(fn: (db: ScopedDb) => Promise<T>) =>
+    runScopedOn(base, sysCtx(tenantId), fn);
+  // A turn it started while it could may still answer.
+  if (await turnRunning(tenantId, convDbId, base))
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+    };
+  if (
+    handover.open &&
+    inboxAgentId !== null &&
+    !(await agentCannotAnswer(tenantId, convDbId, base, {
+      agentId: inboxAgentId,
+    })) &&
+    !(await scoped((db) =>
+      answersNothingNow(db, inboxAgentId, p.inboxDbId, new Date()),
+    ))
+  ) {
+    await scoped((db) => endHandoverOfUnable(db, handover.id));
+    return { outcome: "reschedule", runAt: new Date() };
+  }
+  const at = {
+    tenantId,
+    conversationDbId: convDbId,
+    base,
+    makeClient: deps?.makeClient,
+  };
+  const owed = await openOwedForTeam({ ...at, agentBotId: p.agentBotId, deps });
+  if (owed === "sending") return whileSending();
+  if (owed === "nothing") {
+    const messageId = await customerWaitingOn(at);
+    if (messageId !== null)
+      await releaseHeldConversation({
+        ...at,
+        announceAs: p.agentBotId,
+        unanswered: { messageId, late: false },
+      });
+  }
+  return { outcome: "done" };
+}
+
+function whileSending(): JobResult {
+  return {
+    outcome: "reschedule",
+    runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+  };
+}
+
+function deferringSinceOf(job: ClaimedJob): number {
+  return (
+    readDeferringSince(job.payload) ?? readBurstStart(job.payload) ?? Date.now()
+  );
+}
+
+// Gives the team what is owed. `sending` when a reply to it may still be going out, which is looked at again,
+// and `nothing` when none is owed after all.
+async function openOwedForTeam(p: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  agentBotId: number | null;
+  // Said to the team with it.
+  note?: string;
+  base: PrismaClient;
+  deps?: RuntimeDeps;
+}): Promise<"sending" | "nothing" | null> {
+  const { tenantId, conversationDbId, base } = p;
+  const at = {
+    tenantId,
+    conversationDbId,
+    base,
+    makeClient: p.deps?.makeClient,
+  };
+  // Before anything opens: a reply still going out may be the answer.
+  if ((await settleDeadReplies(at)) === "sending") return "sending";
+  const messageId = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    newestOwed(db, conversationDbId),
+  );
+  if (messageId === null) return "nothing";
+  // Chatwoot refusing it throws, so the job tries again.
+  await releaseHeldConversation({
+    ...at,
+    announceAs: p.agentBotId,
+    unanswered: { messageId, late: false, owed: true, note: p.note },
+  });
+  return null;
+}
+
+// Of a conversation once handed over, the agent the run answers as.
+interface RanAs {
+  as: {
+    conversationDbId: bigint;
+    as: ReplyingAs;
+    agentBotId: number | null;
+  } | null;
+}
+
+async function flushAs(
+  params: FlushDebounceParams,
+  ran: RanAs,
+): Promise<JobResult> {
+  const { job, base, deps } = params;
   // Whether the job's deadline ended this run. The run was failed and its retry answers the burst,
   // so the gate exits below (a refusal notice, a hand-over, the settlement that dispenses the burst)
   // are the retry's to make: each asks this after the waits it follows.
@@ -2136,6 +2361,8 @@ export async function flushDebounceJob(
         // NOTE: Read for the spend ceiling's shortcut below, a claim about the whole backlog that
         // stops being true once the per-message era starts on this conversation.
         replyClaimFloorMessageId: true,
+        contactId: true,
+        testActivatedAt: true,
       },
     });
     if (!conv?.inboxId) return null;
@@ -2146,7 +2373,7 @@ export async function flushDebounceJob(
     // NOTE: The unbound-inbox bail stays BELOW the gate: above it, a closed gate on an inbox that
     // lost its agent would leave without advancing the watermark, and the burst would be answered
     // after a later rebind.
-    const { agentId, inbox } = await responderOf(
+    const responder = await responderOf(
       db,
       {
         conversation: { tenantId, instanceId, conversationId },
@@ -2154,6 +2381,11 @@ export async function flushDebounceJob(
       },
       { inbox: { chatwootInboxId: true } },
     );
+    const { agentId, inbox, handover } = responder;
+    const ourBots = await botsOn(db, instanceId, {
+      botId: agentBotId,
+      handover,
+    });
     // Gate: only the bot still owns it (pending, no human / our bot).
     if (
       !shouldBotHandle(
@@ -2162,9 +2394,21 @@ export async function flushDebounceJob(
           assigneeId: conv.assigneeId,
           status: conv.status,
         },
-        { ourAgentBotId: agentBotId },
+        { ourAgentBotId: ourBots },
       )
     ) {
+      // Still owed with the conversation open here, Chatwoot has not said it is: it may come back. Looked at
+      // again, by the run's end (`flushDebounceJob`).
+      const as = replyingAs(responder);
+      if (
+        handover &&
+        as !== null &&
+        conv.status === "open" &&
+        (await stillOwes(db, conv.id, false))
+      ) {
+        ran.as = { conversationDbId: conv.id, as, agentBotId };
+        return null;
+      }
       return {
         // Tagged with a literal, like the unbound exit below, rather than left to be told apart by
         // the presence of `gateClosed`. TypeScript gives every sibling of a union of object literals
@@ -2182,6 +2426,7 @@ export async function flushDebounceJob(
         convDbId: conv.id,
         inboxDbId: conv.inboxId,
         agentId,
+        as,
         // Carried on this branch too, and it is not decoration: the exit below retires the ledger
         // rows of the burst it consumed, and this is that burst's LOWER bound. Missing, the range is
         // open at the bottom and reaches back over a strand an earlier message left behind.
@@ -2196,13 +2441,15 @@ export async function flushDebounceJob(
           conv.assigneeType === "AgentBot" &&
           heldByAnotherParty(
             { assigneeType: conv.assigneeType, assigneeId: conv.assigneeId },
-            { ourAgentBotId: agentBotId },
+            { ourAgentBotId: ourBots },
           ),
       };
     }
     if (agentId === null) {
       // NOTE: The inbox has no agent (never had one, or lost it after the arm). The watermark is
       // deliberately NOT advanced: the burst has to survive a later rebind.
+      if (handover && (await stillOwes(db, conv.id)))
+        return { owedToTeam: true as const, convDbId: conv.id };
       return {
         unbound: true as const,
         convDbId: conv.id,
@@ -2212,7 +2459,7 @@ export async function flushDebounceJob(
     }
     const agentRow = await db.agent.findUnique({
       where: { id: agentId },
-      select: { settings: true },
+      select: { settings: true, mode: true },
     });
     const loaded = await loadAgentConfig(db, {
       tenantId,
@@ -2220,8 +2467,42 @@ export async function flushDebounceJob(
       conversationId,
       agentId,
       threadId,
+    }).catch(async (e: unknown) => {
+      // Settings it refuses are refused again on a retry, so what a handover left is somebody else's. What
+      // cannot be read now is tried again.
+      if (
+        handover &&
+        e instanceof AppError &&
+        e.statusCode < 500 &&
+        (handover.open || (await stillOwes(db, conv.id)))
+      )
+        return null;
+      throw e;
     });
+    // Of a conversation handed over, the agent that answers it now cannot run, whatever is tried again: its
+    // credential is gone, its settings build no model, or it has no bot here to answer with.
+    if (
+      handover &&
+      (whyCannotRun(loaded) !== null || !loaded?.agentBotToken) &&
+      (await isOn(db, agentId)) &&
+      (handover.open || (await stillOwes(db, conv.id, false)))
+    )
+      return {
+        unable: true as const,
+        convDbId: conv.id,
+        inboxDbId: conv.inboxId,
+        handover,
+        inboxAgentId: responder.inboxAgentId,
+      };
     if (!loaded) {
+      // What a handover left owed is waiting on an agent that was stopped: the pass over the inbox finds
+      // who answers, or opens the conversation for the team.
+      if (handover && (await stillOwes(db, conv.id)))
+        await armHeldConversations(db, {
+          tenantId,
+          inboxId: conv.inboxId,
+          sameSpan: false,
+        });
       // The config refuses a monitoring agent like a disabled one, but a disabled agent's burst
       // waits for the switch while an observing agent's is the observer's to read. Classified from a
       // read taken AFTER the refusal, since a flip can land between `agentRow` and the config load.
@@ -2244,6 +2525,39 @@ export async function flushDebounceJob(
       }
       return null;
     }
+    if (handover)
+      ran.as = {
+        conversationDbId: conv.id,
+        as: { agentId, handoverId: handover.id },
+        agentBotId,
+      };
+    const agentMode = agentRow?.mode ?? "production";
+    // Outside its schedule, or in test and never activated here, whoever answers now does not answer what a
+    // handover left owed: the team gets it. A message that came by the webhook was asked this there.
+    if (
+      handover &&
+      (await stillOwes(db, conv.id, false)) &&
+      (isTestSilenced(
+        agentMode,
+        await episodeTestActivatedAt({
+          tenantId,
+          instanceId,
+          cfg: readChannelRedirectConfig(agentRow?.settings),
+          agentMode,
+          conv: {
+            testActivatedAt: conv.testActivatedAt,
+            contactId: conv.contactId,
+            chatwootInboxId: inbox.chatwootInboxId,
+          },
+          base,
+          scoped: db,
+          // Unread, the flush is tried again rather than taken as never activated.
+          strict: true,
+        }),
+      ) ||
+        (await answersNothingNow(db, agentId, conv.inboxId, new Date())))
+    )
+      return { owedToTeam: true as const, convDbId: conv.id };
     return {
       convDbId: conv.id,
       inboxChatwootId: inbox.chatwootInboxId,
@@ -2251,6 +2565,7 @@ export async function flushDebounceJob(
       watermark: conv.lastHandledMessageId,
       perMessageFloor: conv.replyClaimFloorMessageId,
       loaded,
+      ourBots,
       settings: agentRow?.settings ?? {},
     };
   });
@@ -2260,6 +2575,17 @@ export async function flushDebounceJob(
   // watermark: an open message can sit below the mark, and below the floor the scalars decide.
   const gateExitFrom = ctx.perMessageFloor ?? ctx.watermark ?? null;
 
+  if (ctx.unable) return passFromUnable({ ...ctx, params, agentBotId });
+  if ("owedToTeam" in ctx) {
+    const owed = await openOwedForTeam({
+      tenantId,
+      conversationDbId: ctx.convDbId,
+      agentBotId,
+      base,
+      deps,
+    });
+    return owed === "sending" ? whileSending() : { outcome: "done" };
+  }
   // NOTE: An unbound inbox is a state an operator has to repair, so it leaves the same line the
   // webhook's direct path leaves rather than ending as a silent "done".
   if ("unbound" in ctx) {
@@ -2343,12 +2669,94 @@ export async function flushDebounceJob(
         afterMessageId: gateExitFrom,
         upToMessageId: last,
         heldByAnotherBot: ctx.heldByAnotherBot,
+        owed: {
+          as: ctx.as,
+          knows: ctx.heldByAnotherBot ? "other_bot" : "person",
+        },
         base,
         makeClient: params.deps?.makeClient,
         label: "debounce flush",
       });
     }
     return { outcome: "done" };
+  }
+
+  const graphThreadId = resolveGraphThreadId(
+    tenantId,
+    instanceId,
+    conversationId,
+    ctx.contactInboxId,
+  );
+  // The deferral deadline is the burst's, computed out here so both exclusion paths (this
+  // branch, and the stand-down at acquisition) honour one ceiling.
+  // A deadline, not a counter: `rescheduleJob` resets `attempts`, and a payload counter is
+  // erased by the next re-arm. `deferringSince` is stamped on the first deferral and survives
+  // re-arms, since a message during a CLAIMED flush opens a new burst with a fresh `burstStartedAt`.
+  const deferringSince = deferringSinceOf(job);
+  const pastDeferralCeiling = Date.now() >= deferringSince + DEFER_CEILING_MS;
+  // What a handover left here (./owed.ts), before any gate below can end the run: one whose reply a process
+  // died sending has to be decided first, and the page has to reach back to the ones still owed.
+  let owedHere: number[] = [];
+  if (ctx.loaded.handoverId !== null) {
+    // Read before the thread is: a claim whose thread nobody holds afterwards was left by a dead process.
+    const [owed, claims] = await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      async (db) => [
+        await owedIds(db, ctx.convDbId),
+        await owedClaims(db, ctx.convDbId),
+      ],
+    );
+    owedHere = owed;
+    if (claims.length > 0) {
+      const idle =
+        ctx.contactInboxId !== null &&
+        !isTurnInFlight(graphThreadId) &&
+        !isFlushHeld(graphThreadId) &&
+        !(
+          await readTurnClaim(
+            {
+              tenantId,
+              instanceId,
+              contactInboxId: ctx.contactInboxId,
+              graphThreadId,
+            },
+            base,
+          )
+        ).held;
+      const dead = claims.filter(
+        (c) =>
+          c.sendOver && (idle || c.processDead === true || pastDeferralCeiling),
+      );
+      const owedAgain =
+        dead.length > 0 &&
+        (await settleDeadClaims({
+          client: await loadChatwootClient(tenantId, instanceId, {
+            base,
+            makeClient: deps?.makeClient,
+          }),
+          conversationId,
+          conversationDbId: ctx.convDbId,
+          dead,
+          write: (fn) => runScopedOn(base, sysCtx(tenantId), fn),
+        }));
+      // From the top, where it is asked whether this agent answers it now.
+      if (owedAgain) return { outcome: "reschedule", runAt: new Date() };
+      // One whose reply may still be going out is not answered beside it, however long the burst waited.
+      if (dead.length < claims.length) {
+        await stampDeferral({
+          job,
+          tenantId,
+          threadId,
+          since: deferringSince,
+          base,
+        });
+        return {
+          outcome: "reschedule",
+          runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+        };
+      }
+    }
   }
 
   // The burst selector, shared by the spend-ceiling branch and the turn so both answer about the
@@ -2369,18 +2777,36 @@ export async function flushDebounceJob(
       tenantId,
       conversationDbId: ctx.convDbId,
       messageIds: pendingIncoming(messages, null).map((m) => m.id),
+      as: ctx.loaded,
       base,
     });
-    return selectOpenMessages({
+    const open = selectOpenMessages({
       page: messages,
       scalarFloor: floor,
       state,
       // NOTE: The loaded persona, not the payload's bot: the sender is `ctx.loaded.agentBotToken`,
       // and after a rebind the payload's bot would classify our own messages as a third party's.
       purpose: "reply",
-      managedBotId: ctx.loaded.agentBotId,
+      managedBotId: botsOf(ctx.loaded),
       whatsappProvider: ctx.loaded.whatsappProvider,
     });
+    // One owed that something else closed, such as a person's reply with the conversation still ours, is
+    // over: left owed, it would call the team for a customer already answered.
+    const closed = owedHere.filter(
+      (id) =>
+        messages.some((m) => m.id === id) && !open.some((m) => m.id === id),
+    );
+    if (closed.length > 0)
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        dispenseOwed(db, {
+          conversationDbId: ctx.convDbId,
+          last: ctx.loaded.handoverId,
+          as: ctx.loaded,
+          knows: "answered",
+          closes: { messageIds: closed },
+        }),
+      );
+    return open;
   };
 
   // An agent flipped to monitoring during one of this flush's waits makes the burst the
@@ -2417,6 +2843,7 @@ export async function flushDebounceJob(
     after: ctx.watermark ?? null,
     reactionArmed: readReactionArmed(job.payload),
     reactionFrom: readReactionFrom(job.payload),
+    owed: owedHere,
   };
   const armInterrupted = (page: readonly ChatwootMessageRow[]) =>
     armInterruptedBurst({
@@ -2426,6 +2853,7 @@ export async function flushDebounceJob(
       conversationId,
       convDbId: ctx.convDbId,
       handledUpTo: ctx.watermark,
+      as: ctx.loaded,
       page,
       base,
     });
@@ -2482,6 +2910,19 @@ export async function flushDebounceJob(
           source: "inbox",
           base,
         });
+  // What a handover left owed goes to the team, when this run closes the burst with nobody told. Past the
+  // deadline it is the retry's to do, and one whose reply is being sent brings the run back (`flushDebounceJob`).
+  const giveOwedToTeam = async (note?: string): Promise<void> => {
+    if (ctx.loaded.handoverId === null || pastDeadline()) return;
+    await openOwedForTeam({
+      tenantId,
+      conversationDbId: ctx.convDbId,
+      agentBotId,
+      note,
+      base,
+      deps,
+    });
+  };
   // Every ceiling write, the flow line included (it pages alerts and spends the notice window),
   // first asks whether `/reset` retired the burst; a retired burst refused nobody and keeps its
   // watermark. Lenient `jobRetired`: an unreadable row costs a sentence sent once too often.
@@ -2532,6 +2973,7 @@ export async function flushDebounceJob(
             initiatedBy: "automatic",
             selectPending,
             settings: ctx.settings,
+            loaded: ctx.loaded,
             label: "debounce flush",
             catchUp: flushCatchUp,
             onEmptyBurst: (page) => {
@@ -2603,7 +3045,7 @@ export async function flushDebounceJob(
         tenantId,
         instanceId,
         conversationId,
-        agentBotId,
+        ourBots: ctx.ourBots,
         base,
       });
       if (!owned.ours) {
@@ -2686,6 +3128,10 @@ export async function flushDebounceJob(
         }
       },
     });
+    // With nothing said to the customer, what a handover left is the team's, below.
+    const owed: ClosingOwed = ceilingActed
+      ? { as: ctx.loaded, knows: "customer" }
+      : {};
     const last = readLastMessageId(job.payload);
     // NOTE: Asked again before the last write, after three network round trips: a retired burst was
     // withdrawn, not answered, so the watermark stays where it was.
@@ -2715,6 +3161,7 @@ export async function flushDebounceJob(
           toMessageId: last,
           dispensed: { kind: "messages", messageIds: refused },
           spared: ceilingBurst.spared,
+          ...owed,
           base,
         });
         await settleGateExit({
@@ -2726,17 +3173,20 @@ export async function flushDebounceJob(
         await closeSpanAtGate({
           ...span,
           afterMessageId: gateExitFrom,
+          owed,
           makeClient: params.deps?.makeClient,
         });
     }
-    retryFlushOnFailedHandOver(await handOverIfObserving(), conversationId);
+    const observed = await handOverIfObserving();
+    retryFlushOnFailedHandOver(observed, conversationId);
+    if (observed === "not-observing") await giveOwedToTeam();
     return { outcome: "done" };
   }
 
   // The contact-authorization gate again, where the turn begins: a refused message can ride
   // into a flush an earlier message armed, and a revocation can land inside the window. A refusal
   // ends the flush like a takeover (burst handled, nothing posted); the customer copy and handoff
-  // belong to the webhook's refused delivery.
+  // belong to the webhook's refused delivery. A message owed after a handover had none, so the team gets it.
   let authContext: AuthContext | null = null;
   if (ctx.loaded.contactAuthConfig.enabled) {
     const auth =
@@ -2757,6 +3207,25 @@ export async function flushDebounceJob(
     // NOTE: The authorization call is the long wait here, and a verdict it returns after the job's
     // deadline is the retry's to act on.
     if (pastDeadline()) return { outcome: "done" };
+    // A check that did not answer refuses nobody: with a message owed, which no other delivery brings back,
+    // it is asked again for as long as a burst waits.
+    if (
+      auth.outcome === "error" &&
+      owedHere.length > 0 &&
+      !pastDeferralCeiling
+    ) {
+      await stampDeferral({
+        job,
+        tenantId,
+        threadId,
+        since: deferringSince,
+        base,
+      });
+      return {
+        outcome: "reschedule",
+        runAt: new Date(Date.now() + AUTH_RETRY_MS),
+      };
+    }
     if (auth.outcome !== "allowed") {
       logger.info(
         "debounce flush: contact not authorized (conv=%s outcome=%s), dropping the burst",
@@ -2765,6 +3234,7 @@ export async function flushDebounceJob(
       );
       const handed = await handOverIfObserving();
       retryFlushOnFailedHandOver(handed, conversationId);
+      if (handed === "not-observing") await giveOwedToTeam(NOT_SERVED_NOTE);
       const last = readLastMessageId(job.payload);
       if (last !== null && handed !== "unread" && handed !== "failed") {
         // NOTE: A span: this exit decides before any fetch, over everything in it.
@@ -2779,6 +3249,7 @@ export async function flushDebounceJob(
           // conversation, and what closed THIS exit is a decision about the CONTACT. That decision
           // holds for whichever route carried the message, so the wide scope is the honest one.
           heldByAnotherBot: false,
+          owed: {},
           base,
           makeClient: params.deps?.makeClient,
           label: "debounce flush",
@@ -2798,7 +3269,7 @@ export async function flushDebounceJob(
       tenantId,
       instanceId,
       conversationId,
-      agentBotId,
+      ourBots: ctx.ourBots,
       base,
     });
     if (!recheck.ours && recheck.heldByAnotherBot) {
@@ -2814,7 +3285,7 @@ export async function flushDebounceJob(
         tenantId,
         instanceId,
         conversationId,
-        agentBotId: botNow,
+        ourBots: botNow,
         base,
       });
       if (botNow !== null && now.ours)
@@ -2854,6 +3325,10 @@ export async function flushDebounceJob(
           afterMessageId: gateExitFrom,
           upToMessageId: last,
           heldByAnotherBot: recheck.heldByAnotherBot,
+          owed: {
+            as: ctx.loaded,
+            knows: recheck.heldByAnotherBot ? "other_bot" : "person",
+          },
           base,
           makeClient: params.deps?.makeClient,
           label: "debounce flush",
@@ -2866,12 +3341,6 @@ export async function flushDebounceJob(
   // A turn already running on this graph thread defers the flush: two concurrent invokes each
   // read-modify-write the channel and store the burst twice. Keyed by graph thread (per contact-inbox),
   // and done here, not in `coalesceAndRunTurn`, whose re-engage caller has nowhere to defer to.
-  const graphThreadId = resolveGraphThreadId(
-    tenantId,
-    instanceId,
-    conversationId,
-    ctx.contactInboxId,
-  );
   // The in-process maps cannot see another replica, so the durable claim in the thread's row is
   // read too, as every other writer on the thread does. Only for a key that has a row: the
   // per-conversation fallback has no `agent_threads` row, and there the maps are the whole answer.
@@ -2897,15 +3366,7 @@ export async function flushDebounceJob(
       String(conversationId),
     );
   }
-  // The deferral deadline is the burst's, computed out here so both exclusion paths (this
-  // branch, and the stand-down at acquisition) honour one ceiling.
   const nowMs = Date.now();
-  // A deadline, not a counter: `rescheduleJob` resets `attempts`, and a payload counter is
-  // erased by the next re-arm. `deferringSince` is stamped on the first deferral and survives
-  // re-arms, since a message during a CLAIMED flush opens a new burst with a fresh `burstStartedAt`.
-  const deferringSince =
-    readDeferringSince(job.payload) ?? readBurstStart(job.payload) ?? nowMs;
-  const pastDeferralCeiling = nowMs >= deferringSince + DEFER_CEILING_MS;
   // The media wait counts from the flush that first found a file on its way, on its own stamp: the
   // debounce window and the time spent waiting for a busy thread are not time spent waiting for it.
   const mediaSince = readMediaWaitSince(job.payload) ?? nowMs;
@@ -3037,7 +3498,7 @@ export async function flushDebounceJob(
               readBurstStart(job.payload) ??
               mediaSince,
           ) < mediaAnnotationsBornAt(),
-        managedBotId: ctx.loaded.agentBotId,
+        managedBotId: botsOf(ctx.loaded),
         whatsappProvider: ctx.loaded.whatsappProvider,
         onClaimLost: (reason) => {
           claimLostPartial = reason === "partial";
@@ -3211,6 +3672,7 @@ async function armInterruptedBurst(p: {
   conversationId: number;
   convDbId: bigint;
   handledUpTo: number | null | undefined;
+  as: ReplyingAs;
   page: readonly ChatwootMessageRow[];
   base: PrismaClient;
 }): Promise<boolean> {
@@ -3224,6 +3686,7 @@ async function armInterruptedBurst(p: {
     tenantId: p.tenantId,
     conversationDbId: p.convDbId,
     messageIds: ids,
+    as: p.as,
     base: p.base,
   });
   const taken = ids.filter(
@@ -3265,13 +3728,14 @@ export async function announceDeadDebounceFlush(
   job: ClaimedJob,
   error: string,
   base: PrismaClient,
+  deps?: LoadChatwootClientDeps,
 ): Promise<void> {
   const threadId =
     typeof job.payload.threadId === "string" ? job.payload.threadId : null;
   if (!threadId) return;
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== job.tenantId) return;
-  await announceDeath(job, threadId, parsed, error, base);
+  await announceDeath(job, threadId, parsed, error, base, deps);
 }
 
 // The death, read from the job as its runs left it. A run that sent a reply it could not confirm
@@ -3283,6 +3747,7 @@ async function announceDeath(
   parsed: { instanceId: bigint; conversationId: number },
   error: string,
   base: PrismaClient,
+  deps?: LoadChatwootClientDeps,
 ): Promise<void> {
   const row = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
     db.schedulerJob.findUnique({
@@ -3324,6 +3789,7 @@ async function announceDeath(
     aboutMessageId: readLastMessageId(job.payload),
     error,
     base,
+    deps,
   });
 }
 

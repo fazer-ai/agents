@@ -12,6 +12,7 @@ import { runAgentNudge } from "@/graph/nudge";
 import { runAgentTurn } from "@/graph/runtime";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { handOverConversation } from "@/modules/conversations/handover";
 import { reengageConversation } from "@/modules/conversations/reengage";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { resolveArmConfig } from "@/modules/debounce/service";
@@ -144,7 +145,7 @@ function world(conv: number, inbox: InboxName, holder: Holder) {
   return { seen, deps };
 }
 
-async function seedConv(inbox: InboxName, holder: Holder) {
+async function seedConv(inbox: InboxName, holder: Holder, handedTo?: Who) {
   const number = nextConv++;
   const threadId = chatwootThreadId(tenantId, instanceId, number);
   const row = await suDb.conversation.create({
@@ -163,6 +164,17 @@ async function seedConv(inbox: InboxName, holder: Holder) {
     },
     select: { id: true },
   });
+  if (handedTo) {
+    const done = await handOverConversation({
+      tenantId,
+      conversationDbId: row.id,
+      fromAgentId: agentId.A,
+      toAgentId: agentId[handedTo],
+      messageIds: [],
+      base: appDb,
+    });
+    expect(done.ok).toBe(true);
+  }
   return { number, threadId, id: row.id };
 }
 
@@ -241,9 +253,14 @@ type Road = keyof typeof ROADS;
 // `payload` names another inbox than the mirrored one, which only the turn reads.
 async function drive(
   road: Road,
-  p: { inbox: InboxName; holder?: Holder; payload?: InboxName },
+  p: {
+    inbox: InboxName;
+    holder?: Holder;
+    payload?: InboxName;
+    handedTo?: Who;
+  },
 ): Promise<string> {
-  const conv = await seedConv(p.inbox, p.holder ?? NOBODY);
+  const conv = await seedConv(p.inbox, p.holder ?? NOBODY, p.handedTo);
   const w = world(conv.number, p.inbox, p.holder ?? NOBODY);
   await ROADS[road](conv, p.payload ?? p.inbox, w);
   const asked = [...new Set(w.seen.asked)].join("+") || "nobody";
@@ -443,6 +460,21 @@ describe.skipIf(!dbUp)("who answers a conversation, road by road", () => {
       at: { inbox: "A", payload: "none" },
       want: { ...everyRoad("A/bot-A"), turn: SILENT },
     },
+    ...[
+      NOBODY,
+      { type: "AgentBot" as const, id: BOT.A },
+      { type: "AgentBot" as const, id: BOT.B },
+    ].map((holder) => ({
+      name: `handed to another agent, held by ${holder.id ?? "nobody"}`,
+      at: { inbox: "A" as const, holder, handedTo: "B" as const },
+      want: everyRoad("B/bot-B"),
+    })),
+    {
+      // The handover was of the inbox the conversation is leaving.
+      name: "handed to another agent, and the event names an inbox nobody answers",
+      at: { inbox: "A", payload: "none", handedTo: "B" },
+      want: { ...everyRoad("B/bot-B"), turn: SILENT },
+    },
   ];
 
   test.each(states)("$name", async ({ at, arrange, want }) => {
@@ -459,8 +491,8 @@ describe.skipIf(!dbUp)("who answers a conversation, road by road", () => {
   });
 
   test("arming the debounce and reading media go by the inbox the event names", async () => {
-    const conv = await seedConv("A", NOBODY);
-    const read = async (inbox: InboxName) => {
+    const first = await seedConv("A", NOBODY);
+    const read = async (inbox: InboxName, conv = first) => {
       const arm = await resolveArmConfig({
         tenantId,
         instanceId,
@@ -479,5 +511,12 @@ describe.skipIf(!dbUp)("who answers a conversation, road by road", () => {
     expect(await read("A")).toEqual([11, "pt", "gpt-4o"]);
     expect(await read("B")).toEqual([22, "es", "gpt-4o-mini"]);
     expect(await read("none")).toEqual([undefined, undefined, undefined]);
+    const handed = await seedConv("A", NOBODY, "B");
+    expect(await read("A", handed)).toEqual([22, "es", "gpt-4o-mini"]);
+    expect(await read("none", handed)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 });

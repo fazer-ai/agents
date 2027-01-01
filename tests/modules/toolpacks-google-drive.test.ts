@@ -312,7 +312,7 @@ describe("google drive toolpack — send file", () => {
         callKey: "id:c1",
         words,
       });
-      return words.said;
+      return words.said.map((said) => said.text);
     };
     expect(await sendsWith(false, "Manual de {{contact.name}}")).toEqual([
       "Manual de {{contact.name}}",

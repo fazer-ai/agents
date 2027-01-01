@@ -2074,11 +2074,7 @@ export function buildAgentGraph({
       const key = callKey(answer.tool_call_id, String(answer.name));
       const words = wordsByCall.get(key) ?? noWords();
       wordsByCall.delete(key);
-      if (words.said.length > 0)
-        markedSaid(
-          m,
-          words.said.map((text) => ({ text })),
-        );
+      if (words.said.length > 0) markedSaid(m, words.said);
       if (words.tookReply) markedTookReply(m);
     }
     return out;

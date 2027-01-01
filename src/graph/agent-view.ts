@@ -192,13 +192,15 @@ export function agentView(
 // The turns of other agents that acted and never got to a reply, by the index of the last message before
 // the next person speaks, with the index of the act. A turn that finished (its last step calls nothing)
 // having said something told the customer, and one that chose silence or a transfer decided what to tell.
-// Where the thread has its own note about the lost reply, that one is reworded instead.
+// Where the thread has its own note about the lost reply, and it speaks of that act, it is reworded instead.
 function untoldActs(
   messages: readonly BaseMessage[],
   foreign: readonly boolean[],
 ): Map<number, number> {
   const out = new Map<number, number>();
   let act = -1;
+  // Whether that act is the nearest one above, the only one a note about a lost reply is reworded for.
+  let nearest = false;
   let spoke = false;
   let chosen = false;
   messages.forEach((m, i) => {
@@ -209,8 +211,9 @@ function untoldActs(
       chosen = false;
       return;
     }
+    if (type === "tool" && !isUnranToolResult(m)) nearest = foreign[i] === true;
     if (foreign[i] && type === "tool") {
-      if (saidInCall(m).length > 0) spoke = true;
+      if (saidInCall(m).some((said) => !said.holding)) spoke = true;
       if (skipReplyRan(m) || tookTheReply(m)) chosen = true;
       else if (!isUnranToolResult(m) && !reportedNoEffect(m)) act = i;
     } else if (foreign[i]) {
@@ -224,7 +227,8 @@ function untoldActs(
       (next !== undefined && next.getType() !== "human")
     )
       return;
-    if (next === undefined || !isUndeliveredReplyNote(next)) out.set(i, act);
+    if (next === undefined || !isUndeliveredReplyNote(next) || !nearest)
+      out.set(i, act);
   });
   return out;
 }

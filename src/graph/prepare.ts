@@ -97,8 +97,9 @@ import {
   type ConversationNoteFormat,
   readConversationNotesConfig,
 } from "@/modules/conversation-notes/settings";
+import { ourBotIds } from "@/modules/conversations/held";
 import type { ObservedConversation } from "@/modules/conversations/record-resolution";
-import { responderBot } from "@/modules/conversations/responder";
+import { responderBot, responderOf } from "@/modules/conversations/responder";
 import type {
   CaseInbox,
   CustomerTextVerdict,
@@ -319,6 +320,14 @@ export interface AgentConfig {
   agentBotId: number | null;
   agentBotToken: string | null;
   conversationDbId: bigint | null;
+  // The conversation's last handover as the config was read, open or ended, and then every bot of ours on
+  // the account: the one that had the conversation, or spoke last in it, can be another agent's
+  // (`botsOf`). Null, both, for a conversation never handed over.
+  handoverId: bigint | null;
+  handedOverBots: readonly number[] | null;
+  // The agent of the conversation's inbox, whose steps in the thread name no agent (./agent-view.ts).
+  // Null when it is this one, and for an agent that is not the one answering the conversation.
+  inboxAgentId: bigint | null;
   // The DB Inbox.id this conversation belongs to (null in the playground / no mirror row). Feeds
   // the per-inbox usage attribution on LlmUsage.
   inboxDbId: bigint | null;
@@ -937,6 +946,7 @@ export async function loadAgentConfig(
     },
     select: {
       id: true,
+      handoverId: true,
       contactInboxId: true,
       // NOTE: Mirrored Chatwoot custom attributes (conversation + linked kanban card); the contact's
       // own bag comes from the relation below. Feed the attribute-context block — no API call. The
@@ -970,6 +980,20 @@ export async function loadAgentConfig(
   });
   // The persona's own Chatwoot Agent Bot for this instance (id for the gate + token to post AS it).
   const bot = await responderBot(db, args.instanceId, args.agentId);
+  const handoverId = conv?.handoverId ?? null;
+  const handedOverBots =
+    handoverId === null ? null : [...(await ourBotIds(db, args.instanceId))];
+  const responder =
+    handoverId === null
+      ? null
+      : await responderOf(db, {
+          conversation: {
+            tenantId: args.tenantId,
+            instanceId: args.instanceId,
+            conversationId: args.conversationId,
+          },
+          stored: "mirrored",
+        });
   // The agent's Availability, in one scoped read when configured. It feeds the clock
   // (get_current_time tool + {{hora_atual}} var) through its timezone, and the schedule variables
   // ({{esta_aberto}}, {{proximo_atendimento}}, {{horario_atendimento}}) through the grid and its
@@ -1244,6 +1268,10 @@ export async function loadAgentConfig(
     agentBotId: bot?.chatwootAgentBotId ?? null,
     agentBotToken: bot ? decryptJson<string>(bot.accessToken) : null,
     conversationDbId: conv?.id ?? null,
+    handoverId,
+    handedOverBots,
+    inboxAgentId:
+      responder?.agentId === agent.id ? responder.inboxAgentId : null,
     inboxDbId: conv?.inbox?.id ?? null,
     channelType: conv?.inbox?.channelType ?? null,
     whatsappProvider: conv?.inbox?.provider ?? null,
@@ -1430,6 +1458,8 @@ export interface ToolsetCtx {
   // that send, before the typing indicator and before the tool runs; absent, both proceed.
   // `afterOwnTransfer`: a structural mirror of `StillWanted` in tools/native.ts.
   stillWanted?: (asked?: { afterOwnTransfer?: boolean }) => Promise<boolean>;
+  // As in tools/native.ts.
+  wentToAnother?: () => Promise<boolean>;
   // Awaited right before a message a tool sends the customer mid-turn (the slow-tool ack, a Drive
   // file, a reaction).
   // Absent when there is nothing to do first. See docs/graph.md, "The read receipt".
@@ -1626,6 +1656,7 @@ export interface ToolBuildDeps {
       vocabUnavailable?: boolean;
       expiresOn?: AbortSignal;
       beforeCustomerSend?: () => Promise<void>;
+      wentToAnother?: () => Promise<boolean>;
       stillWanted?: (asked?: {
         afterOwnTransfer?: boolean;
       }) => Promise<boolean>;
@@ -1779,7 +1810,7 @@ export async function buildToolset(
             // message is on the customer's phone either way, and the operator's timeline must not
             // call that turn silent.
             spokeToCustomer();
-            sayInCall(message);
+            sayInCall(message, { holding: true });
             if (ctx.stillWanted && !(await ctx.stillWanted())) {
               logger.info(
                 "tool ack: the run was called off after the acknowledgement (conv=%s); the tool will not run",
@@ -2205,6 +2236,7 @@ export async function buildToolset(
       // NOTE: The same fence the ack above asks, handed on to set_labels: its write waits for a queue
       // that `/reset` also uses, and that wait is after the graph's ask at the tool boundary.
       stillWanted: ctx.stillWanted,
+      wentToAnother: ctx.wentToAnother,
       beforeCustomerSend: ctx.beforeCustomerSend,
       onNoEffect: ctx.onNoEffect,
       // NOTE: A caller with its own record of the turn (the observation tick) keeps it. Every other
@@ -3122,6 +3154,7 @@ export async function buildModelAndGraph(
     .join("\n\n");
   return buildAgentGraph({
     agentId: String(cfg.agentId),
+    inboxAgentId: String(cfg.inboxAgentId ?? cfg.agentId),
     model,
     systemPrompt,
     checkpointer,

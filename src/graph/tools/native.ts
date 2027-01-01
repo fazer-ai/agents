@@ -68,6 +68,7 @@ import {
   observeBeforeClose,
   recordResolutionOrigin,
 } from "@/modules/conversations/record-resolution";
+import { handedOverHere } from "@/modules/conversations/turn-scope";
 import {
   type CaseClient,
   type CaseInbox,
@@ -659,6 +660,9 @@ export interface ToolCtx {
   // fence that reads "the conversation is no longer where the run found it" as a withdrawal (an
   // observation of a resolved conversation) does not count that change against it.
   stillWanted?: StillWanted;
+  // Whether the conversation went to another agent since the turn began, from outside it. Absent when the
+  // runtime asks it itself, as it does for a close it defers.
+  wentToAnother?: () => Promise<boolean>;
   // Awaited right before a reaction, the one thing a native tool puts on the customer's phone mid-turn.
   // Absent when there is nothing to do first. See docs/graph.md, "The read receipt".
   beforeCustomerSend?: () => Promise<void>;
@@ -2655,6 +2659,12 @@ function resolveConversationTool(ctx: ToolCtx) {
           "Did not resolve: this turn transferred the conversation to a human, so it is theirs to close, not yours.",
         );
       }
+      const anothers = () =>
+        didNothing(
+          "Did not resolve: the conversation was passed to another agent, so it is theirs to close, not yours.",
+        );
+      if (handedOverHere(ctx.conversationDbId ?? null) !== null)
+        return anothers();
       const ts = ctx.turnState;
       if (ts) {
         // NOTE: Deferred: the runtime toggles the status after the final reply is delivered. The
@@ -2692,6 +2702,10 @@ function resolveConversationTool(ctx: ToolCtx) {
           "Did not resolve the conversation (the run was called off while this read was in flight).",
         );
       }
+      if (await ctx.wentToAnother?.()) {
+        ctx.onNoEffect?.("resolve_conversation");
+        return anothers();
+      }
       // Before the toggle, for the reason the deferred path writes them before its own: Chatwoot
       // reads the survey rules when the status changes.
       const labelled = await applyResolveLabels({
@@ -2721,6 +2735,8 @@ function resolveConversationTool(ctx: ToolCtx) {
           "Did not resolve the conversation (the run was called off while this read was in flight).",
         );
       }
+      if (labelled.dispatched && (await ctx.wentToAnother?.()))
+        return anothers();
       await ownStatusChange(ctx, () =>
         ctx.client.toggleStatus(ctx.conversationId, "resolved"),
       );

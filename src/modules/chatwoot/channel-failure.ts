@@ -13,7 +13,12 @@ import {
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
-import { responderOf } from "@/modules/conversations/responder";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
+import { botsOn } from "@/modules/conversations/held";
+import {
+  HANDOVER_SELECT,
+  responderOf,
+} from "@/modules/conversations/responder";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import {
@@ -234,6 +239,61 @@ export function channelFailureOf(
     template: sendId.startsWith(PROACTIVE_SEND_ID_PREFIX),
     replyKey: replyKeyOf(m.sendId),
   };
+}
+
+// Whose refused message this route acts on: its own bot's. Also that of an agent the conversation was once
+// handed to, whose events come to the inbox's route, and to its own only while Chatwoot has that bot holding
+// the conversation. Best-effort, like what it is asked for.
+export async function failedBotOf(
+  n: NormalizedChatwootEvent,
+  p: {
+    tenantId: bigint;
+    agentBotId: number | null;
+    conversationRowId: bigint | null;
+    base: PrismaClient;
+  },
+): Promise<number | null> {
+  const sender = n.message?.sender;
+  const from = sender?.type === "agent_bot" ? sender.id : null;
+  if (
+    from == null ||
+    from === p.agentBotId ||
+    p.agentBotId === null ||
+    p.conversationRowId === null ||
+    channelFailureOf(n, from) === null ||
+    (n.assigneeType === "AgentBot" && n.assigneeId === from)
+  )
+    return p.agentBotId;
+  const { agentBotId, conversationRowId } = p;
+  try {
+    const [its] = await runScopedOn(
+      p.base,
+      sysCtx(p.tenantId),
+      // biome-ignore lint/plugin: which bot the inbox itself routes to, whoever answers the conversation.
+      (db) => db.$queryRaw<Array<{ id: bigint }>>`
+        SELECT c.id
+          FROM conversations c
+          JOIN inboxes i ON i.id = c.inbox_id
+          JOIN chatwoot_agent_bots route
+            ON route.agent_id = i.agent_id
+           AND route.chatwoot_instance_id = c.chatwoot_instance_id
+           AND route.chatwoot_agent_bot_id = ${agentBotId}
+          JOIN chatwoot_agent_bots sender
+            ON sender.chatwoot_instance_id = c.chatwoot_instance_id
+           AND sender.chatwoot_agent_bot_id = ${from}
+         WHERE c.id = ${conversationRowId} AND c.handover_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM conversation_handovers h
+                        WHERE h.conversation_id = c.id AND h.to_agent_id = sender.agent_id)`,
+    );
+    return its === undefined ? agentBotId : from;
+  } catch (e) {
+    logger.warn(
+      "chatwoot: could not tell whose refused message this is (conv=%s): %s",
+      String(conversationRowId),
+      e instanceof Error ? e.message : String(e),
+    );
+    return agentBotId;
+  }
 }
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -565,13 +625,31 @@ export async function mediaFallbackHandler(
     live,
     base,
   });
+  let ourBots: OurBots = agentBotId;
   const ours = (c: {
     status: string | null;
     assigneeType: string | null;
     assigneeId: number | null;
-  }) => shouldBotHandle(c, { ourAgentBotId: agentBotId });
-  // NOTE: With THIS bot's id: a conversation handed to another bot is not ours either.
-  if (!ours(live) || (reconciled.state !== null && !ours(reconciled.state))) {
+  }) => shouldBotHandle(c, { ourAgentBotId: ourBots });
+  const notOurs = () =>
+    !ours(live) || (reconciled.state !== null && !ours(reconciled.state));
+  // NOTE: With THIS bot's id: a conversation another bot has is not ours either. One handed over between our
+  // agents may still name the previous one's.
+  if (notOurs())
+    ourBots = await runScopedOn(base, sysCtx(job.tenantId), async (db) => {
+      const conv = await db.conversation.findFirst({
+        where: {
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conversationId,
+        },
+        select: { handover: HANDOVER_SELECT },
+      });
+      return botsOn(db, instanceId, {
+        botId: agentBotId,
+        handover: conv?.handover ?? null,
+      });
+    });
+  if (notOurs()) {
     return stop("the conversation was handed off and is no longer the bot's");
   }
   // LAST, and after every network read: the database answers for a `/reset` or a rebinding that

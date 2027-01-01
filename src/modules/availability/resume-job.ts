@@ -45,6 +45,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { STATUS_CLAIM_TTL_MS } from "@/modules/chatwoot/status-claim";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
@@ -66,6 +67,7 @@ import {
   responderSelect,
 } from "@/modules/conversations/responder";
 import { readBurstPage } from "@/modules/debounce/handler";
+import { replyingAs } from "@/modules/debounce/owed";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import {
   foreignReplyBoundary,
@@ -271,6 +273,7 @@ function loadState(
       conv,
       changing,
       bots: await ourBotIds(db, instanceId),
+      handedOver: conv.handover !== null,
       inbox: conv.inbox,
       agent,
       hours: bh ? parseSchedule(bh) : null,
@@ -463,7 +466,9 @@ async function runResume(
   });
   // A Chatwoot that does not answer throws, and the job's own retries wait for it: answering on the
   // mirror's word could talk over the person who took the conversation during the night.
-  const ourAgentBotId = bot?.chatwootAgentBotId ?? null;
+  const ourAgentBotId: OurBots = state.handedOver
+    ? [...state.bots]
+    : (bot?.chatwootAgentBotId ?? null);
   // Left by its agent, the conversation may still be on the bot that agent had.
   const ourBots = leftOwed ? state.bots : null;
   const seenLive = await readLiveOwnership({
@@ -581,7 +586,7 @@ async function runResume(
           )
         : page,
       {
-        managedBotId: bot?.chatwootAgentBotId ?? null,
+        managedBotId: ourAgentBotId,
         whatsappProvider: inbox.provider,
       },
     );
@@ -604,6 +609,7 @@ async function runResume(
       tenantId,
       conversationDbId: conv.id,
       messageIds: byNobodyElse.map((m) => m.id),
+      as: replyingAs(loadedResponder(conv)),
       base,
     });
     // A turn that took a later message read the earlier ones in the conversation's memory, so its
@@ -951,6 +957,7 @@ async function runResume(
           fence: (await jobRetired(job, base)) ? "superseded" : "clear",
         }),
         aboutMessageId: newest,
+        replyLost: true,
         error: conv.lastError ?? "the reply was interrupted before it was sent",
         base,
         deps: { makeClient: deps.makeClient },
@@ -998,6 +1005,7 @@ async function runResume(
       instanceId,
       conversationId,
       conversationRowId: conv.id,
+      ourAgentBotId,
       lastMessageId: newest,
       verdict,
       speaker,
@@ -1264,7 +1272,7 @@ async function turnQueued(
 async function chatwootSaysOurs(
   client: ChatwootClient,
   conversationId: number,
-  ourAgentBotId: number | null,
+  ourAgentBotId: OurBots,
 ): Promise<boolean> {
   const live = parseLiveConversation(
     await client.getConversation(conversationId),
@@ -1308,7 +1316,7 @@ async function readLiveOwnership(p: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
-  ourAgentBotId: number | null;
+  ourAgentBotId: OurBots;
   // Every bot of ours counts, not only the inbox's agent's.
   ourBots: ReadonlySet<number> | null;
   // A status write of ours still settling may be the refused hand-over of the try before this one, so
@@ -1369,6 +1377,7 @@ async function announceOverCeiling(p: {
   lastMessageId: number;
   verdict: SpendCeilingResult;
   speaker: { agentId: bigint; agentBotId: number | null };
+  ourAgentBotId: OurBots;
   // False past WhatsApp's 24 hours, where the operator's sentence would be refused.
   customerReachable: boolean;
   client: ChatwootClient;
@@ -1385,7 +1394,7 @@ async function announceOverCeiling(p: {
     );
     return (
       held !== null &&
-      shouldBotHandle(held, { ourAgentBotId: p.speaker.agentBotId }) &&
+      shouldBotHandle(held, { ourAgentBotId: p.ourAgentBotId }) &&
       (await agentStillSpeaks(p.tenantId, p.speaker.agentId, p.base)) &&
       (await p.stillWanted())
     );

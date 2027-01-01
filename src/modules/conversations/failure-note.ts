@@ -29,6 +29,7 @@ import {
   parseLiveConversation,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import {
   loadedResponder,
@@ -43,6 +44,7 @@ import {
   newestAnswering,
   onlyActionsSince,
 } from "@/modules/proactive-messages/tap";
+import { botsOn } from "./held";
 
 // Hands the conversation to the team, with a private note, when a turn is definitively lost, so the
 // person working the inbox has it in their queue and can tell a dead turn from an agent that chose
@@ -207,6 +209,7 @@ async function personaOf(
 ): Promise<{
   botToken: string;
   chatwootAgentBotId: number;
+  ourBots: OurBots;
   handoff: HandoffConfig;
   mirrored: boolean;
 } | null> {
@@ -233,7 +236,8 @@ async function personaOf(
           }),
         )
       : null;
-  const agentId = loadedResponder(conv).agentId ?? routed?.agentId;
+  const responder = loadedResponder(conv);
+  const agentId = responder.agentId ?? routed?.agentId;
   if (agentId == null) return null;
   const bot = await loadAgentBot(tenantId, instanceId, agentId, base);
   if (!bot?.accessToken) return null;
@@ -243,6 +247,12 @@ async function personaOf(
   return {
     botToken: bot.accessToken,
     chatwootAgentBotId: bot.chatwootAgentBotId,
+    ourBots: await runScopedOn(base, sysCtx(tenantId), (db) =>
+      botsOn(db, instanceId, {
+        botId: bot.chatwootAgentBotId,
+        handover: responder.handover,
+      }),
+    ),
     handoff: readHandoffConfig(agent?.settings ?? null),
     mirrored: conv !== null,
   };
@@ -357,6 +367,9 @@ interface FailedTurn {
   // The Chatwoot id of the customer message the failed turn was answering (the newest of its burst),
   // when the caller knows it. A message mirrored past it is a turn still owed, whenever it landed.
   aboutMessageId?: number | null;
+  // A reply to that message was made and did not reach the customer. The turn that lost it had the message,
+  // so one a handover left is another agent's only while it is still owed.
+  replyLost?: boolean;
   // The bot the delivery arrived on, for a conversation the mirror has no row for (see `personaOf`).
   routeAgentBotId?: number | null;
   // The delivery row a recovery gave up on: a doubtful-send mark on it, read with the mirror's claim,
@@ -454,6 +467,34 @@ export async function oweLostTurn(
   }
 }
 
+async function leftByHandover(
+  p: Pick<
+    FailedTurn,
+    | "tenantId"
+    | "instanceId"
+    | "chatwootConversationId"
+    | "aboutMessageId"
+    | "replyLost"
+  >,
+  base: PrismaClient,
+): Promise<boolean> {
+  if (p.aboutMessageId == null) return false;
+  const messageId = p.aboutMessageId;
+  const rows = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
+    db.handoverMessage.count({
+      where: {
+        messageId,
+        ...(p.replyLost ? { state: { not: "SETTLED" } } : {}),
+        conversation: {
+          chatwootInstanceId: p.instanceId,
+          chatwootConversationId: p.chatwootConversationId,
+        },
+      },
+    }),
+  );
+  return rows > 0;
+}
+
 // Best-effort end to end: a Chatwoot that is down must never turn one failed turn into two. `assess`
 // is called right before acting, since a message arriving after the failure can start a new turn.
 // A lost turn is HANDED OVER, not only announced: a note on a conversation still `pending` with the
@@ -464,9 +505,11 @@ async function tryHandOver(
   params: FailedTurn,
   seen: HandOverTry,
 ): Promise<Announced> {
+  let path: TurnFailure["path"] | null = null;
   const assess = async () => {
     const failure = await params.assess();
     seen.unread = failure.path === "direct" && failure.fence === "unknown";
+    path = failure.path;
     return failure;
   };
   const base = params.base ?? basePrisma;
@@ -491,6 +534,9 @@ async function tryHandOver(
       return "failed";
     }
     if (!isTurnLost(await assess())) return "not-lost";
+    // Left by a handover, the message is the next agent's, which has a flush of its own for it.
+    if (path === "direct" && (await leftByHandover(params, base)))
+      return "not-lost";
     const client = await loadChatwootClient(tenantId, instanceId, {
       ...params.deps,
       base,
@@ -531,7 +577,7 @@ async function tryHandOver(
                 assigneeId: live.assigneeId,
                 status: live.status,
               },
-              { ourAgentBotId: persona.chatwootAgentBotId },
+              { ourAgentBotId: persona.ourBots },
             )
           ) {
             lastAsk = null;
@@ -542,7 +588,7 @@ async function tryHandOver(
               tenantId,
               instanceId,
               conversationId,
-              ourAgentBotId: persona.chatwootAgentBotId,
+              ourAgentBotId: persona.ourBots,
               base,
             });
           let ownership = await ownershipNow();

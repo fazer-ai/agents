@@ -8,6 +8,16 @@ import {
   outboundAuthor,
   pendingIncoming,
 } from "@/modules/chatwoot/messages";
+import { isOurBot, type OurBots } from "@/modules/chatwoot/our-bots";
+import { handedOverHere } from "@/modules/conversations/turn-scope";
+import {
+  type ClosingOwed,
+  claimBeside,
+  claimOwed,
+  dispenseOwed,
+  owedAmong,
+  type ReplyingAs,
+} from "./owed";
 
 // `Conversation.lastHandledMessageId` marks the last inbound message the bot either answered or
 // deliberately skipped (handoff mid-turn, human-owned period, consumed /commands, guardrail
@@ -44,7 +54,7 @@ export type WatermarkDispensal =
 // answer over a dispensal, and only the operator over a fixed action that already ran.
 export type ReplyInitiator = "automatic" | "operator" | "opening";
 
-export interface AdvanceHandledWatermarkParams {
+export type AdvanceHandledWatermarkParams = {
   tenantId: bigint;
   conversationDbId: bigint;
   // Chatwoot id of the newest message now considered handled.
@@ -54,12 +64,13 @@ export interface AdvanceHandledWatermarkParams {
   // alone would close them, and so would a range that spans them.
   spared?: readonly number[];
   base?: PrismaClient;
-}
+} & ClosingOwed;
 
 // Refuses the reply to these messages without moving the watermark. The conversation stays the
 // bot's, so the flush that runs later would coalesce from the mark and answer what the gate
 // silenced; but the memory of the message is still owed, so the mark must not cover it. A separate
 // function rather than a flag on `advanceHandledWatermark`, whose result means "the CAS won".
+// It closes nothing owed after a handover: the job of the agent that owes it decides that.
 export async function dispenseMessagesFromReply(params: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -90,7 +101,6 @@ export async function dispenseMessagesFromReply(params: {
     // NOTE: conversation deleted under the gate, nothing to attach the dispensal to (same exit as
     // `claimReplyBurst`).
     if (row === undefined) return;
-
     // The dispensal opens the per-message era when it has not begun. This is the only writer
     // of a `DISPENSED` row that does not move the mark, so without a floor the row would be invisible
     // to `readSelectionState` yet still hit by the unique index in `claimReplyBurst`, which would
@@ -140,9 +150,26 @@ export async function advanceHandledWatermark(
         params.dispensed.messageIds.length > 0) ||
       params.dispensed.kind === "range"
     ) {
-      await db.$queryRaw`SELECT 1 FROM "conversations"
-                          WHERE "id" = ${params.conversationDbId}
-                            FOR UPDATE`;
+      const [row] = await db.$queryRaw<Array<{ last: bigint | null }>>`
+        SELECT "handover_id" AS "last" FROM "conversations"
+         WHERE "id" = ${params.conversationDbId}
+           FOR UPDATE`;
+      const { dispensed: d } = params;
+      if (row && d.kind !== "claimed" && params.knows !== undefined)
+        await dispenseOwed(db, {
+          knows: params.knows,
+          conversationDbId: params.conversationDbId,
+          last: row.last,
+          as: params.as,
+          closes:
+            d.kind === "messages"
+              ? d
+              : {
+                  afterMessageId: d.afterMessageId,
+                  toMessageId: params.toMessageId,
+                  except: spared,
+                },
+        });
     }
     // The per-message era begins with the first message left open below the mark, at the floor the scalars
     // hold before it moves: under it a row says nothing, and the mark would close what this spares.
@@ -272,16 +299,37 @@ export async function claimReplyBurst(params: {
   // transaction once the claim is won, so a redelivery of one finds it answered. A message a row or a
   // dispensal range already decides keeps that decision, and none is written at or below the floor.
   alsoAnswers?: readonly number[];
+  as?: ReplyingAs | null;
+  // Written with the claim of an owed message, to recognize the reply on the page if this process dies:
+  // what its messages name themselves by, and the newest message the page had.
+  reply?: string | null;
+  newestSeen?: number | null;
   base?: PrismaClient;
 }): Promise<ReplyClaimOutcome> {
   const base = params.base ?? basePrisma;
   // Ascending, so two turns inserting overlapping sets wait on each other in one order instead
   // of deadlocking; deduplicated so a repeated id cannot make the insert count disagree with the set.
   let partial = false;
-  const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
-  const lowest = ids[0];
-  const highest = ids[ids.length - 1];
-  if (lowest === undefined || highest === undefined) {
+  // The ones this turn handed over are the next agent's to answer, and its own last line answers none.
+  const gave = handedOverHere(params.conversationDbId)?.messageIds ?? null;
+  const wanted = [...new Set(params.messageIds)]
+    .filter((m) => !gave?.has(m))
+    .sort((a, b) => a - b);
+  if (wanted.length === 0) {
+    if (gave !== null && params.messageIds.length > 0) {
+      // It answers none of them, and it is still our side speaking here.
+      await runScopedOn(
+        base,
+        sysCtx(params.tenantId),
+        (db) => db.$executeRaw`
+          UPDATE conversations
+             SET last_replied_at = now() AT TIME ZONE 'UTC',
+                 last_replied_message_id =
+                   GREATEST(COALESCE(last_replied_message_id, 0), ${params.toMessageId})
+           WHERE id = ${params.conversationDbId}`,
+      );
+      return { won: true };
+    }
     // NOTE: the caller's filter left nothing (a colleague replied under the turn): stand down as on
     // a lost claim.
     return { won: false, reason: "claimed" };
@@ -295,10 +343,12 @@ export async function claimReplyBurst(params: {
           claimed: number | null;
           handled: number | null;
           floor: number | null;
+          last: bigint | null;
         }>
       >`SELECT "last_replied_message_id" AS "claimed",
              "last_handled_message_id" AS "handled",
-             "reply_claim_floor_message_id" AS "floor"
+             "reply_claim_floor_message_id" AS "floor",
+             "handover_id" AS "last"
         FROM "conversations"
        WHERE "id" = ${params.conversationDbId}
          FOR UPDATE`;
@@ -308,8 +358,46 @@ export async function claimReplyBurst(params: {
 
       const floor = row.floor;
       const overturnsSilence = params.initiatedBy !== "automatic";
-      const refusal = scalarClaimRefusal(row, params, lowest);
-      if (refusal) return { won: false, reason: refusal };
+      // An owed one is this turn's whatever the marks and the rows say, since they close it for the agent
+      // that handed it over. The rest of the burst goes by the rules of any other message.
+      const owed = await owedAmong(db, {
+        conversationDbId: params.conversationDbId,
+        last: row.last,
+        as: params.as,
+        messageIds: wanted,
+      });
+      const ids = wanted.filter((m) => !owed.has(m));
+      const claiming = {
+        conversationDbId: params.conversationDbId,
+        reply: params.reply ?? null,
+        newestSeen: Math.max(params.toMessageId, params.newestSeen ?? 0),
+      };
+      if (owed.size > 0)
+        await claimOwed(db, { ...claiming, messageIds: [...owed] });
+      const beside = async (messageIds: number[]): Promise<void> => {
+        if (owed.size > 0 && row.last !== null)
+          await claimBeside(db, {
+            ...claiming,
+            tenantId: params.tenantId,
+            handoverId: row.last,
+            messageIds,
+          });
+      };
+      const lowest = ids[0];
+      const toMessageId =
+        owed.size > 0 ? Math.max(...ids, 0) : params.toMessageId;
+      const refusal =
+        lowest === undefined
+          ? null
+          : scalarClaimRefusal(row, { ...params, toMessageId }, lowest);
+      // NOTE: thrown past an owed one, so the claim above goes back with the rest.
+      if (refusal) {
+        if (owed.size > 0) {
+          partial = true;
+          throw new LostReplyClaim();
+        }
+        return { won: false, reason: refusal };
+      }
 
       // Membership of the actual ids, not overlap with the interval they span: a burst is not
       // dense, so a range can intersect its hull without covering any member. Counted per message so
@@ -325,6 +413,10 @@ export async function claimReplyBurst(params: {
                   AND (d."from_message_id" IS NULL OR m > d."from_message_id"))`;
       const dispensedCount = Number(dispensed[0]?.hit ?? 0n);
       if (!overturnsSilence && dispensedCount > 0) {
+        if (owed.size > 0) {
+          partial = true;
+          throw new LostReplyClaim();
+        }
         // NOTE: all dispensed leaves nothing owing; a subset leaves the rest with no reply and no
         // schedule, so the caller must be told `partial`.
         return {
@@ -362,11 +454,12 @@ export async function claimReplyBurst(params: {
       if (inserted.length !== ids.length) {
         // NOTE: recorded before the rollback erases the partial inserts, the only moment "all spoken
         // for" and "some still owed" can be told apart.
-        partial = inserted.length > 0;
+        partial = inserted.length > 0 || owed.size > 0;
         // NOTE: all or nothing: a turn that owns part of the tail owns none, and the rollback
         // removes the partial inserts before any send has happened.
         throw new LostReplyClaim();
       }
+      await beside(ids);
 
       await db.conversation.update({
         where: { id: params.conversationDbId },
@@ -398,7 +491,7 @@ export async function claimReplyBurst(params: {
       });
       const eraFloor = floor ?? Math.max(row.handled ?? 0, row.claimed ?? 0);
       const extra = [...new Set(params.alsoAnswers ?? [])]
-        .filter((m) => m > eraFloor && !ids.includes(m))
+        .filter((m) => m > eraFloor && !wanted.includes(m))
         .sort((a, b) => a - b);
       if (extra.length === 0) return { won: true };
       const also = await db.$queryRaw<Array<{ message_id: number }>>`
@@ -418,9 +511,9 @@ export async function claimReplyBurst(params: {
            ORDER BY m
               ON CONFLICT ("conversation_id", "message_id") DO NOTHING
            RETURNING "message_id"`;
-      return also.length > 0
-        ? { won: true, alsoClaimed: also.map((r) => r.message_id) }
-        : { won: true };
+      const alsoClaimed = also.map((r) => r.message_id);
+      await beside(alsoClaimed);
+      return also.length > 0 ? { won: true, alsoClaimed } : { won: true };
     },
   ).catch((e): ReplyClaimOutcome => {
     if (e instanceof LostReplyClaim) {
@@ -445,12 +538,19 @@ export async function peekReplyClaim(params: {
   maxHandledAllowed: number | null;
   messageIds: readonly number[];
   initiatedBy: ReplyInitiator | "transfer";
+  as?: ReplyingAs | null;
   base?: PrismaClient;
 }): Promise<ReplyClaimPeek> {
-  const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
-  const lowest = ids[0];
-  if (lowest === undefined)
-    return { loss: "claimed", decided: "none", dispensedIds: [] };
+  const gave = handedOverHere(params.conversationDbId)?.messageIds ?? null;
+  const ids = [...new Set(params.messageIds)]
+    .filter((m) => !gave?.has(m))
+    .sort((a, b) => a - b);
+  if (ids.length === 0)
+    return {
+      loss: gave !== null && params.messageIds.length > 0 ? null : "claimed",
+      decided: "none",
+      dispensedIds: [],
+    };
   const overturnsSilence = params.initiatedBy !== "automatic";
   return runScopedOn(
     params.base ?? basePrisma,
@@ -458,11 +558,12 @@ export async function peekReplyClaim(params: {
     async (db): Promise<ReplyClaimPeek> => {
       // One statement, so the floor and the rows come from one snapshot: a first claim landing
       // between two reads would pair a stale null floor with its fresh row.
-      const each = await db.$queryRaw<
+      const all = await db.$queryRaw<
         Array<{
           claimed: number | null;
           handled: number | null;
           floor: number | null;
+          last: bigint | null;
           id: number;
           replied: boolean;
           held: boolean;
@@ -471,6 +572,7 @@ export async function peekReplyClaim(params: {
       >`SELECT c."last_replied_message_id" AS "claimed",
              c."last_handled_message_id" AS "handled",
              c."reply_claim_floor_message_id" AS "floor",
+             c."handover_id" AS "last",
              m AS "id",
              EXISTS (SELECT 1 FROM "message_reply_claims" r
                       WHERE r."conversation_id" = c."id"
@@ -486,24 +588,48 @@ export async function peekReplyClaim(params: {
         FROM "conversations" c
        CROSS JOIN unnest(${ids}::int[]) AS m
        WHERE c."id" = ${params.conversationDbId}`;
-      const row = each[0];
+      const row = all[0];
       if (row === undefined)
         return { loss: "claimed", decided: "none", dispensedIds: [] };
+      // The owed ones are open to whoever answers the conversation, so the rest decides.
+      const owed = await owedAmong(db, {
+        conversationDbId: params.conversationDbId,
+        last: row.last,
+        as: params.as,
+        messageIds: ids,
+      });
+      const each = all.filter((m) => !owed.has(m.id));
+      const lowest = ids.find((m) => !owed.has(m));
+      if (lowest === undefined)
+        return { loss: null, decided: "none", dispensedIds: [] };
+      const toMessageId =
+        owed.size > 0 ? Math.max(...each.map((m) => m.id)) : params.toMessageId;
       // The row the claim's insert collides with, the same predicate as its `ON CONFLICT`.
       const rowRefuses = (m: (typeof each)[number]): boolean =>
         overturnsSilence ? m.replied : m.held;
       const open = (m: (typeof each)[number]): boolean =>
         !m.held && !m.ranged && row.floor !== null && m.id > row.floor;
       const decided: ReplyClaimPeek["decided"] = each.every(rowRefuses)
-        ? "all"
+        ? owed.size > 0
+          ? "some"
+          : "all"
         : each.some(rowRefuses) && each.every((m) => rowRefuses(m) || open(m))
           ? "some"
           : "none";
       const dispensedIds = each
         .filter((m) => rowRefuses(m) && !m.replied)
         .map((m) => m.id);
-      const refusal = scalarClaimRefusal(row, params, lowest);
-      if (refusal) return { loss: refusal, decided, dispensedIds };
+      const refusal = scalarClaimRefusal(
+        row,
+        { ...params, toMessageId },
+        lowest,
+      );
+      if (refusal)
+        return {
+          loss: owed.size > 0 ? "partial" : refusal,
+          decided,
+          dispensedIds,
+        };
       const dispensed = each.filter((m) => m.ranged).length;
       if (!overturnsSilence && dispensed > 0) {
         return {
@@ -539,21 +665,31 @@ export async function readClaimedMessageIds(params: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: readonly number[];
+  as?: ReplyingAs | null;
   base?: PrismaClient;
 }): Promise<Set<number>> {
   if (params.messageIds.length === 0) return new Set();
   const base = params.base ?? basePrisma;
-  const rows = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.messageReplyClaim.findMany({
+  return runScopedOn(base, sysCtx(params.tenantId), async (db) => {
+    const rows = await db.messageReplyClaim.findMany({
       where: {
         conversationId: params.conversationDbId,
         messageId: { in: [...params.messageIds] },
         reason: "CLAIMED",
       },
       select: { messageId: true },
-    }),
-  );
-  return new Set(rows.map((r) => r.messageId));
+    });
+    const claimed = new Set(rows.map((r) => r.messageId));
+    const last = params.as?.handoverId ?? null;
+    for (const id of await owedAmong(db, {
+      conversationDbId: params.conversationDbId,
+      last,
+      as: params.as,
+      messageIds: [...claimed],
+    }))
+      claimed.delete(id);
+    return claimed;
+  });
 }
 
 // Which of `messageIds` a reply claimed now would also answer: the ones `claimReplyBurst` would write
@@ -596,13 +732,24 @@ export async function readSelectionState(params: {
   tenantId: bigint;
   conversationDbId: bigint;
   messageIds: readonly number[];
+  as?: ReplyingAs | null;
   base?: PrismaClient;
 }): Promise<SelectionState> {
   const base = params.base ?? basePrisma;
   return runScopedOn(base, sysCtx(params.tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
       where: { id: params.conversationDbId },
-      select: { replyClaimFloorMessageId: true, resetAtMessageId: true },
+      select: {
+        replyClaimFloorMessageId: true,
+        resetAtMessageId: true,
+        handoverId: true,
+      },
+    });
+    const owed = await owedAmong(db, {
+      conversationDbId: params.conversationDbId,
+      last: conv?.handoverId ?? null,
+      as: params.as,
+      messageIds: params.messageIds,
     });
     const floor = conv?.replyClaimFloorMessageId ?? null;
     const resetAt = conv?.resetAtMessageId ?? null;
@@ -614,6 +761,7 @@ export async function readSelectionState(params: {
         resetAt,
         claimed: new Set<number>(),
         dispensed: new Set<number>(),
+        owed,
       };
     }
     const lowest = Math.min(...ids);
@@ -656,7 +804,11 @@ export async function readSelectionState(params: {
         dispensed.add(id);
       }
     }
-    return { floor, resetAt, claimed, dispensed };
+    for (const id of owed) {
+      claimed.delete(id);
+      dispensed.delete(id);
+    }
+    return { floor, resetAt, claimed, dispensed, owed };
   });
 }
 
@@ -678,8 +830,7 @@ export function foreignReplyBoundary(
     const by = outboundAuthor(m, opts.whatsappProvider);
     const somebodyElse =
       by === "person" ||
-      (by === "agent_bot" &&
-        (opts.managedBotId === null || m.senderId !== opts.managedBotId));
+      (by === "agent_bot" && !isOurBot(opts.managedBotId, m.senderId));
     if (
       // NOTE: a reaction is not a reply. The fork stores an operator's emoji react as a public
       // outgoing `user` message; same exclusion as `isHumanAgentMessage`.
@@ -703,7 +854,7 @@ export function foreignReplyBoundary(
 // about its own: a caller that forgot would lose the fence silently on one route and turn it on
 // where it is unsafe on the other.
 export interface ReplyIdentity {
-  managedBotId: number | null;
+  managedBotId: OurBots;
   whatsappProvider: string | null;
 }
 
@@ -716,6 +867,8 @@ export interface SelectionState {
   resetAt: number | null;
   claimed: Set<number>;
   dispensed: Set<number>;
+  // The ones a handover left to whoever is asking (./owed.ts), in neither set above.
+  owed?: ReadonlySet<number>;
 }
 
 // "May I reply?": a reply somebody else wrote closes a message, and so does a dispensal.
@@ -759,7 +912,8 @@ export function selectOpenMessages(
   // purpose: an outgoing of ours closes only what its turn claimed, which the rows already say; one
   // that is not ours closes everything before it, because that person read the thread.
   return pendingIncoming(pageArray, null).filter((m) => {
-    if (m.id <= perMessage) {
+    // NOTE: at or below the floor the marks close it, and it is owed all the same.
+    if (m.id <= perMessage && !state.owed?.has(m.id)) {
       return scalarFloor === null || m.id > scalarFloor;
     }
     if (state.claimed.has(m.id)) return false;

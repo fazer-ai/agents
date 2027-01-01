@@ -75,6 +75,44 @@ One message is open by every fence and still not the turn's: a customer's tap on
 
 **A reaction the page cannot carry (issue #746).** The flush selects from the fork's default page, and that page is built from the last twenty messages that are not reactions plus only the reactions whose `in_reply_to` points at one of them, resolved inside the same conversation. A customer reacting to an older message, or to a message of an earlier conversation (the reaction then opens a new one), sends a reaction no default page carries, and the flush found nothing above the mark: no turn, and a conversation left `pending`. The direct path never had this, because it renders from the webhook. The arm now records `reactionArmed` on the burst (sticky across its arms, like `lastMessageId`), and when the burst holds a reaction, or the page lacks the message that armed the flush, `readBurstPage` asks the fork's catch-up read (`?after=<mark>`, by id, with no reaction window) and merges what it adds. Without a mark (a conversation the agent never answered) the read starts at the burst's earliest reaction, which the arm records as `reactionFrom`, and not at the message that armed the flush last, which may be a text typed after it. That read answers at most a hundred rows, so it is repeated until it runs dry: stopping where it meets the page would leave a reaction above the page unread, and merging a partial read would hand the reply selectors a history with a hole where a reply may sit. A read that has not run dry after five batches adds nothing, and the page alone answers. The common flush pays nothing more. An operator's reaction the read brings in is not a reply, on the re-engage tail as everywhere else. The observation walk on a flip to monitoring, the manual re-engage (always, one read per click, from the mark it read on the way in) and the stranded-delivery recovery (when the anchored page lacks the message) ask the same read.
 
+## A message owed after a handover (issue #2209)
+
+The turn that hands a conversation to another agent (docs/chatwoot.md, "A conversation handed to another agent") has already read the messages that led to it. Closing them the usual way closes them for everybody, and leaving them open lets a redelivery answer them as the previous agent. So the handover does both, in its own transaction (`owe`, `handover.ts`):
+
+- It writes their `message_reply_claims` as `CLAIMED`. For every path, and for a release that does not know handovers, they are answered.
+- It writes a `handover_messages` row for each, `OWED`. Only the agent that answers the conversation now, by its last handover, can see through the claim (`owedAmong`, `owed.ts`). Every call that reads, claims or closes messages says who it speaks for (`as`), so whatever the previous agent still does, late or again, finds them closed.
+- It arms the new agent's flush, with no window: the customer already waited. A message that arrives before it runs joins the same burst, with the debounce on or off.
+
+| state | means |
+| --- | --- |
+| `OWED` | the agent that answers the conversation owes it, whoever that is by then |
+| `CLAIMED` | a reply to it is being sent, with the process, the name of that reply and the newest message of the page as it was claimed |
+| `SETTLED` | answered, answered by silence, or left to a person |
+
+A reply is claimed before it is sent, so a process that dies in between leaves `CLAIMED`. Every message of the reply carries its name in `fazer_ai_send_id` (`newReplyKey`, `claimOfReply`), so whether it went out is read, not guessed. Once the lease of that process lapses, and two minutes after the claim, when a request already on its way would have landed, the next flush reads the page back to the claim (`settleDeadClaims`), before any gate that could end the run, such as the month's ceiling. With nobody left to answer no turn comes, so whoever gives the conversation to the team decides it first (`settleDeadReplies`), and a reply whose fate Chatwoot cannot tell goes to the team too. Until then it waits, however long the burst already did:
+
+- A message with that name is the reply, and nothing is sent.
+- Without one, the message is owed again and the flush answers it.
+- When Chatwoot does not answer, or the page holds a message of a bot with no name, the check does not know. The flush fails and is tried again, sending nothing meanwhile. Past its tries, the conversation goes to the team: answering could answer twice, and leaving it would never answer.
+
+The mark of what was handled can already be past an owed message, since the turn that handed it over moved it. So a page that lacks one is read back to it, and not only to the mark.
+
+**No owed message is closed with nobody knowing.** Closing one without a reply takes saying who knows of it (`OwedEnd`, `ClosingOwed`): it was answered, its agent chose silence, the customer was told something else, a person or a bot that is not ours has the conversation, or nothing in it can be answered. The type has no value for nobody, `dispenseOwed` is the only way in, and each outcome of a turn names its own (`OWED_END`, `runtime.ts`), so a new one does not compile without deciding. A caller that says nothing closes nothing owed, as every webhook gate does, and the run that ends with it still owed gives it to the team (`flushDebounceJob`). With the conversation `open` here none is closed: one Chatwoot has open owes nothing by then, and one opened only on this side may still go back to the agent.
+
+This is stricter than an ordinary message, whose claim is never given back. The ordinary path does not change.
+
+The turn that hands over knows what it leaves, so any message it names is owed, whatever it already said. A handover asked for from outside that turn cannot know, so a message whose reply was claimed, being sent or long gone, is not owed. One nobody closed, or closed by a chosen silence, is.
+
+A person taking the conversation settles what is owed, and its claim becomes `DISPENSED`, as for a chosen silence, so the manual re-engage can still answer it. If the agent stopped before its turn, the handover ended and the inbox's agent owes the message. If that one cannot answer either, or ten minutes went by, the pass over held conversations opens the conversation for the team.
+
+An owed message never went through the webhook as the agent that owes it, so the flush asks what the webhook would have: an agent outside its schedule, that only sends customers to another channel, or in test and never activated in that conversation does not answer, and the flush opens the conversation for the team. An inbox left with no agent ends the same way. So does an agent whose contact authorization refuses the contact: the refusal notice and the hand-off belong to a delivery that agent never had, so the customer gets no notice, and the team gets the conversation with a private note (`NOT_SERVED_NOTE`), whatever the authorization says about handing refused contacts over. A check that does not answer is asked again every 30 seconds until the burst is five minutes old, and then the team gets it too. The month's ceiling is announced as for any burst, and when that said nothing to the customer and opened nothing, the team gets the conversation. An agent that cannot run at all gives the conversation back to the inbox's agent first (docs/chatwoot.md, "A conversation handed to another agent"). With the debounce off, a message that waited for the turn that handed the conversation over is not answered by the agent that had it: it is owed by the new one (`passCutTurnOn`), unless that one closed it already.
+
+Who answers can also change while the new agent's turn runs, with nothing arming a job for it, as when the conversation is moved to another inbox. That run closes none of it, wherever it stops.
+
+So no exit of the flush is trusted to have settled it: one that would end as done with something still owed runs again instead (`flushDebounceJob`, `owedNow`), at once when somebody else owes it now, and in two seconds otherwise. Five minutes into the burst, what its own agent still has not answered goes to the team, but never while a turn has the thread or a reply is being sent, however long that takes, and never from a run whose job another one took over.
+
+A person who answers without taking the conversation leaves no row of ours. The selection closes what is below that reply, and so does the opening for the team before it calls anybody (`settleAnsweredByOthers`).
+
 ## Configuration
 
 Per-agent, in `agent.settings.debounce` (free-form bag, validated/clamped by `readDebounceConfig` in `src/modules/debounce/settings.ts` — a bad value can never break the flush). Surfaced in the agent editor's **Behavior** tab and writable over REST (`PATCH /v1/agents/:id`) and MCP (`agent_settings_get`/`agent_settings_set`, the `debounce` block), per "one core, three transports".

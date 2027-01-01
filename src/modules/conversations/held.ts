@@ -2,12 +2,18 @@ import type { Prisma } from "@/../generated/prisma/client";
 import { withEntityLock } from "@/lib/locks";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
+import type { OurBots } from "@/modules/chatwoot/our-bots";
 import {
+  HANDED_OVER,
+  handedTo,
   loadedResponder,
   responderBot,
   responderSelect,
 } from "@/modules/conversations/responder";
+import { armDebounceOn, owedArmConfig } from "@/modules/debounce/service";
 import { upsertJobRow } from "@/modules/scheduler/service";
+import { owe } from "./handover";
+import { handedOverHere } from "./turn-scope";
 
 // The conversations an inbox's bot is holding for an agent that will not answer them.
 //
@@ -34,6 +40,18 @@ export async function ourBotIds(
     ...bots.map((b) => b.chatwootAgentBotId),
     ...(instance?.retiredBotIds ?? []),
   ]);
+}
+
+// Whose bots are ours on a conversation: the answering agent's, or, once it was handed over, every one of
+// ours, which costs a read only then.
+export async function botsOn(
+  db: ScopedDb,
+  chatwootInstanceId: bigint,
+  at: { botId: number | null; handover: object | null },
+): Promise<OurBots> {
+  return at.handover === null
+    ? at.botId
+    : [...(await ourBotIds(db, chatwootInstanceId))];
 }
 
 // The agent bound to an inbox, or answering a conversation, as far as holding a conversation goes: the
@@ -98,6 +116,11 @@ export function heldWhere(
 
 // What the pass over an inbox moves: the rule above as a query, over the responder the inbox
 // has or is about to have. The pass and every number shown before a change read this one.
+//
+// A conversation handed to another agent is that one's, wherever its bot is, and the pass leaves it: what
+// stops that agent, or changes the one of the inbox, has ended the handover by the time the pass runs.
+// Counted BEFORE the change, those are named by `leaving`: the ones handed to the agent that stops, or
+// all of them when the inbox changes agents.
 export function heldMoves(
   inboxId: bigint,
   bots: Set<number>,
@@ -105,19 +128,31 @@ export function heldMoves(
   // `threadsOwedByOthers`: a message the closed schedule silenced reads as handled, but what it was
   // promised stands down with the agent that promised it, so it is waiting for the team.
   owed: string[],
+  leaving?: { agentId: bigint } | "all",
 ): Prisma.ConversationWhereInput {
-  const where = heldWhere([inboxId], bots);
-  if (!responder?.enabled) return where;
   // The agent that answers keeps its own, and answers a conversation nobody holds.
-  return {
-    ...where,
-    AND: {
-      OR: [
+  const moves: Prisma.ConversationWhereInput[] = responder?.enabled
+    ? [
         { assigneeType: "AgentBot", assigneeId: { not: responder.botId } },
         { threadId: { in: owed } },
+      ]
+    : [{}];
+  return {
+    ...heldWhere([inboxId], bots),
+    AND: {
+      OR: [
+        ...moves.map((m) => ({ ...m, NOT: HANDED_OVER })),
+        ...(leaving === undefined ? [] : [takenBack(leaving)]),
       ],
     },
   };
+}
+
+// The conversations handed to another agent that a change takes away from it.
+export function takenBack(
+  leaving: { agentId: bigint } | "all",
+): Prisma.ConversationWhereInput {
+  return leaving === "all" ? HANDED_OVER : handedTo(leaving.agentId);
 }
 
 // How far before a change of agent a customer's message still counts as caught by it: the new agent
@@ -153,9 +188,9 @@ interface HeldInbox {
 // biome-ignore lint/plugin/one-conversation-responder: the inboxes an agent is bound to, or was.
 const HELD_INBOX = { id: true, agentId: true, chatwootInstanceId: true };
 
-// Every inbox where this agent holds something: the ones it answers, and the ones it answered before
-// and its bot still has conversations in (`former`). Not on a disconnected account, where the pass
-// writes nothing.
+// Every inbox where this agent holds something: the ones it answers, and the ones of others (`former`)
+// where its bot still has conversations from before, or where one was handed to it. The handover may have
+// just ended with the change that asks. Not on a disconnected account, where the pass writes nothing.
 export async function inboxesHeldByAgent(
   db: ScopedDb,
   agentId: bigint,
@@ -181,8 +216,13 @@ export async function inboxesHeldByAgent(
           conversations: {
             some: {
               status: "pending",
-              assigneeType: "AgentBot",
-              assigneeId: b.chatwootAgentBotId,
+              OR: [
+                {
+                  assigneeType: "AgentBot",
+                  assigneeId: b.chatwootAgentBotId,
+                },
+                { handover: { is: { toAgentId: agentId } } },
+              ],
             },
           },
         },
@@ -217,6 +257,10 @@ export const CUT_TURN_NOTE =
 export const OVERDUE_NOTE =
   "⏰ O agente desta caixa foi trocado, ligado ou desligado há pouco, e a última mensagem do cliente ficou mais de dez minutos sem resposta. A conversa foi aberta para a equipe responder.";
 
+// The private note of a conversation handed to an agent that does not serve its contact.
+export const NOT_SERVED_NOTE =
+  "🔒 Esta conversa foi passada a um agente cuja autorização de contato não confirmou este contato, e ele não respondeu. A conversa foi aberta para a equipe responder.";
+
 // Asked by a turn (or a gate before one) that stood down because the conversation is no longer its
 // agent's, or its agent was silenced. "owed": the inbox changed agents, and the message is now owed by
 // the pass armed here, so the caller must not mark it as handled. "opened": the team already has it, and
@@ -249,13 +293,19 @@ export async function passCutTurnOn(
       status: true,
       assigneeType: true,
       assigneeId: true,
+      threadId: true,
+      lastInboundMessageId: true,
       ...responderSelect({ id: true }),
     },
   });
   if (!conv?.inbox) return null;
+  // The turn itself handed it over: the next agent has its messages, and whatever it did before is no
+  // reason to call the team.
+  if (handedOverHere(conv.id) !== null) return "owed";
   if (conv.assigneeType !== null && conv.assigneeType !== "AgentBot")
     return null;
-  const changed = loadedResponder(conv).agentId !== params.agentId;
+  const responder = loadedResponder(conv);
+  const changed = responder.agentId !== params.agentId;
   let sameSpan = false;
   if (!changed) {
     const agent = await db.agent.findUnique({
@@ -267,6 +317,8 @@ export async function passCutTurnOn(
     if (agent.enabled && !params.silenced) {
       // A pass over the inbox would ask it again, and the tool could write outside a second time.
       if (!params.failed || conv.status !== "pending") return null;
+      // The pass over the inbox leaves it alone, so this turn ends as any other that fails.
+      if (responder.handover?.open) return null;
       if (!(await passIsOpen(db, conv.inbox.id))) return null;
       sameSpan = true;
     }
@@ -278,6 +330,37 @@ export async function passCutTurnOn(
     !(await ourBotIds(db, params.instanceId)).has(conv.assigneeId)
   )
     return null;
+  // Handed over while this turn waited, before its model: the pass leaves these alone. The other agent owes the
+  // message, unless it closed it already, so its schedule and its mode are asked of it, as nothing else did.
+  if (
+    changed &&
+    !params.acted &&
+    responder.handover?.open &&
+    responder.agentId !== null &&
+    conv.lastInboundMessageId !== null
+  ) {
+    await db.$queryRaw`SELECT id FROM conversations WHERE id = ${conv.id} FOR UPDATE`;
+    await owe(db, {
+      tenantId: params.tenantId,
+      conversationDbId: conv.id,
+      handoverId: responder.handover.id,
+      messageIds: [conv.lastInboundMessageId],
+      reopens: "none",
+    });
+    const to = await db.agent.findUnique({
+      where: { id: responder.agentId },
+      select: { settings: true },
+    });
+    const bot = await responderBot(db, params.instanceId, responder.agentId);
+    await armDebounceOn(db, {
+      tenantId: params.tenantId,
+      threadId: conv.threadId,
+      agentBotId: bot?.chatwootAgentBotId ?? null,
+      cfg: owedArmConfig(to?.settings),
+      lastMessageId: conv.lastInboundMessageId,
+    });
+    return "owed";
+  }
   if (params.acted)
     await db.conversation.update({
       where: { id: conv.id },

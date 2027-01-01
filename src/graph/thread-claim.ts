@@ -63,7 +63,7 @@ export const WAIT_AGAIN = Symbol("wait for the thread and try again");
 // (../modules/chatwoot/webhook.ts), so refusing means no answer at all. The ceiling stops the wait
 // and logs it.
 export const TURN_WAIT_MS = 305_000;
-const TURN_POLL_MS = 50;
+export const TURN_POLL_MS = 50;
 
 export interface TurnHold {
   epoch: bigint | null;

@@ -217,6 +217,12 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   mcp_oauth_refresh_tokens: {
     kept: "nothing deletes from it yet; an old token of a live connection is how a stolen one is noticed",
   },
+  conversation_handovers: {
+    kept: "the last one says who answers its conversation, and it goes with the conversation",
+  },
+  handover_messages: {
+    kept: "no row means nobody owes the message any more, and it goes with the conversation",
+  },
   message_reply_claims: {
     kept: "no row means the message is still open, so one deleted by age could be answered again",
   },

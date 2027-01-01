@@ -3,6 +3,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { botsOn } from "@/modules/conversations/held";
 import { responderOf } from "@/modules/conversations/responder";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
@@ -138,7 +139,7 @@ export async function recoverStrandedTakeover(
       },
     });
     if (conv?.inboxId == null) return null;
-    const { agentId, inbox } = await responderOf(
+    const { agentId, inbox, handover } = await responderOf(
       db,
       {
         conversation: { tenantId, instanceId, conversationId },
@@ -159,6 +160,7 @@ export async function recoverStrandedTakeover(
       statusClaimUntil: conv.statusClaimUntil,
       statusClaimFrom: conv.statusClaimFrom,
       agentId,
+      handover,
       whatsappProvider: inbox.provider,
       mode: agent.mode,
       settings: agent.settings,
@@ -205,9 +207,12 @@ export async function recoverStrandedTakeover(
   // and only the route holding the conversation passes the gate, so an identity from the inbox would
   // refuse the takeover on a conversation another persona's bot holds. Rows an older build wrote carry
   // no route and fall back to the inbox persona, which can only REFUSE wrongly, never take over.
-  const ourAgentBotId =
+  const routeBotId =
     row.routeAgentBotId ??
     (await agentBotChatwootId(tenantId, instanceId, bound.agentId, base));
+  const ourAgentBotId = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    botsOn(db, instanceId, { botId: routeBotId, handover: bound.handover }),
+  );
   // NOTE: our own unfinished write, asked before ownership because ownership cannot see it. The claim
   // is taken before the toggle, so a death between the two (the widest gap, so the likeliest death)
   // leaves the row `open` from `pending` with Chatwoot never told. Not gated on the claim's deadline:

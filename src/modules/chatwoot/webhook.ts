@@ -186,6 +186,7 @@ import {
 } from "@/modules/conversations/failure-note";
 import {
   armHeldConversations,
+  botsOn,
   ourBotIds,
   owesOpening,
   passCutTurnOn,
@@ -193,8 +194,10 @@ import {
 import { releaseHeldConversation } from "@/modules/conversations/held-release";
 import { retireNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import {
+  type LastHandover,
   loadedResponder,
   responderBot,
+  responderBotIds,
   responderOf,
   responderSelect,
 } from "@/modules/conversations/responder";
@@ -202,6 +205,7 @@ import {
   type ReturnToAgentOutcome,
   returnConversationToAgent,
 } from "@/modules/conversations/service";
+import { replyingAs } from "@/modules/debounce/owed";
 import {
   armDebounce,
   debounceDedupeKey,
@@ -276,6 +280,7 @@ import { resolveVisionConfig } from "@/modules/vision/service";
 import { hashRouteToken } from "@/modules/webhooks/inbound/route-token";
 import {
   channelFailureOf,
+  failedBotOf,
   forgetMediaFallbacks,
   handleChannelFailure,
 } from "./channel-failure";
@@ -328,6 +333,7 @@ import {
   takeoverRoute,
   visualAttachments,
 } from "./normalize";
+import type { OurBots } from "./our-bots";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
@@ -412,11 +418,15 @@ async function inboxAgentRuntime(
   // generation the DELIVERY recorded at receipt, to ask whether this reading is the world the message
   // arrived in.
   bindingGeneration: number;
+  // The agent bound to the inbox, which is `agentId` unless the conversation was handed to another one:
+  // the bot Chatwoot delivers the inbox's messages to is this one's.
+  inboxAgentId: bigint | null;
+  handover: LastHandover | null;
 } | null> {
   const { conversationId, chatwootInboxId } = at;
   if (chatwootInboxId == null) return null;
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const { agentId, inbox } = await responderOf(
+    const { agentId, inboxAgentId, handover, inbox } = await responderOf(
       db,
       {
         conversation: { tenantId, instanceId, conversationId },
@@ -447,6 +457,8 @@ async function inboxAgentRuntime(
       whatsappProvider: inbox.provider,
       responderBoundAt: inbox.responderBoundAt,
       bindingGeneration: inbox.bindingGeneration,
+      inboxAgentId,
+      handover,
     };
   });
 }
@@ -511,7 +523,7 @@ async function conversationInboxRuntime(
 ): Promise<InboxRuntime | null> {
   if (chatwootConversationId == null) return null;
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const { agentId, inbox } = await responderOf(
+    const { agentId, inboxAgentId, handover, inbox } = await responderOf(
       db,
       {
         conversation: {
@@ -547,6 +559,8 @@ async function conversationInboxRuntime(
       whatsappProvider: inbox.provider,
       responderBoundAt: inbox.responderBoundAt,
       bindingGeneration: inbox.bindingGeneration,
+      inboxAgentId,
+      handover,
     };
   });
 }
@@ -754,6 +768,9 @@ async function boundObserverRuntime(
       whatsappProvider: row.provider,
       responderBoundAt: row.responderBoundAt,
       bindingGeneration: row.bindingGeneration,
+      // Observation asks who watches the inbox, never who answers.
+      inboxAgentId: null,
+      handover: null,
     };
   });
 }
@@ -807,7 +824,12 @@ async function observerRuntimeForRoute(
       },
     });
     if (!bot) return null;
-    const { agentId: answering, inbox: row } = await responderOf(
+    const {
+      agentId: answering,
+      inboxAgentId,
+      handover,
+      inbox: row,
+    } = await responderOf(
       db,
       at.chatwootInboxId != null
         ? { conversation, payload: at.chatwootInboxId }
@@ -846,8 +868,12 @@ async function observerRuntimeForRoute(
         // (`responderCoversMessage`).
         responderBoundAt: row.responderBoundAt,
         bindingGeneration: row.bindingGeneration,
+        inboxAgentId,
+        handover,
       };
-    if (answering === bot.agentId) return null;
+    // The inbox's own agent is never its watcher, also while the conversation is with another one: its
+    // route is where Chatwoot delivers the message that one answers.
+    if (answering === bot.agentId || inboxAgentId === bot.agentId) return null;
     // The mirror answers for a payload that named no assignee: a conversation still assigned to a
     // bot that answered this inbox before is that bot's route. Read as "nobody holds it", it would go to
     // the observer's path while the new responder stands down before another bot's conversation, and
@@ -899,6 +925,8 @@ async function observerRuntimeForRoute(
       whatsappProvider: row.provider,
       responderBoundAt: row.responderBoundAt,
       bindingGeneration: row.bindingGeneration,
+      inboxAgentId,
+      handover,
     };
   });
 }
@@ -1828,6 +1856,8 @@ async function answerHeldConversation(p: {
     inboxId: bigint;
     enabled: boolean;
     responderBoundAt: Date | null;
+    inboxAgentId: bigint | null;
+    handover: LastHandover | null;
   } | null;
   // This delivery's message, as the ledger names it, and when Chatwoot emitted it.
   delivery: {
@@ -1835,6 +1865,7 @@ async function answerHeldConversation(p: {
     conversationId: number | null;
     messageId: number | null;
     emittedAt: Date | null;
+    replayed: boolean;
   };
   holder: HeldState;
   base: PrismaClient;
@@ -1853,22 +1884,37 @@ async function answerHeldConversation(p: {
           responder.agentId,
           base,
         );
+  // While the conversation is with an agent it was handed to, the inbox's own route is still where its
+  // messages arrive, and the holder may be any bot of ours: the flush moves it, not this delivery.
+  const handed = responder?.handover?.open === true;
+  const inboxBot =
+    handed && responder.inboxAgentId !== null
+      ? await agentBotChatwootId(
+          tenantId,
+          p.instanceId,
+          responder.inboxAgentId,
+          base,
+        )
+      : responderBot;
   // Only of a `pending` one: the message of an `open` conversation is remembered by whichever route
   // brings it, and answered by none.
   if (conversationDbId === null || holder.status !== "pending") return null;
   if (
     responder !== null &&
-    responderBot !== null &&
+    inboxBot !== null &&
     p.routeBotId !== null &&
-    p.routeBotId !== responderBot &&
-    (heldBy === p.routeBotId || heldBy === responderBot)
+    p.routeBotId !== inboxBot &&
+    // A row being replayed waited for the other route already: handed over, it answers by itself, and the
+    // reply claim is what keeps two rows of one message to a single answer.
+    !(handed && p.delivery.replayed) &&
+    (heldBy === p.routeBotId || heldBy === inboxBot)
   ) {
     const covered = await responderCoversMessage(
       tenantId,
       p.instanceId,
       p.delivery.rowId,
       responder.responderBoundAt,
-      responderBot,
+      inboxBot,
       p.delivery.conversationId,
       p.delivery.messageId === null
         ? null
@@ -1876,7 +1922,7 @@ async function answerHeldConversation(p: {
       p.delivery.emittedAt,
       base,
     );
-    if (!covered && responder.enabled)
+    if (!covered && !handed && responder.enabled)
       await runScopedOn(base, sysCtx(tenantId), (db) =>
         armHeldConversations(db, {
           tenantId,
@@ -1884,7 +1930,8 @@ async function answerHeldConversation(p: {
         }),
       );
     // An agent that is off answers nothing: this route opens the conversation, as the inbox's would.
-    if (covered || responder.enabled) return "other-route";
+    // Handed over and not covered, the message came here alone, and this route is as good as the other.
+    if (covered || (responder.enabled && !handed)) return "other-route";
   }
   const mustMove =
     responder === null
@@ -1892,7 +1939,7 @@ async function answerHeldConversation(p: {
         // is an inbox to bind (`emitUnroutedMessage`), and waits for it.
         heldBy !== null && heldBy === p.routeBotId
       : !responder.enabled ||
-        (heldBy !== null && heldBy !== responderBot) ||
+        (!handed && heldBy !== null && heldBy !== responderBot) ||
         (await runScopedOn(base, sysCtx(tenantId), (db) =>
           owesOpening(db, conversationDbId),
         ));
@@ -3135,8 +3182,13 @@ async function maybeConsumeCommandOrGate(params: {
     let mode = "production";
     let agentEnabled = true;
     let hours: Schedule | null = null;
+    let handedOverBots: ReadonlySet<number> | null = null;
     if (conv.inboxId !== null) {
-      const { agentId: answering, inbox } = await responderOf(
+      const {
+        agentId: answering,
+        inbox,
+        handover,
+      } = await responderOf(
         db,
         {
           conversation: { tenantId, instanceId, conversationId },
@@ -3144,6 +3196,7 @@ async function maybeConsumeCommandOrGate(params: {
         },
         { inbox: { chatwootInboxId: true, channelType: true, provider: true } },
       );
+      if (handover !== null) handedOverBots = await ourBotIds(db, instanceId);
       inboxChatwootId = inbox?.chatwootInboxId ?? null;
       channelType = inbox?.channelType ?? null;
       provider = inbox?.provider ?? null;
@@ -3180,6 +3233,7 @@ async function maybeConsumeCommandOrGate(params: {
       mode,
       agentEnabled,
       hours,
+      handedOverBots,
       inboxChatwootId,
       channelType,
       provider,
@@ -3257,7 +3311,9 @@ async function maybeConsumeCommandOrGate(params: {
       tenantId,
       instanceId,
       conversationId,
-      ourAgentBotId: (await persona())?.chatwootAgentBotId ?? null,
+      ourAgentBotId: ctx.handedOverBots
+        ? [...ctx.handedOverBots]
+        : ((await persona())?.chatwootAgentBotId ?? null),
       base,
     });
   const stillOurs = async (): Promise<boolean> => (await ownershipNow()).ours;
@@ -5549,6 +5605,32 @@ async function processDelivery(
   );
   if (claimed.count === 0) return "skipped";
 
+  // The conversation was handed to an agent that is not the inbox's: its messages still come to the
+  // inbox's bot, and also to the bot that holds it, so on these routes "ours" is any bot of ours, and who
+  // answers is that agent's bot. A command runs on the inbox's route alone, as that agent's.
+  const handed =
+    observer === null && rt?.handover?.open === true
+      ? await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
+          const botOf = await responderBotIds(db, params.instanceId, [
+            rt.agentId,
+            ...(rt.inboxAgentId === null ? [] : [rt.inboxAgentId]),
+          ]);
+          const answering = botOf.get(rt.agentId) ?? null;
+          const ofInbox =
+            rt.inboxAgentId === null ? null : botOf.get(rt.inboxAgentId);
+          return {
+            bot: answering,
+            commandBot: ofInbox === params.agentBotId ? answering : null,
+            ours: [...(await ourBotIds(db, params.instanceId))],
+          };
+        })
+      : null;
+  const ourBots: OurBots = handed?.ours ?? params.agentBotId;
+  const answeringBotId = handed ? handed.bot : params.agentBotId;
+  const commandBotId = handed ? handed.commandBot : params.agentBotId;
+  // Who this delivery closes messages for: only the agent that answers closes one owed after a handover.
+  const closesAs = observer === null ? replyingAs(rt) : null;
+
   const command = isNewIncoming ? controlCommand(n) : null;
   // A command is active only for a test-mode agent, and the question must be answered by the
   // row that acts on it: `rt` reads the PAYLOAD's inbox, the test-mode gate the conversation's STORED
@@ -5592,7 +5674,12 @@ async function processDelivery(
     observer !== null && responderRt !== null
       ? ((
           await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-            responderBot(db, params.instanceId, responderRt.agentId),
+            // The inbox's own bot, whoever answers the conversation: it is the route that brings it.
+            responderBot(
+              db,
+              params.instanceId,
+              responderRt.inboxAgentId ?? responderRt.agentId,
+            ),
           )
         )?.chatwootAgentBotId ?? null)
       : null;
@@ -5760,16 +5847,21 @@ async function processDelivery(
       );
     }
   }
+  const failedBotId = await failedBotOf(n, {
+    ...params,
+    conversationRowId: mirror.conversationRowId,
+    base,
+  });
   const channelFailure = proactiveTemplate
     ? null
-    : channelFailureOf(n, params.agentBotId);
-  if (channelFailure && params.agentBotId !== null) {
+    : channelFailureOf(n, failedBotId);
+  if (channelFailure && failedBotId !== null) {
     try {
       await handleChannelFailure({
         failure: channelFailure,
         tenantId: params.tenantId,
         instanceId: params.instanceId,
-        agentBotId: params.agentBotId,
+        agentBotId: failedBotId,
         flow: {
           tenantId: params.tenantId,
           turnId: crypto.randomUUID(),
@@ -5850,7 +5942,7 @@ async function processDelivery(
             return null;
           })
         : null;
-    const route = commandRoute(personaBot, params.agentBotId);
+    const route = commandRoute(personaBot, commandBotId);
     logger.info(
       route.reason === "other_route"
         ? "chatwoot: /%s not for this route, leaving it to the inbox's persona (conv=%s, agent mode=%s, route bot=%s)"
@@ -5906,7 +5998,7 @@ async function processDelivery(
       assigneeId: n.assigneeId ?? null,
     },
     { assigneeType: mirror.assigneeType, assigneeId: mirror.assigneeId },
-    { ourAgentBotId: params.agentBotId },
+    { ourAgentBotId: ourBots },
   );
   let effectiveAssigneeType = effective.assigneeType;
   let effectiveAssigneeId = effective.assigneeId;
@@ -5934,6 +6026,7 @@ async function processDelivery(
               n.lastActivityAt == null
                 ? null
                 : new Date(n.lastActivityAt * 1000),
+            replayed: params.claimFrom === "DEAD",
           },
           holder: {
             status: effectiveStatus,
@@ -5960,7 +6053,7 @@ async function processDelivery(
         status: effectiveStatus,
         assigneeId: effectiveAssigneeId,
       },
-      { ourAgentBotId: params.agentBotId },
+      { ourAgentBotId: ourBots },
     );
   // A MONITORING agent owns the reply path nowhere, nor does any agent on an OBSERVER's route.
   // `act` keeps meaning "the bot holds it" for its other readers, but arms nothing: no gate, command,
@@ -6131,7 +6224,7 @@ async function processDelivery(
         assigneeType: effectiveAssigneeType,
         assigneeId: effectiveAssigneeId,
       },
-      { ourAgentBotId: params.agentBotId },
+      { ourAgentBotId: ourBots },
     );
   // O escopo da liquidação desta passada, decidido UMA vez: é lido pela liquidação e gravado na
   // linha, e as duas coisas têm que ser a mesma expressão, ou o replay regrava a derivação de agora e
@@ -6904,7 +6997,7 @@ async function processDelivery(
       n,
       command,
       commandActive,
-      agentBotId: params.agentBotId,
+      agentBotId: commandBotId,
       base,
       deps: params.deps,
       onAuthContext: (context) => {
@@ -6973,6 +7066,7 @@ async function processDelivery(
             maxHandledAllowed: messageId - 1,
             messageIds: [messageId],
             initiatedBy: "automatic",
+            as: closesAs,
             base,
           })
         ).loss !== null;
@@ -7021,7 +7115,7 @@ async function processDelivery(
                 at: await armDebounce({
                   tenantId: params.tenantId,
                   threadId,
-                  agentBotId: params.agentBotId,
+                  agentBotId: answeringBotId,
                   cfg,
                   lastMessageId: n.message?.id ?? undefined,
                   reaction: n.message?.isReaction === true,
@@ -7056,6 +7150,9 @@ async function processDelivery(
             }
           }
         } catch (err) {
+          // Of a conversation handed over, only the flush answers: it is the one that takes what is owed
+          // with the message, and what keeps two routes from answering it twice.
+          if (handed) throw err;
           logger.warn(
             "debounce arm failed (conv=%s): %s — falling back to a direct turn",
             convLabel,
@@ -7183,7 +7280,7 @@ async function processDelivery(
             ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,
             instanceId: params.instanceId,
-            agentBotId: params.agentBotId,
+            agentBotId: answeringBotId,
             event: n,
             base,
             deps: params.deps,
@@ -7715,7 +7812,7 @@ async function processDelivery(
       // stricter second gate that neither fanned delivery passes, leaving the answered conversation
       // `pending`. The token stays the inbox persona's: the fence asks whether THIS DELIVERY may act, the
       // token who we are on this instance.
-      ourAgentBotId: params.agentBotId,
+      ourAgentBotId: ourBots,
       agentId: rt.agentId,
       decidedAtVersion: n.conversationUpdatedAt ?? null,
       decidedAtMessageId: n.message?.id ?? null,
@@ -7782,7 +7879,17 @@ async function processDelivery(
         status: effectiveStatus,
         assigneeId: effectiveAssigneeId,
       },
-      { ourAgentBotId: responderBotId },
+      {
+        ourAgentBotId:
+          responderRt.handover?.open === true
+            ? await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+                botsOn(db, params.instanceId, {
+                  botId: responderBotId,
+                  handover: responderRt.handover,
+                }),
+              )
+            : responderBotId,
+      },
     ) &&
     !responderRemembers &&
     (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&

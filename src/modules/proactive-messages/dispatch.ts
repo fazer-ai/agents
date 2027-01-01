@@ -21,6 +21,8 @@ import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
 import {
+  HANDOVER_SELECT,
+  handedToAnother,
   loadedResponder,
   responderSelect,
 } from "@/modules/conversations/responder";
@@ -470,7 +472,10 @@ function standingRefusal(def: DefinitionRead): string | null {
   if (!agent.enabled) return "agent_disabled";
   if (isMonitoring(agent.mode)) return "agent_monitoring";
   // No inbox at all is refused elsewhere.
-  if (def.inbox && loadedResponder(def).agentId !== agent.id)
+  if (
+    def.inbox &&
+    loadedResponder({ inbox: def.inbox, handover: null }).agentId !== agent.id
+  )
     return "inbox_rebound";
   return null;
 }
@@ -569,13 +574,13 @@ function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
               },
             },
             // In the definition's own read: who answers in the inbox it sends from.
-            ...responderSelect({
+            inbox: responderSelect({
               id: true,
               chatwootInstanceId: true,
               chatwootInboxId: true,
               channelType: true,
               provider: true,
-            }),
+            }).inbox,
           },
         },
       },
@@ -593,7 +598,12 @@ function readMirror(db: ScopedDb, conv: LocatedConversation) {
       chatwootInstanceId: conv.chatwootInstanceId,
       chatwootConversationId: conv.chatwootConversationId,
     },
-    select: { inboxId: true, contactInboxId: true, testActivatedAt: true },
+    select: {
+      inboxId: true,
+      contactInboxId: true,
+      testActivatedAt: true,
+      handover: HANDOVER_SELECT,
+    },
   });
 }
 
@@ -1207,6 +1217,8 @@ async function dispatchClaimed(
         sendSnapshot(again, mirror, conv),
       );
       if (changed) return changed;
+      // The inbox is this agent's, and this conversation was handed to another one.
+      if (handedToAnother(mirror?.handover, agent.id)) return "inbox_rebound";
       if (isTestSilenced(again.agent.mode, mirror?.testActivatedAt ?? null))
         return "test_mode";
       const sentAt = now();

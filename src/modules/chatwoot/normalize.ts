@@ -12,6 +12,7 @@ import {
   CHATWOOT_SEND_ID_KEY,
 } from "./constants";
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
+import { isOurBot, type OurBots } from "./our-bots";
 import {
   type AttendantRenderable,
   cleanTranscription,
@@ -496,14 +497,14 @@ function latestMessageId(raw: Record<string, unknown>): number | null {
 // the same hand-back a human-held one does.
 export function heldByAnotherParty(
   e: { assigneeType: string | null; assigneeId?: number | null },
-  opts: { ourAgentBotId?: number | null } = {},
+  opts: { ourAgentBotId?: OurBots } = {},
 ): boolean {
   if (e.assigneeType === "User") return true;
   return (
     e.assigneeType === "AgentBot" &&
     opts.ourAgentBotId != null &&
     e.assigneeId != null &&
-    e.assigneeId !== opts.ourAgentBotId
+    !isOurBot(opts.ourAgentBotId, e.assigneeId)
   );
 }
 
@@ -521,7 +522,7 @@ export function effectiveAssignee(
     assigneeId: number | null;
   },
   mirror: { assigneeType: string | null; assigneeId: number | null },
-  opts: { ourAgentBotId?: number | null } = {},
+  opts: { ourAgentBotId?: OurBots } = {},
 ): { assigneeType: string | null; assigneeId: number | null } {
   const held = {
     assigneeType: mirror.assigneeType,
@@ -546,7 +547,7 @@ export function shouldBotHandle(
     assigneeId?: number | null;
     resolvedBy?: string | null;
   },
-  opts: { ourAgentBotId?: number | null; alsoResolved?: boolean } = {},
+  opts: { ourAgentBotId?: OurBots; alsoResolved?: boolean } = {},
 ): boolean {
   const statusIsOurs =
     e.status === "pending" ||

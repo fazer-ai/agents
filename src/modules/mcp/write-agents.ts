@@ -450,7 +450,7 @@ export async function agentDelete(
     const current = await getAgent(ctx, id, base);
     const target = `agent:${id}`;
     const beforeProj = { id: current.id, name: current.name };
-    const count = () => previewAgentStop(ctx, id, base);
+    const count = () => previewAgentStop(ctx, id, base, { deleting: true });
     if (args.dry_run !== false) {
       // NOTE: the apply refuses to delete an agent that observes an inbox: the cascade would retire
       // the row and the route token while the fork kept delivering to a bot that is gone, and the

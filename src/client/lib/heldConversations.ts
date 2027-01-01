@@ -26,13 +26,17 @@ export interface HeldNotice {
   action?: { label: string; busy: boolean; run: () => Promise<void> };
 }
 
+// `deleting` counts for deleting it, which also moves what its inboxes had handed to another agent.
 export async function agentStopPreview(
   agentId: string,
+  deleting = false,
 ): Promise<HeldPreview | null> {
   try {
     const { data } = await api.api.v1
       .agents({ id: agentId })
-      ["held-conversations"].get();
+      ["held-conversations"].get({
+        query: deleting ? { deleting: "true" } : {},
+      });
     return data?.held ?? null;
   } catch {
     return null;

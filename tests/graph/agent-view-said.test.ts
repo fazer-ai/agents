@@ -298,6 +298,9 @@ describe.skipIf(!h.up)("what a call said to the customer", () => {
       script: [holds, { text: "Não consegui agora." }],
     });
     expect(c.sent).toEqual(["Só um instante.", "Não consegui agora."]);
+    expect((await c.stored()).flatMap(saidInCall)).toEqual([
+      { text: "Só um instante.", holding: true },
+    ]);
     const b = await readByB(c);
     expect(history(b)).toEqual([
       ["user", "consulta aí"],

@@ -7,6 +7,7 @@ import { normalizeAgentMode } from "@/modules/agents/mode";
 import { requireTenant } from "@/modules/agents/service";
 import { auditMutation } from "@/modules/audit/service";
 import { threadsOwedByOthers } from "@/modules/availability/resume";
+import { OWES_AFTER_HANDOVER } from "@/modules/debounce/owed";
 import {
   ANSWER_LOOKBACK_MS,
   armHeldByAgent,
@@ -17,8 +18,10 @@ import {
   inboxResponder,
   ourBotIds,
   type PassPayload,
+  takenBack,
   unansweredSince,
 } from "./held";
+import { HANDED_OVER } from "./responder";
 import { outOfHours, whyNotRunnable } from "./runnable";
 
 // What a change will do to the conversations in progress, said before it is made: the console, REST and
@@ -47,6 +50,8 @@ async function countHeldMoves(
   tenantId: bigint,
   inbox: { id: bigint; chatwootInstanceId: bigint },
   responder: InboxResponder | null,
+  // The conversations handed to another agent that the change takes away from it (`heldMoves`).
+  leaving: { agentId: bigint } | "all",
   binding = false,
 ): Promise<{ team: number; agent: number }> {
   const owed = responder
@@ -57,19 +62,23 @@ async function countHeldMoves(
     await ourBotIds(db, inbox.chatwootInstanceId),
     responder,
     owed,
+    leaving,
   );
   const count = await db.conversation.count({ where });
   if (!responder?.enabled) return { team: count, agent: 0 };
   // Nobody's, or already this agent's: the change moves none of them, and opens the ones left waiting.
-  const stays: Prisma.ConversationWhereInput = {
+  const unmoved: Prisma.ConversationWhereInput = {
     inboxId: inbox.id,
     status: "pending",
-    NOT: { threadId: { in: owed } },
+    threadId: { notIn: owed },
     OR: [
       { assigneeType: null },
       { assigneeType: "AgentBot", assigneeId: null },
       { assigneeType: "AgentBot", assigneeId: responder.botId },
     ],
+  };
+  const stays: Prisma.ConversationWhereInput = {
+    AND: [unmoved, { NOT: HANDED_OVER }],
   };
   const mode = normalizeAgentMode(responder.mode);
   // An agent in test answers the conversations where it was activated, and takes those.
@@ -93,11 +102,27 @@ async function countHeldMoves(
   // What it answers waits its ten minutes. The rest, and all of it for an agent that will not answer now,
   // is opened as soon as the pass gets there.
   const now = new Date();
+  // One a handover left it is owed however old, and opened too when the agent answers nothing now.
+  const waiting = (before: Date): Prisma.ConversationWhereInput =>
+    before === now
+      ? { OR: [unansweredSince(db, now), OWES_AFTER_HANDOVER] }
+      : unansweredSince(db, before);
   const waited = (ofWhich: Prisma.ConversationWhereInput, before: Date) =>
+    db.conversation.count({ where: { AND: [ofWhich, waiting(before)] } });
+  // Taken back from another agent with this one's bot on it or none, as a handover leaves it: it goes to the
+  // team only with a customer waiting, and is this agent's again otherwise.
+  const quiet = (ofWhich: Prisma.ConversationWhereInput) =>
     db.conversation.count({
-      where: { AND: [ofWhich, unansweredSince(db, before)] },
+      where: {
+        AND: [where, takenBack(leaving), unmoved, ofWhich],
+        NOT: waiting(now),
+      },
     });
-  if (stopped) return { team: count + (await waited(stays, now)), agent: 0 };
+  if (stopped)
+    return {
+      team: count - (await quiet({})) + (await waited(stays, now)),
+      agent: 0,
+    };
   const before = (await outOfHours(db, responder.agentId, now))
     ? now
     : new Date(now.getTime() - ANSWER_LOOKBACK_MS);
@@ -111,14 +136,15 @@ async function countHeldMoves(
         AND: [
           where,
           answers,
-          { OR: [unansweredSince(db, before), { threadId: { in: owed } }] },
+          { OR: [waiting(before), { threadId: { in: owed } }] },
         ],
       },
     }));
   const left =
     (await waited({ AND: [stays, answers] }, before)) +
     (mode === "test"
-      ? await waited({ AND: [stays, { testActivatedAt: null }] }, now)
+      ? (await waited({ AND: [stays, { testActivatedAt: null }] }, now)) -
+        (await quiet({ testActivatedAt: null }))
       : 0);
   return { team: count - agent + left, agent };
 }
@@ -135,11 +161,13 @@ function asPreview(split: { team: number; agent: number }): HeldPreview {
 
 // What switching this agent off, or deleting it, gives away: to the team in the inboxes it answers, and
 // to whoever answers now in the ones it answered before. `underway` is a pass already armed over any of
-// them, so the number is on its way down by itself.
+// them, so the number is on its way down by itself. `deleting` leaves its inboxes with no agent, which ends
+// the handovers made in them: those go to the team too.
 async function countHeldByAgent(
   db: ScopedDb,
   tenantId: bigint,
   agentId: bigint,
+  deleting: boolean,
 ): Promise<{
   team: number;
   agent: number;
@@ -149,14 +177,24 @@ async function countHeldByAgent(
 }> {
   const { bound, former } = await inboxesHeldByAgent(db, agentId);
   const total = { team: 0, agent: 0 };
+  const leaving = { agentId };
   for (const inbox of bound)
-    total.team += (await countHeldMoves(db, tenantId, inbox, null)).team;
+    total.team += (
+      await countHeldMoves(
+        db,
+        tenantId,
+        inbox,
+        null,
+        deleting ? "all" : leaving,
+      )
+    ).team;
   for (const inbox of former) {
     const split = await countHeldMoves(
       db,
       tenantId,
       inbox,
       await inboxResponder(db, inbox),
+      leaving,
     );
     total.team += split.team;
     total.agent += split.agent;
@@ -188,11 +226,13 @@ async function heldByAgent(
   db: ScopedDb,
   tenantId: bigint,
   agentId: bigint,
+  deleting = false,
 ): Promise<HeldPreview> {
   const { underway, failing, answers, ...split } = await countHeldByAgent(
     db,
     tenantId,
     agentId,
+    deleting,
   );
   return {
     ...asPreview(split),
@@ -209,6 +249,7 @@ export async function previewAgentStop(
   ctx: TenantContext,
   agentId: bigint,
   base: PrismaClient = basePrisma,
+  { deleting = false }: { deleting?: boolean } = {},
 ): Promise<HeldPreview> {
   return runScopedOn(base, ctx, async (db) => {
     const agent = await db.agent.findUnique({
@@ -217,7 +258,7 @@ export async function previewAgentStop(
     });
     if (!agent)
       throw new NotFoundError("agent not found", "errors.agentNotFound");
-    return heldByAgent(db, requireTenant(ctx), agentId);
+    return heldByAgent(db, requireTenant(ctx), agentId, deleting);
   });
 }
 
@@ -248,7 +289,7 @@ export async function previewInboxChange(
     if (inbox.agentId === nextAgentId || inbox.instance.disconnectedAt !== null)
       return { count: 0, goesTo: "none" };
     return asPreview(
-      await countHeldMoves(db, requireTenant(ctx), inbox, next, true),
+      await countHeldMoves(db, requireTenant(ctx), inbox, next, "all", true),
     );
   });
 }

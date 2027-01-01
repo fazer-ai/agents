@@ -31,7 +31,12 @@ if (appUrl && suUrl) {
       log: [{ emit: "event", level: "query" }],
     });
     logged.$on("query", (e) => {
-      if (/^SELECT .*"(inboxes|chatwoot_agent_bots)"/s.test(e.query)) queries++;
+      if (
+        /^SELECT .*"(inboxes|chatwoot_agent_bots|conversations|conversation_handovers)"/s.test(
+          e.query,
+        )
+      )
+        queries++;
     });
     await logged.$queryRaw`SELECT 1`;
     app = logged as unknown as PrismaClient;
@@ -211,14 +216,22 @@ describe.skipIf(!dbUp)("responderOf", () => {
     ]);
     expect(unbound).toEqual({
       agentId: null,
+      inboxAgentId: null,
+      handover: null,
       inbox: { name: "inbox 83" },
       bot: null,
     });
-    const missing = { agentId: null, inbox: null, bot: null };
+    const missing = {
+      agentId: null,
+      inboxAgentId: null,
+      handover: null,
+      inbox: null,
+      bot: null,
+    };
     expect([unknown, unmirrored, unnamed]).toEqual([missing, missing, missing]);
   });
 
-  test("one query for the agent, one more for the bot, and none for an unanswered inbox's", async () => {
+  test("one query for the agent and one for its handover, one more for the bot, and none for an unanswered inbox's", async () => {
     const cost = async (payload: number, botOn?: bigint) => {
       const before = queries;
       await read((db) =>
@@ -226,9 +239,21 @@ describe.skipIf(!dbUp)("responderOf", () => {
       );
       return queries - before;
     };
-    expect(await cost(81)).toBe(1);
-    expect(await cost(81, instanceId)).toBe(2);
-    expect(await cost(83, instanceId)).toBe(1);
+    expect(await cost(81)).toBe(2);
+    expect(await cost(81, instanceId)).toBe(3);
+    expect(await cost(83, instanceId)).toBe(2);
+  });
+
+  test("with the inbox already read, only the handover is asked for", async () => {
+    const before = queries;
+    const answer = await read((db) =>
+      responderOf(db, {
+        conversation: conversation(),
+        read: { id: inboxes[0] as bigint, agentId: agents[0] as bigint },
+      }),
+    );
+    expect(queries - before).toBe(1);
+    expect(answer).toMatchObject({ agentId: agents[0], handover: null });
   });
 
   test("a conversation read with `responderSelect` is answered with no other read", async () => {
@@ -240,10 +265,12 @@ describe.skipIf(!dbUp)("responderOf", () => {
     );
     expect(loadedResponder(row)).toEqual({
       agentId: agents[0] as bigint,
+      inboxAgentId: agents[0] as bigint,
+      handover: null,
       inbox: { name: "inbox 81" },
       bot: null,
     });
-    expect(loadedResponder({ inbox: null }).agentId).toBeNull();
+    expect(loadedResponder({ inbox: null, handover: null }).agentId).toBeNull();
     expect(loadedResponder(null).agentId).toBeNull();
   });
 });

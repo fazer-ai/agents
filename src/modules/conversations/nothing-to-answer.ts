@@ -24,11 +24,15 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordResolutionOrigin } from "@/modules/conversations/record-resolution";
-import { responderOf } from "@/modules/conversations/responder";
+import {
+  type LastHandover,
+  responderOf,
+} from "@/modules/conversations/responder";
 import { emitFlowEvent } from "@/modules/flowlog/service";
 import { ourSideHasSpoken } from "@/modules/followups/eligibility";
 import { type ClaimedJob, upsertJobRow } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
+import { botsOn } from "./held";
 
 // Closes a conversation whose customer sent nothing answerable (no turn ever runs for it, by
 // `hasAnswerableContent`) and that our side never answered, since nothing else moves it off `pending`:
@@ -242,7 +246,11 @@ async function stillOurs(p: {
   agentId: bigint;
   triggerMessageId: number | null;
   base: PrismaClient;
-}): Promise<{ inboxId: bigint | null; threadId: string | null } | null> {
+}): Promise<{
+  inboxId: bigint | null;
+  threadId: string | null;
+  handover: LastHandover | null;
+} | null> {
   return runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
     const conv = await db.conversation.findUnique({
       where: { id: p.conversationDbId },
@@ -260,7 +268,7 @@ async function stillOurs(p: {
     if (!conv?.inboxId || ourSideHasSpoken(conv)) return null;
     if (resetLandedAfter(p.triggerMessageId, conv.resetAtMessageId))
       return null;
-    const { agentId, inbox } = await responderOf(
+    const { agentId, inbox, handover } = await responderOf(
       db,
       { conversation: { id: p.conversationDbId }, stored: conv.inboxId },
       { inbox: { chatwootInboxId: true } },
@@ -290,7 +298,7 @@ async function stillOurs(p: {
       )
     )
       return null;
-    return { inboxId: conv.inboxId, threadId: conv.threadId };
+    return { inboxId: conv.inboxId, threadId: conv.threadId, handover };
   });
 }
 
@@ -333,7 +341,11 @@ export async function nothingToAnswerHandler(
       triggerMessageId,
       base,
     });
-  if ((await gate()) === null) return { outcome: "done" };
+  const before = await gate();
+  if (before === null) return { outcome: "done" };
+  const ourAgentBotId = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    botsOn(db, instanceId, { botId: agentBotId, handover: before.handover }),
+  );
 
   const client = await loadChatwootClient(tenantId, instanceId, {
     base,
@@ -349,7 +361,7 @@ export async function nothingToAnswerHandler(
   const live = parseLiveConversation(
     await client.getConversation(conversationId),
   );
-  if (!live || !shouldBotHandle(live, { ourAgentBotId: agentBotId }))
+  if (!live || !shouldBotHandle(live, { ourAgentBotId }))
     return { outcome: "done" };
   // A message that landed after the history read, before its webhook retired this job: the live
   // conversation already names it, and the judgement above never saw it.

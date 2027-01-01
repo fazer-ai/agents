@@ -215,26 +215,39 @@ describe.skipIf(!dbUp)("the handover record", () => {
     const handoverId = (r: { columns: string; table: string }) =>
       r.table === "conversations" && r.columns.includes('"handover_id"');
 
-    test("a turn reads the handover once for each time it asks who answers, and nothing besides", async () => {
-      await debounceOff();
-      const c = await w.conversation();
-      queries = [];
-      await w.write(c, "Qual o preço?");
-      expect(w.answers(c.number)).toEqual(["A"]);
-      const ofHandover = reads().filter(
-        (r) => r.table === "conversation_handovers",
-      );
-      const whoAnswers = (r: { columns: string }) =>
-        r.columns.includes('"to_agent_id"');
-      expect(ofHandover.filter(whoAnswers).length).toBeGreaterThan(0);
-      expect(ofHandover.filter((r) => !whoAnswers(r))).toEqual([]);
-      // The id alone, asked of a row every turn already reads.
-      expect(
-        reads().filter(
-          (r) => handoverId(r) && r.columns.split(",").length <= 2,
-        ),
-      ).toEqual([]);
-    });
+    // Each time the turn asks who answers reads the handover once. With the debounce on, the flush asks once
+    // more. A number that grows here is a cost every turn of every conversation pays.
+    for (const [debounce, asks] of [
+      ["off", 5],
+      ["on", 6],
+    ] as const)
+      test(`debounce ${debounce}: a turn touches the handover tables ${asks} times, all to ask who answers`, async () => {
+        if (debounce === "off") await debounceOff();
+        const c = await w.conversation();
+        queries = [];
+        await w.write(c, "Qual o preço?");
+        if (debounce === "on") await w.settle();
+        expect(w.answers(c.number)).toEqual(["A"]);
+        const touching = (table: string) =>
+          queries.filter((q) => new RegExp(`\\b${table}\\b`).test(q));
+        expect({
+          conversation_handovers: touching("conversation_handovers").length,
+          handover_messages: touching("handover_messages").length,
+        }).toEqual({ conversation_handovers: asks, handover_messages: 0 });
+        expect(
+          reads().filter(
+            (r) =>
+              r.table === "conversation_handovers" &&
+              r.columns.includes('"to_agent_id"'),
+          ),
+        ).toHaveLength(asks);
+        // The id alone, asked of a row every turn already reads.
+        expect(
+          reads().filter(
+            (r) => handoverId(r) && r.columns.split(",").length <= 2,
+          ),
+        ).toEqual([]);
+      });
 
     test("whether it went on to another agent is one query", async () => {
       const c = await w.conversation();

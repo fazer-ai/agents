@@ -957,7 +957,7 @@ describe.skipIf(!dbUp)("answering at the opening", () => {
         data: {
           modelConfig: {
             ...(modelConfig as object),
-            credentialRef: "vault:1",
+            credentialRef: "vault:999999999",
           },
         },
       });

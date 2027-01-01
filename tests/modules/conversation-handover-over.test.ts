@@ -164,7 +164,7 @@ describe.skipIf(!dbUp)("a handover that is over", () => {
           modelConfig: {
             provider: "openai",
             model: "gpt-4o-mini",
-            credentialRef: "vault:1",
+            credentialRef: "vault:999999999",
           },
         });
         await asks(c);

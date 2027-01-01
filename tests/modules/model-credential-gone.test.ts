@@ -519,7 +519,7 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
           modelConfig: {
             provider: "openai",
             model: "gpt-4o-mini",
-            credentialRef: "vault:1",
+            credentialRef: "vault:999999999",
           },
         },
       });
@@ -576,7 +576,7 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
           modelConfig: {
             provider: "openai",
             model: "gpt-4o-mini",
-            credentialRef: "vault:1",
+            credentialRef: "vault:999999999",
           },
         },
       });
@@ -619,7 +619,7 @@ describe.skipIf(!dbUp)("the model credential is gone", () => {
           provider: "openai-compatible",
           model: "local",
           baseURL: "https://llm.example.com/v1",
-          credentialRef: "vault:1",
+          credentialRef: "vault:999999999",
         },
       },
     });

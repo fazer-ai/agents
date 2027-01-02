@@ -7216,6 +7216,7 @@
               {
                 "enum": [
                   "agent",
+                  "closed:",
                   "team:"
                 ],
                 "type": "string"
@@ -22212,8 +22213,8 @@
                     "type": "string"
                   },
                   "holder": {
-                    "pattern": "^(agent|team:\\d{0,10})$",
-                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+                    "pattern": "^(agent|(team|closed):\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
                     "type": "string"
                   }
                 }
@@ -22231,8 +22232,8 @@
                     "type": "string"
                   },
                   "holder": {
-                    "pattern": "^(agent|team:\\d{0,10})$",
-                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+                    "pattern": "^(agent|(team|closed):\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
                     "type": "string"
                   }
                 }
@@ -22250,8 +22251,8 @@
                     "type": "string"
                   },
                   "holder": {
-                    "pattern": "^(agent|team:\\d{0,10})$",
-                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+                    "pattern": "^(agent|(team|closed):\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
                     "type": "string"
                   }
                 }

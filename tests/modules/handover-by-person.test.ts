@@ -497,7 +497,13 @@ run("a conversation handed over by a person", () => {
             says(c);
             // Chatwoot tells us of its own change before our call is over.
             w.cw.onAssign(() => w.deliver(c, "conversation_updated", ["A"]));
-            expect(await person(c, to)).toEqual(NOW);
+            expect(
+              await person(
+                c,
+                to,
+                status === "resolved" ? "closed:" : undefined,
+              ),
+            ).toEqual(NOW);
             await w.settle();
             expect(w.answers(c.number)).toEqual([to]);
             expect(w.cw.at(c.number)).toMatchObject({
@@ -715,7 +721,7 @@ run("a conversation handed over by a person", () => {
 
     for (const [status, ends] of [
       ["open", "taken-over"],
-      ["resolved", "errors.handoverNotHeld"],
+      ["resolved", "errors.handoverClosed"],
     ] as const)
       test(`while its messages were being read, ${status} by somebody not assigned to it`, async () => {
         const c = await w.conversation();
@@ -781,6 +787,136 @@ run("a conversation handed over by a person", () => {
       expect(await person(c, "B")).toEqual(NOW);
       takes(c);
       await kept(c);
+    });
+  });
+
+  describe("one the team had is closed meanwhile, and stays closed", () => {
+    const CLOSED = { translationKey: "errors.handoverClosed" };
+    const holderOf = async (c: { id: bigint }) =>
+      (
+        await getHandoverOptions(
+          w.ctx,
+          c.id,
+          { makeClient: w.makeClient as never },
+          appDb,
+        )
+      ).holder;
+    const closes = (c: { number: number }) =>
+      w.cw.move(c.number, { status: "resolved" });
+    const stays = async (c: { id: bigint; number: number }) => {
+      await w.deliver(c, "conversation_updated", ["A"]);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+      expect(w.cw.at(c.number).status).toBe("resolved");
+      expect(await requests()).toBe(0);
+    };
+
+    for (const [who, holder] of [
+      ["a colleague", PERSON],
+      ["nobody", NOBODY],
+    ] as const)
+      test(`after the list said ${who} had it: refused, and the list read again lets it be handed over`, async () => {
+        const c = await w.conversation(holder, { status: "open" });
+        says(c);
+        const seen = await holderOf(c);
+        closes(c);
+        await expect(person(c, "B", seen)).rejects.toMatchObject(CLOSED);
+        await stays(c);
+        const again = await holderOf(c);
+        expect(again).toBe(`closed:${holder.id ?? ""}` as SeenHolder);
+        expect(await person(c, "B", again)).toEqual(NOW);
+      });
+
+    test("one closed by the time it is asked for, by a caller that does not say what it saw", async () => {
+      const c = await w.conversation(PERSON, { status: "resolved" });
+      says(c);
+      await expect(person(c, "B")).rejects.toMatchObject(CLOSED);
+      await stays(c);
+    });
+
+    test("closed when it was listed, opened since and closed again: refused", async () => {
+      const c = await w.conversation(NOBODY, { status: "resolved" });
+      says(c);
+      const seen = await holderOf(c);
+      w.cw.move(c.number, { status: "open" });
+      let reads = 0;
+      w.cw.onRead(async () => {
+        reads += 1;
+        if (reads === 2) closes(c);
+      });
+      await expect(person(c, "B", seen)).rejects.toMatchObject(CLOSED);
+      w.cw.onRead(null);
+      await stays(c);
+    });
+
+    for (const said of [true, false])
+      for (const conditional of [true, false])
+        for (const read of [2, 3, 4])
+          test(`as read ${read} is made, ${said ? "with" : "without"} who was seen, ${conditional ? "a Chatwoot that checks as it writes" : "one that does not"}`, async () => {
+            const c = await w.conversation(PERSON, { status: "open" });
+            says(c);
+            const seen = said ? await holderOf(c) : undefined;
+            w.cw.conditionalTransfer(conditional);
+            let reads = 0;
+            w.cw.onRead(async () => {
+              reads += 1;
+              if (reads === read) closes(c);
+            });
+            const done = person(c, "B", seen);
+            await expect(done).rejects.toMatchObject(CLOSED);
+            w.cw.onRead(null);
+            w.cw.conditionalTransfer(true);
+            await stays(c);
+          });
+
+    test("as the write reaches a Chatwoot that checks the status", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      w.cw.onBeforeWrite(() => {
+        w.cw.onBeforeWrite(null);
+        closes(c);
+      });
+      await expect(person(c, "B")).rejects.toMatchObject(CLOSED);
+      await stays(c);
+    });
+  });
+
+  describe("its job finishes it before whoever asked", () => {
+    const jobRuns = async () => {
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId: w.tenantId, kind: "HANDOVER_REQUEST" },
+      });
+      await handoverRequestHandler(row as unknown as ClaimedJob, appDb, {
+        makeClient: w.makeClient as never,
+      });
+    };
+    const before = (run: () => Promise<void>) =>
+      w.cw.onAssign(async () => {
+        w.cw.onAssign(null);
+        await run();
+      });
+
+    for (const waits of [true, false])
+      test(`made, with ${waits ? "a message" : "nothing"} waiting: whoever asked is told so`, async () => {
+        const c = await w.conversation(PERSON, { status: "open" });
+        if (waits) says(c);
+        before(jobRuns);
+        expect(await person(c, "B")).toEqual(waits ? NOW : NEXT);
+        await w.settle();
+        expect(w.answers(c.number)).toEqual(waits ? ["B"] : []);
+      });
+
+    test("the agent was switched off meanwhile: whoever asked is not told it was made", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      before(async () => {
+        await set("B", { enabled: false });
+        await jobRuns();
+      });
+      await expect(person(c, "B")).rejects.toMatchObject({ statusCode: 409 });
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+      expect(w.cw.at(c.number).status).toBe("open");
     });
   });
 

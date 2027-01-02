@@ -7180,6 +7180,7 @@
             {
               "enum": [
                 "agent",
+                "closed:",
                 "team:"
               ],
               "type": "string"

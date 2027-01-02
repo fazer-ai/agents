@@ -264,6 +264,7 @@
     "handoverAgentRedirects": "Este agente só encaminha os clientes desta caixa de entrada para o chat do site.",
     "handoverAgentTestSilent": "Este agente está em modo de teste e não foi ativado nesta conversa com /teste.",
     "handoverAnotherBot": "O bot de outro sistema está com esta conversa.",
+    "handoverClosed": "Esta conversa foi resolvida. Para passá-la mesmo assim, escolha de novo na lista atualizada.",
     "handoverInProgress": "Esta conversa já está sendo passada a um agente.",
     "handoverNoAgent": "Este agente não existe.",
     "handoverNoInboxAgent": "Nenhum agente está vinculado à caixa de entrada desta conversa, então ela não pode ser passada a um.",

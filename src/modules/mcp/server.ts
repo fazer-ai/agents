@@ -4494,7 +4494,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .regex(SEEN_HOLDER)
             .optional()
             .describe(
-              "From the options or the preview: whoever took it since then keeps it.",
+              "From options: who took it since keeps it. Needed if closed.",
             ),
           dry_run: z.boolean().optional(),
         },

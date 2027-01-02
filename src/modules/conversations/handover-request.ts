@@ -32,16 +32,16 @@ import {
   startHandover,
 } from "./handover";
 import type { SeenHolder } from "./handover-options";
-import { type HandoverEnded, recordHandover } from "./handover-record";
+import {
+  type HandoverEnded,
+  handoverEnding,
+  recordHandover,
+} from "./handover-record";
 import { type PersonRefusal, refusalError } from "./handover-refusal";
 import { whyCannotTake } from "./handover-taker";
 import { customerWaitingOn } from "./held-evidence";
 import { releaseHeldConversation } from "./held-release";
-import {
-  handoffConversation,
-  type ReturnToAgentHolder,
-  returnConversationToAgent,
-} from "./service";
+import { handoffConversation, returnConversationToAgent } from "./service";
 import { readUnanswered } from "./unanswered";
 
 // A PERSON HANDS A CONVERSATION TO AN AGENT (docs/chatwoot.md, "A handover a person asks for"). One an
@@ -178,11 +178,11 @@ export async function handOverByPerson(
   // Again when the conversation changed hands between being read and being written.
   for (let attempt = 0; attempt < 3; attempt++) {
     const live = await readLive(at);
-    if (left(had ?? (seen === undefined ? live : asSeen(seen)), live)) {
-      // Closed since: nobody has it to keep it.
-      if (live.status === "resolved") throw refusalError("not-held-by-us");
+    // One that is closed is handed over only by who saw it closed.
+    if (closed(had ?? (seen === undefined ? null : asSeen(seen)), live))
+      throw refusalError("closed");
+    if (left(had ?? (seen === undefined ? live : asSeen(seen)), live))
       return taken(fromAgentId);
-    }
     had ??= live;
     const now = await scoped(at, async (db) => {
       const conv = await lockToHandOver(db, conversationDbId, toAgentId);
@@ -253,21 +253,25 @@ type Held = Pick<
 function asSeen(seen: SeenHolder): Held {
   if (seen === "agent")
     return { status: "pending", assigneeType: null, assigneeId: null };
-  const id = seen.slice("team:".length);
+  const [who, id = ""] = seen.split(":");
   return {
-    status: "open",
+    status: who === "closed" ? "resolved" : "open",
     assigneeType: id === "" ? null : "User",
     assigneeId: id === "" ? null : Number(id),
   };
 }
 
 // Whether a person other than who had the conversation has it.
-const tookIt = (had: ReturnToAgentHolder, live: Held): boolean =>
+const tookIt = (had: Held, live: Held): boolean =>
   live.assigneeType === "User" &&
   (had.assigneeType !== "User" || had.assigneeId !== live.assigneeId);
 
-// The same, or whoever it was with the agents for is gone from them: a person can open a conversation, or
-// close it, without being assigned to it.
+// Closed since, by whoever it was. To hand it over would open it again with nobody having asked for that.
+const closed = (had: Held | null, live: Held): boolean =>
+  live.status === "resolved" && had?.status !== "resolved";
+
+// The same, or whoever it was with the agents for is gone from them: a person can open a conversation
+// without being assigned to it.
 const left = (had: Held, live: Held): boolean =>
   tookIt(had, live) || (had.status === "pending" && live.status !== "pending");
 
@@ -350,7 +354,7 @@ async function bringBack(
   p: {
     requestId: bigint;
     toAgentId: bigint;
-    had: ReturnToAgentHolder;
+    had: Held;
     taken: () => Promise<PersonHandover>;
   },
 ): Promise<PersonHandover> {
@@ -372,6 +376,7 @@ async function bringBack(
       p.had,
       undefined,
       {
+        closed: p.had.status === "resolved",
         canTake: () =>
           scoped(at, async (db) => {
             const conv = await lockToHandOver(
@@ -406,6 +411,7 @@ async function bringBack(
       const conflict = err instanceof ChatwootStatusConflictError;
       if (conflict) {
         const live = await readLive(at).catch(() => null);
+        if (live && closed(p.had, live)) throw refusalError("closed");
         if (live && tookIt(p.had, live)) return p.taken();
       }
       // A refusal of ours is said to whoever asked, as any other.
@@ -420,6 +426,7 @@ async function bringBack(
             to: p.toAgentId,
             requestedByUserId: ctx.userId,
             answersNow: false,
+            requestId: p.requestId,
           },
         );
       throw conflict ? refusalError("not-held-by-us") : err;
@@ -459,6 +466,36 @@ class NotBackYet extends Error {}
 // over, whatever it is: the job tries it again.
 type Finished = PersonHandover | { refused: PersonRefusal };
 
+// How a request somebody else ended, ended. They write it right after the request is gone, so it is waited
+// for. Without it, whoever asked is told who has the conversation now.
+async function endedElsewhere(
+  at: At,
+  requestId: bigint,
+  toAgentId: bigint,
+): Promise<Finished> {
+  for (let i = 0; i < 10; i++) {
+    const how = await scoped(at, (db) =>
+      handoverEnding(db, at.conversationDbId, requestId),
+    );
+    if (how?.result === "handed_over")
+      return { outcome: "handed-over", answersNow: how.answersNow };
+    if (how?.result === "taken_over")
+      return { outcome: "taken-over", answersNow: false };
+    if (how) return { refused: "not-held-by-us" };
+    await Bun.sleep(100);
+  }
+  const conv = await scoped(at, (db) =>
+    lockToHandOver(db, at.conversationDbId, toAgentId),
+  );
+  return {
+    outcome:
+      conv?.ours && conv.responder.agentId === toAgentId
+        ? "handed-over"
+        : "taken-over",
+    answersNow: false,
+  };
+}
+
 // What is left once the conversation is back: the agent owes what the customer waits for, and the request is
 // over. Run by whoever asked, and again by the job when that process died: the request's own row, deleted in
 // the same transaction, is what says it is still to do.
@@ -474,19 +511,7 @@ async function finish(
   const request = await scoped(at, (db) =>
     db.handoverRequest.findUnique({ where: { id: requestId } }),
   );
-  // Ended by somebody else meanwhile, who wrote how. Whoever asked is told who has it now.
-  if (request === null) {
-    const conv = await scoped(at, (db) =>
-      lockToHandOver(db, conversationDbId, o.toAgentId ?? 0n),
-    );
-    return {
-      outcome:
-        conv?.ours && conv.responder.agentId === o.toAgentId
-          ? "handed-over"
-          : "taken-over",
-      answersNow: false,
-    };
-  }
+  if (request === null) return endedElsewhere(at, requestId, o.toAgentId ?? 0n);
   const { toAgentId: chosenId } = request;
   const ended = async (
     result: HandoverEnded["result"],
@@ -498,6 +523,7 @@ async function finish(
       to: chosenId ?? { id: null, name: request.toAgentName },
       requestedByUserId: request.requestedByUserId,
       answersNow,
+      requestId,
     });
   // Whoever deletes the row is the one that says how it ended.
   const end = async (result: HandoverEnded["result"]): Promise<void> => {
@@ -527,18 +553,15 @@ async function finish(
     async (
       db,
     ): Promise<
-      | {
-          owed: number[];
-          byNow: boolean;
-          instead: PersonRefusal | "another" | null;
-        }
+      | { owed: number[]; instead: PersonRefusal | "another" | null }
+      | { elsewhere: true }
       | { refused: PersonRefusal }
       | { left: "taken_over" | "agent_unable" }
     > => {
       const conv = await lockToHandOver(db, conversationDbId, chosenId ?? 0n);
       const [row] = await db.$queryRaw<Array<{ handover_id: bigint | null }>>`
       SELECT handover_id FROM handover_requests WHERE id = ${requestId} FOR UPDATE`;
-      if (row === undefined) return { owed: [], byNow: true, instead: null };
+      if (row === undefined) return { elsewhere: true };
       // Past its time, one that is with another vendor's bot, or in an inbox nobody answers, is over.
       if (over && (conv === null || conv.responder.agentId === null))
         return { left: "agent_unable" };
@@ -591,9 +614,10 @@ async function finish(
               askedBy,
             });
       await db.handoverRequest.delete({ where: { id: requestId } });
-      return { owed, byNow: false, instead };
+      return { owed, instead };
     },
   );
+  if ("elsewhere" in done) return endedElsewhere(at, requestId, chosenId ?? 0n);
   if ("owed" in done) {
     if (done.instead === "another") {
       await ended("taken_over");
@@ -604,7 +628,7 @@ async function finish(
       return { refused: done.instead };
     }
     const answersNow = done.owed.length > 0;
-    if (!done.byNow) await ended("handed_over", answersNow);
+    await ended("handed_over", answersNow);
     return { outcome: "handed-over", answersNow };
   }
   if ("left" in done) {
@@ -677,6 +701,7 @@ export async function handoverRequestHandler(
           to: request.toAgentId ?? { id: null, name: request.toAgentName },
           requestedByUserId: request.requestedByUserId,
           answersNow: false,
+          requestId,
         },
       );
     return { outcome: "done" };

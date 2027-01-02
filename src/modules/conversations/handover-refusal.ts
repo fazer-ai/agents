@@ -15,6 +15,8 @@ export type PersonRefusal =
   // Its bot is not on the inbox, so nothing of a conversation there would reach an agent.
   | "inbox-not-attached"
   | "another-bot"
+  // Nobody said it was closed when the agent was chosen.
+  | "closed"
   // Somebody else's is not over yet.
   | "in-progress";
 
@@ -75,6 +77,10 @@ export const HANDOVER_REFUSALS: Record<
   "another-bot": [
     "The bot of another system has this conversation.",
     "errors.handoverAnotherBot",
+  ],
+  closed: [
+    "This conversation was closed. To hand it over all the same, choose again from the updated list.",
+    "errors.handoverClosed",
   ],
   "in-progress": [
     "This conversation is already being handed to an agent.",

@@ -30,9 +30,10 @@ export interface HandoverOption {
 }
 
 // Who has a conversation, as it goes back with the handover: `agent`, or `team:` and the id of the person in
-// Chatwoot, if any. So a person who takes it while the choice is being made is told from the one who was there.
-export type SeenHolder = "agent" | `team:${number | ""}`;
-export const SEEN_HOLDER = /^(agent|team:\d{0,10})$/;
+// Chatwoot, if any, or `closed:` and the same when it is resolved. So a person who takes it, or closes it,
+// while the choice is being made is told from the one who was there.
+export type SeenHolder = "agent" | `${"team" | "closed"}:${number | ""}`;
+export const SEEN_HOLDER = /^(agent|(team|closed):\d{0,10})$/;
 
 export interface HandoverOptions {
   // Why none can be chosen, or null.
@@ -143,7 +144,7 @@ export async function getHandoverOptions(
               : null,
     withTeam,
     holder: withTeam
-      ? `team:${conv.assigneeType === "User" ? (conv.assigneeId ?? "") : ""}`
+      ? `${conv.status === "resolved" ? "closed" : "team"}:${conv.assigneeType === "User" ? (conv.assigneeId ?? "") : ""}`
       : "agent",
     first: await whatHappensFirst(),
     agents: options,

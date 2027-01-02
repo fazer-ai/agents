@@ -2574,6 +2574,8 @@ export interface AutomaticHandBack {
 }
 
 export interface ChosenAgent {
+  // Whether it was resolved already as the person asked. One resolved since is refused.
+  closed: boolean;
   // Throws the refusal when the agent cannot take the conversation.
   canTake: () => Promise<void>;
   // Asked last before the first write. That write is refused with ChatwootStatusConflictError when the
@@ -2760,7 +2762,12 @@ export async function returnConversationToAgent(
     (live === null || live.status !== expectedStatus || newHolder !== null)
   )
     throw new ChatwootStatusConflictError(conv.chatwootConversationId);
-  if (chosen && (live === null || newHolder !== null))
+  if (
+    chosen &&
+    (live === null ||
+      newHolder !== null ||
+      (live.status === "resolved" && !chosen.closed))
+  )
     throw new ChatwootStatusConflictError(conv.chatwootConversationId);
   // The status the write is conditional on.
   const onlyFrom = expectedStatus ?? (chosen ? live?.status : undefined);

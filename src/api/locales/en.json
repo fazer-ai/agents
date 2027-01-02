@@ -264,6 +264,7 @@
     "handoverAgentRedirects": "This agent only sends the customers of this inbox to the web chat.",
     "handoverAgentTestSilent": "This agent is in test mode and was not activated in this conversation with /teste.",
     "handoverAnotherBot": "The bot of another system has this conversation.",
+    "handoverClosed": "This conversation was closed. To hand it over all the same, choose again from the updated list.",
     "handoverInProgress": "This conversation is already being handed to an agent.",
     "handoverNoAgent": "This agent does not exist.",
     "handoverNoInboxAgent": "No agent is bound to the inbox of this conversation, so it cannot be handed to one.",

@@ -32,6 +32,8 @@ export interface HandoverEnded {
   requestedByUserId: bigint | null;
   // Whether the customer had a message waiting for the agent.
   answersNow: boolean;
+  // Of a conversation the team had, which whoever asked and the job can both end.
+  requestId?: bigint;
 }
 
 interface Named {
@@ -94,6 +96,9 @@ export async function recordHandover(
     requestedByUserId:
       requestedByUserId === null ? null : String(requestedByUserId),
     answersNow,
+    ...(ended.requestId === undefined
+      ? {}
+      : { requestId: String(ended.requestId) }),
   };
   await writeFlowEvent(
     {
@@ -129,6 +134,28 @@ export async function recordHandover(
         answersNow,
       },
     });
+}
+
+// How the request ended, or null when that is not written.
+export async function handoverEnding(
+  db: ScopedDb,
+  conversationDbId: bigint,
+  requestId: bigint,
+): Promise<{ result: HandoverResult; answersNow: boolean } | null> {
+  const line = await db.executionLog.findFirst({
+    where: {
+      conversationId: conversationDbId,
+      stage: "handover",
+      detail: { path: ["requestId"], equals: String(requestId) },
+    },
+    orderBy: { id: "desc" },
+    select: { detail: true },
+  });
+  const d = (line?.detail ?? {}) as Record<string, unknown>;
+  const result = HANDOVER_RESULTS.find((r) => r === d.result);
+  return result === undefined
+    ? null
+    : { result, answersNow: d.answersNow === true };
 }
 
 function namedOf(value: unknown): Named | null {

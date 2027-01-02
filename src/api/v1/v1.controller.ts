@@ -88,6 +88,7 @@ import { getTenant, listTenants, type TenantUpdate } from "./tenants.service";
 // translate('errors.returnConversationMoved', 'This conversation moved to another inbox while it was being returned; try again.')
 // translate('errors.returnResponderChanged', 'The responder of this inbox changed while the conversation was being returned; try again.')
 // translate('errors.handoverNotTheResponder', 'Another agent took this conversation while it was being handed over. Try again.')
+// translate('errors.handoverClosed', 'This conversation was closed. To hand it over all the same, choose again from the updated list.')
 // translate('errors.handoverNotHeld', 'This conversation changed while it was being handed over. Try again.')
 // translate('errors.handoverSameAgent', 'This agent already has the conversation.')
 // translate('errors.handoverNoAgent', 'This agent does not exist.')
@@ -799,7 +800,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           t.String({
             pattern: SEEN_HOLDER.source,
             description:
-              "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+              "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
           }),
         ),
       }),

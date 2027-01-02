@@ -818,6 +818,7 @@ describe("both languages answer, and answer differently", () => {
     "handoverAgentRedirects",
     "handoverAgentTestSilent",
     "handoverAnotherBot",
+    "handoverClosed",
     "handoverInProgress",
     "handoverNoAgent",
     "handoverNoInboxAgent",

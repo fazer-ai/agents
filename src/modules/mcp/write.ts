@@ -80,7 +80,7 @@ import {
 import type { TokenConfigInput } from "@/modules/vault/token-config";
 import { keepCallsSystemFields } from "@/modules/voice-call/settings";
 import { vaultCreateUrl, vaultFillUrl } from "./console-links";
-import { hasScope, type VerifiedToken } from "./oauth/tokens";
+import { API_KEY_CLIENT, hasScope, type VerifiedToken } from "./oauth/tokens";
 
 // MCP write tools, the privileged half of the MCP surface (docs/mcp.md):
 //   - scope: mcp:write is REQUIRED;
@@ -154,6 +154,9 @@ export function ctxOf(principal: VerifiedToken): TenantContext {
     // here used to pass `actorType: "mcp"` to its own audit call one layer up; a service reached
     // through this context would otherwise record the operator as a browser session.
     actorType: "mcp",
+    ...(principal.clientId === API_KEY_CLIENT
+      ? { byApiKey: true as const }
+      : {}),
   };
 }
 

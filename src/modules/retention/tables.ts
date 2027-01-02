@@ -220,6 +220,9 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = {
   conversation_handovers: {
     kept: "the last one says who answers its conversation, and it goes with the conversation",
   },
+  handover_requests: {
+    kept: "one while a handover is being made, deleted as it is made or given up",
+  },
   handover_messages: {
     kept: "no row means nobody owes the message any more, and it goes with the conversation",
   },

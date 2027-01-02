@@ -105,6 +105,9 @@ export async function issueAccessToken(
   return { token, jti, expiresIn: ttlS };
 }
 
+// The `clientId` of a principal that came with an API key instead of an OAuth token.
+export const API_KEY_CLIENT = "api-key";
+
 export interface VerifiedToken {
   userId: bigint;
   tenantId: bigint | null;
@@ -211,7 +214,7 @@ export function mcpPrincipalFromApiKey(p: ApiKeyPrincipal): VerifiedToken {
     tenantId: p.tenantId,
     role: p.role,
     scopes: scopesForRole(p.role),
-    clientId: "api-key",
+    clientId: API_KEY_CLIENT,
     jti: `api-key:${p.apiKeyId.toString()}`,
   };
 }

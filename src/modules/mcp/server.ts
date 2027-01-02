@@ -28,6 +28,7 @@ import {
   ranged,
 } from "@/modules/agents/settings-schema";
 import { exportAgent } from "@/modules/agents/transfer";
+import { SEEN_HOLDER } from "@/modules/conversations/handover-options";
 import { listConversations } from "@/modules/conversations/service";
 import { COLUMN_TYPES } from "@/modules/data-tables/columns";
 import {
@@ -113,6 +114,7 @@ import {
   codeToolList,
   codeToolSchema,
   conversationGet,
+  conversationHandoverOptions,
   conversationMessages,
   documentStarterList,
   documentTemplateGet,
@@ -207,6 +209,7 @@ import {
 import {
   conversationDecisionsTest,
   conversationHandoff,
+  conversationHandover,
   conversationReengage,
   conversationReturn,
   conversationStatus,
@@ -1781,6 +1784,19 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { conversation_id: string }, eff) =>
         writeContent(await conversationGet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "conversation_handover_options",
+      {
+        description:
+          "The agents for conversation_handover, each with the reason it cannot take this conversation (null when it can), and what the chosen one does first.",
+        inputSchema: { conversation_id: z.string() },
+      },
+      async (args: { conversation_id: string }, eff) =>
+        writeContent(await conversationHandoverOptions(eff, args)),
     );
 
     registerTenantTool(
@@ -4461,6 +4477,37 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { conversation_id: string; dry_run?: boolean }, eff) =>
         writeContent(await conversationReturn(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "conversation_handover",
+      {
+        description:
+          "Hand a conversation to another agent (not a person), which answers it from now on; the inbox's own agent gives it back. Pick from conversation_handover_options. Previews and acts ONLY when dry_run is false.",
+        inputSchema: {
+          conversation_id: z.string(),
+          agent_id: z.string(),
+          holder: z
+            .string()
+            .regex(SEEN_HOLDER)
+            .optional()
+            .describe(
+              "From options: who took it since keeps it. Needed if closed.",
+            ),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (
+        args: {
+          conversation_id: string;
+          agent_id: string;
+          holder?: string;
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await conversationHandover(eff, args)),
     );
 
     registerTenantTool(

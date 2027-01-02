@@ -2908,6 +2908,87 @@
               }
             ]
           },
+          "handover": {
+            "anyOf": [
+              {
+                "properties": {
+                  "inboxAgent": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Named"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "requestedBy": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "requestedByApiKey": {
+                    "type": "boolean"
+                  },
+                  "since": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "inboxAgent",
+                  "requestedBy",
+                  "requestedByApiKey",
+                  "since"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handoverInProgress": {
+            "anyOf": [
+              {
+                "properties": {
+                  "agent": {
+                    "$ref": "#/components/schemas/Named"
+                  },
+                  "requestedBy": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "requestedByApiKey": {
+                    "type": "boolean"
+                  },
+                  "since": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent",
+                  "requestedBy",
+                  "requestedByApiKey",
+                  "since"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "heldByAnotherParty": {
             "type": "boolean"
           },
@@ -3026,6 +3107,8 @@
           "chatwootConversationId",
           "contact",
           "followUp",
+          "handover",
+          "handoverInProgress",
           "heldByAnotherParty",
           "id",
           "inbox",
@@ -3462,6 +3545,16 @@
               }
             ]
           },
+          "handover": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandoverRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -3481,6 +3574,7 @@
               "decision",
               "event",
               "followup",
+              "handover",
               "opening",
               "redirect",
               "reminder",
@@ -3582,6 +3676,7 @@
           "fullOutputChars",
           "fullOutputCut",
           "fullOutputStatus",
+          "handover",
           "id",
           "integrationName",
           "kind",
@@ -7050,6 +7145,162 @@
         ],
         "type": "object"
       },
+      "HandoverOption": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ofInbox": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bot-unreadable",
+                  "cannot-run",
+                  "no-bot",
+                  "not-checked",
+                  "off",
+                  "only-redirects",
+                  "only-watches",
+                  "outside-schedule",
+                  "same-agent",
+                  "test-mode",
+                  "voice-agent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "ofInbox",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "HandoverOptions": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/HandoverOption"
+            },
+            "type": "array"
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "enum": [
+                  "another-bot",
+                  "in-progress",
+                  "inbox-not-attached",
+                  "no-inbox-agent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first": {
+            "enum": [
+              "answers-now",
+              "being-answered",
+              "unknown",
+              "waits-for-next"
+            ],
+            "type": "string"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent",
+                  "closed:",
+                  "team:"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "withTeam": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agents",
+          "blocked",
+          "first",
+          "holder",
+          "withTeam"
+        ],
+        "type": "object"
+      },
+      "HandoverRecord": {
+        "properties": {
+          "answersNow": {
+            "type": "boolean"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Named"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requestedBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requestedByApiKey": {
+            "type": "boolean"
+          },
+          "result": {
+            "enum": [
+              "agent_unable",
+              "given_up",
+              "handed_over",
+              "not_made",
+              "taken_over"
+            ],
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/Named"
+          }
+        },
+        "required": [
+          "answersNow",
+          "from",
+          "requestedBy",
+          "requestedByApiKey",
+          "result",
+          "to"
+        ],
+        "type": "object"
+      },
       "HealthReport": {
         "properties": {
           "latency": {
@@ -9066,6 +9317,28 @@
           "name",
           "nodes",
           "settings"
+        ],
+        "type": "object"
+      },
+      "Named": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
         ],
         "type": "object"
       },
@@ -21870,6 +22143,233 @@
           }
         },
         "operationId": "postV1ConversationsByIdReturn"
+      }
+    },
+    "/v1/conversations/{id}/handover-options": {
+      "get": {
+        "summary": "List the agents a conversation can be handed to",
+        "description": "Every agent of the workspace, each with the reason it cannot take the conversation now (null when it can), why none can (`blocked`), and what the chosen one does first: answers now, waits for the customer's next message, or follows a reply already going out. Reads the conversation from Chatwoot.",
+        "tags": [
+          "Conversations"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Conversation primary key (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "options": {
+                      "$ref": "#/components/schemas/HandoverOptions"
+                    }
+                  },
+                  "required": [
+                    "instance",
+                    "options"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "operationId": "getV1ConversationsByIdHandover-options"
+      }
+    },
+    "/v1/conversations/{id}/handover": {
+      "post": {
+        "summary": "Hand a conversation to another agent",
+        "description": "Another agent answers this conversation from now on, at once when the customer has a message waiting (`answersNow`). `outcome` is `handed-over`, `taken-over` when somebody took the conversation meanwhile and keeps it, or `in-progress` when Chatwoot did not answer and it is finished in the background. Refused with the reason when the agent cannot answer there now.",
+        "tags": [
+          "Conversations"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Conversation primary key (BigInt serialized as a decimal string).",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "agentId"
+                ],
+                "properties": {
+                  "agentId": {
+                    "description": "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
+                    "type": "string"
+                  },
+                  "holder": {
+                    "pattern": "^(agent|(team|closed):\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "agentId"
+                ],
+                "properties": {
+                  "agentId": {
+                    "description": "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
+                    "type": "string"
+                  },
+                  "holder": {
+                    "pattern": "^(agent|(team|closed):\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "agentId"
+                ],
+                "properties": {
+                  "agentId": {
+                    "description": "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
+                    "type": "string"
+                  },
+                  "holder": {
+                    "pattern": "^(agent|(team|closed):\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`). A resolved conversation is refused without it, and so is one resolved since then.",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "answersNow": {
+                      "type": "boolean"
+                    },
+                    "instance": {
+                      "properties": {
+                        "instanceId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instanceId",
+                        "name",
+                        "version"
+                      ],
+                      "type": "object"
+                    },
+                    "outcome": {
+                      "enum": [
+                        "handed-over",
+                        "in-progress",
+                        "taken-over"
+                      ],
+                      "type": "string"
+                    },
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "answersNow",
+                    "instance",
+                    "outcome",
+                    "success"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "operationId": "postV1ConversationsByIdHandover"
       }
     },
     "/v1/conversations/{id}/reengage": {
@@ -56323,8 +56823,8 @@
                       "type": "object"
                     },
                     "stages": {
-                      "maxItems": 29,
-                      "minItems": 29,
+                      "maxItems": 30,
+                      "minItems": 30,
                       "prefixItems": [
                         {
                           "enum": [
@@ -56461,6 +56961,12 @@
                         {
                           "enum": [
                             "handoff"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "enum": [
+                            "handover"
                           ],
                           "type": "string"
                         },

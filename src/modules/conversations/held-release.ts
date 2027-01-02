@@ -454,6 +454,8 @@ export async function releaseHeldConversation(p: {
     late: boolean;
     owed?: true;
     note?: string;
+    // Asked again right before the write: the caller's own reason for nobody of ours answering it.
+    still?: () => Promise<boolean>;
     // Handed to another agent, and the inbox's was asked to answer in its place and cannot.
     inboxAgentTried?: boolean;
   };
@@ -467,7 +469,8 @@ export async function releaseHeldConversation(p: {
     const held = await readHeld(tenantId, p.conversationDbId, base, p);
     if (held === null || !p.unanswered || held.destination !== "stays")
       return held;
-    const { messageId, late, owed } = p.unanswered;
+    const { messageId, late, owed, still } = p.unanswered;
+    if (still && !(await still())) return held;
     const waits = owed
       ? await runScopedOn(base, ctx, (db) =>
           stillOwes(db, held.id, late || inDoubt),

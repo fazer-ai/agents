@@ -8,6 +8,7 @@ import clientEn from "@/client/locales/en.json";
 import clientPt from "@/client/locales/pt-BR.json";
 import * as errorsModule from "@/lib/errors";
 import { AppError } from "@/lib/errors";
+import { HANDOVER_REFUSALS } from "@/modules/conversations/handover-refusal";
 import { expectWaiverLedger } from "@/tests/utils/ledger";
 
 // The guard for the three blind spots of `ErrorTranslationKey` (src/lib/errors.ts): an
@@ -807,6 +808,26 @@ describe("both languages answer, and answer differently", () => {
     "promptConditionTag",
     "promptConditionUnavailable",
     "promptConditionVariable",
+    // A table from the reason an agent cannot take a conversation to its sentence and key
+    // (src/modules/conversations/handover-refusal.ts), compared below.
+    "handoverAgentBotUnreadable",
+    "handoverAgentCannotRun",
+    "handoverAgentNoBot",
+    "handoverAgentNotChecked",
+    "handoverAgentObserves",
+    "handoverAgentOff",
+    "handoverAgentOutOfHours",
+    "handoverAgentRedirects",
+    "handoverAgentTestSilent",
+    "handoverAnotherBot",
+    "handoverClosed",
+    "handoverInProgress",
+    "handoverNoAgent",
+    "handoverNoInboxAgent",
+    "handoverNotHeld",
+    "handoverNotTheResponder",
+    "handoverSameAgent",
+    "handoverVoiceAgent",
     // A LITERAL NEITHER READER CAN SPAN: a template message holding a nested template
     // (src/modules/business-hours/service.ts writes `${x ? `${a}..${b}` : c}`), so the literal
     // reader's `[^`]*` stops at the inner backtick and the computed reader skips it for starting
@@ -839,6 +860,15 @@ describe("both languages answer, and answer differently", () => {
       [...UNSEEN_BY_THE_READER].sort(),
     );
     expect(unseenGiven(seen)).toEqual([...UNSEEN_BY_THE_READER].sort());
+  });
+
+  test("a refused handover says what its catalog entry says", () => {
+    const sentences = Object.values(HANDOVER_REFUSALS);
+    expect(sentences).not.toEqual([]);
+    for (const [message, key] of sentences)
+      expect((apiEn.errors as Record<string, string>)[key.slice(7)]).toBe(
+        message,
+      );
   });
 
   test("the grandfathered list only names keys that still offend", async () => {

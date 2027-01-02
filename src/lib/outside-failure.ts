@@ -19,6 +19,12 @@ function* chainOf(error: unknown): Generator<Error> {
 const DATABASE_CLASS =
   /^(?:PrismaClient\w*Error|DriverAdapterError|DatabaseError)$/;
 
+export function isDatabaseError(error: unknown): boolean {
+  for (const one of chainOf(error))
+    if (DATABASE_CLASS.test(one.constructor.name)) return true;
+  return false;
+}
+
 // A query that failed, or a mistake in the code. Work of ours can run inside an outbound call (renewing
 // a token, a fence read from the database). `fetch` raises its network failures as a TypeError too,
 // always with a `code`, which a mistake in the code does not have.

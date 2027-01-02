@@ -16,6 +16,7 @@ import {
   claimOwed,
   dispenseOwed,
   owedAmong,
+  owedIds,
   type ReplyingAs,
 } from "./owed";
 
@@ -367,6 +368,17 @@ export async function claimReplyBurst(params: {
         messageIds: wanted,
       });
       const ids = wanted.filter((m) => !owed.has(m));
+      // Left owed since this turn read the page, below what it answers: answered by this reply, it would be
+      // answered again by the job that has it. The next run answers both in one.
+      if (
+        row.last !== null &&
+        params.as != null &&
+        ids.length > 0 &&
+        (await owedIds(db, params.conversationDbId)).some(
+          (m) => !owed.has(m) && m < Math.max(...wanted),
+        )
+      )
+        return { won: false, reason: "partial" };
       const claiming = {
         conversationDbId: params.conversationDbId,
         reply: params.reply ?? null,

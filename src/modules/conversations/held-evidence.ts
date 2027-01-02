@@ -40,12 +40,28 @@ export const isSigned = (
 ): boolean => signs(messageAuthor(m, provider));
 
 // Somebody's reply, a bot's or a person's.
-const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>
+export const isReply = (
+  m: ChatwootMessageRow,
+  provider: string | null,
+): boolean =>
   !m.isReaction &&
   !m.imported &&
   !m.failed &&
   !m.externalError &&
   signs(outboundAuthor(m, provider));
+
+// The customer's messages above `after` with no reply after them, off the page that was read.
+export function unansweredIn(
+  page: readonly ChatwootMessageRow[],
+  provider: string | null,
+  after: number,
+): number[] {
+  const from = Math.max(
+    after,
+    page.findLast((m) => isReply(m, provider))?.id ?? 0,
+  );
+  return page.filter((m) => m.id > from && fromCustomer(m)).map((m) => m.id);
+}
 
 // The id of the message the customer waits on, or null. Throws when Chatwoot cannot be asked.
 export async function customerWaitingOn(p: {

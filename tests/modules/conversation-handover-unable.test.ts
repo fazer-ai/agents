@@ -202,7 +202,10 @@ describe.skipIf(!dbUp)("handed to an agent that cannot run", () => {
         });
         await w.write(c, "oi");
         await w.settle();
-        expect(refused).toEqual({ ok: false, reason: "cannot-answer" });
+        expect(refused).toEqual({
+          ok: false,
+          reason: name === "no bot here" ? "no-bot" : "cannot-run",
+        });
         expect(w.answers(c.number)).toEqual(["A"]);
       });
 

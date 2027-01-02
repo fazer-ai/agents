@@ -83,6 +83,7 @@ import {
 import { DecisionsTestButton } from "./DecisionsTestModal";
 import { DecisionTickMarker } from "./DecisionTickMarker";
 import { type DecisionTickView, previousDecisionTicks } from "./decisionTick";
+import { HandoverButton } from "./HandoverModal";
 
 // Eden-derived types for the dynamic /conversations/:id routes (metadata shell + the separate
 // thread, fetched independently so a slow Chatwoot only spins the messages area).
@@ -522,7 +523,75 @@ function TrailMarker({
   if (entry.kind === "decision") {
     return <DecisionTickMarker entry={entry} previous={previous} />;
   }
+  if (entry.kind === "handover") return <HandoverMarker entry={entry} />;
   return <ActivityTrailMarker entry={entry} />;
+}
+
+// A handover a person asked for: who asked, between which agents and, when it was not made, why.
+// Dated like Chatwoot's own lines about who has the conversation, which it stands among.
+function HandoverMarker({ entry }: { entry: TrailEntry }) {
+  const { t, i18n } = useTranslation();
+  const h = entry.handover;
+  if (!h) return null;
+  const names = {
+    who: h.requestedByApiKey
+      ? t("conversation.trail.handover.apiKey", "An API key")
+      : (h.requestedBy ?? t("conversation.trail.handover.someone", "Someone")),
+    from: h.from?.name ?? "",
+    to: h.to.name,
+  };
+  const label =
+    h.result === "taken_over"
+      ? t(
+          "conversation.trail.handover.takenOver",
+          "{{who}} asked to hand the conversation to {{to}}, and someone took it first",
+          names,
+        )
+      : h.result === "agent_unable"
+        ? t(
+            "conversation.trail.handover.agentUnable",
+            "{{who}} asked to hand the conversation to {{to}}, which could no longer answer",
+            names,
+          )
+        : h.result === "given_up"
+          ? t(
+              "conversation.trail.handover.givenUp",
+              "{{who}} asked to hand the conversation to {{to}}, and it could not be finished for hours. Check whether the customer was answered",
+              names,
+            )
+          : h.result === "not_made"
+            ? t(
+                "conversation.trail.handover.notMade",
+                "{{who}} asked to hand the conversation to {{to}}, and Chatwoot did not bring it back",
+                names,
+              )
+            : h.from
+              ? t(
+                  "conversation.trail.handover.made",
+                  "{{who}} handed the conversation from {{from}} to {{to}}",
+                  names,
+                )
+              : t(
+                  "conversation.trail.handover.madeFromTeam",
+                  "{{who}} handed the conversation from the team to {{to}}",
+                  names,
+                );
+  const made = h.result === "handed_over";
+  return (
+    <div
+      data-testid="handover-marker"
+      className="text-text-muted flex items-center justify-center gap-1.5 text-center text-xs"
+    >
+      <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span>
+        {label} · {new Date(entry.at).toLocaleString(i18n.language)}
+      </span>
+      <span aria-hidden="true">·</span>
+      <span className={made ? "text-success" : "text-warning"}>
+        {made ? "✓" : "✗"}
+      </span>
+    </div>
+  );
 }
 
 // What a cut tool result says about the whole one, so the cut copy is never read as the whole thing
@@ -1441,6 +1510,14 @@ export function ConversationDetailPage() {
     return () => clearInterval(iv);
   }, [loadMeta]);
 
+  // Nothing tells the page that a handover left to its job is over.
+  const beingHanded = conv?.handoverInProgress != null;
+  useEffect(() => {
+    if (!beingHanded) return;
+    const iv = setInterval(() => void loadMeta({ background: true }), 5_000);
+    return () => clearInterval(iv);
+  }, [beingHanded, loadMeta]);
+
   // Clear all transient timers on unmount so none fire into a dead component.
   useEffect(() => {
     return () => {
@@ -1883,6 +1960,52 @@ export function ConversationDetailPage() {
                     </span>
                   ) : null}
                 </p>
+                {conv.handoverInProgress ? (
+                  <p
+                    role="status"
+                    data-testid="handover-in-progress"
+                    className="text-warning mt-1 flex items-center gap-1.5 text-xs"
+                  >
+                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t(
+                      "conversation.handover.beingHanded",
+                      "Being handed to {{agent}}. Chatwoot has not confirmed yet.",
+                      { agent: conv.handoverInProgress.agent.name },
+                    )}
+                  </p>
+                ) : conv.handover ? (
+                  <p
+                    data-testid="handover-in-force"
+                    className="text-text-secondary mt-1 flex flex-wrap items-center gap-1.5 text-xs"
+                  >
+                    <ArrowRightLeft
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {conv.handover.inboxAgent
+                      ? t(
+                          "conversation.handover.since",
+                          "Answering here since {{when}}, in place of {{agent}}",
+                          {
+                            when: formatRunAt(
+                              conv.handover.since,
+                              i18n.language,
+                            ),
+                            agent: conv.handover.inboxAgent.name,
+                          },
+                        )
+                      : t(
+                          "conversation.handover.sinceOnly",
+                          "Answering here since {{when}}",
+                          {
+                            when: formatRunAt(
+                              conv.handover.since,
+                              i18n.language,
+                            ),
+                          },
+                        )}
+                  </p>
+                ) : null}
                 {conv.contact && (
                   <p className="mt-1 flex items-center gap-1.5 text-xs">
                     <span
@@ -1966,6 +2089,17 @@ export function ConversationDetailPage() {
                       <UserCheck className="h-4 w-4" aria-hidden="true" />
                       {t("conversation.handoff", "Handoff to human")}
                     </Button>
+                  )}
+                  {conv.agentId !== null && (
+                    <HandoverButton
+                      conversationId={id}
+                      disabled={busy || beingHanded}
+                      onDone={() => {
+                        setOfferReengage(false);
+                        void loadMeta({ background: true });
+                        void loadMessages({ background: true });
+                      }}
+                    />
                   )}
                   {noResponder !== null && (
                     <span className="text-text-muted inline-flex items-center gap-1 text-xs">

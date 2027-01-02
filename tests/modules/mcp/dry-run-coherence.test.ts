@@ -148,6 +148,18 @@ const TABLE: Record<string, Row> = {
     pastOwnership:
       "read, not measurable here: past the existence check `handoffConversation` decides nothing locally — every remaining refusal is Chatwoot's, behind a network call neither half of this fence makes.",
   },
+  conversation_handover: {
+    args: { conversation_id: NOPE, agent_id: NOPE },
+    why: "conversation does not exist",
+    also: [
+      {
+        args: { conversation_id: NOPE, agent_id: "not-an-id" },
+        why: "agent_id is not a db id",
+      },
+    ],
+    pastOwnership:
+      "covered in tests/modules/handover-by-person.test.ts: the preview reads the same options the screen does, and refuses each agent for the reason the apply does.",
+  },
   conversation_reengage: {
     args: { conversation_id: NOPE },
     why: "conversation does not exist",

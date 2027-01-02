@@ -324,7 +324,7 @@ const ERROR_COLUMN_LINES: Record<string, [number, ErrorSite | string]> = {
   "src/modules/conversation-notes/tools-used.ts": [1, "flow-event"],
   "src/modules/conversation-notes/turn-errors.ts": [1, "flow-event"],
   "src/modules/conversations/error.ts": [3, "guarded + cleared"],
-  "src/modules/conversations/service.ts": [13, "read"],
+  "src/modules/conversations/service.ts": [14, "read"],
   // The line a dead debounce flush writes, and the one a flush whose send it could not confirm writes
   // for its burst: fixed sentences and a count, never the job's error.
   "src/modules/debounce/handler.ts": [2, "flow-event"],

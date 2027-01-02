@@ -33,6 +33,7 @@ export const AUDIT_ACTIONS = [
   "code_tool.delete",
   "code_tool.update",
   "conversation.handoff",
+  "conversation.handover",
   "conversation.reengage",
   "conversation.reset",
   "conversation.return",

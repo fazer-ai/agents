@@ -35,6 +35,7 @@ import {
   listInboxes,
 } from "@/modules/chatwoot/management";
 import { getCodeTool, listCodeTools } from "@/modules/code-tools/service";
+import { getHandoverOptions } from "@/modules/conversations/handover-options";
 import {
   getConversationDetail,
   getConversationMessages,
@@ -1291,6 +1292,30 @@ export async function conversationGet(
   if (typeof id !== "bigint") return id;
   try {
     return ok({ conversation: await getConversationDetail(ctx, id, base) });
+  } catch (e) {
+    return failOf(e);
+  }
+}
+
+export async function conversationHandoverOptions(
+  principal: VerifiedToken,
+  args: { conversation_id: string },
+  deps: WriteDeps = {},
+): Promise<WriteResult> {
+  const base = deps.base ?? basePrisma;
+  const ctx = readGate(principal);
+  if ("ok" in ctx) return ctx;
+  const id = parseMcpId(args.conversation_id, "conversation_id");
+  if (typeof id !== "bigint") return id;
+  try {
+    return ok({
+      options: await getHandoverOptions(
+        ctx,
+        id,
+        { makeClient: deps.makeClient },
+        base,
+      ),
+    });
   } catch (e) {
     return failOf(e);
   }

@@ -106,6 +106,7 @@ const EXPECTED_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DASHBOARD_LOG_FACTS_BACKFILL: "shared",
   LEDGER_SUMS: "shared",
   HELD_CONVERSATIONS: "shared",
+  HANDOVER_REQUEST: "shared",
   // A lane of its own, drained by the scheduler's fast tick: on the traffic share it would wait
   // behind every ingestion row armed before it, five rows a tick for the whole install.
   OBSERVE: "observe",
@@ -160,6 +161,7 @@ const EXPECTED_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
   HELD_CONVERSATIONS: true,
+  HANDOVER_REQUEST: false,
   OBSERVE: true,
   MEDIA_TEXT_FALLBACK: false,
   KNOWLEDGE_SOURCE_SYNC: false,
@@ -214,6 +216,7 @@ const EXPECTED_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
   HELD_CONVERSATIONS: false,
+  HANDOVER_REQUEST: false,
   // One row per observed CONVERSATION, the same shape as DEBOUNCE's and the same answer: with a lane
   // of its own, no claim that holds a fixed-rate kind ever holds it.
   OBSERVE: false,
@@ -263,6 +266,7 @@ const EXPECTED_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
   HELD_CONVERSATIONS: false,
+  HANDOVER_REQUEST: false,
   OBSERVE: false,
   MEDIA_TEXT_FALLBACK: false,
   KNOWLEDGE_SOURCE_SYNC: false,
@@ -316,6 +320,7 @@ const EXPECTED_DEATH_LEVEL: Record<
   DASHBOARD_LOG_FACTS_BACKFILL: "warn",
   LEDGER_SUMS: "warn",
   HELD_CONVERSATIONS: "error",
+  HANDOVER_REQUEST: "error",
   OBSERVE: "warn",
   MEDIA_TEXT_FALLBACK: "error",
   KNOWLEDGE_SOURCE_SYNC: "warn",

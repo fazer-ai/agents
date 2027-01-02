@@ -41,6 +41,8 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
   let onRead: ((id: number) => Promise<void>) | null = null;
   // Runs right after a conditional hand-over to a bot.
   let onTransfer: (() => Promise<void>) | null = null;
+  // Runs right after an assignment to a bot, before its caller hears of it.
+  let onAssign: (() => Promise<void>) | null = null;
   // Runs as a message is being sent.
   let onSend: (() => Promise<void>) | null = null;
   let clock = Math.floor(Date.now() / 1000);
@@ -173,6 +175,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
           assigneeId: botId,
         });
         await onTransfer?.();
+        await onAssign?.();
         return true;
       },
       assignAgentBot: async (
@@ -188,6 +191,7 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
           assigneeType: "AgentBot",
           assigneeId: botId,
         });
+        await onAssign?.();
         return "bot" as const;
       },
       unassignConversation: async (
@@ -227,6 +231,12 @@ export function heldChatwoot(opts = { conditionalTransfer: true }) {
     },
     onTransfer: (fn: (() => Promise<void>) | null) => {
       onTransfer = fn;
+    },
+    onAssign: (fn: (() => Promise<void>) | null) => {
+      onAssign = fn;
+    },
+    conditionalTransfer: (on: boolean) => {
+      opts.conditionalTransfer = on;
     },
     onSend: (fn: (() => Promise<void>) | null) => {
       onSend = fn;

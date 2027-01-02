@@ -403,6 +403,7 @@ const BARE_SLICES: Record<
   "src/client/components/Modal.tsx": [1, "array"],
   "src/client/contexts/ThemeContext.tsx": [1, "index"],
   "src/client/lib/breadcrumbs.ts": [1, "array"],
+  "src/client/lib/errorFrames.ts": [1, "array"],
   // The text BEFORE a parse error, counted and thrown away: the cut result is never shown, stored or
   // sent. The offset comes from the JSON grammar, which reports token boundaries, so it cannot land
   // inside a code point.

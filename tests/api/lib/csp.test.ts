@@ -45,6 +45,7 @@ const baseOpts = {
   cdnOrigin: null as string | null,
   googleOAuthEnabled: false,
   isDev: false,
+  errorServiceOrigin: null,
 };
 
 describe("buildCspDirectives", () => {
@@ -102,6 +103,19 @@ describe("buildCspDirectives", () => {
     expect(d.fontSrc).toContain("https://cdn.example.com");
     expect(d.mediaSrc).toContain("https://cdn.example.com");
     expect(d.connectSrc).toContain("https://cdn.example.com");
+  });
+
+  test("the error service is one more address to connect to, and nothing else", () => {
+    const { connectSrc, ...rest } = buildCspDirectives({
+      ...baseOpts,
+      errorServiceOrigin: "https://errors.example.com:8443",
+    });
+    const { connectSrc: before, ...restBefore } = buildCspDirectives(baseOpts);
+    expect(connectSrc).toEqual([
+      ...(before ?? []),
+      "https://errors.example.com:8443",
+    ]);
+    expect(rest).toEqual(restBefore);
   });
 
   test("hashes and CDN compose without interfering", () => {

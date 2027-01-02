@@ -15479,6 +15479,32 @@
                         }
                       ]
                     },
+                    "errorReporting": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "dsn": {
+                              "type": "string"
+                            },
+                            "environment": {
+                              "type": "string"
+                            },
+                            "release": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "dsn",
+                            "environment",
+                            "release"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "mcpStdioEnabled": {
                       "type": "boolean"
                     },
@@ -15654,6 +15680,7 @@
                   },
                   "required": [
                     "defaultTenantId",
+                    "errorReporting",
                     "mcpStdioEnabled",
                     "passkeysEnabled",
                     "providers",

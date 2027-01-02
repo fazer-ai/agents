@@ -63,6 +63,7 @@ import {
 import { WS_CLOSE } from "@/api/lib/realtime";
 import { requireSession } from "@/api/lib/step-up";
 import config from "@/config";
+import { dsnOf } from "@/lib/sentry-dsn";
 import { armLedgerSums } from "@/modules/analytics/ledger-sums";
 
 const baseAuthController = new Elysia({
@@ -385,6 +386,7 @@ const baseAuthController = new Elysia({
           ? await listMembershipTenants(user.memberships)
           : [];
 
+      const { destination, release, environment } = config.errorReporting;
       return {
         user: user
           ? {
@@ -421,6 +423,11 @@ const baseAuthController = new Elysia({
           configured: config.ttsCheck.url !== "",
           mode: config.ttsCheck.mode,
         },
+        // NOTE: the page sends its own errors (docs/error-reporting.md), and a DSN is public by design:
+        // it only lets someone send. Null keeps the page from loading what sends them.
+        errorReporting: destination
+          ? { dsn: dsnOf(destination), release, environment }
+          : null,
         defaultTenantId:
           defaultTenantId === null ? null : defaultTenantId.toString(),
       };

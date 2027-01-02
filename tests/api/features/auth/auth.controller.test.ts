@@ -9,6 +9,7 @@ import {
 import { treaty } from "@elysiajs/eden";
 import { Elysia } from "elysia";
 import config from "@/config";
+import { parseSentryDsn } from "@/lib/sentry-dsn";
 import {
   mockCount,
   mockCreate,
@@ -288,6 +289,26 @@ describe("authController", () => {
       expect(response.status).toBe(200);
       expect(response.data?.user).toBeNull();
       expect(response.data).toHaveProperty("providers");
+    });
+
+    test("says where the page's errors go, and null when reporting is off", async () => {
+      const api = createTestClient();
+      expect((await api.auth.me.get()).data?.errorReporting).toBeNull();
+      const off = { ...config.errorReporting };
+      config.errorReporting = {
+        destination: parseSentryDsn("https://a1b2@errors.example.com/7"),
+        release: "agents@1.2.3",
+        environment: "staging",
+      };
+      try {
+        expect((await api.auth.me.get()).data?.errorReporting).toEqual({
+          dsn: "https://a1b2@errors.example.com/7",
+          release: "agents@1.2.3",
+          environment: "staging",
+        });
+      } finally {
+        config.errorReporting = off;
+      }
     });
 
     test("exposes setup and signup flags", async () => {

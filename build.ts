@@ -151,6 +151,28 @@ if (entrypoints.length === 0) {
   process.exit(1);
 }
 
+// NOTE: force absolute asset paths so deep BrowserRouter routes (e.g.
+// /settings/profile) don't resolve "./index-abc.js" against the current
+// pathname and 404. Without this, Bun emits relative paths that only
+// work at the document root.
+const publicPath = CDN_URL ? `${CDN_URL.replace(/\/$/, "")}/` : "/";
+
+// NOTE: what sends the page's errors is a file of its own, which the page asks for only when reporting
+// is on (docs/error-reporting.md). It is built first, since the page's bundle holds its address.
+const senderResult = await Bun.build({
+  entrypoints: [path.resolve("src/client/lib/errorReportingSender.ts")],
+  outdir,
+  minify: true,
+  target: "browser",
+  naming: { entry: "error-reporting-[hash].[ext]" },
+});
+const senderFile = senderResult.outputs[0];
+if (!senderResult.success || !senderFile) {
+  console.error("❌ Build of the error reporting file failed:");
+  for (const log of senderResult.logs) console.error(log);
+  process.exit(1);
+}
+
 const result = await Bun.build({
   entrypoints,
   outdir,
@@ -158,13 +180,7 @@ const result = await Bun.build({
   minify: true,
   target: "browser",
   sourcemap: "none",
-  // NOTE: Force absolute asset paths so deep BrowserRouter routes (e.g.
-  // /settings/profile) don't resolve "./index-abc.js" against the current
-  // pathname and 404. Without this, Bun emits relative paths that only
-  // work at the document root.
-  publicPath: process.env.BUN_PUBLIC_CDN_URL
-    ? `${process.env.BUN_PUBLIC_CDN_URL.replace(/\/$/, "")}/`
-    : "/",
+  publicPath,
   naming: {
     entry: "[dir]/[name]-[hash].[ext]",
     chunk: "[name]-[hash].[ext]",
@@ -176,6 +192,9 @@ const result = await Bun.build({
     "process.env.BUN_PUBLIC_VERSION": JSON.stringify(APP_VERSION),
     "process.env.BUN_PUBLIC_BUILD_ID": JSON.stringify(BUILD_ID),
     "process.env.BUN_PUBLIC_EDITION": JSON.stringify(EDITION),
+    ERROR_REPORTING_URL: JSON.stringify(
+      `${publicPath}${path.basename(senderFile.path)}`,
+    ),
   },
   ...cliConfig,
 });
@@ -190,7 +209,7 @@ if (!result.success) {
   process.exit(1);
 }
 
-const outputTable = result.outputs.map(output => ({
+const outputTable = [...result.outputs, senderFile].map(output => ({
   File: path.relative(process.cwd(), output.path),
   Type: output.kind,
   Size: formatFileSize(output.size),

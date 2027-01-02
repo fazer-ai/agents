@@ -8,6 +8,8 @@ Inline scripts in `public/index.html` (e.g. the theme-detection script) are allo
 
 Google Sign-In (GSI) directives (`accounts.google.com` in `script-src`, `style-src`, `connect-src`, `frame-src`) are added automatically when `GOOGLE_CLIENT_ID` is set. They are omitted when GSI is disabled.
 
+With `SENTRY_DSN` set, the origin of the DSN joins `connect-src`, since the page sends its own errors ([`error-reporting.md`](error-reporting.md)). Nothing else changes, and without one the policy has no trace of it.
+
 Same gate applies to `Cross-Origin-Opener-Policy`: `elysia-helmet`'s default is `same-origin`, which nulls `window.opener` in cross-origin popups and breaks GSI's "Continue with Google" button (`Cannot read properties of null (reading 'postMessage')`). When `GOOGLE_CLIENT_ID` is set, `src/app.ts` relaxes COOP to `same-origin-allow-popups`. Projects without GSI keep the stricter default. The One Tap prompt is unaffected either way because it runs in an iframe.
 
 **IMPORTANT:** Any edit to an inline script requires `bun run build` before starting the server in production, otherwise the hash in the CSP header will not match the served HTML and the browser will block the script. The server fails loudly at boot in production if `dist/index.html` is missing. In dev, CSP violations for inline scripts appear as console warnings (Report-Only) without breaking the page.

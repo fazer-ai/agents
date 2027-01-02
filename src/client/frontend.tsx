@@ -1,10 +1,12 @@
-import { createRoot } from "react-dom/client";
 import { App } from "@/client/App";
+import { pageErrors } from "@/client/lib/errorReporting";
+import { mountScreen } from "@/client/lib/mountScreen";
+
+pageErrors.watch();
 
 function start() {
   // biome-ignore lint/style/noNonNullAssertion: Entry point always exists.
-  const root = createRoot(document.getElementById("root")!);
-  root.render(<App />);
+  mountScreen(document.getElementById("root")!, <App />);
 }
 
 if (document.readyState === "loading") {

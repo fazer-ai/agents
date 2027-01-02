@@ -75,6 +75,8 @@ export interface CspBuildOptions {
   cdnOrigin: string | null;
   googleOAuthEnabled: boolean;
   isDev: boolean;
+  // Where the page sends its errors (docs/error-reporting.md), null when reporting is off.
+  errorServiceOrigin: string | null;
 }
 
 export function buildCspDirectives(
@@ -108,7 +110,12 @@ export function buildCspDirectives(
     mediaSrc: ["'self'", "blob:", ...cdn, ...ELEVENLABS_MEDIA_SOURCES],
     // NOTE: Same-origin WebSocket upgrades (`ws:` in dev, `wss:` in prod)
     // are covered by `'self'` per CSP3 in all evergreen browsers.
-    connectSrc: ["'self'", ...cdn, ...gsi],
+    connectSrc: [
+      "'self'",
+      ...cdn,
+      ...gsi,
+      ...(opts.errorServiceOrigin ? [opts.errorServiceOrigin] : []),
+    ],
     // NOTE: `blob:` is what lets the console show a rendered PDF (the document-template preview) in
     // an <iframe> built from bytes the page fetched itself. Without it the frame is blocked and the
     // only trace is a line in the browser console — the preview simply appears blank. It widens what
@@ -132,4 +139,7 @@ export const cspDirectives = buildCspDirectives({
   cdnOrigin,
   googleOAuthEnabled: config.googleOAuthEnabled,
   isDev: config.env !== "production",
+  errorServiceOrigin: config.errorReporting.destination
+    ? new URL(config.errorReporting.destination.url).origin
+    : null,
 });

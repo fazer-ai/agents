@@ -53,6 +53,8 @@ test("coming back keeps the same account object, a session ended elsewhere signs
     </ThemeProvider>,
   );
   await waitFor(() => expect(screen.getByText("who:7")).toBeTruthy());
+  // NOTE: the page starts to watch for a return in an effect, which may run after the screen changed.
+  await act(async () => {});
   const objects = seen.length;
   await comeBack();
   await waitFor(() => expect(hiddenMarks).toEqual([null, null]));

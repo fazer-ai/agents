@@ -1,19 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { callersOf } from "@/lib/error-callers";
+import type { EventFrame } from "@/lib/error-shape";
 
 // The calls of an error, as an event may carry them (docs/error-reporting.md, "What never leaves").
 // A stack is text: it repeats the message, and the name of a function can be made at runtime out of
 // what someone typed. So nothing of it is taken on trust: a file leaves only when it is on disk, and
 // a function name only when its words are written in the app's own source file the call points at.
-
-export interface EventFrame {
-  filename: string;
-  function?: string;
-  lineno?: number;
-  colno?: number;
-  in_app: boolean;
-}
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
 const SOURCE = join(ROOT, "src");

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseSentryDsn } from "@/lib/sentry-dsn";
+import { dsnOf, parseSentryDsn } from "@/lib/sentry-dsn";
 
 describe("parseSentryDsn", () => {
   test.each([undefined, "", "   "])("no DSN turns reporting off: %p", (raw) => {
@@ -48,4 +48,13 @@ describe("parseSentryDsn", () => {
       "secret key",
     );
   });
+});
+
+test.each([
+  "https://a1b2@errors.example.com/7",
+  "http://a1b2@10.0.0.5:8900/base/path/42",
+  "https://a1b2@errors.example.com/api/7/envelope/9",
+])("the page is handed back %s", (dsn) => {
+  const destination = parseSentryDsn(dsn);
+  expect(destination && dsnOf(destination)).toBe(dsn);
 });

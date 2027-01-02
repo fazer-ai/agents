@@ -38,3 +38,11 @@ export function parseSentryDsn(
     publicKey: url.username,
   };
 }
+
+// The DSN again, out of what it was read into: it is what the page is handed.
+export function dsnOf({ url, publicKey }: ErrorDestination): string {
+  const dsn = new URL(url);
+  dsn.username = publicKey;
+  dsn.pathname = dsn.pathname.replace(/api\/(\d+)\/envelope\/$/, "$1");
+  return dsn.href;
+}

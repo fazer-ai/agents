@@ -16,6 +16,7 @@ import {
 } from "@/client/lib/activeTenant";
 import { api } from "@/client/lib/api";
 import { applyUserUpdate } from "@/client/lib/applyUserUpdate";
+import { pageErrors } from "@/client/lib/errorReporting";
 import { performLogout } from "@/client/lib/logout";
 import { resetPasskeyOffer } from "@/client/lib/passkeyOffer";
 import { noteOperator } from "@/client/lib/toolSample";
@@ -117,8 +118,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // socket's auth-loss close (both via `auth:unauthorized`), and a `/me` answering a null user, which
   // is how a refresh observes a session the server already ended.
 
-  const applyUser = useCallback((next: User | null) => {
+  const applyUser = useCallback((next: User | null, answered = false) => {
     userRef.current = next;
+    // NOTE: before the render and not in an effect, which a first screen that breaks never reaches.
+    pageErrors.setAccount(next?.id ?? null, answered);
     setUser(next);
     // UNCONDITIONAL, and the comparison is the module's: what it owns is whose captured responses it
     // is holding, and every transition this console makes is one it has to hear about. That includes
@@ -141,15 +144,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // SetupGate). Returns `true` when the server gave a definitive answer (a 200
   // with body, or a 4xx) and `false` on a transient failure (network error or
   // 5xx) so the boot path can retry instead of treating it as "logged out".
-  const fetchAuthState = useCallback(async () => {
+  const readAuthState = useCallback(async () => {
     const genAtStart = sessionGen.current;
     try {
       const { data, error } = await api.api.auth.me.get();
-      if (sessionGen.current !== genAtStart) return true;
+      const errorReporting = data && !error ? data.errorReporting : undefined;
+      if (sessionGen.current !== genAtStart) {
+        // NOTE: the session it describes is gone, but not where the page's errors go.
+        if (errorReporting !== undefined) pageErrors.start(errorReporting);
+        return true;
+      }
       if (data && !error) {
         // NOTE: applied even when null, so a refresh() that observes a logged-out server clears any stale
         // signed-in client state. The boot path is unaffected (user defaults to null).
-        applyUser(sameIfEqual(userRef.current, data.user ?? null));
+        applyUser(sameIfEqual(userRef.current, data.user ?? null), true);
+        pageErrors.start(errorReporting ?? null);
         adoptSessionTenant(data.user ?? null, data.defaultTenantId ?? null);
         const next: AuthProviders = {};
         if (
@@ -198,6 +207,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return false;
     }
   }, [applyUser]);
+  const fetchAuthState = useCallback(
+    () => pageErrors.reading(readAuthState),
+    [readAuthState],
+  );
 
   const refresh = useCallback(async () => {
     await fetchAuthState();

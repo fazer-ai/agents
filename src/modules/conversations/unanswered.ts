@@ -5,8 +5,10 @@ import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { commandIn } from "@/modules/chatwoot/normalize";
 import { owedClaims, owedIds } from "@/modules/debounce/owed";
 import { closedAmong } from "./handover";
-import { unansweredIn } from "./held-evidence";
+import { isReply, unansweredIn } from "./held-evidence";
 import { turnRunning } from "./reengage";
+
+const MAX_PAGES = 5;
 
 export interface Unanswered {
   // The customer's messages with no reply after them, or that an agent still owes one.
@@ -37,26 +39,58 @@ export async function readUnanswered(p: {
         chatwootConversationId: true,
         settledMessageId: true,
         resetAtMessageId: true,
+        lastInboundMessageId: true,
         inbox: { select: { provider: true } },
       },
     }),
   );
-  const onPage = async () => {
-    const page = parseChatwootMessages(
-      await client.getMessages(conv.chatwootConversationId),
-    );
+  const provider = conv.inbox?.provider ?? null;
+  // Its agent chose not to answer up to the first, and the second cleared what came before.
+  const after = Math.max(
+    conv.settledMessageId ?? 0,
+    conv.resetAtMessageId ?? 0,
+  );
+  // The notes and the activity lines of a team count against a page, so the customer's message may be
+  // further back.
+  const readBack = async () => {
+    const read = async (before?: number) =>
+      parseChatwootMessages(
+        await client.getMessages(
+          conv.chatwootConversationId,
+          before === undefined ? {} : { before },
+        ),
+      );
+    let rows = await read();
+    for (let pages = 1; ; pages++) {
+      const first = rows[0];
+      if (
+        first === undefined ||
+        rows.some((m) => m.id <= after || isReply(m, provider))
+      )
+        return { rows, whole: true };
+      if (pages === MAX_PAGES) return { rows, whole: false };
+      const older = await read(first.id);
+      const known = new Set(rows.map((m) => m.id));
+      const added = older.filter((m) => !known.has(m.id));
+      if (added.length === 0) return { rows, whole: true };
+      rows = [...added, ...rows];
+    }
+  };
+  const inChatwoot = async () => {
+    const { rows, whole } = await readBack();
     // `/teste` and the like are for us, and nobody waits for an answer to them.
     const commands = new Set(
-      page.filter((m) => commandIn(m.content) !== null).map((m) => m.id),
+      rows.filter((m) => commandIn(m.content) !== null).map((m) => m.id),
     );
-    return unansweredIn(
-      page,
-      conv.inbox?.provider ?? null,
-      // Its agent chose not to answer up to the first, and the second cleared what came before.
-      Math.max(conv.settledMessageId ?? 0, conv.resetAtMessageId ?? 0),
-    ).filter((id) => !commands.has(id));
+    const found = unansweredIn(rows, provider, after).filter(
+      (id) => !commands.has(id),
+    );
+    const last = conv.lastInboundMessageId ?? 0;
+    return whole || found.length > 0 || commands.has(last) || last <= after
+      ? found
+      : [last];
   };
-  const waiting = await onPage();
+  const waiting = await inChatwoot();
   const { owed, closed, sending } = await scoped(async (db) => ({
     owed: await owedIds(db, conversationDbId),
     closed: await closedAmong(db, conversationDbId, waiting, "silence"),
@@ -67,7 +101,7 @@ export async function readUnanswered(p: {
   // In this order: claimed, then nobody at it, then still no reply there.
   let lost: number[] = [];
   if (closed.size > 0 && !(await turnRunning(tenantId, conversationDbId, base)))
-    lost = (await onPage()).filter(
+    lost = (await inChatwoot()).filter(
       (id) => closed.has(id) && !sending.includes(id),
     );
   const answering = Math.max(

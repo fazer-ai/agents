@@ -422,16 +422,20 @@ async function bringBack(
       throw conflict ? refusalError("not-held-by-us") : err;
     }
   }
-  for (let attempt = 1; ; attempt++)
+  for (let attempt = 1; ; attempt++) {
+    let done: Finished;
     try {
-      return await finish(ctx, at, p.requestId, {
+      done = await finish(ctx, at, p.requestId, {
         returned: true,
         toAgentId: p.toAgentId,
       });
     } catch (err) {
-      if (err instanceof AppError) throw err;
-      if (!(err instanceof NotBackYet) || attempt === 3) return inProgress(err);
+      if (err instanceof NotBackYet && attempt < 3) continue;
+      return inProgress(err);
     }
+    if ("refused" in done) throw refusalError(done.refused);
+    return done;
+  }
 }
 
 // Gives the request up, unless the agent has the conversation already.
@@ -448,6 +452,10 @@ async function withdraw(at: At, requestId: bigint): Promise<boolean> {
 // Chatwoot still shows the conversation with the team, and the write that brings it back may be on its way.
 class NotBackYet extends Error {}
 
+// `refused`: the agent could not have it after all, and somebody else has it by now. Anything thrown is not
+// over, whatever it is: the job tries it again.
+type Finished = PersonHandover | { refused: PersonRefusal };
+
 // What is left once the conversation is back: the agent owes what the customer waits for, and the request is
 // over. Run by whoever asked, and again by the job when that process died: the request's own row, deleted in
 // the same transaction, is what says it is still to do.
@@ -457,7 +465,7 @@ async function finish(
   requestId: bigint,
   // Chatwoot answered that the conversation is back, so one it shows elsewhere was taken since.
   o: { returned: boolean; toAgentId?: bigint; now?: () => Date },
-): Promise<PersonHandover> {
+): Promise<Finished> {
   const { tenantId, conversationDbId } = at;
   const live = await readLive(at);
   const request = await scoped(at, (db) =>
@@ -590,7 +598,7 @@ async function finish(
     }
     if (done.instead !== null) {
       await ended("agent_unable");
-      throw refusalError(done.instead);
+      return { refused: done.instead };
     }
     const answersNow = done.owed.length > 0;
     if (!done.byNow) await ended("handed_over", answersNow);
@@ -611,7 +619,7 @@ async function finish(
     { holderBotId: live.assigneeId, asBot: false },
   );
   await end("agent_unable");
-  throw refusalError(done.refused);
+  return { refused: done.refused };
 }
 
 // The request ran out before the conversation came back, and it is the inbox's agent's now: a message from
@@ -658,8 +666,6 @@ export async function handoverRequestHandler(
         outcome: "reschedule",
         runAt: new Date(now().getTime() + LOOKS_AGAIN_MS),
       };
-    // Refused, and the team has it.
-    if (err instanceof AppError) return { outcome: "done" };
     if (!(await conversationIsGone(at.client, at.conversationId, err)))
       throw err;
     await scoped(at, (db) =>

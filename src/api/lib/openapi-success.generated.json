@@ -7156,6 +7156,7 @@
               "enum": [
                 "another-bot",
                 "in-progress",
+                "inbox-not-attached",
                 "no-inbox-agent"
               ],
               "type": "string"

@@ -785,6 +785,7 @@
       "beingHanded": "Sendo passada para {{agent}}. O Chatwoot ainda não confirmou.",
       "blocked": {
         "anotherBot": "O bot de outro sistema está com esta conversa.",
+        "inboxNotAttached": "A caixa de entrada desta conversa não está conectada ao agente dela no Chatwoot. Reconecte a caixa em Canais.",
         "inProgress": "Esta conversa já está sendo passada a um agente.",
         "noInboxAgent": "Nenhum agente está vinculado à caixa de entrada desta conversa, então ela não pode ser passada a um."
       },

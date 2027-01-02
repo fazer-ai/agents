@@ -2433,7 +2433,7 @@ export async function requireAnsweringResponder(
 // the bot is still attached to this inbox, nor that the attached bot is this responder's (an
 // out-of-band rebind). Fails OPEN on an unreadable answer, like the baseline read; only a definite
 // answer refuses. A missing local row refuses on its own.
-async function requireLiveAttachment(
+export async function requireLiveAttachment(
   ctx: TenantContext,
   where: {
     chatwootInstanceId: bigint;

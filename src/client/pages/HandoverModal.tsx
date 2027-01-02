@@ -37,6 +37,11 @@ function blockedText(blocked: NonNullable<Options["blocked"]>, t: TFunction) {
         "conversation.handover.blocked.noInboxAgent",
         "No agent is bound to this conversation's inbox, so it cannot be handed to one.",
       );
+    case "inbox-not-attached":
+      return t(
+        "conversation.handover.blocked.inboxNotAttached",
+        "This conversation's inbox is not connected to its agent in Chatwoot. Reconnect the inbox in Channels.",
+      );
     case "another-bot":
       return t(
         "conversation.handover.blocked.anotherBot",

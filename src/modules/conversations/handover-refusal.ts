@@ -12,6 +12,8 @@ export type PersonRefusal =
   | HandoverRefusal
   // Nobody answers this inbox, so there is nothing to hand over from or to give back to.
   | "no-inbox-agent"
+  // Its bot is not on the inbox, so nothing of a conversation there would reach an agent.
+  | "inbox-not-attached"
   | "another-bot"
   // Somebody else's is not over yet.
   | "in-progress";
@@ -65,6 +67,10 @@ export const HANDOVER_REFUSALS: Record<
   "no-inbox-agent": [
     "No agent is bound to the inbox of this conversation, so it cannot be handed to one.",
     "errors.handoverNoInboxAgent",
+  ],
+  "inbox-not-attached": [
+    "The responder of this inbox is not attached in Chatwoot; reconnect the inbox.",
+    "errors.returnAgentNotAttached",
   ],
   "another-bot": [
     "The bot of another system has this conversation.",

@@ -40,7 +40,10 @@ export const isSigned = (
 ): boolean => signs(messageAuthor(m, provider));
 
 // Somebody's reply, a bot's or a person's.
-const isReply = (m: ChatwootMessageRow, provider: string | null): boolean =>
+export const isReply = (
+  m: ChatwootMessageRow,
+  provider: string | null,
+): boolean =>
   !m.isReaction &&
   !m.imported &&
   !m.failed &&

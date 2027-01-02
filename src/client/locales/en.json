@@ -767,6 +767,7 @@
       "beingHanded": "Being handed to {{agent}}. Chatwoot has not confirmed yet.",
       "blocked": {
         "anotherBot": "Another system's bot has this conversation.",
+        "inboxNotAttached": "This conversation's inbox is not connected to its agent in Chatwoot. Reconnect the inbox in Channels.",
         "inProgress": "This conversation is already being handed to an agent.",
         "noInboxAgent": "No agent is bound to this conversation's inbox, so it cannot be handed to one."
       },

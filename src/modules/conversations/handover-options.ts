@@ -1,7 +1,11 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import { NotFoundError, TenantTargetRequiredError } from "@/lib/errors";
+import {
+  ConflictError,
+  NotFoundError,
+  TenantTargetRequiredError,
+} from "@/lib/errors";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
   type LoadChatwootClientDeps,
@@ -10,6 +14,7 @@ import {
 import { type CannotTake, TAKEN_SELECT, whyCannotTake } from "./handover-taker";
 import { ourBotIds } from "./held";
 import { loadedResponder, responderSelect } from "./responder";
+import { requireLiveAttachment } from "./service";
 import { readUnanswered } from "./unanswered";
 
 // WHAT A PERSON SEES BEFORE HANDING A CONVERSATION OVER: who has it, which agents can take it and why the
@@ -31,7 +36,12 @@ export const SEEN_HOLDER = /^(agent|team:\d{0,10})$/;
 
 export interface HandoverOptions {
   // Why none can be chosen, or null.
-  blocked: "no-inbox-agent" | "another-bot" | "in-progress" | null;
+  blocked:
+    | "no-inbox-agent"
+    | "inbox-not-attached"
+    | "another-bot"
+    | "in-progress"
+    | null;
   withTeam: boolean;
   holder: SeenHolder;
   // What the chosen agent does first. `being-answered`: a reply to the customer is on its way.
@@ -114,6 +124,12 @@ export async function getHandoverOptions(
         })),
       )),
     );
+  const client = loadChatwootClient(tenantId, conv.chatwootInstanceId, {
+    ...deps,
+    base,
+  });
+  // Awaited below, where a failure is answered.
+  client.catch(() => {});
   return {
     blocked:
       inboxAgentId === null
@@ -122,7 +138,9 @@ export async function getHandoverOptions(
           ? "another-bot"
           : conv.handoverRequest && conv.handoverRequest.expiresAt > new Date()
             ? "in-progress"
-            : null,
+            : withTeam && !(await attached())
+              ? "inbox-not-attached"
+              : null,
     withTeam,
     holder: withTeam
       ? `team:${conv.assigneeType === "User" ? (conv.assigneeId ?? "") : ""}`
@@ -131,16 +149,32 @@ export async function getHandoverOptions(
     agents: options,
   };
 
+  // Asked only of a conversation the team has, which goes back to the inbox's bot in Chatwoot first.
+  async function attached(): Promise<boolean> {
+    try {
+      await requireLiveAttachment(
+        ctx,
+        {
+          chatwootInstanceId: conv.chatwootInstanceId,
+          chatwootInboxId: inbox?.chatwootInboxId ?? null,
+          agentId: inboxAgentId,
+        },
+        await client,
+        base,
+        conversationDbId,
+      );
+      return true;
+    } catch (err) {
+      return !(err instanceof ConflictError);
+    }
+  }
+
   async function whatHappensFirst(): Promise<HandoverOptions["first"]> {
     try {
       const { messageIds, owes } = await readUnanswered({
         tenantId: tenantId as bigint,
         conversationDbId,
-        client: await loadChatwootClient(
-          tenantId as bigint,
-          conv.chatwootInstanceId,
-          { ...deps, base },
-        ),
+        client: await client,
         base,
       });
       if (owes.length > 0) return "answers-now";

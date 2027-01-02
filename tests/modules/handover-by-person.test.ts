@@ -10,6 +10,7 @@ import {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { SsrfError } from "@/lib/ssrf";
 import {
   getHandoverOptions,
   type SeenHolder,
@@ -284,6 +285,85 @@ run("a conversation handed over by a person", () => {
     );
   const NOW = { outcome: "handed-over", answersNow: true } as const;
   const NEXT = { outcome: "handed-over", answersNow: false } as const;
+
+  describe("the customer's message is off the newest page, under the team's notes", () => {
+    const notes = (c: { number: number }, many: number) => {
+      for (let i = 0; i < many; i++)
+        w.say(c.number, {
+          content: "anotação",
+          message_type: 2,
+        });
+    };
+    const first = async (c: { id: bigint }) =>
+      (
+        await getHandoverOptions(
+          w.ctx,
+          c.id,
+          { makeClient: w.makeClient as never },
+          appDb,
+        )
+      ).first;
+
+    for (const many of [25, 130])
+      test(`${many} of them: the agent answers it now`, async () => {
+        const c = await w.conversation(PERSON, { status: "open" });
+        await w.write(c, "Qual o preço?");
+        notes(c, many);
+        expect(await first(c)).toBe("answers-now");
+        expect(await person(c, "B")).toEqual(NOW);
+        await w.settle();
+        expect((await w.row(c.id)).handoverMessages).toHaveLength(1);
+      });
+
+    test("two of them, one on each page: both are left to the agent", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c, "oi");
+      notes(c, 19);
+      says(c);
+      notes(c, 5);
+      expect(await person(c, "B")).toEqual(NOW);
+      expect((await w.row(c.id)).handoverMessages).toHaveLength(2);
+    });
+
+    test("answered by a colleague further back: nobody waits", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      await w.write(c, "Qual o preço?");
+      w.say(c.number, {
+        content: "R$ 10",
+        message_type: 1,
+        sender: { id: 9, type: "user" },
+      });
+      notes(c, 30);
+      expect(await first(c)).toBe("waits-for-next");
+      expect(await person(c, "B")).toEqual(NEXT);
+    });
+  });
+
+  test("the inbox's bot is not on it in Chatwoot: a conversation the team has goes to nobody, and the list says so", async () => {
+    const c = await w.conversation(PERSON, { status: "open" });
+    const ours = await w.conversation();
+    w.cw.attached.set(INBOX.X, null);
+    const blocked = async (of: { id: bigint }) =>
+      (
+        await getHandoverOptions(
+          w.ctx,
+          of.id,
+          { makeClient: w.makeClient as never },
+          appDb,
+        )
+      ).blocked;
+    expect(await blocked(c)).toBe("inbox-not-attached");
+    await expect(person(c, "B")).rejects.toMatchObject({
+      translationKey: "errors.returnAgentNotAttached",
+    });
+    expect(w.cw.at(c.number)).toMatchObject({
+      status: "open",
+      assigneeType: "User",
+    });
+    // One the agents have does not go through Chatwoot.
+    expect(await blocked(ours)).toBeNull();
+    expect((await person(ours, "B")).outcome).toBe("handed-over");
+  });
 
   test("a command typed while the team had it is not a message waiting", async () => {
     const c = await w.conversation(PERSON, { status: "open" });
@@ -799,6 +879,34 @@ run("a conversation handed over by a person", () => {
       });
       expect(await attended(c)).toBe("B");
     });
+
+    for (const [what, late] of [
+      ["the agent was switched off meanwhile", false],
+      ["the time it stands is over", true],
+    ] as const)
+      test(`${what}, and our own side fails as the team is given it: the job tries again`, async () => {
+        const c = await waiting();
+        w.cw.onAssign(async () => {
+          w.cw.failing.add(c.number);
+          throw new Error("the process is gone");
+        });
+        expect((await person(c, "B")).outcome).toBe("in-progress");
+        w.cw.onAssign(null);
+        w.cw.failing.delete(c.number);
+        if (late)
+          await suDb.handoverRequest.updateMany({
+            where: { tenantId: w.tenantId },
+            data: { expiresAt: new Date(Date.now() - 1) },
+          });
+        else await set("B", { enabled: false });
+        let failed = 0;
+        w.cw.onBeforeWrite(() => {
+          failed += 1;
+          if (failed === 1) throw new SsrfError("no address", true);
+        });
+        expect(await attended(c)).toBe("team");
+        expect(failed).toBeGreaterThan(1);
+      });
 
     test("meanwhile nobody else can ask, and it is not shown as done", async () => {
       const c = await waiting();

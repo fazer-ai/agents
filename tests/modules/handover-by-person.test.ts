@@ -10,7 +10,10 @@ import {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { getHandoverOptions } from "@/modules/conversations/handover-options";
+import {
+  getHandoverOptions,
+  type SeenHolder,
+} from "@/modules/conversations/handover-options";
 import { handOverByPerson } from "@/modules/conversations/handover-request";
 import type { CannotTake } from "@/modules/conversations/handover-taker";
 import { getConversationDetail } from "@/modules/conversations/service";
@@ -253,7 +256,7 @@ run("a conversation handed over by a person", () => {
   });
 
   // A request of its own, even when a test sends it from inside a turn.
-  const person = (c: { id: bigint }, to: Who) =>
+  const person = (c: { id: bigint }, to: Who, seen?: SeenHolder) =>
     outside(() =>
       handOverByPerson(
         { ...w.ctx, userId: ana },
@@ -261,6 +264,7 @@ run("a conversation handed over by a person", () => {
         w.agent[to],
         { makeClient: w.makeClient as never },
         appDb,
+        seen,
       ),
     );
   const says = (c: { number: number }, content = "Qual o preço?") =>
@@ -280,6 +284,21 @@ run("a conversation handed over by a person", () => {
     );
   const NOW = { outcome: "handed-over", answersNow: true } as const;
   const NEXT = { outcome: "handed-over", answersNow: false } as const;
+
+  test("a command typed while the team had it is not a message waiting", async () => {
+    const c = await w.conversation(PERSON, { status: "open" });
+    says(c, " /Teste ");
+    const { first } = await getHandoverOptions(
+      w.ctx,
+      c.id,
+      { makeClient: w.makeClient as never },
+      appDb,
+    );
+    expect(first).toBe("waits-for-next");
+    expect(await person(c, "B")).toEqual(NEXT);
+    await w.settle();
+    expect(w.answers(c.number)).toEqual([]);
+  });
 
   describe("a conversation an agent has", () => {
     test("with a message nobody answered yet: the new agent answers it, once", async () => {
@@ -550,6 +569,89 @@ run("a conversation handed over by a person", () => {
       expect((await person(c, "B")).outcome).toBe("taken-over");
       await kept(c);
     });
+    const holderOf = async (c: { id: bigint }) =>
+      (
+        await getHandoverOptions(
+          w.ctx,
+          c.id,
+          { makeClient: w.makeClient as never },
+          appDb,
+        )
+      ).holder;
+    const opened = (c: { number: number }) =>
+      w.cw.move(c.number, {
+        status: "open",
+        assigneeType: null,
+        assigneeId: null,
+      });
+
+    for (const [who, before, seen] of [
+      ["the agent", { status: "pending", holder: NOBODY }, "agent"],
+      ["nobody in the team", { status: "open", holder: NOBODY }, "team:"],
+      [
+        "a colleague",
+        { status: "open", holder: PERSON },
+        `team:${Number(PERSON.id)}`,
+      ],
+    ] as const)
+      test(`before it was asked for, when the list said ${who} had it`, async () => {
+        const c = await w.conversation(before.holder, {
+          status: before.status,
+        });
+        says(c);
+        const holder = await holderOf(c);
+        expect(holder).toBe(seen);
+        takes(c);
+        expect((await person(c, "B", holder)).outcome).toBe("taken-over");
+        expect(await requests()).toBe(0);
+        await kept(c);
+      });
+
+    test("the same, opened by somebody not assigned to it", async () => {
+      const c = await w.conversation();
+      says(c);
+      const holder = await holderOf(c);
+      opened(c);
+      expect((await person(c, "B", holder)).outcome).toBe("taken-over");
+      await w.settle();
+      expect(w.answers(c.number)).toEqual([]);
+      expect(w.cw.at(c.number).status).toBe("open");
+    });
+
+    test("who the list named still has it, or let it go: the handover is made", async () => {
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      expect(await person(c, "B", await holderOf(c))).toEqual(NOW);
+      const free = await w.conversation(PERSON, { status: "open" });
+      says(free);
+      const holder = await holderOf(free);
+      opened(free);
+      expect(await person(free, "B", holder)).toEqual(NOW);
+    });
+
+    for (const [status, ends] of [
+      ["open", "taken-over"],
+      ["resolved", "errors.handoverNotHeld"],
+    ] as const)
+      test(`while its messages were being read, ${status} by somebody not assigned to it`, async () => {
+        const c = await w.conversation();
+        says(c);
+        w.duringReading(async () => {
+          w.duringReading(null);
+          opened(c);
+          w.cw.move(c.number, { status });
+          await w.deliver(c, "conversation_updated", ["A"]);
+        });
+        const said = await person(c, "B").then(
+          (d) => d.outcome as string,
+          (e) => e.translationKey as string,
+        );
+        expect(said).toBe(ends);
+        await w.settle();
+        expect(w.cw.at(c.number).status).toBe(status);
+        expect(w.answers(c.number)).toEqual([]);
+      });
+
     test("while the agent had it, and its messages were being read", async () => {
       const c = await w.conversation();
       says(c);
@@ -1042,6 +1144,7 @@ run("a conversation handed over by a person", () => {
       expect(await options(c)).toEqual({
         blocked: null,
         withTeam: false,
+        holder: "agent",
         first: "waits-for-next",
         agents: [
           {
@@ -1105,12 +1208,33 @@ run("a conversation handed over by a person", () => {
       agent: bigint,
       dry_run?: boolean,
       scopes = ["mcp:read", "mcp:write"],
+      holder?: string,
     ) =>
       conversationHandover(
         token(scopes),
-        { conversation_id: String(c.id), agent_id: String(agent), dry_run },
+        {
+          conversation_id: String(c.id),
+          agent_id: String(agent),
+          dry_run,
+          holder,
+        },
         deps(),
       );
+
+    test("the preview says who has it, and a person who took it since then keeps it", async () => {
+      const c = await w.conversation();
+      const preview = await call(c, w.agent.B);
+      expect(preview).toMatchObject({ data: { holder: "agent" } });
+      w.cw.move(c.number, {
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+      });
+      expect(await call(c, w.agent.B, false, undefined, "agent")).toMatchObject(
+        { ok: true, data: { outcome: "taken-over" } },
+      );
+      expect(w.cw.at(c.number).status).toBe("open");
+    });
 
     test("the preview changes nothing, and the same call for real hands it over", async () => {
       const c = await w.conversation();

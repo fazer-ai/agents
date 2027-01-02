@@ -924,7 +924,13 @@ export type ControlCommand = "teste" | "reset";
 export function controlCommand(
   e: NormalizedChatwootEvent,
 ): ControlCommand | null {
-  const lc = (e.message?.content ?? "").trim().toLowerCase();
+  return commandIn(e.message?.content);
+}
+
+export function commandIn(
+  content: string | null | undefined,
+): ControlCommand | null {
+  const lc = (content ?? "").trim().toLowerCase();
   if (lc === "/teste" || lc === "/test") return "teste";
   if (lc === "/reset") return "reset";
   return null;

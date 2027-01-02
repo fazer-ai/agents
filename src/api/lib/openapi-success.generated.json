@@ -7174,6 +7174,20 @@
           ],
           "type": "string"
         },
+        "holder": {
+          "anyOf": [
+            {
+              "enum": [
+                "agent",
+                "team:"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
         "withTeam": {
           "type": "boolean"
         }
@@ -7182,6 +7196,7 @@
         "agents",
         "blocked",
         "first",
+        "holder",
         "withTeam"
       ],
       "type": "object"

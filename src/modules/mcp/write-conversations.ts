@@ -1,6 +1,9 @@
 import basePrisma from "@/api/lib/prisma";
 import { AppError } from "@/lib/errors";
-import { getHandoverOptions } from "@/modules/conversations/handover-options";
+import {
+  getHandoverOptions,
+  type SeenHolder,
+} from "@/modules/conversations/handover-options";
 import { refusalError } from "@/modules/conversations/handover-refusal";
 import { handOverByPerson } from "@/modules/conversations/handover-request";
 import {
@@ -119,7 +122,12 @@ export async function conversationReturn(
 
 export async function conversationHandover(
   principal: VerifiedToken,
-  args: { conversation_id: string; agent_id: string; dry_run?: boolean },
+  args: {
+    conversation_id: string;
+    agent_id: string;
+    holder?: string;
+    dry_run?: boolean;
+  },
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
   const base = deps.base ?? basePrisma;
@@ -145,11 +153,19 @@ export async function conversationHandover(
         target,
         agent: { id: agent.id, name: agent.name },
         withTeam: options.withTeam,
+        holder: options.holder,
         first: options.first,
         note: "This agent answers the conversation from now on. One the team has is brought back to pending in Chatwoot first.",
       });
     }
-    const done = await handOverByPerson(ctx, id, agentId, client, base);
+    const done = await handOverByPerson(
+      ctx,
+      id,
+      agentId,
+      client,
+      base,
+      args.holder as SeenHolder | undefined,
+    );
     // `taken-over`: somebody took it meanwhile and keeps it. `in-progress`: Chatwoot did not answer, and it
     // is finished in the background.
     return ok({ dryRun: false, applied: true, target, ...done });

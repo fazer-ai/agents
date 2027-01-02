@@ -28,6 +28,7 @@ import {
   ranged,
 } from "@/modules/agents/settings-schema";
 import { exportAgent } from "@/modules/agents/transfer";
+import { SEEN_HOLDER } from "@/modules/conversations/handover-options";
 import { listConversations } from "@/modules/conversations/service";
 import { COLUMN_TYPES } from "@/modules/data-tables/columns";
 import {
@@ -4488,11 +4489,23 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         inputSchema: {
           conversation_id: z.string(),
           agent_id: z.string(),
+          holder: z
+            .string()
+            .regex(SEEN_HOLDER)
+            .optional()
+            .describe(
+              "From the options or the preview: whoever took it since then keeps it.",
+            ),
           dry_run: z.boolean().optional(),
         },
       },
       async (
-        args: { conversation_id: string; agent_id: string; dry_run?: boolean },
+        args: {
+          conversation_id: string;
+          agent_id: string;
+          holder?: string;
+          dry_run?: boolean;
+        },
         eff,
       ) => writeContent(await conversationHandover(eff, args)),
     );

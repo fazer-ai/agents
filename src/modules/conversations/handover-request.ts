@@ -31,6 +31,7 @@ import {
   lockToHandOver,
   startHandover,
 } from "./handover";
+import type { SeenHolder } from "./handover-options";
 import { type HandoverEnded, recordHandover } from "./handover-record";
 import { type PersonRefusal, refusalError } from "./handover-refusal";
 import { whyCannotTake } from "./handover-taker";
@@ -148,11 +149,13 @@ export async function handOverByPerson(
   toAgentId: bigint,
   deps: LoadChatwootClientDeps = {},
   base: PrismaClient = basePrisma,
+  // Who the person saw with it when choosing (`HandoverOptions.holder`).
+  seen?: SeenHolder,
 ): Promise<PersonHandover> {
   const at = await locate(ctx, conversationDbId, deps, base);
   const askedBy = { userId: ctx.userId };
-  // Who had it as it was asked. Anybody else found with it since took it meanwhile, and keeps it.
-  let had: ReturnToAgentHolder | null = null;
+  // How it was as it was asked. Anybody else found with it since took it meanwhile, and keeps it.
+  let had: Held | null = null;
   const taken = async (fromAgentId: bigint | null): Promise<PersonHandover> => {
     await recordHandover(
       { ...ctx, tenantId: at.tenantId },
@@ -172,7 +175,12 @@ export async function handOverByPerson(
   // Again when the conversation changed hands between being read and being written.
   for (let attempt = 0; attempt < 3; attempt++) {
     const live = await readLive(at);
-    had ??= { assigneeType: live.assigneeType, assigneeId: live.assigneeId };
+    if (left(had ?? (seen === undefined ? live : asSeen(seen)), live)) {
+      // Closed since: nobody has it to keep it.
+      if (live.status === "resolved") throw refusalError("not-held-by-us");
+      return taken(fromAgentId);
+    }
+    had ??= live;
     const now = await scoped(at, async (db) => {
       const conv = await lockToHandOver(db, conversationDbId, toAgentId);
       return conv && { ...conv, asked: await standing(db, conversationDbId) };
@@ -234,13 +242,31 @@ export async function handOverByPerson(
   throw refusalError("not-held-by-us");
 }
 
-// Whether a person other than who had the conversation has it.
-function tookIt(had: ReturnToAgentHolder, live: LiveConversationState) {
-  return (
-    live.assigneeType === "User" &&
-    (had.assigneeType !== "User" || had.assigneeId !== live.assigneeId)
-  );
+type Held = Pick<
+  LiveConversationState,
+  "status" | "assigneeType" | "assigneeId"
+>;
+
+function asSeen(seen: SeenHolder): Held {
+  if (seen === "agent")
+    return { status: "pending", assigneeType: null, assigneeId: null };
+  const id = seen.slice("team:".length);
+  return {
+    status: "open",
+    assigneeType: id === "" ? null : "User",
+    assigneeId: id === "" ? null : Number(id),
+  };
 }
+
+// Whether a person other than who had the conversation has it.
+const tookIt = (had: ReturnToAgentHolder, live: Held): boolean =>
+  live.assigneeType === "User" &&
+  (had.assigneeType !== "User" || had.assigneeId !== live.assigneeId);
+
+// The same, or whoever it was with the agents for is gone from them: a person can open a conversation, or
+// close it, without being assigned to it.
+const left = (had: Held, live: Held): boolean =>
+  tookIt(had, live) || (had.status === "pending" && live.status !== "pending");
 
 // One that is not over yet.
 async function standing(

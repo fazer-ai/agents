@@ -140,18 +140,24 @@ const handoverRequest = await import(
 );
 const realHandoverOptions = { ...handoverOptions };
 const realHandoverRequest = { ...handoverRequest };
-const handedDown: Array<[TenantContext, bigint, bigint?]> = [];
+const handedDown: unknown[][] = [];
 mock.module("@/modules/conversations/handover-options", () => ({
   ...realHandoverOptions,
   getHandoverOptions: async (ctx: TenantContext, id: bigint) => {
     handedDown.push([ctx, id]);
-    return { blocked: null, withTeam: false, first: "unknown", agents: [] };
+    return {
+      blocked: null,
+      withTeam: false,
+      holder: "agent",
+      first: "unknown",
+      agents: [],
+    };
   },
 }));
 mock.module("@/modules/conversations/handover-request", () => ({
   ...realHandoverRequest,
-  handOverByPerson: async (ctx: TenantContext, id: bigint, to: bigint) => {
-    handedDown.push([ctx, id, to]);
+  handOverByPerson: async (...asked: unknown[]) => {
+    handedDown.push(asked);
     return { outcome: "handed-over", answersNow: true };
   },
 }));
@@ -393,11 +399,11 @@ describe.skipIf(!dbUp)(
       expect(await listed.json()).toMatchObject({
         options: { blocked: null, agents: [] },
       });
-      const post = (agentId: string, init: RequestInit = {}) =>
+      const post = (agentId: string, init: RequestInit = {}, holder?: string) =>
         server.handle(
           req(`${path}/handover`, {
             method: "POST",
-            body: JSON.stringify({ agentId }),
+            body: JSON.stringify({ agentId, holder }),
             ...init,
           }),
         );
@@ -408,13 +414,16 @@ describe.skipIf(!dbUp)(
         outcome: "handed-over",
         answersNow: true,
       });
+      expect((await post("42", {}, "team:9")).status).toBe(200);
       const who = { tenantId, userId: ADMIN_ID };
       expect(handedDown).toMatchObject([
         [who, convDbId],
-        [who, convDbId, 42n],
+        [who, convDbId, 42n, {}, undefined, undefined],
+        [who, convDbId, 42n, {}, undefined, "team:9"],
       ]);
       handedDown.length = 0;
       expect((await post("not-an-id")).status).toBe(400);
+      expect((await post("42", {}, "somebody")).status).toBe(422);
       expect((await post("42", { headers: { cookie: "" } })).status).toBe(401);
       expect(handedDown).toEqual([]);
     });

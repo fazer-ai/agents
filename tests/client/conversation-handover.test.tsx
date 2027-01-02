@@ -34,6 +34,7 @@ const AGENTS = [
 const OPTIONS = {
   blocked: null,
   withTeam: false,
+  holder: "agent",
   first: "answers-now",
   agents: AGENTS,
 };
@@ -193,7 +194,7 @@ describe("how it ended", () => {
       await choose("Vendas");
       fireEvent.click(confirm());
       await screen.findByText(says);
-      expect(stub.handedTo).toEqual(["43"]);
+      expect(stub.handedTo).toEqual(["43 from agent"]);
       expect(screen.queryByRole("dialog") === null).toBe(true);
     });
 

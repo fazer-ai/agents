@@ -73,7 +73,7 @@ export interface ConversationStub {
   requests: string[];
   // What `POST /return` and `POST /reengage` answer, read at the moment of the call.
   returnOutcome: string;
-  // What the handover routes answer, and the agents asked for.
+  // What the handover routes answer, and the agents asked for, with who the list said had it.
   handoverOptions: Record<string, unknown>;
   handoverAnswer: { status: number; body: Record<string, unknown> };
   handedTo: string[];
@@ -140,7 +140,8 @@ export function stubConversationApi(
       return json({ options: stub.handoverOptions });
     }
     if (url.pathname === `${base}/handover`) {
-      stub.handedTo.push(JSON.parse(String(init?.body)).agentId);
+      const asked = JSON.parse(String(init?.body));
+      stub.handedTo.push(`${asked.agentId} from ${asked.holder}`);
       return json(stub.handoverAnswer.body, stub.handoverAnswer.status);
     }
     if (url.pathname === `${base}/return`) {

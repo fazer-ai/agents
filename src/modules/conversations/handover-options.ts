@@ -24,10 +24,16 @@ export interface HandoverOption {
   reason: CannotTake | "same-agent" | null;
 }
 
+// Who has a conversation, as it goes back with the handover: `agent`, or `team:` and the id of the person in
+// Chatwoot, if any. So a person who takes it while the choice is being made is told from the one who was there.
+export type SeenHolder = "agent" | `team:${number | ""}`;
+export const SEEN_HOLDER = /^(agent|team:\d{0,10})$/;
+
 export interface HandoverOptions {
   // Why none can be chosen, or null.
   blocked: "no-inbox-agent" | "another-bot" | "in-progress" | null;
   withTeam: boolean;
+  holder: SeenHolder;
   // What the chosen agent does first. `being-answered`: a reply to the customer is on its way.
   // `unknown`: Chatwoot did not say.
   first: "answers-now" | "waits-for-next" | "being-answered" | "unknown";
@@ -118,6 +124,9 @@ export async function getHandoverOptions(
             ? "in-progress"
             : null,
     withTeam,
+    holder: withTeam
+      ? `team:${conv.assigneeType === "User" ? (conv.assigneeId ?? "") : ""}`
+      : "agent",
     first: await whatHappensFirst(),
     agents: options,
   };

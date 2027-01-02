@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { parseChatwootMessages } from "@/modules/chatwoot/messages";
+import { commandIn } from "@/modules/chatwoot/normalize";
 import { owedClaims, owedIds } from "@/modules/debounce/owed";
 import { closedAmong } from "./handover";
 import { unansweredIn } from "./held-evidence";
@@ -40,15 +41,21 @@ export async function readUnanswered(p: {
       },
     }),
   );
-  const onPage = async () =>
-    unansweredIn(
-      parseChatwootMessages(
-        await client.getMessages(conv.chatwootConversationId),
-      ),
+  const onPage = async () => {
+    const page = parseChatwootMessages(
+      await client.getMessages(conv.chatwootConversationId),
+    );
+    // `/teste` and the like are for us, and nobody waits for an answer to them.
+    const commands = new Set(
+      page.filter((m) => commandIn(m.content) !== null).map((m) => m.id),
+    );
+    return unansweredIn(
+      page,
       conv.inbox?.provider ?? null,
       // Its agent chose not to answer up to the first, and the second cleared what came before.
       Math.max(conv.settledMessageId ?? 0, conv.resetAtMessageId ?? 0),
-    );
+    ).filter((id) => !commands.has(id));
+  };
   const waiting = await onPage();
   const { owed, closed, sending } = await scoped(async (db) => ({
     owed: await owedIds(db, conversationDbId),

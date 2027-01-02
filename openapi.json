@@ -7210,6 +7210,20 @@
             ],
             "type": "string"
           },
+          "holder": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent",
+                  "team:"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "withTeam": {
             "type": "boolean"
           }
@@ -7218,6 +7232,7 @@
           "agents",
           "blocked",
           "first",
+          "holder",
           "withTeam"
         ],
         "type": "object"
@@ -22193,6 +22208,11 @@
                   "agentId": {
                     "description": "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
                     "type": "string"
+                  },
+                  "holder": {
+                    "pattern": "^(agent|team:\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+                    "type": "string"
                   }
                 }
               }
@@ -22207,6 +22227,11 @@
                   "agentId": {
                     "description": "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
                     "type": "string"
+                  },
+                  "holder": {
+                    "pattern": "^(agent|team:\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+                    "type": "string"
                   }
                 }
               }
@@ -22220,6 +22245,11 @@
                 "properties": {
                   "agentId": {
                     "description": "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
+                    "type": "string"
+                  },
+                  "holder": {
+                    "pattern": "^(agent|team:\\d{0,10})$",
+                    "description": "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
                     "type": "string"
                   }
                 }

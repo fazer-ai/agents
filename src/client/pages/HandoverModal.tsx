@@ -172,13 +172,13 @@ export function HandoverButton({
   const agent = agents.find((a) => a.id === chosen && a.reason === null);
 
   const confirm = async () => {
-    if (!agent) return;
+    if (!agent || !options) return;
     setSending(true);
     setError(null);
     try {
       const { data, error: err } = await api.api.v1
         .conversations({ id: conversationId })
-        .handover.post({ agentId: agent.id });
+        .handover.post({ agentId: agent.id, holder: options.holder });
       if (err || !data) throw err ?? new Error("handover failed");
       if (data.outcome === "taken-over")
         showToast(

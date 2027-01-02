@@ -43,7 +43,11 @@ import {
   linkSearchFor,
   resolveChatwootConversation,
 } from "@/modules/conversations/chatwoot-link";
-import { getHandoverOptions } from "@/modules/conversations/handover-options";
+import {
+  getHandoverOptions,
+  SEEN_HOLDER,
+  type SeenHolder,
+} from "@/modules/conversations/handover-options";
 import { handOverByPerson } from "@/modules/conversations/handover-request";
 import { reengageConversation } from "@/modules/conversations/reengage";
 import {
@@ -770,6 +774,9 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         ctxOrThrow(tenantContext),
         requireDbId(params.id),
         requireDbId(body.agentId),
+        {},
+        undefined,
+        body.holder as SeenHolder | undefined,
       );
       // The request was taken either way, and the outcome says who has the conversation: the agent, a
       // person who took it meanwhile, or not known yet because Chatwoot did not answer.
@@ -788,6 +795,13 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           description:
             "Primary key of the agent to answer the conversation from now on. The inbox's own agent gives it back.",
         }),
+        holder: t.Optional(
+          t.String({
+            pattern: SEEN_HOLDER.source,
+            description:
+              "The `holder` of the handover options the agent was chosen from. With it, a person who took the conversation since then keeps it (`taken-over`).",
+          }),
+        ),
       }),
       detail: {
         ...doc(

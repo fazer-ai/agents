@@ -12,6 +12,7 @@ import {
 import { isSetupRequired } from "@/api/features/auth/setup.service";
 import type { AuthUser } from "@/api/lib/auth";
 import config from "@/config";
+import { fromOutside } from "@/lib/outside-failure";
 
 const JWKS = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs"),
@@ -73,10 +74,11 @@ export async function verifyGoogleIdToken(
   if (!config.googleClientId) {
     throw new Error("Google OAuth is not configured");
   }
-  const { payload } = await jwtVerify(credential, JWKS, {
-    issuer: [...GOOGLE_ISSUERS],
-    audience: config.googleClientId,
-  });
+  const audience = config.googleClientId;
+  // Checking the signature asks Google for its keys.
+  const { payload } = await fromOutside(() =>
+    jwtVerify(credential, JWKS, { issuer: [...GOOGLE_ISSUERS], audience }),
+  );
 
   const sub = payload.sub;
   const email = payload.email;

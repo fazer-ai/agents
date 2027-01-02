@@ -7,6 +7,7 @@ import {
   openScopeMark,
   runInDbScope,
 } from "@/lib/db-scope";
+import { keepCallers } from "@/lib/error-callers";
 import {
   ActiveTenantNotFoundError,
   TenantTargetRequiredError,
@@ -263,6 +264,9 @@ async function underScope<T>(
   const id = openScopeMark({ scope, label: currentWorkLabel() });
   try {
     return await runInDbScope(scope, () => fn(Prisma.sql`${id}::text`));
+  } catch (error) {
+    keepCallers(error);
+    throw error;
   } finally {
     closeScopeMark(id);
   }
@@ -283,7 +287,7 @@ export async function runWithinBudgetOn<T>(
   budget: TxBudget,
   fn: (db: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
-  return underScope(scopeOf(budget, null, false), (mark) =>
+  return await underScope(scopeOf(budget, null, false), (mark) =>
     base.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT ${budgetSql(budget)}, ${mark}`;
       return fn(withinBudget(tx, budget));
@@ -325,7 +329,7 @@ export async function runScopedOn<T>(
   }
   const tenantId = ctx.tenantId;
   const extended = base.$extends(makeScopedExtension(tenantId));
-  return underScope(scopeOf(budget, String(tenantId), false), (mark) =>
+  return await underScope(scopeOf(budget, String(tenantId), false), (mark) =>
     extended.$transaction(async (tx) => {
       // transaction-local GUC: RLS policies scope every statement to this tenant; resets
       // on commit/rollback so it cannot leak to the next request on a pooled connection.
@@ -341,7 +345,7 @@ export async function runScoped<T>(
   ctx: TenantContext,
   fn: (db: ScopedDb) => Promise<T>,
 ): Promise<T> {
-  return runScopedOn(basePrisma, ctx, fn);
+  return await runScopedOn(basePrisma, ctx, fn);
 }
 
 // Audited cross-tenant / fleet path. Becomes the fleet role for the length of this transaction,
@@ -361,7 +365,7 @@ export async function asSuperAdminOn<T>(
   fn: (db: ScopedDb) => Promise<T>,
   budget: TxBudget = SCOPED_TX_OPTIONS,
 ): Promise<T> {
-  return underScope(scopeOf(budget, null, true), (mark) =>
+  return await underScope(scopeOf(budget, null, true), (mark) =>
     base.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('role', ${Prisma.raw(FLEET_ROLE_FN)}, true), ${budgetSql(budget)}, ${mark}`;
       return fn(withinBudget(tx as unknown as ScopedDb, budget));
@@ -372,7 +376,7 @@ export async function asSuperAdminOn<T>(
 export async function asSuperAdmin<T>(
   fn: (db: ScopedDb) => Promise<T>,
 ): Promise<T> {
-  return asSuperAdminOn(basePrisma, fn);
+  return await asSuperAdminOn(basePrisma, fn);
 }
 
 // The transaction a mutation on a GLOBAL identity table (`users`, `invitations`, `mcp_oauth_*`, no
@@ -387,6 +391,6 @@ export async function asPrincipalOn<T>(
   ctx: TenantContext,
   fn: (db: ScopedDb) => Promise<T>,
 ): Promise<T> {
-  if (ctx.role === "SUPER_ADMIN") return asSuperAdminOn(base, fn);
-  return runScopedOn(base, ctx, fn);
+  if (ctx.role === "SUPER_ADMIN") return await asSuperAdminOn(base, fn);
+  return await runScopedOn(base, ctx, fn);
 }

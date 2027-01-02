@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { configForBootLog } from "@/api/lib/logger";
 import config from "@/config";
+import { parseSentryDsn } from "@/lib/sentry-dsn";
 
 const MASK = "********";
 
@@ -13,6 +14,8 @@ const READABLE_STRING_FIELDS = [
   "env",
   "edition",
   "logLevel",
+  "errorReporting.environment",
+  "errorReporting.release",
   "documentsStorageDir",
   "brandingStorageDir",
   "corsOrigin",
@@ -65,6 +68,18 @@ describe("configForBootLog", () => {
       mode: "shadow",
       token: MASK,
       timeoutMs: 60000,
+    });
+  });
+
+  test("masks the key of the error service's DSN", () => {
+    const destination = parseSentryDsn("https://a1b2c3@errors.example.com/7");
+    expect(configForBootLog({ errorReporting: { destination } })).toEqual({
+      errorReporting: {
+        destination: {
+          url: "https://errors.example.com/api/7/envelope/",
+          publicKey: MASK,
+        },
+      },
     });
   });
 

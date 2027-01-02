@@ -85,6 +85,7 @@ mock.module("@/modules/agents/service", () => ({
 }));
 
 const server = (await import("@/app")).default;
+const { sessionAccountOf } = await import("@/api/lib/auth");
 
 // TOP-LEVEL, outside the describe: an `afterAll` inside a `describe.skipIf(...)` that skips does
 // NOT run, and the wrappers are already installed for the whole worker by now.
@@ -279,6 +280,18 @@ describe.skipIf(!dbUp)("a fleet-scoped API key at the request boundary", () => {
     }
     await su?.$disconnect();
     await app?.$disconnect();
+  });
+
+  test("an error event names the account of a session and none of a key", async () => {
+    const accountOf = async (headers: Record<string, string>) => {
+      const request = new BunRequest("http://localhost/api/v1/tenants", {
+        headers,
+      });
+      expect((await server.handle(request)).status).toBe(200);
+      return sessionAccountOf(request);
+    };
+    expect(await accountOf({ cookie })).toBe(String(SUPER_ID));
+    expect(await accountOf(bearer(fleetToken))).toBeUndefined();
   });
 
   // NOTE: the control: a tenant key's reach, which a fleet key exceeds.

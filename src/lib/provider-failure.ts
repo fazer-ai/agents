@@ -1,5 +1,6 @@
 import logger from "@/api/lib/logger";
 import { isModelCredentialUnavailable } from "@/lib/model-credential";
+import { markOutboundError } from "@/lib/outside-failure";
 
 // WHAT A PROVIDER FAILURE IS ALLOWED TO SAY once it leaves the call (docs/logs.md, the provider
 // boundary section): anything the SERVER authored may be customer content, so `message`, `code`,
@@ -223,6 +224,7 @@ export function asProviderFailure(err: unknown, timedOut = false): Error {
   )
     accountFailures.add(out);
   wrappers.add(out);
+  markOutboundError(err, out);
   const status = statusOf(err);
   if (status !== null) {
     (out as unknown as Record<string, unknown>).status = status;

@@ -498,6 +498,14 @@ const gatedSessions = new WeakMap<Request, () => Promise<AuthUser | null>>();
 
 const sessionReads = new WeakMap<Request, Promise<AuthUser | null>>();
 
+// The account signed in on a request, for the error event (docs/error-reporting.md). An API key is no
+// sign-in: its principal carries the id of whoever created it.
+const sessionAccounts = new WeakMap<Request, string>();
+
+export function sessionAccountOf(request: Request): string | undefined {
+  return sessionAccounts.get(request);
+}
+
 function markSessionGated({
   request,
   requestAuthUser,
@@ -842,19 +850,28 @@ export const authPlugin = new Elysia({ name: "auth" })
       },
     };
   })
-  .derive({ as: "global" }, ({ request, getAuthUser }) => ({
-    // The session as this request read it, shared by the tenancy boundary, the gates and the
-    // refusal of a request without one. `getAuthUser` stays a fresh read on every call, since a
-    // socket re-checks its session through it long after the upgrade request was answered.
-    requestAuthUser(): Promise<AuthUser | null> {
-      let read = sessionReads.get(request);
-      if (!read) {
-        read = getAuthUser();
-        sessionReads.set(request, read);
-      }
-      return read;
-    },
-  }))
+  .derive({ as: "global" }, ({ request, getAuthUser: readAuthUser }) => {
+    const getAuthUser = async () => {
+      const user = await readAuthUser();
+      if (user && !user.isApiKey)
+        sessionAccounts.set(request, user.id.toString());
+      return user;
+    };
+    return {
+      getAuthUser,
+      // The session as this request read it, shared by the tenancy boundary, the gates and the
+      // refusal of a request without one. `getAuthUser` stays a fresh read on every call, since a
+      // socket re-checks its session through it long after the upgrade request was answered.
+      requestAuthUser(): Promise<AuthUser | null> {
+        let read = sessionReads.get(request);
+        if (!read) {
+          read = getAuthUser();
+          sessionReads.set(request, read);
+        }
+        return read;
+      },
+    };
+  })
   .macro({
     requireAuth(enabled: boolean) {
       if (!enabled) return;

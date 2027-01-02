@@ -1,6 +1,9 @@
+// Before every other module, so a failure while they load is reported (docs/error-reporting.md).
+import "@/api/lib/error-reporting-start";
 import { initSetupState } from "@/api/features/auth/setup.service";
 import { documentBranding } from "@/api/features/branding/document-branding";
 import { setPublisher } from "@/api/features/realtime/realtime.service";
+import { closeErrorReporting } from "@/api/lib/error-reporting";
 import logger, { configForBootLog } from "@/api/lib/logger";
 import ackPrisma from "@/api/lib/prisma-ack";
 import app from "@/app";
@@ -381,7 +384,11 @@ installShutdownHandlers({
   boundMs: config.shutdown.drainMs,
   // The lease goes last, after the drain: what this process still holds will not finish, and deleting
   // the lease lets another process settle it at its next pass instead of a lease's lifetime later.
+  // The error events on their way leave beside it, in the same second.
   exit: (code) => {
-    void releaseProcessLease().finally(() => process.exit(code));
+    void Promise.allSettled([
+      releaseProcessLease(),
+      closeErrorReporting(),
+    ]).finally(() => process.exit(code));
   },
 });

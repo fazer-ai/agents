@@ -134,6 +134,8 @@ describe.skipIf(!dbUp)("a failed playground turn (issue #841)", () => {
     expect(err.translationKey).toBe("errors.playgroundTurnFailed");
     expect(err.message).not.toContain("conversation_ref_integration_id");
     expect(err.turnId).toMatch(/^[0-9a-f-]{36}$/);
+    // The error event reads the failure itself off the cause; the answer never carries it.
+    expect(err.cause).toBeInstanceOf(Error);
     // What the wire carries: the sentence in the operator's language, and the id.
     const body = refusalBody(err, "pt-BR");
     expect(body.error).toContain("log do servidor");

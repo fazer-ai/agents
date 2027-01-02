@@ -30,6 +30,9 @@ services:
       # same session (measured). Comma-separated; clear it once the old container is gone.
       - FLEET_ROLE_RETAIN_MEMBER=${FLEET_ROLE_RETAIN_MEMBER:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
+      # Optional: unexpected errors go to a Sentry-compatible service (docs/error-reporting.md).
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SENTRY_ENVIRONMENT=${SENTRY_ENVIRONMENT:-}
       - JWT_SECRET=${SERVICE_PASSWORD_64_JWTSECRET}
       - ENCRYPTION_KEY=${SERVICE_PASSWORD_64_ENCRYPTIONKEY}
       # NOTE: default to the public URL, NOT `*` — the WS realtime origin check does an exact

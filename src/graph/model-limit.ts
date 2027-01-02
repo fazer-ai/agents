@@ -1,5 +1,6 @@
 import logger from "@/api/lib/logger";
 import config from "@/config";
+import { markOutsideFailure } from "@/lib/outside-failure";
 import {
   asProviderFailure,
   clearAccountFailure,
@@ -88,7 +89,9 @@ function describeProviderFault(err: unknown): unknown {
   if (isEmptyCompletionFault(err)) {
     // NOTE: no log of its own: this fault is only reached after the retry, which already logged the
     // failing expression with the error object.
-    return new Error(EMPTY_COMPLETION_MESSAGE, { cause: err });
+    return markOutsideFailure(
+      new Error(EMPTY_COMPLETION_MESSAGE, { cause: err }),
+    );
   }
   return asProviderFailure(err);
 }

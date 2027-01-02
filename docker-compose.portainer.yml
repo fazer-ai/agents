@@ -191,6 +191,9 @@ services:
       - SMTP_USER=${SMTP_USER:-}
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
+      # Optional: unexpected errors go to a Sentry-compatible service (docs/error-reporting.md).
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SENTRY_ENVIRONMENT=${SENTRY_ENVIRONMENT:-}
       - JWT_SECRET=${JWT_SECRET}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       # Superuser/owner connection — migrations + bootstrap only. Matches the postgres container creds below.

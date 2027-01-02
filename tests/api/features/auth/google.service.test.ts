@@ -8,6 +8,7 @@ import {
   test,
 } from "bun:test";
 import config from "@/config";
+import { isOutsideFailure } from "@/lib/outside-failure";
 import {
   asPersonRow,
   mockCreate,
@@ -160,6 +161,15 @@ describe("google.service", () => {
       await expect(verifyGoogleIdToken("bad")).rejects.toThrow(
         /signature failed/,
       );
+    });
+
+    test("Google not answering for its keys is the failure of something outside", async () => {
+      const down = Object.assign(new TypeError("fetch failed"), {
+        code: "ECONNREFUSED",
+      });
+      mockJwtVerify.mockRejectedValueOnce(down);
+      await expect(verifyGoogleIdToken("credential")).rejects.toBe(down);
+      expect(isOutsideFailure(down)).toBe(true);
     });
   });
 

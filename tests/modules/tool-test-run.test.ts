@@ -618,6 +618,8 @@ describe("runToolTest — what kind of failure it was", () => {
     expect(err).toBeInstanceOf(AppError);
     expect((err as AppError).statusCode).toBe(500);
     expect((err as AppError).message).toContain("credential could not be read");
+    // What the error event reads for the class and the calls of the failure.
+    expect((err as AppError).cause).toBeInstanceOf(Error);
   });
 
   test.each([

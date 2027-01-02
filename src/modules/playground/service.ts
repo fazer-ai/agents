@@ -357,6 +357,7 @@ async function asPlaygroundTurn<T>(
         "errors.playgroundTurnFailed",
       );
       failed.turnId = turnId;
+      failed.cause = e;
       throw failed;
     }
     const detail = new AppError(
@@ -364,6 +365,7 @@ async function asPlaygroundTurn<T>(
       500,
     );
     detail.turnId = turnId;
+    detail.cause = e;
     throw detail;
   }
 }

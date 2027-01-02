@@ -142,6 +142,17 @@ export interface ToolTestDeps {
   ) => Promise<Record<string, string> | null>;
 }
 
+// A store that failed while a credential was read, which is a failure of ours and keeps its cause for
+// the error event.
+function credentialUnreadError(err: unknown): AppError {
+  const failed = new AppError(
+    `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    500,
+  );
+  failed.cause = err;
+  return failed;
+}
+
 export async function runToolTest(
   ctx: TenantContext,
   input: ToolTestInput,
@@ -219,10 +230,7 @@ export async function runToolTest(
       );
     } catch (err) {
       if (err instanceof AppError) throw err;
-      throw new AppError(
-        `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
-        500,
-      );
+      throw credentialUnreadError(err);
     }
   }
   // The credential's metadata, read where the turn reads it, so a typed credential
@@ -233,10 +241,7 @@ export async function runToolTest(
     try {
       meta = await readCredentialMeta(base, ctx, credentialRef);
     } catch (err) {
-      throw new AppError(
-        `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
-        500,
-      );
+      throw credentialUnreadError(err);
     }
   }
 
@@ -264,10 +269,7 @@ export async function runToolTest(
       );
     } catch (err) {
       if (err instanceof AppError) throw err;
-      throw new AppError(
-        `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
-        500,
-      );
+      throw credentialUnreadError(err);
     }
   } else {
     assertNoSecretFieldsUnattached(testShapes);
@@ -319,10 +321,7 @@ export async function runToolTest(
       } catch (err) {
         // The token endpoint said no, which is the operator's to fix and says so by itself.
         if (err instanceof TokenRequestError) throw err;
-        throw new AppError(
-          `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
-          500,
-        );
+        throw credentialUnreadError(err);
       }
     },
     renewCredential: async (ref, rejected) => {
@@ -340,10 +339,7 @@ export async function runToolTest(
         if (fields) fieldValues = Object.values(fields);
         return fields;
       } catch (err) {
-        throw new AppError(
-          `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
-          500,
-        );
+        throw credentialUnreadError(err);
       }
     },
     timeoutMs: deps.timeoutMs ?? DEFAULT_HTTP_TOOL_TIMEOUT_MS,

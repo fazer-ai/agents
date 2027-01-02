@@ -8,6 +8,7 @@ import { documentBranding } from "@/api/features/branding/document-branding";
 import { refusedForSession } from "@/api/lib/auth";
 import { injectBranding } from "@/api/lib/branded-document";
 import { cspDirectives } from "@/api/lib/csp";
+import { reportFailedRequest } from "@/api/lib/failed-request";
 import { HTTP_IDLE_TIMEOUT_S } from "@/api/lib/http-idle";
 import { getLocaleFromHeader, translateWithLocale } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
@@ -163,6 +164,7 @@ export async function buildApp({
     .onError(({ path, route, error, request, set }) => {
       if (!(error instanceof AppError)) return;
       logger.warn("%s %s", loggedPath(path, route), error.message);
+      reportFailedRequest(error, request, route);
       const body = refusalBody(error, request.headers.get("accept-language"));
       // NOTE: keep set.status in sync, because the access log in onAfterResponse reads it and a raw
       // Response alone would make a 4xx show up there as a 500.
@@ -212,6 +214,7 @@ export async function buildApp({
         const line = "%s %s";
         if (refusal.severity === "error") {
           logger.error(line, logged, refusal.log);
+          reportFailedRequest(error, request, route);
         } else {
           logger.warn(line, logged, refusal.log);
         }
@@ -237,6 +240,7 @@ export async function buildApp({
       // Chatwoot webhooks is reachable from outside. Decided from the thrown value, not from
       // `code`, which any library can set (see api/lib/unhandled-error.ts).
       if (isFrameworkRefusal(error)) return;
+      reportFailedRequest(error, request, route);
       // NOTE: `set.status` too: the access log reads it, and Elysia seeds it from the thrown value's
       // own `status`, so an error carrying `status: 401` would be answered 500 but logged as 401.
       set.status = 500;

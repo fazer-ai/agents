@@ -7,6 +7,7 @@
 // `src/modules/chatwoot/client.ts` bounds time differently (`AbortSignal.timeout()` stays armed
 // through the body read) and needs nothing from here.
 
+import { markOutboundError } from "@/lib/outside-failure";
 import { clipText } from "@/lib/text";
 
 // What any single response may leave in memory. Generous on purpose: the model is handed at most
@@ -131,9 +132,10 @@ async function bounded<T>(
     const res = await doFetch(url, { ...init, signal: ctrl.signal });
     return { res, value: await read(res) };
   } catch (err) {
-    if (timedOut)
-      throw new OutboundTimeoutError(opts.timeoutMs, { cause: err });
-    throw err;
+    throw markOutboundError(
+      err,
+      timedOut ? new OutboundTimeoutError(opts.timeoutMs, { cause: err }) : err,
+    );
   } finally {
     clearTimeout(timer);
     outer?.removeEventListener("abort", relay);

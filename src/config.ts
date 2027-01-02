@@ -1,5 +1,6 @@
 import type { LevelWithSilentOrString } from "pino";
 import packageInfo from "@/../package.json";
+import { parseSentryDsn } from "@/lib/sentry-dsn";
 import {
   TTS_CHECK_MODES,
   type TtsCheckMode,
@@ -10,6 +11,8 @@ const {
   PUBLIC_URL,
   PORT,
   LOG_LEVEL,
+  SENTRY_DSN,
+  SENTRY_ENVIRONMENT,
   JWT_SECRET,
   ENCRYPTION_KEY,
   CORS_ORIGIN,
@@ -424,6 +427,13 @@ const config = {
   // build sets "free". Consumed via `IS_FREE` (src/lib/edition.ts) and the client bundle.
   edition: (BUN_PUBLIC_EDITION === "free" ? "free" : "full") as "free" | "full",
   logLevel: (LOG_LEVEL || "info") as LevelWithSilentOrString,
+  // Optional reporting of unexpected errors (docs/error-reporting.md). `destination` is null, and
+  // reporting off, without SENTRY_DSN.
+  errorReporting: {
+    destination: parseSentryDsn(SENTRY_DSN),
+    environment: SENTRY_ENVIRONMENT || NODE_ENV || "development",
+    release: `${packageInfo.name}@${packageInfo.version}`,
+  },
   // NOTE: Escape hatch for local dev where the runtime connects as the Postgres superuser.
   // Boot fails fast if the runtime role is superuser/bypassrls (RLS would be a no-op) UNLESS
   // this is true AND env !== production. NEVER set in production.

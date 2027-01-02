@@ -7,6 +7,7 @@ import {
   withKeyedQueue,
 } from "@/lib/locks";
 import { withDeadline } from "@/lib/outbound";
+import { fromOutside, markOutsideFailure } from "@/lib/outside-failure";
 import { assertSafeOutboundUrl, matchInternalTarget } from "@/lib/ssrf";
 import { redactEndpoint } from "@/modules/audit/projection";
 import type { AdditionalContactField } from "@/modules/chatwoot/contact-fields";
@@ -55,6 +56,20 @@ const ATTACHMENT_RETRY_DELAYS_MS = [250, 750, 1500, 3000];
 const realSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+// A call Chatwoot did not answer, and an answer that does not read, are Chatwoot's failure and not ours
+// (src/lib/outside-failure.ts). The refusals this client raises before dialing are not marked.
+function dialing(fetchImpl: typeof fetch): typeof fetch {
+  return ((input: RequestInfo | URL, init?: RequestInit) =>
+    fromOutside(async () => fetchImpl(input, init))) as typeof fetch;
+}
+
+function readAnswer(res: Response): Promise<unknown> {
+  return fromOutside(async () => {
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  });
+}
+
 export class ChatwootApiError extends Error {
   readonly status: number;
   readonly endpoint: string;
@@ -85,6 +100,7 @@ export class ChatwootApiError extends Error {
     this.endpoint = endpoint;
     this.reason = detail;
     this.retryAfter = opts.retryAfter === true;
+    markOutsideFailure(this);
   }
 }
 
@@ -657,10 +673,11 @@ export class ChatwootClient {
     private readonly config: ChatwootClientConfig,
     fetchImpl: typeof fetch,
   ) {
+    const dial = dialing(fetchImpl);
     this.fetchImpl =
       config.mute || config.expiresOn
-        ? mutedFetch(fetchImpl, config.mute === true, config.expiresOn)
-        : fetchImpl;
+        ? mutedFetch(dial, config.mute === true, config.expiresOn)
+        : dial;
     const root = config.baseUrl.replace(/\/+$/, "");
     this.accountBase = `${root}/api/v1/accounts/${config.accountId}`;
   }
@@ -753,8 +770,7 @@ export class ChatwootClient {
         { retryAfter: res.headers?.has("retry-after") === true },
       );
     }
-    const text = await res.text();
-    return text ? JSON.parse(text) : null;
+    return readAnswer(res);
   }
 
   // ── bot-token (the gate loop) ──
@@ -890,8 +906,7 @@ export class ChatwootClient {
         await authFailureDetail(res),
       );
     }
-    const text = await res.text();
-    return text ? JSON.parse(text) : null;
+    return readAnswer(res);
   }
 
   // Sends a generic file/document/image as an outgoing attachment (multipart; bot token). Mirrors
@@ -933,8 +948,7 @@ export class ChatwootClient {
         await authFailureDetail(res),
       );
     }
-    const text = await res.text();
-    return text ? JSON.parse(text) : null;
+    return readAnswer(res);
   }
 
   // Posts ONE message carrying several files (multipart; admin token), as a private note by default.
@@ -975,8 +989,7 @@ export class ChatwootClient {
         await authFailureDetail(res),
       );
     }
-    const text = await res.text();
-    return text ? JSON.parse(text) : null;
+    return readAnswer(res);
   }
 
   // Sends an approved WhatsApp template (HSM) — the only message allowed outside the 24h service
@@ -1765,7 +1778,7 @@ export class ChatwootClient {
         signal: opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout,
       });
       if (res.ok) {
-        const bytes = await res.arrayBuffer();
+        const bytes = await fromOutside(() => res.arrayBuffer());
         if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
           throw new ChatwootApiError(413, "GET attachment");
         }
@@ -2872,7 +2885,7 @@ export async function fetchChatwootProfile(
 ): Promise<unknown> {
   const assertSafe = deps.assertSafe ?? assertSafeChatwootUrl;
   await assertSafe(params.baseUrl);
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl = dialing(deps.fetchImpl ?? fetch);
   const root = params.baseUrl.replace(/\/+$/, "");
   const res = await fetchImpl(`${root}/api/v1/profile`, {
     method: "GET",
@@ -2890,8 +2903,7 @@ export async function fetchChatwootProfile(
       await authFailureDetail(res),
     );
   }
-  const text = await res.text();
-  return text ? JSON.parse(text) : null;
+  return readAnswer(res);
 }
 
 // One account as Chatwoot shows it to its members (`GET /api/v1/accounts/:id`), read for the
@@ -2902,7 +2914,7 @@ export async function fetchChatwootAccount(
 ): Promise<unknown> {
   const assertSafe = deps.assertSafe ?? assertSafeChatwootUrl;
   await assertSafe(params.baseUrl);
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl = dialing(deps.fetchImpl ?? fetch);
   const root = params.baseUrl.replace(/\/+$/, "");
   const res = await fetchImpl(`${root}/api/v1/accounts/${params.accountId}`, {
     method: "GET",
@@ -2920,6 +2932,5 @@ export async function fetchChatwootAccount(
       await authFailureDetail(res),
     );
   }
-  const text = await res.text();
-  return text ? JSON.parse(text) : null;
+  return readAnswer(res);
 }

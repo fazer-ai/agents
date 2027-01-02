@@ -1,4 +1,5 @@
 import { OpenAIEmbeddings } from "@langchain/openai";
+import { markOutsideFailure } from "@/lib/outside-failure";
 import {
   isTransientProviderStatus,
   providerFailure,
@@ -379,8 +380,10 @@ async function withTransientRetry<T>(
 // SAME width (ada-002) still passes: nothing in the response identifies the model reliably.
 function assertWidth(vec: number[], cfg: EmbeddingConfig): number[] {
   if (vec.length !== EMBEDDING_DIM) {
-    throw new Error(
-      `embedding endpoint returned ${vec.length} dimensions for model "${cfg.model}", but the index column is ${EMBEDDING_DIM} wide`,
+    throw markOutsideFailure(
+      new Error(
+        `embedding endpoint returned ${vec.length} dimensions for model "${cfg.model}", but the index column is ${EMBEDDING_DIM} wide`,
+      ),
     );
   }
   return vec;

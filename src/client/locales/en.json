@@ -954,6 +954,7 @@
       "fullResultNotKept": "This is the cut copy. The whole result was not kept: this agent was not keeping full turn detail when the call ran.",
       "handover": {
         "agentUnable": "{{who}} asked to hand the conversation to {{to}}, which could no longer answer",
+        "givenUp": "{{who}} asked to hand the conversation to {{to}}, and it could not be finished for hours. Check whether the customer was answered",
         "made": "{{who}} handed the conversation from {{from}} to {{to}}",
         "madeFromTeam": "{{who}} handed the conversation from the team to {{to}}",
         "notMade": "{{who}} asked to hand the conversation to {{to}}, and Chatwoot did not bring it back",

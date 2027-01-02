@@ -239,6 +239,10 @@ describe("on the timeline", () => {
       "Ana asked to hand the conversation to Vendas, which could no longer answer",
     ],
     [
+      { result: "given_up", from: null, to: B, requestedBy: "Ana" },
+      "Ana asked to hand the conversation to Vendas, and it could not be finished for hours. Check whether the customer was answered",
+    ],
+    [
       { result: "not_made", from: null, to: B, requestedBy: "Ana" },
       "Ana asked to hand the conversation to Vendas, and Chatwoot did not bring it back",
     ],

@@ -15,13 +15,17 @@ import {
   getHandoverOptions,
   type SeenHolder,
 } from "@/modules/conversations/handover-options";
-import { handOverByPerson } from "@/modules/conversations/handover-request";
+import {
+  handOverByPerson,
+  handoverRequestHandler,
+} from "@/modules/conversations/handover-request";
 import type { CannotTake } from "@/modules/conversations/handover-taker";
 import { getConversationDetail } from "@/modules/conversations/service";
 import { claimReplyBurst } from "@/modules/debounce/watermark";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { conversationHandoverOptions } from "@/modules/mcp/read";
 import { conversationHandover } from "@/modules/mcp/write-conversations";
+import type { ClaimedJob } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import {
@@ -1083,7 +1087,11 @@ run("a conversation handed over by a person", () => {
           where: { conversationId: c.id, stage: "handover" },
           orderBy: { id: "asc" },
         })
-      ).map((l) => ({ status: l.status, ...(l.detail as object) }));
+      ).map((l) => ({
+        level: l.level,
+        status: l.status,
+        ...(l.detail as object),
+      }));
     const audits = () =>
       suDb.auditLog.count({
         where: { tenantId: w.tenantId, action: "conversation.handover" },
@@ -1113,6 +1121,7 @@ run("a conversation handed over by a person", () => {
       expect(await lines(c)).toEqual([
         {
           ...made,
+          level: "info",
           status: "ok",
           origin: "person",
           requestedByUserId: String(ana),
@@ -1190,6 +1199,88 @@ run("a conversation handed over by a person", () => {
       ).toMatchObject({ result: "agent_unable", status: "error" });
       await set("B", { enabled: true });
       expect(await audits()).toBe(0);
+    });
+
+    describe("its job does not try for ever", () => {
+      const HOUR = 3_600_000;
+      const left = async () => {
+        const c = await w.conversation(PERSON, { status: "open" });
+        says(c);
+        w.cw.onAssign(async () => {
+          w.cw.failing.add(c.number);
+          throw new Error("the process is gone");
+        });
+        await person(c, "B");
+        w.cw.onAssign(null);
+        const row = await suDb.schedulerJob.findFirstOrThrow({
+          where: { tenantId: w.tenantId, kind: "HANDOVER_REQUEST" },
+        });
+        const run = (after: number) =>
+          handoverRequestHandler(
+            row as unknown as ClaimedJob,
+            appDb,
+            { makeClient: w.makeClient as never },
+            () => new Date(Date.now() + after),
+          );
+        return { c, run };
+      };
+
+      test("Chatwoot out: tried for six hours, then given up, and the conversation says so", async () => {
+        const { c, run } = await left();
+        await expect(run(5 * HOUR)).rejects.toThrow("chatwoot is down");
+        expect(await requests()).toBe(1);
+        expect(await lines(c)).toEqual([]);
+        expect(await run(6.1 * HOUR)).toEqual({ outcome: "done" });
+        expect(await requests()).toBe(0);
+        expect(await lines(c)).toMatchObject([
+          { result: "given_up", status: "error", level: "error" },
+        ]);
+        expect(await run(7 * HOUR)).toEqual({ outcome: "done" });
+        expect(await lines(c)).toHaveLength(1);
+      });
+
+      test("the account's own client cannot be made: the same end", async () => {
+        const { c } = await left();
+        const row = await suDb.schedulerJob.findFirstOrThrow({
+          where: { tenantId: w.tenantId, kind: "HANDOVER_REQUEST" },
+        });
+        const run = (after: number) =>
+          handoverRequestHandler(
+            row as unknown as ClaimedJob,
+            appDb,
+            {
+              makeClient: async () => {
+                throw new SsrfError("no address", true);
+              },
+            },
+            () => new Date(Date.now() + after),
+          );
+        await expect(run(HOUR)).rejects.toThrow();
+        expect(await run(6.1 * HOUR)).toEqual({ outcome: "done" });
+        expect(await lines(c)).toMatchObject([{ result: "given_up" }]);
+      });
+
+      test("the conversation was deleted in Chatwoot: over at once", async () => {
+        const { c, run } = await left();
+        w.cw.failing.delete(c.number);
+        w.cw.gone.add(c.number);
+        expect(await run(0)).toEqual({ outcome: "done" });
+        expect(await requests()).toBe(0);
+        expect(await lines(c)).toMatchObject([{ result: "not_made" }]);
+      });
+
+      test("its inbox was deleted: over with the request's time", async () => {
+        const { c, run } = await left();
+        w.cw.failing.delete(c.number);
+        await suDb.conversation.update({
+          where: { id: c.id },
+          data: { inboxId: null },
+        });
+        expect(await run(0)).toMatchObject({ outcome: "reschedule" });
+        expect(await run(HOUR)).toEqual({ outcome: "done" });
+        expect(await requests()).toBe(0);
+        expect(await lines(c)).toMatchObject([{ result: "not_made" }]);
+      });
     });
 
     test("one Chatwoot never brought back: nobody took it", async () => {

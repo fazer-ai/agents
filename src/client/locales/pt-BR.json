@@ -988,6 +988,7 @@
       "fullResultNotKept": "Esta é a cópia cortada. O resultado inteiro não foi guardado: este agente não estava guardando o detalhe completo dos turnos quando a chamada rodou.",
       "handover": {
         "agentUnable": "{{who}} pediu para passar a conversa para {{to}}, que não podia mais responder",
+        "givenUp": "{{who}} pediu para passar a conversa para {{to}}, e não foi possível concluir por horas. Confira se o cliente foi respondido",
         "made": "{{who}} passou a conversa de {{from}} para {{to}}",
         "madeFromTeam": "{{who}} passou a conversa da equipe para {{to}}",
         "notMade": "{{who}} pediu para passar a conversa para {{to}}, e o Chatwoot não a trouxe de volta",

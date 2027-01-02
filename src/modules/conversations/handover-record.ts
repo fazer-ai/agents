@@ -18,6 +18,8 @@ export const HANDOVER_RESULTS = [
   "agent_unable",
   // Chatwoot refused to bring it back, or said nothing for as long as the request stood.
   "not_made",
+  // Something kept failing for hours, and nobody knows whether the customer was answered.
+  "given_up",
 ] as const;
 export type HandoverResult = (typeof HANDOVER_RESULTS)[number];
 
@@ -106,7 +108,8 @@ export async function recordHandover(
     },
     {
       stage: "handover",
-      level: "info",
+      // Of the others, somebody has the conversation and whoever asked was told.
+      level: result === "given_up" ? "error" : "info",
       status:
         result === "handed_over"
           ? "ok"

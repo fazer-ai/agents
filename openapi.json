@@ -7266,6 +7266,7 @@
           "result": {
             "enum": [
               "agent_unable",
+              "given_up",
               "handed_over",
               "not_made",
               "taken_over"

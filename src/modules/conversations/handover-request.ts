@@ -55,6 +55,9 @@ const REQUEST_MS = 3 * 60_000;
 // The job looks once the process that asked had the time to finish.
 const LOOKS_AFTER_MS = 60_000;
 const LOOKS_AGAIN_MS = 15_000;
+// How long past its time a request is still tried while something fails, Chatwoot out most of all. The same
+// as a delivery that was lost: after that, a person is told to look.
+const GIVES_UP_AFTER_MS = 6 * 60 * 60_000;
 
 export interface PersonHandover {
   outcome:
@@ -653,24 +656,55 @@ export async function handoverRequestHandler(
   const request = await runScopedOn(base, ctx, (db) =>
     db.handoverRequest.findUnique({
       where: { id: requestId },
-      select: { id: true },
     }),
   );
   if (request === null) return { outcome: "done" };
-  const at = await locate(ctx, conversationDbId, deps, base);
+  // Ended without what it was to do.
+  const without = async (
+    result: "not_made" | "given_up",
+  ): Promise<JobResult> => {
+    const { count } = await runScopedOn(base, ctx, (db) =>
+      db.handoverRequest.deleteMany({ where: { id: requestId } }),
+    );
+    if (count > 0)
+      await recordHandover(
+        { ...ctx, tenantId: job.tenantId },
+        base,
+        conversationDbId,
+        {
+          result,
+          fromAgentId: null,
+          to: request.toAgentId ?? { id: null, name: request.toAgentName },
+          requestedByUserId: request.requestedByUserId,
+          answersNow: false,
+        },
+      );
+    return { outcome: "done" };
+  };
+  let at: At | null = null;
   try {
+    at = await locate(ctx, conversationDbId, deps, base);
     await finish(ctx, at, requestId, { returned: false, now });
   } catch (err) {
+    if (
+      at !== null &&
+      (await conversationIsGone(at.client, at.conversationId, err))
+    )
+      return without("not_made");
+    if (now().getTime() > request.expiresAt.getTime() + GIVES_UP_AFTER_MS) {
+      logger.error(
+        { err },
+        "conversations: a handover was given up (conversation %s)",
+        String(conversationDbId),
+      );
+      return without("given_up");
+    }
     if (err instanceof NotBackYet)
       return {
         outcome: "reschedule",
         runAt: new Date(now().getTime() + LOOKS_AGAIN_MS),
       };
-    if (!(await conversationIsGone(at.client, at.conversationId, err)))
-      throw err;
-    await scoped(at, (db) =>
-      db.handoverRequest.deleteMany({ where: { id: requestId } }),
-    );
+    throw err;
   }
   return { outcome: "done" };
 }

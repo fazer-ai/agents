@@ -551,23 +551,29 @@ function HandoverMarker({ entry }: { entry: TrailEntry }) {
             "{{who}} asked to hand the conversation to {{to}}, which could no longer answer",
             names,
           )
-        : h.result === "not_made"
+        : h.result === "given_up"
           ? t(
-              "conversation.trail.handover.notMade",
-              "{{who}} asked to hand the conversation to {{to}}, and Chatwoot did not bring it back",
+              "conversation.trail.handover.givenUp",
+              "{{who}} asked to hand the conversation to {{to}}, and it could not be finished for hours. Check whether the customer was answered",
               names,
             )
-          : h.from
+          : h.result === "not_made"
             ? t(
-                "conversation.trail.handover.made",
-                "{{who}} handed the conversation from {{from}} to {{to}}",
+                "conversation.trail.handover.notMade",
+                "{{who}} asked to hand the conversation to {{to}}, and Chatwoot did not bring it back",
                 names,
               )
-            : t(
-                "conversation.trail.handover.madeFromTeam",
-                "{{who}} handed the conversation from the team to {{to}}",
-                names,
-              );
+            : h.from
+              ? t(
+                  "conversation.trail.handover.made",
+                  "{{who}} handed the conversation from {{from}} to {{to}}",
+                  names,
+                )
+              : t(
+                  "conversation.trail.handover.madeFromTeam",
+                  "{{who}} handed the conversation from the team to {{to}}",
+                  names,
+                );
   const made = h.result === "handed_over";
   return (
     <div

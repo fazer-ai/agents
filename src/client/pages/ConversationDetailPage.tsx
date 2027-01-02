@@ -534,7 +534,9 @@ function HandoverMarker({ entry }: { entry: TrailEntry }) {
   const h = entry.handover;
   if (!h) return null;
   const names = {
-    who: h.requestedBy ?? t("conversation.trail.handover.someone", "Someone"),
+    who: h.requestedByApiKey
+      ? t("conversation.trail.handover.apiKey", "An API key")
+      : (h.requestedBy ?? t("conversation.trail.handover.someone", "Someone")),
     from: h.from?.name ?? "",
     to: h.to.name,
   };

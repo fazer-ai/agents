@@ -2932,6 +2932,9 @@
                       }
                     ]
                   },
+                  "requestedByApiKey": {
+                    "type": "boolean"
+                  },
                   "since": {
                     "type": "string"
                   }
@@ -2939,6 +2942,7 @@
                 "required": [
                   "inboxAgent",
                   "requestedBy",
+                  "requestedByApiKey",
                   "since"
                 ],
                 "type": "object"
@@ -2965,6 +2969,9 @@
                       }
                     ]
                   },
+                  "requestedByApiKey": {
+                    "type": "boolean"
+                  },
                   "since": {
                     "type": "string"
                   }
@@ -2972,6 +2979,7 @@
                 "required": [
                   "agent",
                   "requestedBy",
+                  "requestedByApiKey",
                   "since"
                 ],
                 "type": "object"
@@ -7152,8 +7160,10 @@
             "anyOf": [
               {
                 "enum": [
+                  "bot-unreadable",
                   "cannot-run",
                   "no-bot",
+                  "not-checked",
                   "off",
                   "only-redirects",
                   "only-watches",
@@ -7264,6 +7274,9 @@
               }
             ]
           },
+          "requestedByApiKey": {
+            "type": "boolean"
+          },
           "result": {
             "enum": [
               "agent_unable",
@@ -7282,6 +7295,7 @@
           "answersNow",
           "from",
           "requestedBy",
+          "requestedByApiKey",
           "result",
           "to"
         ],

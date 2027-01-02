@@ -96,6 +96,8 @@ import { getTenant, listTenants, type TenantUpdate } from "./tenants.service";
 // translate('errors.handoverAgentOff', 'This agent is switched off.')
 // translate('errors.handoverAgentObserves', 'This agent only observes. It does not answer.')
 // translate('errors.handoverAgentNoBot', 'This agent has no bot on this Chatwoot account yet. Connect it to one of its inboxes once to create it.')
+// translate('errors.handoverAgentBotUnreadable', 'The token of the Chatwoot bot of this agent cannot be read. Check the encryption key of the server.')
+// translate('errors.handoverAgentNotChecked', 'Could not check whether this agent can take the conversation. The log of the server says why.')
 // translate('errors.handoverAgentCannotRun', 'This agent cannot run. Check its model credential.')
 // translate('errors.handoverAgentRedirects', 'This agent only sends the customers of this inbox to the web chat.')
 // translate('errors.handoverAgentTestSilent', 'This agent is in test mode and was not activated in this conversation with /teste.')

@@ -1590,9 +1590,11 @@ model ConversationHandover {
   createdAt         DateTime  @default(now()) @map("created_at")
   endedAt           DateTime? @map("ended_at")
   endReason         String?   @map("end_reason")
-  // Who asked for it, "PERSON" or "AGENT", and that person's account. Null on the ones from before.
+  // Who asked for it, "PERSON" or "AGENT", that person's account, and what they asked through (`AskedVia`).
+  // Null on the ones from before.
   origin            String?
   requestedByUserId BigInt?   @map("requested_by_user_id")
+  requestedVia      String?   @map("requested_via")
 
   requestedBy  User?             @relation(fields: [requestedByUserId], references: [id], onDelete: SetNull)
   requests     HandoverRequest[]
@@ -1627,6 +1629,10 @@ model HandoverRequest {
   toAgentId         BigInt?  @map("to_agent_id")
   toAgentName       String   @map("to_agent_name")
   requestedByUserId BigInt?  @map("requested_by_user_id")
+  requestedVia      String   @default("user") @map("requested_via")
+  // The conversation's last handover as it was asked. One that is not this request's and came after it is
+  // somebody's newer decision, which the request no longer changes.
+  lastHandoverId    BigInt?  @map("last_handover_id")
   expiresAt         DateTime @map("expires_at")
   // The handover the trigger made of it.
   handoverId        BigInt?  @map("handover_id")

@@ -810,8 +810,10 @@ describe("both languages answer, and answer differently", () => {
     "promptConditionVariable",
     // A table from the reason an agent cannot take a conversation to its sentence and key
     // (src/modules/conversations/handover-refusal.ts), compared below.
+    "handoverAgentBotUnreadable",
     "handoverAgentCannotRun",
     "handoverAgentNoBot",
+    "handoverAgentNotChecked",
     "handoverAgentObserves",
     "handoverAgentOff",
     "handoverAgentOutOfHours",

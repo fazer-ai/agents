@@ -70,13 +70,16 @@ describe.skipIf(!dbUp)("a handover asked for by a person", () => {
   ): Promise<Awaited<T>> => runScopedOn(appDb, w.ctx, fn) as never;
 
   const ask = (c: Conv, to: Who, seconds = 60) =>
-    scoped((db) =>
+    scoped(async (db) =>
       db.handoverRequest.create({
         data: {
           tenantId: w.tenantId,
           conversationId: c.id,
           toAgentId: w.agent[to],
           toAgentName: `Agente ${to}`,
+          lastHandoverId: (
+            await db.conversation.findUniqueOrThrow({ where: { id: c.id } })
+          ).handoverId,
           expiresAt: new Date(Date.now() + seconds * 1000),
         },
       }),
@@ -234,6 +237,31 @@ describe.skipIf(!dbUp)("a handover asked for by a person", () => {
       handoverId: null,
     });
     expect(await handovers(c)).toEqual([]);
+  });
+
+  test("handed to C since, and taken by a person after that: the old request makes nothing of its return", async () => {
+    const c = await withTeam();
+    await ask(c, "B");
+    await write(c, "pending", NOBODY);
+    await w.handOver(c, "B", "C");
+    await write(c, "open", PERSON);
+    await write(c, "pending", NOBODY);
+    expect(await handovers(c)).toMatchObject([
+      { toAgentId: w.agent.B, endReason: "HANDED_ON" },
+      { toAgentId: w.agent.C, endReason: "TAKEN_BY_PERSON" },
+    ]);
+  });
+
+  test("a handover from before the request does not stop it", async () => {
+    const c = await w.conversation();
+    await w.handOver(c, "A", "C");
+    await write(c, "open", PERSON);
+    await ask(c, "B");
+    await write(c, "pending", NOBODY);
+    expect(await handovers(c)).toMatchObject([
+      { toAgentId: w.agent.C, endReason: "TAKEN_BY_PERSON" },
+      { toAgentId: w.agent.B, endReason: null },
+    ]);
   });
 
   test("B switched off as the conversation comes back: never B's with B off, 40 times", async () => {

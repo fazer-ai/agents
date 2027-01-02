@@ -19,6 +19,9 @@ export interface TenantContext {
   // through. `mcp.agent_update` and a console PATCH are the same change, and they are the same
   // action, told apart here.
   actorType?: ActorType;
+  // An "mcp" principal that authenticated with an API key: `userId` is who created the key, and not who is
+  // asking.
+  byApiKey?: true;
   // For an "api_key" principal: when the person minting the key answered the password step-up, or
   // null for a key minted without one. Absent for every other actor. Read by `confirmStepUp` only.
   stepUpAt?: Date | null;

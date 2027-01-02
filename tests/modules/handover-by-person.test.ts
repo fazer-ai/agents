@@ -9,7 +9,7 @@ import {
 } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { SsrfError } from "@/lib/ssrf";
 import {
   getHandoverOptions,
@@ -122,7 +122,19 @@ run("a conversation handed over by a person", () => {
     });
     await set(who, { businessHoursId: id });
   };
-  const PERSON_ASKS = { userId: null };
+  const breaksTokenOf = (who: Who) =>
+    suDb.chatwootAgentBot.updateMany({
+      where: { agentId: w.agent[who] },
+      data: { accessToken: "not one of ours" },
+    });
+  const breaksHoursOf = async (who: Who) => {
+    await closesHoursOf(who);
+    await suDb.businessHours.updateMany({
+      where: { tenantId: w.tenantId, name: `Nunca agora ${who}` },
+      data: { timezone: "Not/AZone" },
+    });
+  };
+  const PERSON_ASKS = { userId: null, via: "user" } as const;
 
   describe("an agent that cannot take it is refused, with the reason", () => {
     // The last three are about answering right now, which only a person asks for.
@@ -140,6 +152,9 @@ run("a conversation handed over by a person", () => {
           }),
         true,
       ],
+      // Its key is not the one the token was stored with.
+      "bot-unreadable": [(who) => breaksTokenOf(who), true],
+      "not-checked": [(who) => breaksHoursOf(who), false],
       "cannot-run": [
         (who) =>
           set(who, {
@@ -516,6 +531,15 @@ run("a conversation handed over by a person", () => {
             await w.settle();
             expect(w.answers(c.number)).toEqual([to, to]);
           });
+
+    test("the token of the inbox's own agent cannot be read: the chosen one answers all the same", async () => {
+      await breaksTokenOf("A");
+      const c = await w.conversation(PERSON, { status: "open" });
+      says(c);
+      expect(await person(c, "B")).toEqual(NOW);
+      await w.settle();
+      expect(w.answers(c.number)).toEqual(["B"]);
+    });
 
     test("a person answered last: nothing is answered until the customer writes", async () => {
       const c = await w.conversation(PERSON, { status: "open" });
@@ -1261,6 +1285,7 @@ run("a conversation handed over by a person", () => {
           status: "ok",
           origin: "person",
           requestedByUserId: String(ana),
+          requestedVia: "user",
         },
       ]);
       expect(await audits()).toBe(1);
@@ -1269,6 +1294,7 @@ run("a conversation handed over by a person", () => {
       expect(page.handover).toEqual({
         since: expect.any(String),
         requestedBy: "Ana",
+        requestedByApiKey: false,
         inboxAgent: named("A"),
       });
       expect(page.handoverInProgress).toBeNull();
@@ -1509,6 +1535,66 @@ run("a conversation handed over by a person", () => {
       });
     });
 
+    test("an agent that cannot be asked about says so, and the others are listed all the same", async () => {
+      await breaksTokenOf("B");
+      await breaksHoursOf("C");
+      const c = await w.conversation();
+      const reasons = async (base: PrismaClient = appDb) =>
+        (
+          await getHandoverOptions(
+            w.ctx,
+            c.id,
+            { makeClient: w.makeClient as never },
+            base,
+          )
+        ).agents.map((a) => a.reason);
+      expect(await reasons()).toEqual([
+        "same-agent",
+        "bot-unreadable",
+        "not-checked",
+      ]);
+      await suDb.businessHours.deleteMany({ where: { tenantId: w.tenantId } });
+      expect(await reasons()).toEqual(["same-agent", "bot-unreadable", null]);
+      // A query of its own that fails.
+      const failing = appDb.$extends({
+        query: {
+          chatwootAgentBot: {
+            async $allOperations({ args, query }) {
+              const asked = JSON.stringify(args, (_, v) =>
+                typeof v === "bigint" ? String(v) : v,
+              );
+              if (asked.includes(`"${w.agent.C}"`))
+                throw new Prisma.PrismaClientUnknownRequestError("gone", {
+                  clientVersion: "x",
+                });
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      expect(await reasons(failing)).toEqual([
+        "same-agent",
+        "bot-unreadable",
+        "not-checked",
+      ]);
+    });
+
+    test("who has it is who Chatwoot says, before its webhook reaches us", async () => {
+      const c = await w.conversation();
+      w.cw.move(c.number, {
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+      });
+      expect(await options(c)).toMatchObject({
+        withTeam: true,
+        holder: "team:9",
+      });
+      expect((await w.row(c.id)).status).toBe("pending");
+      w.cw.failing.add(c.number);
+      expect(await options(c)).toMatchObject({ holder: "agent" });
+    });
+
     test("what happens first: now, next, or a reply is on its way", async () => {
       const c = await w.conversation();
       expect((await options(c)).first).toBe("waits-for-next");
@@ -1570,6 +1656,74 @@ run("a conversation handed over by a person", () => {
       );
       expect(w.cw.at(c.number).status).toBe("open");
     });
+
+    // Each: how it is when the preview is asked for, and what is said of who had it.
+    for (const [name, now, holder, both] of [
+      [
+        "closed, and nobody said so",
+        { status: "resolved", assigneeType: null, assigneeId: null },
+        undefined,
+        'Send holder "closed:"',
+      ],
+      [
+        "closed since",
+        { status: "resolved", assigneeType: "User", assigneeId: 9 },
+        "team:9",
+        'Send holder "closed:9"',
+      ],
+      [
+        "a person took it since",
+        { status: "open", assigneeType: "User", assigneeId: 9 },
+        "agent",
+        "taken-over",
+      ],
+      [
+        "another person took it since",
+        { status: "open", assigneeType: "User", assigneeId: 9 },
+        "team:8",
+        "taken-over",
+      ],
+      [
+        "opened since, with nobody on it",
+        { status: "open", assigneeType: null, assigneeId: null },
+        "agent",
+        "taken-over",
+      ],
+      [
+        "closed, as it was said",
+        { status: "resolved", assigneeType: null, assigneeId: null },
+        "closed:",
+        null,
+      ],
+      [
+        "with the same person",
+        { status: "open", assigneeType: "User", assigneeId: 9 },
+        "team:9",
+        null,
+      ],
+    ] as const)
+      test(`the preview answers what the call for real does: ${name}`, async () => {
+        const c = await w.conversation();
+        w.cw.move(c.number, now);
+        for (const dry of [true, false]) {
+          const said = await call(c, w.agent.B, dry, undefined, holder);
+          if (both === null)
+            expect(said).toMatchObject({
+              ok: true,
+              data: dry ? { dryRun: true } : { outcome: "handed-over" },
+            });
+          else if (both === "taken-over")
+            expect(said).toMatchObject({ ok: true, data: { outcome: both } });
+          else {
+            expect(said.ok).toBe(false);
+            expect(String((said as { error?: string }).error)).toContain(both);
+          }
+          if (dry) {
+            expect((await w.row(c.id)).status).toBe("pending");
+            expect(await requests()).toBe(0);
+          }
+        }
+      });
 
     test("the preview changes nothing, and the same call for real hands it over", async () => {
       const c = await w.conversation();

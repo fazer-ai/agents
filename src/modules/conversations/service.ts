@@ -111,11 +111,13 @@ import {
   silenceStartedAt,
   stepDelayMinutes,
 } from "@/modules/followups/settings";
+import { endOverdueRequest, lockToHandOver } from "./handover";
 import {
   type HandoverOnScreen,
   type HandoverRecord,
   handoverOnScreen,
   readHandoverRecords,
+  recordEndedRequest,
 } from "./handover-record";
 import { whyNotRunnable } from "./runnable";
 
@@ -2738,6 +2740,19 @@ export async function returnConversationToAgent(
           )
         )?.chatwootAgentBotId ?? null)
       : null;
+  // Given back by a person, it is the agent's by that newer decision: a request for a handover that ran out
+  // before this no longer moves it.
+  if (!chosen && !automatic)
+    await recordEndedRequest(
+      tenantId,
+      base,
+      id,
+      await runScopedOn(base, ctx, async (db) => {
+        const locked = await lockToHandOver(db, id, answering ?? 0n);
+        const ended = locked && (await endOverdueRequest(db, locked));
+        return ended === "in-progress" ? null : ended;
+      }),
+    );
   // The last look before the write, and the one every decision below is taken on. Unreadable is NOT
   // "nobody took it": a degraded payload with the holder unchanged is the common case, and refusing
   // to hand back on it would leave the conversation with a human who has already walked away.

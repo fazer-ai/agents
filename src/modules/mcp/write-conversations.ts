@@ -5,7 +5,10 @@ import {
   type SeenHolder,
 } from "@/modules/conversations/handover-options";
 import { refusalError } from "@/modules/conversations/handover-refusal";
-import { handOverByPerson } from "@/modules/conversations/handover-request";
+import {
+  changedSinceSeen,
+  handOverByPerson,
+} from "@/modules/conversations/handover-request";
 import {
   assertConversationReengageable,
   reengageConversation,
@@ -142,6 +145,20 @@ export async function conversationHandover(
   try {
     if (args.dry_run !== false) {
       const options = await getHandoverOptions(ctx, id, client, base);
+      const since = changedSinceSeen(
+        args.holder as SeenHolder | undefined,
+        options.holder,
+      );
+      if (since === "closed") throw refusalError("closed");
+      if (since === "taken-over")
+        return ok({
+          dryRun: true,
+          action: "handover",
+          target,
+          holder: options.holder,
+          outcome: since,
+          note: "Somebody took the conversation since, and keeps it. Nothing would change.",
+        });
       if (options.blocked !== null) throw refusalError(options.blocked);
       const agent = options.agents.find((a) => a.id === String(agentId));
       const reason = agent === undefined ? "no-such-agent" : agent.reason;
@@ -170,6 +187,10 @@ export async function conversationHandover(
     // is finished in the background.
     return ok({ dryRun: false, applied: true, target, ...done });
   } catch (e) {
+    if (e instanceof AppError && e.translationKey === "errors.handoverClosed") {
+      const { holder } = await getHandoverOptions(ctx, id, client, base);
+      return err(`${e.message} Send holder "${holder}".`);
+    }
     return failOf(e);
   }
 }

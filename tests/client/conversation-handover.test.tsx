@@ -218,6 +218,57 @@ describe("how it ended", () => {
   });
 });
 
+test("refused, and the agent can still be chosen: nothing goes out until it is chosen again", async () => {
+  const stub = await open();
+  await choose("Vendas");
+  stub.handoverAnswer = {
+    status: 409,
+    body: { error: "This conversation was closed." },
+  };
+  stub.handoverOptions = { ...OPTIONS, withTeam: true, holder: "closed:9" };
+  fireEvent.click(confirm());
+  await dialog().findByText("This conversation was closed.");
+  await dialog().findAllByRole("radio");
+  await waitFor(() => {
+    if (confirm().getAttribute("aria-busy") === "true")
+      throw new Error("still sending");
+  });
+  expect(radio("Vendas").checked).toBe(false);
+  expect(radio("Vendas").disabled).toBe(false);
+  expect(confirm().disabled).toBe(true);
+  expect(dialog().queryByText(/leaves the team/) === null).toBe(true);
+  fireEvent.click(confirm());
+  expect(stub.handedTo).toEqual(["43 from agent"]);
+  stub.handoverAnswer = {
+    status: 200,
+    body: { outcome: "handed-over", answersNow: false },
+  };
+  await choose("Vendas");
+  expect(confirm().disabled).toBe(false);
+  fireEvent.click(confirm());
+  await screen.findByText(/has the conversation and answers the next/);
+  expect(stub.handedTo).toEqual(["43 from agent", "43 from closed:9"]);
+});
+
+test("an agent that could not be asked about says so", async () => {
+  await open(
+    {},
+    {
+      agents: [
+        { ...AGENTS[1], reason: "bot-unreadable" },
+        { ...AGENTS[2], reason: "not-checked" },
+      ],
+    },
+  );
+  const rows = (await dialog().findAllByRole("radio")).map(
+    (r) => r.closest("label")?.textContent,
+  );
+  expect(rows).toEqual([
+    "DesligadoIts Chatwoot bot's token cannot be read: check the server's encryption key",
+    "VendasCould not be checked: the server's log says why",
+  ]);
+});
+
 describe("on the timeline", () => {
   const A = { id: "41", name: "Atendente" };
   const B = { id: "43", name: "Vendas" };
@@ -229,6 +280,26 @@ describe("on the timeline", () => {
     [
       { result: "handed_over", from: null, to: B, requestedBy: null },
       "Someone handed the conversation from the team to Vendas",
+    ],
+    [
+      {
+        result: "handed_over",
+        from: A,
+        to: B,
+        requestedBy: null,
+        requestedByApiKey: true,
+      },
+      "An API key handed the conversation from Atendente to Vendas",
+    ],
+    [
+      {
+        result: "not_made",
+        from: null,
+        to: B,
+        requestedBy: null,
+        requestedByApiKey: true,
+      },
+      "An API key asked to hand the conversation to Vendas, and Chatwoot did not bring it back",
     ],
     [
       { result: "taken_over", from: null, to: B, requestedBy: "Ana" },

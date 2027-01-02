@@ -11,7 +11,13 @@ import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
-import { type CannotTake, TAKEN_SELECT, whyCannotTake } from "./handover-taker";
+import { parseLiveConversation } from "@/modules/chatwoot/normalize";
+import {
+  type CannotTake,
+  notChecked,
+  TAKEN_SELECT,
+  whyCannotTake,
+} from "./handover-taker";
 import { ourBotIds } from "./held";
 import { loadedResponder, responderSelect } from "./responder";
 import { requireLiveAttachment } from "./service";
@@ -92,7 +98,32 @@ export async function getHandoverOptions(
       "conversation not found",
       "errors.conversationNotFound",
     );
-  const { conv, bots, agents } = at;
+  const { bots, agents } = at;
+  const client = loadChatwootClient(tenantId, at.conv.chatwootInstanceId, {
+    ...deps,
+    base,
+  });
+  // Who has it is Chatwoot's to say, as when it is handed over. One that does not answer leaves what the mirror
+  // has.
+  const live = await client
+    .then((c) => c.getConversation(at.conv.chatwootConversationId))
+    .then(parseLiveConversation)
+    .catch((err: unknown) => {
+      logger.warn(
+        { err },
+        "conversations: could not read who has a conversation before a handover (conversation %s)",
+        String(conversationDbId),
+      );
+      return null;
+    });
+  const conv = live
+    ? {
+        ...at.conv,
+        status: live.status,
+        assigneeType: live.assigneeType,
+        assigneeId: live.assigneeId,
+      }
+    : at.conv;
   const { inbox, agentId, inboxAgentId } = loadedResponder(conv);
   const heldByBot = conv.status === "pending" && conv.assigneeType !== "User";
   const anotherBot =
@@ -109,7 +140,7 @@ export async function getHandoverOptions(
         answersNow: true,
         base,
       }),
-    );
+    ).catch((err: unknown) => notChecked(id, err));
     // Deleted since the list was read.
     return reason === "no-such-agent" ? "off" : reason;
   };
@@ -125,12 +156,6 @@ export async function getHandoverOptions(
         })),
       )),
     );
-  const client = loadChatwootClient(tenantId, conv.chatwootInstanceId, {
-    ...deps,
-    base,
-  });
-  // Awaited below, where a failure is answered.
-  client.catch(() => {});
   return {
     blocked:
       inboxAgentId === null

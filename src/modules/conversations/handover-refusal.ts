@@ -16,9 +16,7 @@ export type PersonRefusal =
   | "inbox-not-attached"
   | "another-bot"
   // Nobody said it was closed when the agent was chosen.
-  | "closed"
-  // Somebody else's is not over yet.
-  | "in-progress";
+  | "closed";
 
 export const HANDOVER_REFUSALS: Record<
   PersonRefusal,
@@ -49,6 +47,14 @@ export const HANDOVER_REFUSALS: Record<
   "no-bot": [
     "This agent has no bot on this Chatwoot account yet. Connect it to one of its inboxes once to create it.",
     "errors.handoverAgentNoBot",
+  ],
+  "bot-unreadable": [
+    "The token of the Chatwoot bot of this agent cannot be read. Check the encryption key of the server.",
+    "errors.handoverAgentBotUnreadable",
+  ],
+  "not-checked": [
+    "Could not check whether this agent can take the conversation. The log of the server says why.",
+    "errors.handoverAgentNotChecked",
   ],
   "cannot-run": [
     "This agent cannot run. Check its model credential.",

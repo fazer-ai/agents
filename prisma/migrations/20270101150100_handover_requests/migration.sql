@@ -1,14 +1,16 @@
 -- A HANDOVER A PERSON ASKED FOR (docs/chatwoot.md, "A conversation handed to another agent"). Additive: one
--- table, two nullable columns and triggers that do nothing without a row in that table, so a release that
+-- table, three nullable columns and triggers that do nothing without a row in that table, so a release that
 -- does not know it keeps working on this database.
 --
 -- In one transaction, because a trigger without its table, or a table without its forced RLS, is an
 -- invariant half applied (.claude/rules/prisma.md).
 BEGIN;
 
--- Who asked: 'PERSON' or 'AGENT', and the account of the person. Null on the handovers from before.
+-- Who asked: 'PERSON' or 'AGENT', the account of the person and what they asked through. Null on the handovers
+-- from before.
 ALTER TABLE "conversation_handovers" ADD COLUMN "origin" TEXT;
 ALTER TABLE "conversation_handovers" ADD COLUMN "requested_by_user_id" BIGINT;
+ALTER TABLE "conversation_handovers" ADD COLUMN "requested_via" TEXT;
 ALTER TABLE "conversation_handovers" ADD CONSTRAINT "conversation_handovers_requested_by_user_id_fkey" FOREIGN KEY ("requested_by_user_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 CREATE INDEX "conversation_handovers_requested_by_user_id_idx" ON "conversation_handovers"("requested_by_user_id");
 
@@ -22,6 +24,9 @@ CREATE TABLE "handover_requests" (
     "to_agent_id" BIGINT,
     "to_agent_name" TEXT NOT NULL,
     "requested_by_user_id" BIGINT,
+    "requested_via" TEXT NOT NULL DEFAULT 'user',
+    -- The conversation's last handover as it was asked: one after it is not for this request to change.
+    "last_handover_id" BIGINT,
     "expires_at" TIMESTAMP(3) NOT NULL,
     -- The handover the trigger below made of it.
     "handover_id" BIGINT,
@@ -77,6 +82,10 @@ BEGIN
   IF NOT FOUND THEN
     RETURN NEW;
   END IF;
+  -- Handed over again since, by somebody else.
+  IF NEW.handover_id > GREATEST(v_request.handover_id, v_request.last_handover_id, 0) THEN
+    RETURN NEW;
+  END IF;
   -- Made already, or it is with an agent of its own.
   PERFORM 1 FROM conversation_handovers
    WHERE id = NEW.handover_id
@@ -96,8 +105,10 @@ BEGIN
   -- Back with the inbox's own agent, it is a handover that is over, as when another agent gives it back.
   v_back := v_inbox_agent = v_request.to_agent_id;
   INSERT INTO conversation_handovers
-         (tenant_id, conversation_id, inbox_id, to_agent_id, origin, requested_by_user_id, ended_at, end_reason)
+         (tenant_id, conversation_id, inbox_id, to_agent_id, origin, requested_by_user_id, requested_via,
+          ended_at, end_reason)
   VALUES (NEW.tenant_id, NEW.id, NEW.inbox_id, v_request.to_agent_id, 'PERSON', v_request.requested_by_user_id,
+          v_request.requested_via,
           CASE WHEN v_back THEN now() AT TIME ZONE 'UTC' END, CASE WHEN v_back THEN 'RETURNED' END)
   RETURNING id INTO NEW.handover_id;
   UPDATE handover_requests SET handover_id = NEW.handover_id WHERE id = v_request.id;

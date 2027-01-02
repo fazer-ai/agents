@@ -28,7 +28,10 @@ import {
   processChatwootDelivery,
   processRecordedChatwootDelivery,
 } from "@/modules/chatwoot/webhook";
-import { handOverConversation } from "@/modules/conversations/handover";
+import {
+  type AskedByPerson,
+  handOverConversation,
+} from "@/modules/conversations/handover";
 import { handoverRequestHandler } from "@/modules/conversations/handover-request";
 import { heldConversationsHandler } from "@/modules/conversations/held-job";
 import {
@@ -470,7 +473,7 @@ export async function handoverWorld(p: {
       from: Who,
       to: Who,
       messageIds: number[] = [],
-      askedBy?: { userId: bigint | null },
+      askedBy?: AskedByPerson,
     ) =>
       handOverConversation({
         tenantId,

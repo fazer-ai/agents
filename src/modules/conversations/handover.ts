@@ -23,6 +23,8 @@ export type HandoverRefusal =
   // The agent it would go to is the same one, or cannot take it (./handover-taker.ts).
   | "same-agent"
   | "no-such-agent"
+  // Another person's is being made.
+  | "in-progress"
   | CannotTake;
 
 export type HandoverResult =
@@ -31,13 +33,29 @@ export type HandoverResult =
       handoverId: bigint;
       // The ones owed now. Asked from outside the turn, a message already answered is not among them.
       owed: number[];
+      // A person's earlier request that nobody had ended, ended by this.
+      ended: EndedRequest | null;
     }
   | { ok: false; reason: HandoverRefusal };
 
-// A person who asked for it, null when the caller has no account of its own (an API key).
+// What a person asked through. Through an API key, the account is who created it, and the key is who asked.
+export type AskedVia = "user" | "api_key" | "mcp" | "mcp_api_key";
 export interface AskedByPerson {
   userId: bigint | null;
+  via: AskedVia;
 }
+
+export const askedByOf = (ctx: TenantContext): AskedByPerson => ({
+  userId: ctx.userId,
+  via:
+    ctx.actorType === "mcp"
+      ? ctx.byApiKey
+        ? "mcp_api_key"
+        : "mcp"
+      : ctx.actorType === "api_key"
+        ? "api_key"
+        : "user",
+});
 
 export async function handOverConversation(p: {
   tenantId: bigint;
@@ -73,15 +91,63 @@ export async function handOverConversation(p: {
         base,
       });
       if (reason !== null) return { ok: false, reason };
+      // Before this one starts, which ends the one the request may have made.
+      const ended = p.askedBy ? await endOverdueRequest(db, conv) : null;
+      if (ended === "in-progress") return { ok: false, reason: ended };
       const handoverId = await startHandover(db, conv, { ...p, fromAgentId });
       const owed = await leaveOwed(db, conv, { ...p, handoverId });
-      return { ok: true, handoverId, owed };
+      return { ok: true, handoverId, owed, ended };
     },
   );
   // Past the commit: a turn whose handover was rolled back still answers its own messages.
   if (done.ok) noteHandedOver(conversationDbId, p.messageIds, ourBots);
   return done;
 }
+
+export interface EndedRequest {
+  id: bigint;
+  toAgentId: bigint | null;
+  toAgentName: string;
+  askedBy: AskedByPerson;
+  // `handed_over`: its agent has had the conversation since.
+  result: "handed_over" | "taken_over" | "not_made";
+}
+
+// Under the conversation's lock, by whoever decides again who has it: the request there was ends here, and its
+// job finds nothing to do. One that still has time is not ended, since somebody is making it.
+export async function endOverdueRequest(
+  db: ScopedDb,
+  conv: Pick<Locked, "id" | "ours" | "responder">,
+): Promise<EndedRequest | "in-progress" | null> {
+  const request = await db.handoverRequest.findUnique({
+    where: { conversationId: conv.id },
+  });
+  if (request === null) return null;
+  if (request.expiresAt > new Date()) return "in-progress";
+  await db.handoverRequest.delete({ where: { id: request.id } });
+  return {
+    id: request.id,
+    toAgentId: request.toAgentId,
+    toAgentName: request.toAgentName,
+    askedBy: askedByOfRequest(request),
+    result:
+      request.handoverId === null
+        ? "not_made"
+        : conv.ours &&
+            conv.responder.handover?.id === request.handoverId &&
+            conv.responder.agentId === request.toAgentId
+          ? "handed_over"
+          : "taken_over",
+  };
+}
+
+export const askedByOfRequest = (r: {
+  requestedByUserId: bigint | null;
+  requestedVia: string;
+}): AskedByPerson => ({
+  userId: r.requestedByUserId,
+  via: r.requestedVia as AskedVia,
+});
 
 // The conversation, then the agent, then its inbox: the order in which whoever stops an agent or changes an
 // inbox takes them, so what is read here holds until the caller commits. Null when it has no inbox of ours
@@ -157,6 +223,7 @@ export async function startHandover(
       toAgentId: p.toAgentId,
       origin: p.askedBy ? "PERSON" : "AGENT",
       requestedByUserId: p.askedBy?.userId ?? null,
+      requestedVia: p.askedBy?.via ?? null,
       ...(givesBack ? { endedAt: new Date(), endReason: "RETURNED" } : {}),
     },
     select: { id: true },

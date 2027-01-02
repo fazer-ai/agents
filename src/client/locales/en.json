@@ -788,8 +788,10 @@
       "ofInbox": "This inbox's agent",
       "open": "Hand to another agent",
       "reason": {
+        "botUnreadable": "Its Chatwoot bot's token cannot be read: check the server's encryption key",
         "cannotRun": "Cannot run: check its model credential",
         "noBot": "No bot on this Chatwoot account yet: connect it to one of its inboxes once",
+        "notChecked": "Could not be checked: the server's log says why",
         "observes": "Only observes",
         "off": "Switched off",
         "redirects": "Only sends this inbox's customers to the web chat",
@@ -954,6 +956,7 @@
       "fullResultNotKept": "This is the cut copy. The whole result was not kept: this agent was not keeping full turn detail when the call ran.",
       "handover": {
         "agentUnable": "{{who}} asked to hand the conversation to {{to}}, which could no longer answer",
+        "apiKey": "An API key",
         "givenUp": "{{who}} asked to hand the conversation to {{to}}, and it could not be finished for hours. Check whether the customer was answered",
         "made": "{{who}} handed the conversation from {{from}} to {{to}}",
         "madeFromTeam": "{{who}} handed the conversation from the team to {{to}}",

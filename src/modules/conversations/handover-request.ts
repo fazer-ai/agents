@@ -23,9 +23,15 @@ import {
   parseLiveConversation,
 } from "@/modules/chatwoot/normalize";
 import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
+import { debounceDedupeKey } from "@/modules/debounce/service";
 import { type ClaimedJob, upsertJobRow } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
+  type AskedByPerson,
+  askedByOf,
+  askedByOfRequest,
+  type EndedRequest,
+  endOverdueRequest,
   handOverConversation,
   leaveOwed,
   lockToHandOver,
@@ -35,12 +41,15 @@ import type { SeenHolder } from "./handover-options";
 import {
   type HandoverEnded,
   handoverEnding,
+  recordEndedRequest,
   recordHandover,
 } from "./handover-record";
 import { type PersonRefusal, refusalError } from "./handover-refusal";
 import { whyCannotTake } from "./handover-taker";
-import { customerWaitingOn } from "./held-evidence";
+import { customerWaitingOn, settledByHoursOf } from "./held-evidence";
 import { releaseHeldConversation } from "./held-release";
+import { turnRunning } from "./reengage";
+import { loadedResponder, responderSelect } from "./responder";
 import { handoffConversation, returnConversationToAgent } from "./service";
 import { readUnanswered } from "./unanswered";
 
@@ -156,33 +165,26 @@ export async function handOverByPerson(
   seen?: SeenHolder,
 ): Promise<PersonHandover> {
   const at = await locate(ctx, conversationDbId, deps, base);
-  const askedBy = { userId: ctx.userId };
+  const askedBy = askedByOf(ctx);
   // How it was as it was asked. Anybody else found with it since took it meanwhile, and keeps it.
   let had: Held | null = null;
   const taken = async (fromAgentId: bigint | null): Promise<PersonHandover> => {
-    await recordHandover(
-      { ...ctx, tenantId: at.tenantId },
-      base,
-      conversationDbId,
-      {
-        result: "taken_over",
-        fromAgentId,
-        to: toAgentId,
-        requestedByUserId: askedBy.userId,
-        answersNow: false,
-      },
-    );
+    await recordHandover(at.tenantId, base, conversationDbId, {
+      result: "taken_over",
+      fromAgentId,
+      to: toAgentId,
+      askedBy,
+      answersNow: false,
+    });
     return { outcome: "taken-over", answersNow: false };
   };
   let fromAgentId: bigint | null = null;
   // Again when the conversation changed hands between being read and being written.
   for (let attempt = 0; attempt < 3; attempt++) {
     const live = await readLive(at);
-    // One that is closed is handed over only by who saw it closed.
-    if (closed(had ?? (seen === undefined ? null : asSeen(seen)), live))
-      throw refusalError("closed");
-    if (left(had ?? (seen === undefined ? live : asSeen(seen)), live))
-      return taken(fromAgentId);
+    const since = changedSince(had ?? asSeen(seen), live);
+    if (since === "closed") throw refusalError("closed");
+    if (since === "taken-over") return taken(fromAgentId);
     had ??= live;
     const now = await scoped(at, async (db) => {
       const conv = await lockToHandOver(db, conversationDbId, toAgentId);
@@ -210,18 +212,19 @@ export async function handOverByPerson(
       });
       if (done.ok) {
         const answersNow = done.owed.length > 0;
-        await recordHandover(
-          { ...ctx, tenantId: at.tenantId },
+        await recordEndedRequest(
+          at.tenantId,
           base,
           conversationDbId,
-          {
-            result: "handed_over",
-            fromAgentId,
-            to: toAgentId,
-            requestedByUserId: askedBy.userId,
-            answersNow,
-          },
+          done.ended,
         );
+        await recordHandover(at.tenantId, base, conversationDbId, {
+          result: "handed_over",
+          fromAgentId,
+          to: toAgentId,
+          askedBy,
+          answersNow,
+        });
         return { outcome: "handed-over", answersNow };
       }
       if (
@@ -233,11 +236,12 @@ export async function handOverByPerson(
     }
     if (now.status === "pending" && now.assigneeType === "AgentBot")
       throw refusalError("another-bot");
-    const requestId = await ask(at, toAgentId, askedBy.userId);
+    const requestId = await ask(at, toAgentId, askedBy);
     if (requestId !== null)
       return bringBack(ctx, at, {
         requestId,
         toAgentId,
+        askedBy,
         had,
         taken: () => taken(fromAgentId),
       });
@@ -250,7 +254,9 @@ type Held = Pick<
   "status" | "assigneeType" | "assigneeId"
 >;
 
-function asSeen(seen: SeenHolder): Held {
+// Null when the caller did not say.
+function asSeen(seen: SeenHolder | undefined): Held | null {
+  if (seen === undefined) return null;
   if (seen === "agent")
     return { status: "pending", assigneeType: null, assigneeId: null };
   const [who, id = ""] = seen.split(":");
@@ -260,6 +266,24 @@ function asSeen(seen: SeenHolder): Held {
     assigneeId: id === "" ? null : Number(id),
   };
 }
+
+// What the conversation became since it was as `had`, that stops the handover: the preview and the handover
+// answer by this. One that is closed is handed over only by who saw it closed. With nobody saying how it was,
+// it is as it is found.
+function changedSince(
+  had: Held | null,
+  live: Held,
+): "closed" | "taken-over" | null {
+  if (closed(had, live)) return "closed";
+  return left(had ?? live, live) ? "taken-over" : null;
+}
+
+// The same, of who has it by the options just read.
+export const changedSinceSeen = (
+  seen: SeenHolder | undefined,
+  holder: SeenHolder,
+): "closed" | "taken-over" | null =>
+  changedSince(asSeen(seen), asSeen(holder) as Held);
 
 // Whether a person other than who had the conversation has it.
 const tookIt = (had: Held, live: Held): boolean =>
@@ -290,10 +314,11 @@ async function standing(
 async function ask(
   at: At,
   toAgentId: bigint,
-  userId: bigint | null,
+  askedBy: AskedByPerson,
 ): Promise<bigint | null> {
   const { tenantId, conversationDbId } = at;
-  return scoped(at, async (db) => {
+  let ended: EndedRequest | null = null;
+  const requestId = await scoped(at, async (db) => {
     const conv = await lockToHandOver(db, conversationDbId, toAgentId);
     if (conv === null) throw refusalError("no-inbox-agent");
     if (conv.ours) return null;
@@ -305,10 +330,9 @@ async function ask(
       base: at.base,
     });
     if (reason !== null) throw refusalError(reason);
-    if (await standing(db, conversationDbId)) throw refusalError("in-progress");
-    await db.handoverRequest.deleteMany({
-      where: { conversationId: conversationDbId },
-    });
+    const before = await endOverdueRequest(db, conv);
+    if (before === "in-progress") throw refusalError(before);
+    ended = before;
     const agent = await db.agent.findUniqueOrThrow({
       where: { id: toAgentId },
       select: { name: true },
@@ -319,7 +343,9 @@ async function ask(
         conversationId: conversationDbId,
         toAgentId,
         toAgentName: agent.name,
-        requestedByUserId: userId,
+        requestedByUserId: askedBy.userId,
+        requestedVia: askedBy.via,
+        lastHandoverId: conv.responder.handover?.id ?? null,
         expiresAt: new Date(Date.now() + REQUEST_MS),
       },
       select: { id: true },
@@ -337,6 +363,8 @@ async function ask(
     });
     return id;
   });
+  await recordEndedRequest(tenantId, at.base, conversationDbId, ended);
+  return requestId;
 }
 
 // Chatwoot refused, or something of ours did before the write. Anything else may still land.
@@ -354,6 +382,7 @@ async function bringBack(
   p: {
     requestId: bigint;
     toAgentId: bigint;
+    askedBy: AskedByPerson;
     had: Held;
     taken: () => Promise<PersonHandover>;
   },
@@ -416,26 +445,21 @@ async function bringBack(
       }
       // A refusal of ours is said to whoever asked, as any other.
       if (!(err instanceof AppError))
-        await recordHandover(
-          { ...ctx, tenantId: at.tenantId },
-          at.base,
-          conversationDbId,
-          {
-            result: "not_made",
-            fromAgentId: null,
-            to: p.toAgentId,
-            requestedByUserId: ctx.userId,
-            answersNow: false,
-            requestId: p.requestId,
-          },
-        );
+        await recordHandover(at.tenantId, at.base, conversationDbId, {
+          result: "not_made",
+          fromAgentId: null,
+          to: p.toAgentId,
+          askedBy: p.askedBy,
+          answersNow: false,
+          requestId: p.requestId,
+        });
       throw conflict ? refusalError("not-held-by-us") : err;
     }
   }
   for (let attempt = 1; ; attempt++) {
     let done: Finished;
     try {
-      done = await finish(ctx, at, p.requestId, {
+      done = await finish(at, p.requestId, {
         returned: true,
         toAgentId: p.toAgentId,
       });
@@ -500,7 +524,6 @@ async function endedElsewhere(
 // over. Run by whoever asked, and again by the job when that process died: the request's own row, deleted in
 // the same transaction, is what says it is still to do.
 async function finish(
-  ctx: TenantContext,
   at: At,
   requestId: bigint,
   // Chatwoot answered that the conversation is back, so one it shows elsewhere was taken since.
@@ -513,15 +536,16 @@ async function finish(
   );
   if (request === null) return endedElsewhere(at, requestId, o.toAgentId ?? 0n);
   const { toAgentId: chosenId } = request;
+  const askedBy = askedByOfRequest(request);
   const ended = async (
     result: HandoverEnded["result"],
     answersNow = false,
   ): Promise<void> =>
-    recordHandover({ ...ctx, tenantId }, at.base, conversationDbId, {
+    recordHandover(tenantId, at.base, conversationDbId, {
       result,
       fromAgentId: null,
       to: chosenId ?? { id: null, name: request.toAgentName },
-      requestedByUserId: request.requestedByUserId,
+      askedBy,
       answersNow,
       requestId,
     });
@@ -542,12 +566,11 @@ async function finish(
     return { outcome: "taken-over", answersNow: false };
   }
   if (over && request.handoverId === null) {
-    await giveToTeamIfWaiting(at);
+    await giveToTeamIfWaiting(at, request);
     await end("not_made");
     return { outcome: "taken-over", answersNow: false };
   }
   const { messageIds, lost } = await readUnanswered(at);
-  const askedBy = { userId: request.requestedByUserId };
   const done = await scoped(
     at,
     async (
@@ -589,6 +612,8 @@ async function finish(
             });
       let instead: PersonRefusal | "another" | null = null;
       if (row.handover_id === null) {
+        if (handedSince(request, conv.responder.handover))
+          return { left: "taken_over" };
         const reason = await unable();
         if (chosenId === null || reason !== null)
           return { refused: reason ?? "no-such-agent" };
@@ -632,7 +657,7 @@ async function finish(
     return { outcome: "handed-over", answersNow };
   }
   if ("left" in done) {
-    if (done.left === "agent_unable") await giveToTeamIfWaiting(at);
+    if (done.left === "agent_unable") await giveToTeamIfWaiting(at, request);
     await end(done.left);
     return { outcome: "taken-over", answersNow: false };
   }
@@ -643,27 +668,97 @@ async function finish(
     null,
     at.deps,
     at.base,
-    { holderBotId: live.assigneeId, asBot: false },
+    {
+      holderBotId: live.assigneeId,
+      asBot: false,
+      stillValid: () =>
+        scoped(at, async (db) => {
+          const conv = await db.conversation.findUnique({
+            where: { id: conversationDbId },
+            select: { handoverId: true },
+          });
+          return !handedSince(
+            request,
+            conv?.handoverId ? { id: conv.handoverId } : null,
+          );
+        }),
+    },
   );
   await end("agent_unable");
   return { refused: done.refused };
 }
 
+// Whether the conversation was handed over again since the request, by somebody else.
+const handedSince = (
+  request: { handoverId: bigint | null; lastHandoverId: bigint | null },
+  last: { id: bigint } | null,
+): boolean =>
+  last !== null &&
+  last.id > (request.handoverId ?? 0n) &&
+  last.id > (request.lastHandoverId ?? 0n);
+
 // The request ran out before the conversation came back, and it is the inbox's agent's now: a message from
-// before that reached nobody, so the team gets it.
-async function giveToTeamIfWaiting(at: At): Promise<void> {
+// before that reached nobody, so the team gets it. Not when it was handed over again since, nor when its agent
+// left the message for its opening. With an answer of its agent coming, the job looks again after it.
+async function giveToTeamIfWaiting(
+  at: At,
+  request: { handoverId: bigint | null; lastHandoverId: bigint | null },
+): Promise<void> {
+  const agents = async () => {
+    const now = await scoped(at, async (db) => {
+      const conv = await db.conversation.findUnique({
+        where: { id: at.conversationDbId },
+        select: { threadId: true, ...responderSelect({ id: true }) },
+      });
+      const { agentId, handover } = loadedResponder(conv);
+      return {
+        agentId,
+        since: handedSince(request, handover),
+        armed:
+          conv !== null &&
+          (await db.schedulerJob.count({
+            where: {
+              kind: "DEBOUNCE",
+              dedupeKey: debounceDedupeKey(conv.threadId),
+              status: { in: ["PENDING", "CLAIMED"] },
+            },
+          })) > 0,
+      };
+    });
+    return {
+      ...now,
+      answering:
+        now.armed ||
+        (await turnRunning(at.tenantId, at.conversationDbId, at.base)),
+    };
+  };
   const where = {
     tenantId: at.tenantId,
     conversationDbId: at.conversationDbId,
     base: at.base,
     ...(at.deps.makeClient ? { makeClient: at.deps.makeClient } : {}),
   };
+  const before = await agents();
+  if (before.since) return;
+  if (before.answering) throw new NotBackYet();
   const messageId = await customerWaitingOn(where);
-  if (messageId !== null)
-    await releaseHeldConversation({
-      ...where,
-      unanswered: { messageId, late: false },
-    });
+  if (
+    messageId === null ||
+    (before.agentId !== null &&
+      (await settledByHoursOf(where, messageId, before.agentId)))
+  )
+    return;
+  await releaseHeldConversation({
+    ...where,
+    unanswered: {
+      messageId,
+      late: false,
+      still: async () => {
+        const now = await agents();
+        return !now.since && !now.answering;
+      },
+    },
+  });
 }
 
 export async function handoverRequestHandler(
@@ -691,25 +786,20 @@ export async function handoverRequestHandler(
       db.handoverRequest.deleteMany({ where: { id: requestId } }),
     );
     if (count > 0)
-      await recordHandover(
-        { ...ctx, tenantId: job.tenantId },
-        base,
-        conversationDbId,
-        {
-          result,
-          fromAgentId: null,
-          to: request.toAgentId ?? { id: null, name: request.toAgentName },
-          requestedByUserId: request.requestedByUserId,
-          answersNow: false,
-          requestId,
-        },
-      );
+      await recordHandover(job.tenantId, base, conversationDbId, {
+        result,
+        fromAgentId: null,
+        to: request.toAgentId ?? { id: null, name: request.toAgentName },
+        askedBy: askedByOfRequest(request),
+        answersNow: false,
+        requestId,
+      });
     return { outcome: "done" };
   };
   let at: At | null = null;
   try {
     at = await locate(ctx, conversationDbId, deps, base);
-    await finish(ctx, at, requestId, { returned: false, now });
+    await finish(at, requestId, { returned: false, now });
   } catch (err) {
     if (
       at !== null &&

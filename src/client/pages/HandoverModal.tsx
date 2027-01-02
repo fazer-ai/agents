@@ -73,6 +73,16 @@ function reasonText(reason: NonNullable<Option["reason"]>, t: TFunction) {
         "conversation.handover.reason.noBot",
         "No bot on this Chatwoot account yet: connect it to one of its inboxes once",
       );
+    case "bot-unreadable":
+      return t(
+        "conversation.handover.reason.botUnreadable",
+        "Its Chatwoot bot's token cannot be read: check the server's encryption key",
+      );
+    case "not-checked":
+      return t(
+        "conversation.handover.reason.notChecked",
+        "Could not be checked: the server's log says why",
+      );
     case "cannot-run":
       return t(
         "conversation.handover.reason.cannotRun",
@@ -221,7 +231,8 @@ export function HandoverButton({
       setError(
         apiErrorMessage(e) || t("conversation.opError", "Action failed."),
       );
-      // What the list said no longer holds.
+      // What the list said no longer holds, and neither does a choice made from it.
+      setChosen(null);
       void load();
     } finally {
       setSending(false);

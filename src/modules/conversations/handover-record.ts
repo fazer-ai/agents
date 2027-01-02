@@ -5,6 +5,7 @@ import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { reviewerNames } from "@/modules/documents/approval";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { recordConversationAction } from "./audit";
+import type { AskedByPerson, EndedRequest } from "./handover";
 
 // THE RECORD OF A HANDOVER A PERSON ASKED FOR: one `handover` line in the logs, which the conversation's
 // timeline draws, and an audit row for one that was made. Written once it is known how it ended, by whoever
@@ -29,7 +30,7 @@ export interface HandoverEnded {
   fromAgentId: bigint | null;
   // No id when the agent was deleted since it was chosen.
   to: bigint | { id: null; name: string };
-  requestedByUserId: bigint | null;
+  askedBy: AskedByPerson;
   // Whether the customer had a message waiting for the agent.
   answersNow: boolean;
   // Of a conversation the team had, which whoever asked and the job can both end.
@@ -47,18 +48,29 @@ export interface HandoverRecord {
   result: HandoverResult;
   from: Named | null;
   to: Named;
-  // The person's name, or null when the account is gone or was not one.
+  // The person's name, or null when the account is gone, or an API key asked.
   requestedBy: string | null;
+  requestedByApiKey: boolean;
   answersNow: boolean;
 }
 
+const byApiKey = (via: unknown): boolean =>
+  via === "api_key" || via === "mcp_api_key";
+
 export async function recordHandover(
-  ctx: TenantContext & { tenantId: bigint },
+  tenantId: bigint,
   base: PrismaClient,
   conversationDbId: bigint,
   ended: HandoverEnded,
 ): Promise<void> {
-  const { result, fromAgentId, to, requestedByUserId, answersNow } = ended;
+  const { result, fromAgentId, to, askedBy, answersNow } = ended;
+  // Whoever asked did it, also when the job is the one that saw it end.
+  const ctx: TenantContext = {
+    tenantId,
+    userId: askedBy.userId,
+    role: "TENANT_ADMIN",
+    actorType: askedBy.via === "mcp_api_key" ? "mcp" : askedBy.via,
+  };
   const toAgentId = typeof to === "bigint" ? to : to.id;
   const read = await runScopedOn(base, ctx, async (db) => ({
     conv: await db.conversation.findUnique({
@@ -93,8 +105,8 @@ export async function recordHandover(
     result,
     from: fromAgentId === null ? null : named(fromAgentId),
     to: typeof to === "bigint" ? named(to) : to,
-    requestedByUserId:
-      requestedByUserId === null ? null : String(requestedByUserId),
+    requestedByUserId: askedBy.userId === null ? null : String(askedBy.userId),
+    requestedVia: askedBy.via,
     answersNow,
     ...(ended.requestId === undefined
       ? {}
@@ -102,7 +114,7 @@ export async function recordHandover(
   };
   await writeFlowEvent(
     {
-      tenantId: ctx.tenantId,
+      tenantId,
       turnId: crypto.randomUUID(),
       source: "inbox",
       conversationId: conversationDbId,
@@ -131,9 +143,28 @@ export async function recordHandover(
       after: {
         agent: detail.to,
         requestedByUserId: detail.requestedByUserId,
+        requestedVia: detail.requestedVia,
         answersNow,
       },
     });
+}
+
+// The line of a request that somebody's newer decision ended.
+export async function recordEndedRequest(
+  tenantId: bigint,
+  base: PrismaClient,
+  conversationDbId: bigint,
+  ended: EndedRequest | null,
+): Promise<void> {
+  if (ended === null) return;
+  await recordHandover(tenantId, base, conversationDbId, {
+    result: ended.result,
+    fromAgentId: null,
+    to: ended.toAgentId ?? { id: null, name: ended.toAgentName },
+    askedBy: ended.askedBy,
+    answersNow: false,
+    requestId: ended.id,
+  });
 }
 
 // How the request ended, or null when that is not written.
@@ -177,25 +208,35 @@ export async function readHandoverRecords<Row extends { detail: unknown }>(
     const result = HANDOVER_RESULTS.find((r) => r === d.result);
     const to = namedOf(d.to);
     if (result === undefined || to === null) return [];
+    const key = byApiKey(d.requestedVia);
     const by =
-      typeof d.requestedByUserId === "string"
+      !key && typeof d.requestedByUserId === "string"
         ? parseDbId(d.requestedByUserId)
         : null;
     return [
-      { row, result, to, by, from: namedOf(d.from), answersNow: d.answersNow },
+      {
+        row,
+        result,
+        to,
+        by,
+        key,
+        from: namedOf(d.from),
+        answersNow: d.answersNow,
+      },
     ];
   });
   const names = await reviewerNames(
     db,
     read.map((r) => r.by),
   );
-  return read.map(({ row, result, from, to, by, answersNow }) => [
+  return read.map(({ row, result, from, to, by, key, answersNow }) => [
     row,
     {
       result,
       from,
       to,
       requestedBy: by === null ? null : (names.get(by) ?? null),
+      requestedByApiKey: key,
       answersNow: answersNow === true,
     },
   ]);
@@ -206,14 +247,16 @@ export async function readHandoverRecords<Row extends { detail: unknown }>(
 export interface HandoverOnScreen {
   handover: {
     since: string;
-    // Null when a person asked for none of it, or the account is gone.
+    // Null when a person asked for none of it, the account is gone, or an API key asked.
     requestedBy: string | null;
+    requestedByApiKey: boolean;
     // The agent the conversation goes back to.
     inboxAgent: Named | null;
   } | null;
   handoverInProgress: {
     agent: Named;
     requestedBy: string | null;
+    requestedByApiKey: boolean;
     since: string;
   } | null;
 }
@@ -230,6 +273,7 @@ export async function handoverOnScreen(
       expiresAt: true,
       handoverId: true,
       requestedByUserId: true,
+      requestedVia: true,
       toAgentId: true,
       toAgentName: true,
     },
@@ -242,7 +286,11 @@ export async function handoverOnScreen(
       ? null
       : await db.conversationHandover.findUnique({
           where: { id: now.openHandoverId },
-          select: { createdAt: true, requestedByUserId: true },
+          select: {
+            createdAt: true,
+            requestedByUserId: true,
+            requestedVia: true,
+          },
         });
   const inboxAgent =
     open === null || now.inboxAgentId === null
@@ -255,8 +303,19 @@ export async function handoverOnScreen(
     request?.requestedByUserId ?? null,
     open?.requestedByUserId ?? null,
   ]);
-  const nameOf = (id: bigint | null) =>
-    id === null ? null : (names.get(id) ?? null);
+  const askedFor = (r: {
+    requestedByUserId: bigint | null;
+    requestedVia: string | null;
+  }) => {
+    const key = byApiKey(r.requestedVia);
+    return {
+      requestedBy:
+        key || r.requestedByUserId === null
+          ? null
+          : (names.get(r.requestedByUserId) ?? null),
+      requestedByApiKey: key,
+    };
+  };
   const named = (a: { id: bigint; name: string }): Named => ({
     id: String(a.id),
     name: a.name,
@@ -264,7 +323,7 @@ export async function handoverOnScreen(
   return {
     handover: open && {
       since: open.createdAt.toISOString(),
-      requestedBy: nameOf(open.requestedByUserId),
+      ...askedFor(open),
       inboxAgent: inboxAgent && named(inboxAgent),
     },
     handoverInProgress: standing
@@ -273,7 +332,7 @@ export async function handoverOnScreen(
             id: request.toAgentId === null ? null : String(request.toAgentId),
             name: request.toAgentName,
           },
-          requestedBy: nameOf(request.requestedByUserId),
+          ...askedFor(request),
           since: request.createdAt.toISOString(),
         }
       : null,

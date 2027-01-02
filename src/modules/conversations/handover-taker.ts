@@ -1,4 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
+import { PersonaTokenUnreadableError } from "@/graph/prepare";
+import { isDatabaseError } from "@/lib/outside-failure";
 import type { ScopedDb } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
@@ -17,6 +20,8 @@ export const CANNOT_TAKE = [
   "only-watches",
   // No bot of its own on this Chatwoot account, which is what its messages go out as.
   "no-bot",
+  // The token of that bot does not open with this server's key.
+  "bot-unreadable",
   // Its model cannot be built: the credential was deleted, is not filled in or cannot be read.
   "cannot-run",
   // It only sends the customers of this inbox to the web chat.
@@ -24,6 +29,8 @@ export const CANNOT_TAKE = [
   // In test mode, and `/teste` was never sent in this conversation.
   "test-mode",
   "outside-schedule",
+  // Something of it is stored in a way that cannot be read, so nobody knows whether it would answer.
+  "not-checked",
 ] as const;
 export type CannotTake = (typeof CANNOT_TAKE)[number];
 
@@ -46,18 +53,44 @@ export interface Taken {
   inbox: { id: bigint; chatwootInboxId: number };
 }
 
-// `answersNow`: it also has to answer at this moment, which is what a person asks for. An agent that hands
-// over leaves a message the other one may answer when it opens. In the order a person can act on.
+// What is stored of the agent and cannot be read is a reason too, and not an error of whoever asks. A query
+// that failed is an error: the next one may not.
 export async function whyCannotTake(
   db: ScopedDb,
-  p: {
-    tenantId: bigint;
-    conversation: Taken;
-    agentId: bigint;
-    answersNow: boolean;
-    base: PrismaClient;
-    at?: Date;
-  },
+  p: Asked,
+): Promise<CannotTake | "no-such-agent" | null> {
+  try {
+    return await askWhyNot(db, p);
+  } catch (err) {
+    if (err instanceof PersonaTokenUnreadableError) return "bot-unreadable";
+    if (isDatabaseError(err)) throw err;
+    return notChecked(p.agentId, err);
+  }
+}
+
+export function notChecked(agentId: bigint, err: unknown): "not-checked" {
+  logger.error(
+    { err },
+    "conversations: could not tell whether an agent can take a conversation (agent %s)",
+    String(agentId),
+  );
+  return "not-checked";
+}
+
+interface Asked {
+  tenantId: bigint;
+  conversation: Taken;
+  agentId: bigint;
+  answersNow: boolean;
+  base: PrismaClient;
+  at?: Date;
+}
+
+// `answersNow`: it also has to answer at this moment, which is what a person asks for. An agent that hands
+// over leaves a message the other one may answer when it opens. In the order a person can act on.
+async function askWhyNot(
+  db: ScopedDb,
+  p: Asked,
 ): Promise<CannotTake | "no-such-agent" | null> {
   const { tenantId, conversation: conv, agentId } = p;
   const instanceId = conv.chatwootInstanceId;
